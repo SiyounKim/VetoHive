@@ -1,0 +1,88 @@
+# MVP Requirements
+
+Each security requirement (SR) traces to a weakness in the
+[design review](security-design-review.md) or a threat in the [threat model](threat-model.md),
+and names how it is verified. Status values come from actual test runs recorded in
+[milestones.md](milestones.md).
+
+## Functional scope (MVP)
+
+| # | Capability | In MVP |
+|---|---|---|
+| F1 | AI agent authentication (API keys, scopes, expiry, revocation) | Yes |
+| F2 | Security gateway for tool calls (execute mode + authorize-only mode) | Yes |
+| F3 | Deterministic policy enforcement (RBAC, ABAC, grants, delegation, approvals, kill switch) | Yes |
+| F4 | Sensitive data leakage prevention (DLP on egress arguments, outputs and LLM prompts; redaction) | Yes |
+| F5 | Prompt-injection risk detection (rules + statistical classifier; optional LLM classifier) | Yes |
+| F6 | Tool-call authorization incl. MCP `tools/list` / `tools/call` | Yes |
+| F7 | Human approval workflow | Yes |
+| F8 | Security dashboard and audit logs | Yes |
+| F9 | Reproducible security evaluation | Yes |
+| F10 | Provider-independent LLM proxy (OpenAI, Anthropic, Gemini, OpenAI-compatible local, mock) | Yes (live providers not exercised in CI) |
+| F11 | Incident response playbooks, webhooks | Yes |
+| F12 | Deception module (honeytokens, decoy tools) | Yes, optional |
+| — | Multi-agent orchestration security, large-scale deception, custom model training, SSO/SCIM, SIEM-specific connectors | Deferred ([roadmap.md](roadmap.md)) |
+
+## Security requirements
+
+### Identity and access
+
+| ID | Requirement | Traces to | Verification |
+|---|---|---|---|
+| SR-01 | Agents authenticate with per-agent API keys: ≥256-bit secret, keyed-hash storage, constant-time verification, optional expiry, revocation, scopes | T01 | `test_auth_agent_keys.py` |
+| SR-02 | Tenant context comes only from the authenticated credential and is enforced by PostgreSQL RLS (`FORCE`) in addition to application filters | W12, T04, T33 | `test_tenant_isolation.py` |
+| SR-03 | Dashboard users: Argon2id passwords, server-side revocable sessions in HttpOnly SameSite=Strict cookies, CSRF token on state-changing requests, lockout after repeated failures | T29, T30 | `test_auth_users.py` |
+| SR-04 | Admin RBAC with least-privilege built-in roles; every admin endpoint declares a permission | T31 | `test_admin_rbac.py` |
+
+### Gateway and policy
+
+| ID | Requirement | Traces to | Verification |
+|---|---|---|---|
+| SR-05 | Deny by default: no tool executes without an explicit capability (role or unexpired grant) | T08 | `test_engine.py`, `test_invariants.py` |
+| SR-06 | Suspended agents, revoked keys, disabled tenants and the tenant kill switch deny all requests immediately (status is not cached) | AC-11 | `test_engine.py`, `test_gateway_flows.py` |
+| SR-07 | Arguments are validated against strict JSON Schema; duplicate keys, oversize payloads, excessive depth and control/bidi/tag characters are rejected; the canonical form is executed | W13, T03 | `test_canonical.py` |
+| SR-08 | Delegated requests require a valid signed user-context token; effective permission = agent ∩ user | W5, T02 | `test_delegation.py` |
+| SR-09 | Policy rules: deny-overrides; indeterminate conditions make deny/approval rules apply | W13, T10 | `test_conditions.py`, `test_invariants.py` |
+| SR-10 | Risk signals can only escalate decisions (monotonicity) | W3, T13 | `test_invariants.py` |
+| SR-11 | Irreversible operations require human approval by default | W6 | `test_engine.py` |
+| SR-12 | Approvals: bound to an operation hash, time-limited, single-use (atomic), re-evaluated at execution, never override deny, no self-approval, capped per agent | W6, T20–T23 | `test_approvals.py` |
+| SR-13 | Session information-flow control: egress after untrusted ingestion + confidential access requires approval (configurable to deny) | W7 | `test_engine.py`, `test_gateway_flows.py` |
+| SR-14 | Agents never receive resource credentials; connector targets are administrator-fixed; path parameters are encoded | W1, T16 | `test_connectors.py` |
+| SR-15 | Decisions are recorded before execution; if recording fails the operation is not executed | W15, T26 | `test_gateway_flows.py` |
+| SR-16 | Per-agent and per-tenant rate limits; per-agent daily LLM token budgets | W17, T07, T37 | `test_rate_limit.py`, `test_llm_proxy.py` |
+
+### Detection and data protection
+
+| ID | Requirement | Traces to | Verification |
+|---|---|---|---|
+| SR-17 | Detect direct/indirect prompt injection in arguments, tool outputs and LLM traffic. Every finding carries severity, confidence, evidence and a recommended action | F5 | `test_injection.py` |
+| SR-18 | Detect secrets and PII (incl. Luhn-valid cards, Korean RRN, IBAN, cloud/API keys, private keys) and redact according to obligations | F4 | `test_dlp.py` |
+| SR-19 | Per-agent behavioural anomaly detection (rate, novelty, breadth, denial bursts) | — | `test_anomaly.py` |
+| SR-20 | Memory-write poisoning detection | — | `test_memory_poisoning.py` |
+| SR-21 | Optional AI classifier: structured output, budgets, timeouts, monotonic influence, fail-safe | W4 | `test_llm_classifier.py` |
+| SR-22 | Stored secrets encrypted with AES-256-GCM (versioned key); no secrets or raw prompts in logs; redacted + hashed decision records; retention controls | W18, T27, T34 | `test_crypto.py`, `test_gateway_flows.py` |
+
+### Audit, events and response
+
+| ID | Requirement | Traces to | Verification |
+|---|---|---|---|
+| SR-23 | Tamper-evident per-tenant HMAC chain; DB-level append-only; verification API | W11, T25 | `test_audit_chain.py` |
+| SR-24 | Security events in a structured, SIEM-compatible schema with ATLAS/OWASP tags | — | `test_events.py` |
+| SR-25 | Configurable automated responses. High-impact actions are proposed for approval by default; auto-suspension circuit breaker; no retaliatory external actions | W9, T41 | `test_response.py` |
+| SR-26 | Webhooks signed (HMAC + timestamp) and SSRF-guarded | T42, T43 | `test_webhooks.py` |
+| SR-27 | Deception module optional, isolated and synthetic-only; decoy interaction emits a critical event; core works without it | W10 | `test_deception.py` |
+
+### Evaluation
+
+| ID | Requirement | Verification |
+|---|---|---|
+| SR-28 | Reproducible evaluation (fixed seeds, versioned dataset) of three architectures with a held-out split never used for tuning, Wilson/bootstrap confidence intervals and documented limitations. Reported numbers come only from actual runs | `evaluation/` + [evaluation.md](evaluation.md) |
+
+## Non-functional targets (MVP)
+
+| Target | Value | How measured |
+|---|---|---|
+| Policy decision latency (in-process) | p99 < 2 ms | Evaluation harness |
+| Gateway overhead per tool call (excluding connector time, local Postgres) | p95 < 50 ms | HTTP benchmark |
+| Fail-closed coverage | 100% of protected-operation error paths deny | Fault-injection tests |
+| Policy invariant violations under fuzzing | 0 observed | Property tests + reliability run |

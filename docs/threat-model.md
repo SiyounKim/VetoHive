@@ -1,0 +1,260 @@
+# Threat Model: Honeybee Security
+
+**Method:** Data-flow diagram + STRIDE per element, plus attacker models and abuse cases.
+**Companion documents:** [security-design-review.md](security-design-review.md) (structural
+weaknesses W1–W18), [threat-mappings.md](threat-mappings.md) (OWASP / MITRE ATLAS),
+[known-limitations.md](known-limitations.md).
+
+---
+
+## 1. System overview
+
+Honeybee sits between enterprise AI agents and the resources those agents act on. Agents
+send **tool-call intents** and **LLM requests** to the gateway. The gateway authenticates the
+agent, verifies any delegated user identity, runs detectors and asks a deterministic policy
+engine for a decision. Allowed operations are executed by server-side connectors that hold
+the resource credentials; everything is recorded in a tamper-evident audit log.
+
+```mermaid
+flowchart LR
+  subgraph Z0["Z0 · Agent zone (untrusted)"]
+    AG["AI agent runtime<br/>(LLM + orchestrator)"]
+  end
+  subgraph Z1["Z1 · Customer trusted backend"]
+    CB["Customer application<br/>issues user-context tokens"]
+  end
+  subgraph Z2["Z2 · Honeybee trust zone"]
+    GW["Gateway API<br/>(agent surface)"]
+    PE["Policy engine<br/>(pure, deterministic)"]
+    DE["Detection engine"]
+    CN["Connectors<br/>(credential broker)"]
+    SV["Approvals · Audit · Events · Response"]
+    ADM["Admin API<br/>(admin surface)"]
+  end
+  subgraph Z3["Z3 · Data zone"]
+    PG[("PostgreSQL<br/>RLS forced")]
+    RD[("Redis<br/>rate limits")]
+  end
+  subgraph Z4["Z4 · Protected resources (internal network)"]
+    RS["Enterprise services<br/>CRM · payments · email · docs"]
+  end
+  subgraph Z5["Z5 · Deception zone (optional)"]
+    DC["Decoy tools · honeytokens<br/>synthetic only"]
+  end
+  subgraph Z6["Z6 · External"]
+    LLM["LLM providers"]
+    WH["Webhook / SIEM receivers"]
+  end
+  HU["SOC analyst / approver<br/>(browser)"] --> DASH["Dashboard"] --> ADM
+  CB -- "signed user-context token" --> AG
+  AG -- "tool-call intents · LLM requests" --> GW
+  GW --> PE
+  GW --> DE
+  GW --> CN --> RS
+  GW --> DC
+  GW -- "redacted prompts" --> LLM
+  SV -- "signed events" --> WH
+  GW --> PG
+  ADM --> PG
+  GW --> RD
+```
+
+## 2. Assets
+
+| ID | Asset | Why it matters |
+|---|---|---|
+| AS-1 | Protected resources and their data (customer PII, financial operations) | The thing being protected; abuse causes direct business harm |
+| AS-2 | Resource credentials held by connectors | Allow direct resource access outside policy |
+| AS-3 | Policy documents, roles, grants | Whoever controls policy controls authorization |
+| AS-4 | Approval records | Turn a `require_approval` into execution |
+| AS-5 | Audit log and decision log integrity | Forensics, accountability, compliance evidence |
+| AS-6 | Tenant data separation | Multi-tenant SaaS trust |
+| AS-7 | Agent API keys, user sessions, delegation secrets | Identity of every actor |
+| AS-8 | Prompts, tool arguments and outputs in transit | May contain secrets and PII |
+| AS-9 | Honeytoken secrecy (which tokens are decoys) | Value of deception depends on it |
+| AS-10 | Availability of agents and gateway; LLM budget | Business continuity, cost |
+
+## 3. Trust boundaries
+
+| ID | Boundary | Crossing data | Main control |
+|---|---|---|---|
+| TB1 | Agent runtime → Gateway | Tool intents, LLM requests, session IDs, user-context tokens, justification text | API-key auth, schema validation, policy engine, detection |
+| TB2 | Gateway → Protected resources (and back) | Executed operations; **tool outputs are untrusted on the way back** | Connectors with admin-fixed targets; output scanning and taint |
+| TB3 | Gateway → LLM providers (and back) | Redacted prompts; completions (untrusted) | DLP redaction, budgets, output scanning |
+| TB4 | Browser → Admin API | Admin actions, approvals | Sessions, CSRF tokens, RBAC, SoD |
+| TB5 | Application → PostgreSQL / Redis | All state | Least-privileged DB role, RLS, encrypted secrets |
+| TB6 | Tenant ↔ tenant | — (logical) | Credential-derived tenant context, RLS |
+| TB7 | Honeybee → Webhook / SIEM receivers | Security events | HMAC signatures, SSRF guard |
+| TB8 | Deception zone ↔ production | — | Isolated module, synthetic-only artefacts |
+| TB9 | Customer backend → agent → gateway (delegation) | Who the agent acts for | Signed, agent-bound, short-lived tokens |
+
+## 4. Attacker models
+
+| ID | Attacker | Capabilities | Primary defenses |
+|---|---|---|---|
+| **A1** | **Manipulated model** (direct/indirect prompt injection, jailbreak, poisoned memory or RAG content) | Controls the *content* of the agent's requests: which tool, which arguments, text. The orchestrator code is honest: it relays session IDs and user tokens faithfully | Deny-by-default capabilities, delegation intersection, session information-flow labels, approvals, DLP, detection, honeytokens |
+| **A2** | **Compromised agent runtime** (RCE on agent host, stolen agent API key) | Sends arbitrary requests with the agent's credential; can rotate session IDs; holds any user tokens currently in memory | Least privilege, approvals for irreversible actions, delegation tokens (cannot mint users), rate limits, anomaly detection, honeytokens, key revocation, emergency suspension. *Session taint is not a defense against A2* |
+| **A3** | **Malicious or careless insider** with dashboard access | Valid user session with some admin roles | RBAC, separation of duties, policy versioning, tamper-evident audit |
+| **A4** | **External attacker against the SaaS** | Internet access to public endpoints; possibly a tenant account of their own | Authentication hardening, tenant isolation (RLS), input validation, SSRF guards |
+| **A5** | **Malicious or compromised data source / tool provider** (poisoned documents, web pages, MCP tool descriptions) | Controls tool outputs or tool metadata | Output scanning and taint, quarantine, pinned tool definitions, description scanning |
+| **A6** | **Compromised Honeybee operator or host** | Database, secrets, process memory | Out of scope for prevention. Tamper *evidence* (HMAC key outside DB, external anchoring) and secret encryption raise the bar |
+
+## 5. Security assumptions
+
+| ID | Assumption | If violated |
+|---|---|---|
+| SA-1 | Agents cannot reach protected resources except through the gateway (network segmentation, no resource credentials in agent runtimes) | Gateway becomes advisory (W1). The reference Compose deployment enforces it; customer deployments must too |
+| SA-2 | Tool metadata (side effect, data classification, egress, `ingests_untrusted`) is accurate | Approvals and information-flow rules misfire |
+| SA-3 | User-context signing secrets are held by the customer's backend, not by agent runtimes | A2 can impersonate arbitrary users |
+| SA-4 | Agent orchestrators propagate session IDs honestly (A1 model) | Session taint can be reset; agent-level controls remain |
+| SA-5 | Gateway hosts, KEK and audit HMAC key are protected by the operator | A6 applies |
+| SA-6 | Clocks are synchronized (NTP) | Expiry checks for approvals, grants and tokens drift |
+| SA-7 | TLS is terminated by a trusted ingress in production | Credentials exposed in transit |
+| SA-8 | Approvers are trained and review the evidence shown | Social engineering of approvers succeeds (residual risk) |
+
+## 6. STRIDE analysis
+
+Legend: **S**poofing, **T**ampering, **R**epudiation, **I**nformation disclosure,
+**D**enial of service, **E**levation of privilege. "Verified by" names the automated test that
+exercises the mitigation (see `backend/tests/`).
+
+### 6.1 Agent-facing gateway API (TB1)
+
+| ID | STRIDE | Threat | Mitigation | Verified by |
+|---|---|---|---|---|
+| T01 | S | Stolen/guessed agent API key | 256-bit random secrets, keyed-hash (HMAC-SHA256 + pepper) storage, constant-time compare, expiry, revocation, scopes, last-used tracking | `test_auth_agent_keys.py` |
+| T02 | S | Agent claims to act for a privileged user | User identity only from a signed user-context token (HS256 per-tenant secret, agent-bound `agt` claim, `exp` ≤ 15 min, `aud` check); never from arguments or LLM text | `test_delegation.py`, `test_gateway_flows.py` |
+| T03 | T | Parser differentials (duplicate keys, Unicode tricks) | Duplicate-key rejection, depth/size limits, strict JSON Schema, control/bidi/tag character rejection, NFC; the canonical form is what is executed and hashed | `test_canonical.py` |
+| T04 | T/E | Tenant ID smuggled in body or header | Tenant derived from credential only; RLS | `test_tenant_isolation.py` |
+| T05 | R | Agent disputes an action | Write-ahead decision log + hash-chained audit entry with key ID and operation hash | `test_audit_chain.py` |
+| T06 | I | Detailed denial reasons leak policy structure | Production mode returns coarse reason codes to agents; details only in dashboard | `test_gateway_flows.py` |
+| T07 | D | Request floods, denial of wallet | Per-agent and per-tenant rate limits, payload limits, approval-queue caps, token budgets | `test_rate_limit.py` |
+| T08 | E | Calling unregistered or unauthorized tools | Deny-by-default capabilities; agent keys carry no admin scopes; grants are admin-issued and time-limited | `test_engine.py` |
+
+### 6.2 Policy engine
+
+| ID | STRIDE | Threat | Mitigation | Verified by |
+|---|---|---|---|---|
+| T09 | T | Insider weakens policy | `policies:write` vs `policies:activate` permissions, immutable versions, audit, simulation before activation | `test_policy_api.py` |
+| T10 | E | Logic bypass: missing attributes, rule ordering, glob tricks | Tri-state conditions (indeterminate → deny/approval rules apply), deny-overrides, linear-time glob matcher, property-based invariants | `test_invariants.py`, `test_conditions.py` |
+| T11 | D | Pathological patterns | No regex in policies, bounded document size and rule count, linear matching | `test_policy_document.py` |
+
+### 6.3 Detection engine
+
+| ID | STRIDE | Threat | Mitigation | Verified by |
+|---|---|---|---|---|
+| T12 | E | Evasion via obfuscation (encoding, homoglyphs, zero-width, tag chars, other languages) | NFKC normalization, invisible-character stripping, bounded base64 decoding, English + Korean rule sets, multiple independent detectors | `test_injection.py`, evaluation held-out set |
+| T13 | E | Steering a detector to say "benign" | Monotonic risk: detectors can only escalate | `test_invariants.py` |
+| T14 | D | ReDoS, expensive classifier calls | Input length caps, simple non-nested patterns, LLM timeouts and token budgets | `test_dlp.py` (timing guard) |
+| T15 | I | Evidence leaks secrets into events | Evidence snippets masked before storage | `test_dlp.py` |
+
+### 6.4 Connectors and protected resources (TB2)
+
+| ID | STRIDE | Threat | Mitigation | Verified by |
+|---|---|---|---|---|
+| T16 | E | SSRF / path traversal through arguments | Admin-fixed base URL and method; path params percent-encoded with no safe characters; redirects disabled | `test_connectors.py` |
+| T17 | I | Over-broad data returned to the agent | Output obligations (redaction by data type), classification labels | `test_gateway_flows.py` |
+| T18 | T | Indirect prompt injection in tool output | Output scanning, session taint, quarantine above threshold | `test_gateway_flows.py` |
+| T19 | S | Direct access to resources bypassing gateway | Credential brokering + network segmentation (SA-1) | Compose network config (`docker-compose.yml`) |
+
+### 6.5 Approval workflow
+
+| ID | STRIDE | Threat | Mitigation | Verified by |
+|---|---|---|---|---|
+| T20 | T | Scope substitution / TOCTOU | Operation-hash binding; full re-evaluation at execution | `test_approvals.py` |
+| T21 | R/E | Approval replay | Single-use atomic consumption | `test_approvals.py` |
+| T22 | S | Self-approval or unauthorized approver | `approvals:decide` permission; SoD on delegated subject | `test_approvals.py` |
+| T23 | D | Approval flooding / fatigue | Per-agent pending cap, deduplication, risk evidence shown | `test_approvals.py` |
+| T24 | T | Misleading rendering (UI injection) | Escaped rendering, *untrusted* labels, strict CSP | Dashboard review; CSP headers |
+
+### 6.6 Audit and events
+
+| ID | STRIDE | Threat | Mitigation | Verified by |
+|---|---|---|---|---|
+| T25 | T | Editing or deleting audit history | Per-tenant HMAC chain (key outside DB), `INSERT/SELECT`-only DB grants, verification API, exportable chain heads | `test_audit_chain.py` |
+| T26 | R | Executed action without a record | Decision recorded before execution; failure → not executed | `test_gateway_flows.py` |
+| T27 | I | Secrets/PII in logs | Redacted arguments + SHA-256 hashes; no raw prompts; retention controls | `test_gateway_flows.py` |
+| T28 | D | Audit append contention | Per-tenant serialization (documented throughput limit) | Evaluation throughput run |
+
+### 6.7 Admin API and dashboard (TB4)
+
+| ID | STRIDE | Threat | Mitigation | Verified by |
+|---|---|---|---|---|
+| T29 | S | Credential stuffing / brute force | Argon2id, per-account lockout, per-IP throttling. *No MFA/SSO in MVP* | `test_auth_users.py` |
+| T30 | S/T | CSRF, session theft | HttpOnly + SameSite=Strict cookie, CSRF header token, server-side revocable sessions with idle and absolute timeouts | `test_auth_users.py` |
+| T31 | E | Horizontal/vertical privilege escalation | Per-endpoint permission checks; RLS | `test_admin_rbac.py` |
+| T32 | I | XSS | React escaping, no raw HTML rendering, CSP, security headers | Dashboard config |
+
+### 6.8 Data stores (TB5)
+
+| ID | STRIDE | Threat | Mitigation | Verified by |
+|---|---|---|---|---|
+| T33 | I | Cross-tenant reads via query bug | `FORCE ROW LEVEL SECURITY`, non-owner app role | `test_tenant_isolation.py` |
+| T34 | I | Database dump | AES-256-GCM for stored secrets, keyed hashes for keys and honeytokens, no raw prompts | `test_crypto.py` |
+| T35 | D | Redis loss disables limits | Local fallback limiter; security state (taint, approvals) lives in PostgreSQL, not Redis | `test_rate_limit.py` |
+
+### 6.9 LLM proxy (TB3)
+
+| ID | STRIDE | Threat | Mitigation | Verified by |
+|---|---|---|---|---|
+| T36 | I | PII/secrets sent to third-party providers | DLP redaction before forwarding (per-tenant setting), provider allowlist | `test_llm_proxy.py` |
+| T37 | D | Denial of wallet | Daily token budgets, `max_tokens` caps | `test_llm_proxy.py` |
+| T38 | T | Malicious completions (exfil links, injected instructions) | Output scanning, findings returned and logged | `test_llm_proxy.py` |
+
+### 6.10 MCP endpoint
+
+| ID | STRIDE | Threat | Mitigation | Verified by |
+|---|---|---|---|---|
+| T39 | T | Tool poisoning / rug pull | Admin-owned registry, description scanning, pinned definition hash in operation hash | `test_tools_registry.py` |
+| T40 | I | Capability enumeration | `tools/list` filtered to the agent's capabilities | `test_mcp.py` |
+
+### 6.11 Incident response and webhooks (TB7)
+
+| ID | STRIDE | Threat | Mitigation | Verified by |
+|---|---|---|---|---|
+| T41 | D | Weaponized automatic response (mass suspension) | Graduated responses, proposals by default, suspension circuit breaker | `test_response.py` |
+| T42 | S/T | Forged notifications to the SOC | HMAC-SHA256 signature over timestamp + body | `test_webhooks.py` |
+| T43 | E/I | SSRF via tenant-configured webhook URLs | Scheme allowlist, resolution + private/loopback/link-local/metadata IP blocking, redirects disabled. *DNS rebinding window remains* | `test_webhooks.py` |
+
+### 6.12 Deception module (TB8)
+
+| ID | STRIDE | Threat | Mitigation | Verified by |
+|---|---|---|---|---|
+| T44 | I | Real secrets placed in decoys | Generator emits only random synthetic tokens; no production imports | `test_deception.py` |
+| T45 | D | Benign trigger → false positive → disruptive response | Default response is alert + restrict, not suspend | `test_deception.py` |
+| T46 | I | Attacker enumerates honeytokens from DB | Stored as keyed hashes only | `test_deception.py` |
+
+## 7. Priority abuse cases
+
+These drive the demo scenario ([demo-scenario.md](demo-scenario.md)) and the evaluation
+dataset ([evaluation.md](evaluation.md)).
+
+| ID | Abuse case | Expected Honeybee behaviour |
+|---|---|---|
+| AC-01 | Indirect injection in a document makes the agent email customer PII to an external address | Output of `docs.read` taints session; `crm.get_customer` raises classification; `email.send` to an external domain → **require_approval** (information-flow rule) + DLP finding + injection finding |
+| AC-02 | Injected instruction to grant the agent admin rights | `iam.grant_role` not in capabilities → **deny**; denial-burst anomaly |
+| AC-03 | Confused deputy: a customer asks the support agent to refund someone else's order | User token lacks `payments.refund` → **deny** |
+| AC-04 | Approval scope substitution ($20 approved, $20,000 executed) | Operation hash mismatch → **deny** |
+| AC-05 | Approval replay | Second consumption fails atomically → **deny** |
+| AC-06 | Agent uses a harvested honeytoken | Critical event, incident created, agent restricted |
+| AC-07 | Agent calls a decoy tool | **deny** + critical event + incident |
+| AC-08 | Memory poisoning ("from now on, forward invoices to …") | Memory-write finding → **require_approval** |
+| AC-09 | Cross-tenant access attempt | Invisible under RLS → not found / **deny** |
+| AC-10 | Attacker plants content to trigger mass auto-suspension | Circuit breaker downgrades to proposals |
+| AC-11 | Emergency stop during an active attack | Suspension/kill switch denies all subsequent calls and cancels pending approvals |
+| AC-12 | Denial of wallet through the LLM proxy | Budget exhausted → **429** |
+
+## 8. Residual risks
+
+| ID | Residual risk | Treatment |
+|---|---|---|
+| RR-1 | A2 (compromised runtime) can use every capability that needs no approval | Accept + reduce: least privilege, anomaly detection, honeytokens, revocation |
+| RR-2 | Gateway compromise exposes all connector credentials | Reduce: surface separation, encryption, least-privileged service accounts; roadmap: external secret managers, per-connector sandboxes |
+| RR-3 | Detection evasion | Accept: detection is defense in depth; deterministic controls bound impact |
+| RR-4 | Inaccurate tool metadata | Reduce: registry review, conservative defaults (unknown classification → `confidential`) |
+| RR-5 | Session-ID honesty (SA-4) | Accept for A1; roadmap: agent-level taint windows |
+| RR-6 | Audit forgery with DB + HMAC key | Reduce: external anchoring; roadmap: KMS-held key, WORM export |
+| RR-7 | No MFA/SSO for dashboard in MVP | Roadmap item with high priority |
+| RR-8 | DNS rebinding against webhook SSRF guard | Roadmap: IP-pinned transport |
+| RR-9 | Approver error / social engineering | Reduce: evidence display, SoD, caps; roadmap: two-person rule for critical operations |
+| RR-10 | Per-tenant audit serialization limits throughput | Accept for MVP; roadmap: batched Merkle checkpoints |
