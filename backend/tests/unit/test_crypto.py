@@ -1,0 +1,145 @@
+"""Encryption at rest, credential formats, delegation tokens, receipts (SR-01, SR-08, SR-22)."""
+
+from __future__ import annotations
+
+import base64
+import os
+import time
+import uuid
+
+import jwt
+import pytest
+
+from honeybee.security.crypto import DecryptionError, KeyRing
+from honeybee.security.delegation import (
+    DelegationError,
+    issue_user_context_token,
+    verify_user_context_token,
+)
+from honeybee.security.passwords import WeakPasswordError, hash_password, verify_password
+from honeybee.security.receipts import ReceiptSigner, verify_receipt
+from honeybee.security.tokens import generate_api_key, keyed_hash, parse_api_key, verify_keyed_hash
+
+
+def test_aes_gcm_roundtrip_and_context_binding() -> None:
+    ring = KeyRing({1: os.urandom(32)})
+    ct = ring.encrypt("whsec_123", context="webhook:tenant-a:1")
+    assert "whsec_123" not in ct
+    assert ring.decrypt(ct, context="webhook:tenant-a:1") == "whsec_123"
+    # Copying a ciphertext to another tenant's row must not decrypt.
+    with pytest.raises(DecryptionError):
+        ring.decrypt(ct, context="webhook:tenant-b:1")
+
+
+def test_tampered_ciphertext_rejected() -> None:
+    ring = KeyRing({1: os.urandom(32)})
+    ct = ring.encrypt("secret", context="c")
+    raw = bytearray(base64.b64decode(ct.split(":", 1)[1]))
+    raw[-1] ^= 1
+    with pytest.raises(DecryptionError):
+        ring.decrypt("v1:" + base64.b64encode(bytes(raw)).decode(), context="c")
+
+
+def test_key_rotation() -> None:
+    k1, k2 = os.urandom(32), os.urandom(32)
+    old = KeyRing({1: k1}).encrypt("value", context="c")
+    ring = KeyRing({1: k1, 2: k2})
+    assert ring.decrypt(old, context="c") == "value"
+    assert ring.needs_reencryption(old)
+    assert ring.encrypt("value", context="c").startswith("v2:")
+
+
+def test_api_key_format_and_keyed_hash() -> None:
+    full, key_id, secret = generate_api_key()
+    parsed = parse_api_key(full)
+    assert parsed is not None
+    assert (parsed.key_id, parsed.secret) == (key_id, secret)
+    digest = keyed_hash("pepper-1", secret)
+    assert verify_keyed_hash("pepper-1", secret, digest)
+    assert not verify_keyed_hash("pepper-2", secret, digest)  # DB dump alone is not enough
+    for bad in ["", "hb_ak_short_x", full + "x", full.replace("hb_ak_", "hb_xx_"), "a" * 500]:
+        assert parse_api_key(bad) is None
+
+
+def test_password_policy_and_verification() -> None:
+    with pytest.raises(WeakPasswordError):
+        hash_password("short")
+    with pytest.raises(WeakPasswordError):
+        hash_password("aaaaaaaaaaaaaaaa")
+    h = hash_password("correct horse battery staple")
+    assert h.startswith("$argon2id$")
+    assert verify_password(h, "correct horse battery staple")
+    assert not verify_password(h, "wrong password entirely")
+    assert not verify_password(None, "honeybee-timing-equalizer-not-a-real-password")
+
+
+AGENT = uuid.uuid4()
+SECRET = "tenant-delegation-secret-for-tests-0123456789"
+
+
+def test_delegation_token_valid() -> None:
+    tok = issue_user_context_token(SECRET, subject="cust-42", roles=["customer"], agent_id=AGENT)
+    user = verify_user_context_token(tok, secret=SECRET, agent_id=AGENT)
+    assert user.subject == "cust-42"
+    assert user.roles == frozenset({"customer"})
+
+
+def test_delegation_token_bound_to_agent() -> None:
+    tok = issue_user_context_token(SECRET, subject="u", roles=["r"], agent_id=AGENT)
+    with pytest.raises(DelegationError) as exc:
+        verify_user_context_token(tok, secret=SECRET, agent_id=uuid.uuid4())
+    assert exc.value.code == "token_agent_mismatch"
+
+
+def test_delegation_token_rejects_forgery_expiry_and_alg_none() -> None:
+    tok = issue_user_context_token(
+        "attacker-secret-0000000000000000000000", subject="admin", roles=["admin"], agent_id=AGENT
+    )
+    with pytest.raises(DelegationError):
+        verify_user_context_token(tok, secret=SECRET, agent_id=AGENT)
+
+    expired = issue_user_context_token(SECRET, subject="u", roles=[], agent_id=AGENT, now=time.time() - 3600)
+    with pytest.raises(DelegationError) as exc:
+        verify_user_context_token(expired, secret=SECRET, agent_id=AGENT)
+    assert exc.value.code == "token_expired"
+
+    unsigned = jwt.encode(
+        {
+            "sub": "admin",
+            "roles": ["admin"],
+            "agt": str(AGENT),
+            "aud": "honeybee",
+            "iat": int(time.time()),
+            "exp": int(time.time()) + 60,
+        },
+        key=None,
+        algorithm="none",
+    )
+    with pytest.raises(DelegationError):
+        verify_user_context_token(unsigned, secret=SECRET, agent_id=AGENT)
+
+
+def test_delegation_token_lifetime_cap() -> None:
+    now = int(time.time())
+    long_lived = jwt.encode(
+        {"sub": "u", "roles": [], "agt": str(AGENT), "aud": "honeybee", "iat": now, "exp": now + 86400},
+        SECRET,
+        algorithm="HS256",
+    )
+    with pytest.raises(DelegationError) as exc:
+        verify_user_context_token(long_lived, secret=SECRET, agent_id=AGENT)
+    assert exc.value.code == "token_lifetime_too_long"
+
+
+def test_decision_receipt_roundtrip() -> None:
+    signer = ReceiptSigner.from_b64(None)
+    receipt = signer.sign(
+        tenant_id="t", agent_id="a", tool="code.run", operation_hash="op1", tool_call_id="tc"
+    )
+    pub = signer.private_key.public_key()
+    assert verify_receipt(receipt, pub, operation_hash="op1")["tool"] == "code.run"
+    with pytest.raises(ValueError, match="different operation"):
+        verify_receipt(receipt, pub, operation_hash="op2")
+    other = ReceiptSigner.from_b64(None).private_key.public_key()
+    with pytest.raises(ValueError, match="signature"):
+        verify_receipt(receipt, other, operation_hash="op1")

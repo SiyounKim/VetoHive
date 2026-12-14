@@ -1,0 +1,101 @@
+[project]
+name = "honeybee-security"
+version = "0.1.0"
+description = "Honeybee Security: zero-trust security gateway, policy engine and threat detection for enterprise AI agents"
+readme = "README.md"
+requires-python = ">=3.12"
+# All runtime dependencies are permissively licensed (MIT / BSD / Apache-2.0); see docs/dependencies.md.
+dependencies = [
+    "fastapi>=0.168",
+    "uvicorn[standard]>=0.57",
+    "pydantic>=2.14",
+    "pydantic-settings>=2.16",
+    "sqlalchemy[asyncio]>=2.1",
+    "asyncpg>=0.32",
+    "alembic>=1.20",
+    "redis>=8.2",
+    "argon2-cffi>=25.1",
+    "cryptography>=51.0",
+    "httpx>=0.29",
+    "jsonschema>=4.26",
+    "pyjwt>=2.15",
+    "prometheus-client>=0.26",
+]
+
+[project.optional-dependencies]
+otel = [
+    "opentelemetry-api>=1.46",
+    "opentelemetry-sdk>=1.46",
+    "opentelemetry-exporter-otlp-proto-http>=1.46",
+]
+
+[project.scripts]
+honeybee = "honeybee.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2",
+    "pytest-asyncio>=1.5",
+    "pytest-cov>=7.1",
+    "hypothesis>=6.170",
+    "ruff>=0.17",
+    "mypy>=2.4",
+    "pip-audit>=2.10",
+    "bandit>=1.9",
+]
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/honeybee", "src/honeybee_demo", "src/honeybee_eval"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "session"
+asyncio_default_test_loop_scope = "session"
+addopts = "-ra --strict-markers"
+markers = [
+    "db: requires a PostgreSQL database (HONEYBEE_TEST_DATABASE_URL)",
+    "slow: long-running tests",
+]
+filterwarnings = ["error::pytest.PytestUnraisableExceptionWarning"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "BLE", "C4", "SIM", "RUF", "ASYNC", "PT", "N"]
+ignore = [
+    "S101",   # assert is used in tests
+    "RUF001", "RUF002", "RUF003",  # intentional unicode test fixtures (homoglyphs, Korean text)
+    "B008",   # FastAPI Depends() in defaults is idiomatic
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S105", "S106", "S108", "S311", "N802"]
+"src/honeybee_eval/**" = ["S311"]  # seeded PRNG for reproducible synthetic data, not security use
+"src/honeybee_demo/**" = ["S311"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+plugins = ["pydantic.mypy"]
+mypy_path = "src"
+packages = ["honeybee"]
+warn_unused_ignores = true
+
+[[tool.mypy.overrides]]
+module = ["jsonschema.*", "argon2.*", "prometheus_client.*", "opentelemetry.*"]
+ignore_missing_imports = true
+
+[tool.bandit]
+exclude_dirs = ["tests"]
+
+[tool.coverage.run]
+source = ["src/honeybee"]
+branch = true

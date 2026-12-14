@@ -1,0 +1,169 @@
+"""Runtime configuration.
+
+All secrets come from the environment (``HONEYBEE_*``) or from files referenced by
+``HONEYBEE_<NAME>_FILE`` (Docker/Kubernetes secrets). In production the process refuses to
+start with development defaults or weak keys: misconfiguration fails closed.
+"""
+
+from __future__ import annotations
+
+import base64
+import os
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
+
+from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Development-only defaults. They are deliberately recognizable so that the production
+# check below can reject them.
+_DEV_MARKER = "dev-insecure-"
+_SECRET_FIELDS = (
+    "api_key_pepper",
+    "audit_hmac_key",
+    "encryption_keys",
+    "receipt_signing_key",
+    "honeytoken_hmac_key",
+    "openai_api_key",
+    "anthropic_api_key",
+    "gemini_api_key",
+    "local_llm_api_key",
+    "database_url",
+    "database_owner_url",
+    "redis_url",
+)
+
+
+def _load_file_secrets() -> None:
+    """Populate ``HONEYBEE_X`` from ``HONEYBEE_X_FILE`` when the latter is set."""
+    for field in _SECRET_FIELDS:
+        env_name = f"HONEYBEE_{field.upper()}"
+        file_var = f"{env_name}_FILE"
+        path = os.environ.get(file_var)
+        if path and env_name not in os.environ:
+            os.environ[env_name] = Path(path).read_text(encoding="utf-8").strip()
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="HONEYBEE_", env_file=None, extra="ignore")
+
+    env: Literal["development", "test", "production"] = "development"
+    # Which API surface this process serves. Running "gateway" and "admin" as separate
+    # processes on separate networks keeps agents away from administrative endpoints.
+    api_surface: Literal["all", "gateway", "admin"] = "all"
+
+    database_url: SecretStr = SecretStr(
+        "postgresql+asyncpg://honeybee_app:honeybee_app@localhost:5432/honeybee"
+    )
+    database_owner_url: SecretStr | None = None
+    db_pool_size: int = 10
+    db_max_overflow: int = 10
+    redis_url: SecretStr | None = None
+
+    # --- Keys -------------------------------------------------------------------------
+    api_key_pepper: SecretStr = SecretStr(_DEV_MARKER + "api-key-pepper-change-me-0000000000")
+    audit_hmac_key: SecretStr = SecretStr(_DEV_MARKER + "audit-hmac-key-change-me-00000000000")
+    honeytoken_hmac_key: SecretStr = SecretStr(_DEV_MARKER + "honeytoken-key-change-me-0000000000")
+    # Comma-separated "version:base64(32 bytes)" list; the highest version encrypts.
+    encryption_keys: SecretStr = SecretStr(
+        "1:" + base64.b64encode(b"dev-insecure-encryption-key-32b!").decode()
+    )
+    # Base64 raw Ed25519 private key (32 bytes) used for authorize-only decision receipts.
+    receipt_signing_key: SecretStr | None = None
+
+    # --- Dashboard sessions -----------------------------------------------------------
+    cookie_secure: bool = False
+    session_idle_minutes: int = 30
+    session_absolute_hours: int = 12
+    login_max_failures: int = 5
+    login_lockout_minutes: int = 15
+    cors_origins: list[str] = Field(default_factory=list)
+
+    # --- Gateway ----------------------------------------------------------------------
+    verbose_agent_errors: bool | None = None  # default: True outside production
+    max_request_bytes: int = 256 * 1024
+    max_json_depth: int = 32
+    connector_timeout_seconds: float = 10.0
+    default_agent_rate_per_minute: int = 120
+    default_tenant_rate_per_minute: int = 2400
+    max_pending_approvals_per_agent: int = 20
+    trusted_proxy_count: int = 0
+
+    # --- Detection --------------------------------------------------------------------
+    llm_classifier_provider: str | None = None  # e.g. "anthropic", "openai", "local", "mock"
+    llm_classifier_model: str | None = None
+    llm_classifier_timeout_seconds: float = 4.0
+    llm_classifier_max_input_chars: int = 6000
+
+    # --- LLM providers (proxy) --------------------------------------------------------
+    openai_api_key: SecretStr | None = None
+    anthropic_api_key: SecretStr | None = None
+    gemini_api_key: SecretStr | None = None
+    local_llm_base_url: str | None = None  # OpenAI-compatible server (vLLM, Ollama, llama.cpp)
+    local_llm_api_key: SecretStr | None = None
+    llm_timeout_seconds: float = 60.0
+
+    # --- Modules ----------------------------------------------------------------------
+    deception_enabled: bool = True
+    metrics_enabled: bool = True
+    otel_endpoint: str | None = None
+    webhook_allow_private_targets: bool = False  # only for isolated local demos
+    background_tasks_enabled: bool = True
+
+    @field_validator("cors_origins", mode="before")
+    @classmethod
+    def _split_origins(cls, v: object) -> object:
+        if isinstance(v, str):
+            return [o.strip() for o in v.split(",") if o.strip()]
+        return v
+
+    @model_validator(mode="after")
+    def _production_guard(self) -> Settings:
+        if self.verbose_agent_errors is None:
+            self.verbose_agent_errors = self.env != "production"
+        if self.env != "production":
+            return self
+        problems: list[str] = []
+        for name in ("api_key_pepper", "audit_hmac_key", "honeytoken_hmac_key"):
+            value = getattr(self, name).get_secret_value()
+            if value.startswith(_DEV_MARKER) or len(value) < 32:
+                problems.append(f"{name} must be a unique secret of at least 32 characters")
+        if "dev-insecure" in base64.b64decode(self._active_key_b64()).decode("latin-1"):
+            problems.append("encryption_keys uses the development key")
+        if not self.cookie_secure:
+            problems.append("cookie_secure must be true in production")
+        if self.webhook_allow_private_targets:
+            problems.append("webhook_allow_private_targets must be false in production")
+        if "honeybee_app:honeybee_app@" in self.database_url.get_secret_value():
+            problems.append("database_url uses the development password")
+        if problems:
+            raise ValueError("Refusing to start with insecure production config: " + "; ".join(problems))
+        return self
+
+    def _active_key_b64(self) -> str:
+        entries = parse_key_ring(self.encryption_keys.get_secret_value())
+        return base64.b64encode(entries[max(entries)]).decode()
+
+
+def parse_key_ring(raw: str) -> dict[int, bytes]:
+    """Parse ``"1:<b64>,2:<b64>"`` into {version: 32-byte key}."""
+    ring: dict[int, bytes] = {}
+    for part in raw.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        version_s, _, key_b64 = part.partition(":")
+        key = base64.b64decode(key_b64, validate=True)
+        if len(key) != 32:
+            raise ValueError(f"encryption key version {version_s} must decode to 32 bytes")
+        ring[int(version_s)] = key
+    if not ring:
+        raise ValueError("encryption_keys is empty")
+    return ring
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    _load_file_secrets()
+    return Settings()

@@ -1,0 +1,623 @@
+"""SQLAlchemy ORM models.
+
+Every table except ``tenants`` carries ``tenant_id`` and is protected by a PostgreSQL
+row-level-security policy created in the initial migration (ADR-0003). Status-like columns
+use CHECK constraints instead of PostgreSQL enums to keep migrations simple.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import date, datetime
+from typing import Any
+
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    CheckConstraint,
+    Date,
+    DateTime,
+    Float,
+    ForeignKey,
+    Identity,
+    Index,
+    Integer,
+    MetaData,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+    text,
+)
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+NAMING_CONVENTION = {
+    "ix": "ix_%(column_0_label)s",
+    "uq": "uq_%(table_name)s_%(column_0_name)s",
+    "ck": "ck_%(table_name)s_%(constraint_name)s",
+    "fk": "fk_%(table_name)s_%(column_0_name)s_%(referred_table_name)s",
+    "pk": "pk_%(table_name)s",
+}
+
+
+class Base(DeclarativeBase):
+    metadata = MetaData(naming_convention=NAMING_CONVENTION)
+    type_annotation_map = {  # noqa: RUF012 - SQLAlchemy class-level configuration
+        dict[str, Any]: JSONB,
+        list[str]: ARRAY(Text),
+        uuid.UUID: UUID(as_uuid=True),
+        datetime: DateTime(timezone=True),
+    }
+
+
+def _uuid_pk() -> Mapped[uuid.UUID]:
+    return mapped_column(primary_key=True, default=uuid.uuid4)
+
+
+def _tenant_fk() -> Mapped[uuid.UUID]:
+    return mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), index=True)
+
+
+def _created() -> Mapped[datetime]:
+    return mapped_column(server_default=func.now())
+
+
+def _check_in(column: str, values: tuple[str, ...], name: str) -> CheckConstraint:
+    quoted = ", ".join(f"'{v}'" for v in values)
+    return CheckConstraint(f"{column} IN ({quoted})", name=name)
+
+
+SEVERITIES = ("info", "low", "medium", "high", "critical")
+CLASSIFICATIONS = ("public", "internal", "confidential", "restricted")
+
+
+# --------------------------------------------------------------------------------------
+# Tenancy and identity
+# --------------------------------------------------------------------------------------
+
+
+class Tenant(Base):
+    __tablename__ = "tenants"
+    __table_args__ = (
+        _check_in("status", ("active", "suspended"), "status"),
+        CheckConstraint("slug ~ '^[a-z0-9][a-z0-9-]{1,62}$'", name="slug_format"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    slug: Mapped[str] = mapped_column(String(63), unique=True)
+    name: Mapped[str] = mapped_column(String(200))
+    status: Mapped[str] = mapped_column(String(16), default="active")
+    kill_switch: Mapped[bool] = mapped_column(Boolean, default=False)
+    kill_switch_reason: Mapped[str | None] = mapped_column(Text)
+    kill_switch_changed_at: Mapped[datetime | None]
+    plan: Mapped[str] = mapped_column(String(32), default="trial")
+    settings: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    # AES-GCM encrypted HS256 secret for verifying user-context (delegation) tokens.
+    delegation_secret_enc: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = _created()
+    updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
+
+
+class User(Base):
+    """Dashboard / admin API user (security team members)."""
+
+    __tablename__ = "users"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "email", name="uq_users_tenant_email"),
+        _check_in("status", ("active", "disabled"), "status"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    tenant_id: Mapped[uuid.UUID] = _tenant_fk()
+    email: Mapped[str] = mapped_column(String(320))
+    display_name: Mapped[str] = mapped_column(String(200))
+    password_hash: Mapped[str] = mapped_column(Text)
+    roles: Mapped[list[str]] = mapped_column(default=list)
+    status: Mapped[str] = mapped_column(String(16), default="active")
+    # Optional link to the end-user subject used in delegation tokens (separation of duties).
+    external_subject: Mapped[str | None] = mapped_column(String(256))
+    failed_login_count: Mapped[int] = mapped_column(Integer, default=0)
+    locked_until: Mapped[datetime | None]
+    last_login_at: Mapped[datetime | None]
+    created_at: Mapped[datetime] = _created()
+    updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
+
+
+class UserSession(Base):
+    __tablename__ = "user_sessions"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    tenant_id: Mapped[uuid.UUID] = _tenant_fk()
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    csrf_token_hash: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = _created()
+    last_seen_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    expires_at: Mapped[datetime]
+    revoked_at: Mapped[datetime | None]
+    ip: Mapped[str | None] = mapped_column(String(64))
+    user_agent: Mapped[str | None] = mapped_column(String(256))
+
+
+class Agent(Base):
+    __tablename__ = "agents"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "slug", name="uq_agents_tenant_slug"),
+        _check_in("status", ("active", "suspended", "decommissioned"), "status"),
+        _check_in("environment", ("production", "staging", "development"), "environment"),
+        CheckConstraint("slug ~ '^[a-z0-9][a-z0-9._-]{1,62}$'", name="slug_format"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    tenant_id: Mapped[uuid.UUID] = _tenant_fk()
+    slug: Mapped[str] = mapped_column(String(63))
+    name: Mapped[str] = mapped_column(String(200))
+    description: Mapped[str] = mapped_column(Text, default="")
+    owner_user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    environment: Mapped[str] = mapped_column(String(16), default="production")
+    status: Mapped[str] = mapped_column(String(16), default="active")
+    status_reason: Mapped[str | None] = mapped_column(Text)
+    status_changed_at: Mapped[datetime | None]
+    status_changed_by: Mapped[str | None] = mapped_column(String(128))
+    roles: Mapped[list[str]] = mapped_column(default=list)
+    # Restricted mode: every side-effecting call needs approval (graduated response).
+    restricted_mode: Mapped[bool] = mapped_column(Boolean, default=False)
+    requires_user_context: Mapped[bool] = mapped_column(Boolean, default=False)
+    labels: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    rate_limit_per_minute: Mapped[int | None] = mapped_column(Integer)
+    daily_token_budget: Mapped[int | None] = mapped_column(Integer)
+    created_at: Mapped[datetime] = _created()
+    updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
+
+
+class AgentApiKey(Base):
+    __tablename__ = "agent_api_keys"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    tenant_id: Mapped[uuid.UUID] = _tenant_fk()
+    agent_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"), index=True)
+    key_id: Mapped[str] = mapped_column(String(32), unique=True)
+    secret_hash: Mapped[str] = mapped_column(String(64))
+    name: Mapped[str] = mapped_column(String(200), default="")
+    scopes: Mapped[list[str]] = mapped_column(default=list)
+    created_at: Mapped[datetime] = _created()
+    created_by: Mapped[str | None] = mapped_column(String(128))
+    expires_at: Mapped[datetime | None]
+    revoked_at: Mapped[datetime | None]
+    revoked_by: Mapped[str | None] = mapped_column(String(128))
+    last_used_at: Mapped[datetime | None]
+
+
+class AgentGrant(Base):
+    """Time-limited, agent-specific capability (just-in-time access)."""
+
+    __tablename__ = "agent_grants"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    tenant_id: Mapped[uuid.UUID] = _tenant_fk()
+    agent_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"), index=True)
+    tools: Mapped[list[str]] = mapped_column()
+    resources: Mapped[list[str]] = mapped_column(default=lambda: ["*"])
+    reason: Mapped[str] = mapped_column(Text)
+    granted_by: Mapped[str] = mapped_column(String(128))
+    created_at: Mapped[datetime] = _created()
+    expires_at: Mapped[datetime]
+    revoked_at: Mapped[datetime | None]
+    revoked_by: Mapped[str | None] = mapped_column(String(128))
+    revoke_reason: Mapped[str | None] = mapped_column(Text)
+
+
+# --------------------------------------------------------------------------------------
+# Tools and policy
+# --------------------------------------------------------------------------------------
+
+
+class Tool(Base):
+    __tablename__ = "tools"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "name", name="uq_tools_tenant_name"),
+        _check_in("side_effect", ("none", "read", "write", "irreversible"), "side_effect"),
+        _check_in("data_classification", CLASSIFICATIONS, "data_classification"),
+        _check_in("execution_mode", ("execute", "authorize_only"), "execution_mode"),
+        CheckConstraint("name ~ '^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$'", name="name_format"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    tenant_id: Mapped[uuid.UUID] = _tenant_fk()
+    name: Mapped[str] = mapped_column(String(128))
+    description: Mapped[str] = mapped_column(Text, default="")
+    input_schema: Mapped[dict[str, Any]] = mapped_column()
+    side_effect: Mapped[str] = mapped_column(String(16))
+    data_classification: Mapped[str] = mapped_column(String(16), default="confidential")
+    egress: Mapped[bool] = mapped_column(Boolean, default=False)
+    ingests_untrusted: Mapped[bool] = mapped_column(Boolean, default=False)
+    category: Mapped[str] = mapped_column(String(32), default="general")
+    required_user_permission: Mapped[str | None] = mapped_column(String(128))
+    resource_template: Mapped[str | None] = mapped_column(String(256))
+    execution_mode: Mapped[str] = mapped_column(String(16), default="execute")
+    connector: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    egress_allowed_domains: Mapped[list[str]] = mapped_column(default=list)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    is_decoy: Mapped[bool] = mapped_column(Boolean, default=False)
+    definition_hash: Mapped[str] = mapped_column(String(64))
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    description_findings: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    created_at: Mapped[datetime] = _created()
+    updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
+
+
+class PolicyVersion(Base):
+    __tablename__ = "policy_versions"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "version", name="uq_policy_versions_tenant_version"),
+        _check_in("status", ("draft", "active", "archived"), "status"),
+        Index(
+            "uq_policy_versions_one_active",
+            "tenant_id",
+            unique=True,
+            postgresql_where=text("status = 'active'"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    tenant_id: Mapped[uuid.UUID] = _tenant_fk()
+    version: Mapped[int] = mapped_column(Integer)
+    document: Mapped[dict[str, Any]] = mapped_column()
+    document_hash: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(16), default="draft")
+    comment: Mapped[str] = mapped_column(Text, default="")
+    created_by: Mapped[str] = mapped_column(String(128))
+    created_at: Mapped[datetime] = _created()
+    activated_by: Mapped[str | None] = mapped_column(String(128))
+    activated_at: Mapped[datetime | None]
+
+
+# --------------------------------------------------------------------------------------
+# Gateway runtime state
+# --------------------------------------------------------------------------------------
+
+
+class AgentSession(Base):
+    """Per-session information-flow labels (ADR-0006). Labels only ever grow."""
+
+    __tablename__ = "agent_sessions"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "agent_id", "external_id", name="uq_agent_sessions_external"),
+        _check_in("max_classification", CLASSIFICATIONS, "max_classification"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    tenant_id: Mapped[uuid.UUID] = _tenant_fk()
+    agent_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"), index=True)
+    external_id: Mapped[str] = mapped_column(String(128))
+    labels: Mapped[list[str]] = mapped_column(default=list)
+    max_classification: Mapped[str] = mapped_column(String(16), default="public")
+    tool_call_count: Mapped[int] = mapped_column(Integer, default=0)
+    denied_count: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = _created()
+    last_seen_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+class ToolCall(Base):
+    """Decision log: one row per gateway tool-call request. Arguments are stored redacted."""
+
+    __tablename__ = "tool_calls"
+    __table_args__ = (
+        _check_in("decision", ("allow", "deny", "require_approval"), "decision"),
+        _check_in(
+            "status",
+            ("denied", "pending_approval", "executing", "executed", "failed", "authorized"),
+            "status",
+        ),
+        Index("ix_tool_calls_tenant_created", "tenant_id", "created_at"),
+        Index("ix_tool_calls_agent_created", "agent_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    seq: Mapped[int] = mapped_column(BigInteger, Identity(), unique=True)
+    tenant_id: Mapped[uuid.UUID] = _tenant_fk()
+    agent_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"))
+    session_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("agent_sessions.id", ondelete="SET NULL"))
+    api_key_id: Mapped[str | None] = mapped_column(String(32))
+    user_subject: Mapped[str | None] = mapped_column(String(256))
+    user_roles: Mapped[list[str]] = mapped_column(default=list)
+    tool_name: Mapped[str] = mapped_column(String(128))
+    tool_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("tools.id", ondelete="SET NULL"))
+    operation_hash: Mapped[str] = mapped_column(String(64), index=True)
+    args_redacted: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    args_sha256: Mapped[str] = mapped_column(String(64))
+    resource: Mapped[str | None] = mapped_column(String(512))
+    decision: Mapped[str] = mapped_column(String(20))
+    reason_codes: Mapped[list[str]] = mapped_column(default=list)
+    decision_detail: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    policy_version: Mapped[int | None] = mapped_column(Integer)
+    risk_score: Mapped[float] = mapped_column(Float, default=0.0)
+    risk_level: Mapped[str] = mapped_column(String(16), default="info")
+    findings_count: Mapped[int] = mapped_column(Integer, default=0)
+    approval_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    status: Mapped[str] = mapped_column(String(20))
+    error_code: Mapped[str | None] = mapped_column(String(64))
+    output_sha256: Mapped[str | None] = mapped_column(String(64))
+    output_findings_count: Mapped[int] = mapped_column(Integer, default=0)
+    output_quarantined: Mapped[bool] = mapped_column(Boolean, default=False)
+    gateway_latency_ms: Mapped[float | None] = mapped_column(Float)
+    upstream_latency_ms: Mapped[float | None] = mapped_column(Float)
+    created_at: Mapped[datetime] = _created()
+    completed_at: Mapped[datetime | None]
+
+
+class Approval(Base):
+    __tablename__ = "approvals"
+    __table_args__ = (
+        _check_in(
+            "status",
+            ("pending", "approved", "denied", "expired", "consumed", "cancelled"),
+            "status",
+        ),
+        Index("ix_approvals_tenant_status", "tenant_id", "status"),
+        Index("ix_approvals_operation", "tenant_id", "operation_hash"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    tenant_id: Mapped[uuid.UUID] = _tenant_fk()
+    agent_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"), index=True)
+    tool_call_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("tool_calls.id", ondelete="SET NULL"))
+    session_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    operation_hash: Mapped[str] = mapped_column(String(64))
+    tool_name: Mapped[str] = mapped_column(String(128))
+    args_redacted: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    resource: Mapped[str | None] = mapped_column(String(512))
+    user_subject: Mapped[str | None] = mapped_column(String(256))
+    reasons: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    risk: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    justification: Mapped[str | None] = mapped_column(Text)  # agent-provided: UNTRUSTED
+    status: Mapped[str] = mapped_column(String(16), default="pending")
+    requested_at: Mapped[datetime] = _created()
+    expires_at: Mapped[datetime]
+    decided_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    decided_by_email: Mapped[str | None] = mapped_column(String(320))
+    decided_at: Mapped[datetime | None]
+    decision_note: Mapped[str | None] = mapped_column(Text)
+    execute_before: Mapped[datetime | None]
+    consumed_at: Mapped[datetime | None]
+    consumed_by_tool_call_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+
+
+# --------------------------------------------------------------------------------------
+# Events, incidents, response
+# --------------------------------------------------------------------------------------
+
+
+class SecurityEvent(Base):
+    __tablename__ = "security_events"
+    __table_args__ = (
+        _check_in("severity", SEVERITIES, "severity"),
+        _check_in("status", ("new", "acknowledged", "resolved", "false_positive"), "status"),
+        Index("ix_security_events_tenant_time", "tenant_id", "occurred_at"),
+        Index("ix_security_events_tenant_cursor", "tenant_id", "id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    event_uid: Mapped[uuid.UUID] = mapped_column(default=uuid.uuid4, unique=True)
+    tenant_id: Mapped[uuid.UUID] = _tenant_fk()
+    occurred_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    event_type: Mapped[str] = mapped_column(String(32))
+    category: Mapped[str] = mapped_column(String(48))
+    severity: Mapped[str] = mapped_column(String(16))
+    confidence: Mapped[float | None] = mapped_column(Float)
+    title: Mapped[str] = mapped_column(String(300))
+    description: Mapped[str] = mapped_column(Text, default="")
+    agent_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("agents.id", ondelete="SET NULL"), index=True
+    )
+    session_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    tool_call_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    user_subject: Mapped[str | None] = mapped_column(String(256))
+    detector: Mapped[str | None] = mapped_column(String(64))
+    evidence: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    recommended_action: Mapped[str | None] = mapped_column(String(32))
+    action_taken: Mapped[str | None] = mapped_column(String(32))
+    atlas_techniques: Mapped[list[str]] = mapped_column(default=list)
+    owasp_categories: Mapped[list[str]] = mapped_column(default=list)
+    incident_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), index=True)
+    status: Mapped[str] = mapped_column(String(20), default="new")
+
+
+class Incident(Base):
+    __tablename__ = "incidents"
+    __table_args__ = (
+        _check_in("severity", SEVERITIES, "severity"),
+        _check_in("status", ("open", "investigating", "contained", "resolved", "closed"), "status"),
+        UniqueConstraint("tenant_id", "number", name="uq_incidents_tenant_number"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    tenant_id: Mapped[uuid.UUID] = _tenant_fk()
+    number: Mapped[int] = mapped_column(Integer)
+    title: Mapped[str] = mapped_column(String(300))
+    severity: Mapped[str] = mapped_column(String(16))
+    status: Mapped[str] = mapped_column(String(20), default="open")
+    summary: Mapped[str] = mapped_column(Text, default="")
+    agent_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("agents.id", ondelete="SET NULL"))
+    assignee_user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    dedupe_key: Mapped[str | None] = mapped_column(String(200), index=True)
+    evidence: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    event_count: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = _created()
+    updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
+    resolved_at: Mapped[datetime | None]
+
+
+class IncidentTimelineEntry(Base):
+    __tablename__ = "incident_timeline"
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    tenant_id: Mapped[uuid.UUID] = _tenant_fk()
+    incident_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("incidents.id", ondelete="CASCADE"), index=True)
+    occurred_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    actor_type: Mapped[str] = mapped_column(String(16))
+    actor_id: Mapped[str | None] = mapped_column(String(128))
+    kind: Mapped[str] = mapped_column(String(32))
+    message: Mapped[str] = mapped_column(Text)
+    data: Mapped[dict[str, Any]] = mapped_column(default=dict)
+
+
+class ResponseAction(Base):
+    __tablename__ = "response_actions"
+    __table_args__ = (
+        _check_in(
+            "action_type",
+            ("suspend_agent", "restrict_agent", "revoke_grants", "revoke_keys", "notify"),
+            "action_type",
+        ),
+        _check_in("status", ("proposed", "executed", "rejected", "failed", "skipped"), "status"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    tenant_id: Mapped[uuid.UUID] = _tenant_fk()
+    incident_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("incidents.id", ondelete="CASCADE"), index=True
+    )
+    action_type: Mapped[str] = mapped_column(String(32))
+    target_agent_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    status: Mapped[str] = mapped_column(String(16))
+    reason: Mapped[str] = mapped_column(Text)
+    automatic: Mapped[bool] = mapped_column(Boolean, default=False)
+    triggered_by_event_id: Mapped[int | None] = mapped_column(BigInteger)
+    proposed_at: Mapped[datetime] = _created()
+    decided_by: Mapped[str | None] = mapped_column(String(128))
+    decided_at: Mapped[datetime | None]
+    executed_at: Mapped[datetime | None]
+    result: Mapped[dict[str, Any]] = mapped_column(default=dict)
+
+
+# --------------------------------------------------------------------------------------
+# Audit (tamper-evident, append-only at the database level)
+# --------------------------------------------------------------------------------------
+
+
+class AuditLog(Base):
+    __tablename__ = "audit_log"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "seq", name="uq_audit_log_tenant_seq"),
+        _check_in("actor_type", ("user", "agent", "system"), "actor_type"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    tenant_id: Mapped[uuid.UUID] = _tenant_fk()
+    seq: Mapped[int] = mapped_column(BigInteger)
+    occurred_at: Mapped[datetime]
+    actor_type: Mapped[str] = mapped_column(String(16))
+    actor_id: Mapped[str] = mapped_column(String(128))
+    action: Mapped[str] = mapped_column(String(64))
+    target_type: Mapped[str | None] = mapped_column(String(32))
+    target_id: Mapped[str | None] = mapped_column(String(128))
+    outcome: Mapped[str] = mapped_column(String(16))
+    details: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    key_version: Mapped[int] = mapped_column(Integer, default=1)
+    prev_mac: Mapped[str] = mapped_column(String(64))
+    mac: Mapped[str] = mapped_column(String(64))
+
+
+class AuditChainHead(Base):
+    __tablename__ = "audit_chain_heads"
+
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("tenants.id", ondelete="CASCADE"), primary_key=True
+    )
+    last_seq: Mapped[int] = mapped_column(BigInteger, default=0)
+    last_mac: Mapped[str] = mapped_column(String(64))
+    updated_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+# --------------------------------------------------------------------------------------
+# Integrations, usage, deception
+# --------------------------------------------------------------------------------------
+
+
+class Webhook(Base):
+    __tablename__ = "webhooks"
+    __table_args__ = (_check_in("min_severity", SEVERITIES, "min_severity"),)
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    tenant_id: Mapped[uuid.UUID] = _tenant_fk()
+    name: Mapped[str] = mapped_column(String(200))
+    url: Mapped[str] = mapped_column(String(2048))
+    secret_enc: Mapped[str] = mapped_column(Text)
+    min_severity: Mapped[str] = mapped_column(String(16), default="high")
+    event_types: Mapped[list[str]] = mapped_column(default=list)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_by: Mapped[str] = mapped_column(String(128))
+    created_at: Mapped[datetime] = _created()
+    last_delivery_at: Mapped[datetime | None]
+    last_status: Mapped[str | None] = mapped_column(String(64))
+    failure_count: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class UsageDaily(Base):
+    __tablename__ = "usage_daily"
+
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("tenants.id", ondelete="CASCADE"), primary_key=True
+    )
+    agent_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True)
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    tool_calls: Mapped[int] = mapped_column(BigInteger, default=0)
+    allowed: Mapped[int] = mapped_column(BigInteger, default=0)
+    denied: Mapped[int] = mapped_column(BigInteger, default=0)
+    approvals_requested: Mapped[int] = mapped_column(BigInteger, default=0)
+    llm_requests: Mapped[int] = mapped_column(BigInteger, default=0)
+    llm_input_tokens: Mapped[int] = mapped_column(BigInteger, default=0)
+    llm_output_tokens: Mapped[int] = mapped_column(BigInteger, default=0)
+    llm_cost_micros: Mapped[int] = mapped_column(BigInteger, default=0)
+    classifier_tokens: Mapped[int] = mapped_column(BigInteger, default=0)
+
+
+class LlmRequest(Base):
+    __tablename__ = "llm_requests"
+    __table_args__ = (Index("ix_llm_requests_tenant_created", "tenant_id", "created_at"),)
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    tenant_id: Mapped[uuid.UUID] = _tenant_fk()
+    agent_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"))
+    session_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    provider: Mapped[str] = mapped_column(String(32))
+    model: Mapped[str] = mapped_column(String(128))
+    input_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    output_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    cost_micros: Mapped[int] = mapped_column(BigInteger, default=0)
+    latency_ms: Mapped[float | None] = mapped_column(Float)
+    outcome: Mapped[str] = mapped_column(String(32))
+    findings_count: Mapped[int] = mapped_column(Integer, default=0)
+    redactions_count: Mapped[int] = mapped_column(Integer, default=0)
+    prompt_sha256: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = _created()
+
+
+class DeceptionAsset(Base):
+    __tablename__ = "deception_assets"
+    __table_args__ = (
+        _check_in("kind", ("honeytoken", "decoy_document", "decoy_tool"), "kind"),
+        UniqueConstraint("tenant_id", "token_mac", name="uq_deception_assets_token_mac"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    tenant_id: Mapped[uuid.UUID] = _tenant_fk()
+    kind: Mapped[str] = mapped_column(String(32))
+    label: Mapped[str] = mapped_column(String(200))
+    token_type: Mapped[str | None] = mapped_column(String(32))
+    # Keyed hash of the honeytoken value; the raw value is shown once at creation only.
+    token_mac: Mapped[str | None] = mapped_column(String(64))
+    token_hint: Mapped[str | None] = mapped_column(String(32))
+    placement: Mapped[str] = mapped_column(Text, default="")
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_by: Mapped[str] = mapped_column(String(128))
+    created_at: Mapped[datetime] = _created()
+    trigger_count: Mapped[int] = mapped_column(Integer, default=0)
+    last_triggered_at: Mapped[datetime | None]
+
+
+TENANT_SCOPED_TABLES: tuple[str, ...] = tuple(
+    t.name for t in Base.metadata.sorted_tables if t.name != "tenants"
+)
