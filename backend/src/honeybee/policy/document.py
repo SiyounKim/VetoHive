@@ -129,6 +129,17 @@ class Obligations(_Strict):
     max_output_items: int | None = Field(default=None, ge=1, le=10_000)
     quarantine_output_at: Severity | None = None
 
+    @field_validator("redact_output")
+    @classmethod
+    def _known_data_types(cls, v: list[str]) -> list[str]:
+        # A misspelled type would silently redact nothing, so unknown names are rejected.
+        from honeybee.detection.dlp import DATA_TYPE_NAMES  # lazy: detection imports policy facts
+
+        unknown = sorted(set(v) - DATA_TYPE_NAMES - {"*"})
+        if unknown:
+            raise ValueError(f"unknown data types {unknown}; known types: {sorted(DATA_TYPE_NAMES)}")
+        return v
+
 
 def _check_id(v: str) -> str:
     if not _ID_RE.fullmatch(v):

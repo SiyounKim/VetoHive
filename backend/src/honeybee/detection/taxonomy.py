@@ -57,6 +57,9 @@ CATEGORIES: dict[str, CategoryInfo] = {
     ),
     "honeytoken_use": CategoryInfo("Honeytoken observed", ("AML.T0055", "AML.T0098"), ("LLM02:2025",)),
     "decoy_interaction": CategoryInfo("Decoy resource interaction", ("AML.T0053",), ("LLM06:2025",)),
+    # Platform events (not model-specific attacks)
+    "authentication_failure": CategoryInfo("Authentication failure", (), ()),
+    "policy_violation": CategoryInfo("Policy violation", (), ("LLM06:2025",)),
 }
 
 

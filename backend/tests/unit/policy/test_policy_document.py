@@ -72,3 +72,14 @@ def test_content_hash_is_stable_and_sensitive() -> None:
     b = PolicyDocument.model_validate({"agent_roles": {"r": {"capabilities": [{"tools": ["x"]}]}}})
     c = PolicyDocument.model_validate({"agent_roles": {"r": {"capabilities": [{"tools": ["y"]}]}}})
     assert a.content_hash() == b.content_hash() != c.content_hash()
+
+
+def test_redaction_obligations_must_name_known_data_types() -> None:
+    """A misspelled data type would silently redact nothing, so it is a validation error."""
+    rule = {"id": "r", "effect": "allow", "match": {"tools": ["crm.*"]}}
+    ok = PolicyDocument.model_validate(
+        {"rules": [rule | {"obligations": {"redact_output": ["credit_card", "email_address", "*"]}}]}
+    )
+    assert ok.rules[0].obligations is not None
+    with pytest.raises(ValidationError, match="unknown data types"):
+        PolicyDocument.model_validate({"rules": [rule | {"obligations": {"redact_output": ["email"]}}]})

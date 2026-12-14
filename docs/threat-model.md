@@ -126,7 +126,7 @@ exercises the mitigation (see `backend/tests/`).
 | T02 | S | Agent claims to act for a privileged user | User identity only from a signed user-context token (HS256 per-tenant secret, agent-bound `agt` claim, `exp` ≤ 15 min, `aud` check); never from arguments or LLM text | `test_delegation.py`, `test_gateway_flows.py` |
 | T03 | T | Parser differentials (duplicate keys, Unicode tricks) | Duplicate-key rejection, depth/size limits, strict JSON Schema, control/bidi/tag character rejection, NFC; the canonical form is what is executed and hashed | `test_canonical.py` |
 | T04 | T/E | Tenant ID smuggled in body or header | Tenant derived from credential only; RLS | `test_tenant_isolation.py` |
-| T05 | R | Agent disputes an action | Write-ahead decision log + hash-chained audit entry with key ID and operation hash | `test_audit_chain.py` |
+| T05 | R | Agent disputes an action | Write-ahead decision log + hash-chained audit entry with key ID and operation hash | `test_audit_chain.py`, `test_gateway_flows.py` |
 | T06 | I | Detailed denial reasons leak policy structure | Production mode returns coarse reason codes to agents; details only in dashboard | `test_gateway_flows.py` |
 | T07 | D | Request floods, denial of wallet | Per-agent and per-tenant rate limits, payload limits, approval-queue caps, token budgets | `test_rate_limit.py` |
 | T08 | E | Calling unregistered or unauthorized tools | Deny-by-default capabilities; agent keys carry no admin scopes; grants are admin-issued and time-limited | `test_engine.py` |
@@ -152,7 +152,7 @@ exercises the mitigation (see `backend/tests/`).
 
 | ID | STRIDE | Threat | Mitigation | Verified by |
 |---|---|---|---|---|
-| T16 | E | SSRF / path traversal through arguments | Admin-fixed base URL and method; path params percent-encoded with no safe characters; redirects disabled | `test_connectors.py` |
+| T16 | E | SSRF / path traversal through arguments | Admin-fixed base URL and method; path params percent-encoded with no safe characters; redirects disabled; destination resolved once and the connection pinned to the validated address (no DNS-rebinding window); link-local/metadata addresses always refused, private ranges only for allowlisted hosts | `test_connectors.py`, `tests/unit/gateway/test_connectors.py` |
 | T17 | I | Over-broad data returned to the agent | Output obligations (redaction by data type), classification labels | `test_gateway_flows.py` |
 | T18 | T | Indirect prompt injection in tool output | Output scanning, session taint, quarantine above threshold | `test_gateway_flows.py` |
 | T19 | S | Direct access to resources bypassing gateway | Credential brokering + network segmentation (SA-1) | Compose network config (`docker-compose.yml`) |
@@ -214,7 +214,7 @@ exercises the mitigation (see `backend/tests/`).
 |---|---|---|---|---|
 | T41 | D | Weaponized automatic response (mass suspension) | Graduated responses, proposals by default, suspension circuit breaker | `test_response.py` |
 | T42 | S/T | Forged notifications to the SOC | HMAC-SHA256 signature over timestamp + body | `test_webhooks.py` |
-| T43 | E/I | SSRF via tenant-configured webhook URLs | Scheme allowlist, resolution + private/loopback/link-local/metadata IP blocking, redirects disabled. *DNS rebinding window remains* | `test_webhooks.py` |
+| T43 | E/I | SSRF via tenant-configured webhook URLs | Scheme allowlist, resolution + private/loopback/link-local/metadata IP blocking, redirects disabled, connection pinned to the validated address (same transport as connectors) | `test_webhooks.py` |
 
 ### 6.12 Deception module (TB8)
 
@@ -255,6 +255,6 @@ dataset ([evaluation.md](evaluation.md)).
 | RR-5 | Session-ID honesty (SA-4) | Accept for A1; roadmap: agent-level taint windows |
 | RR-6 | Audit forgery with DB + HMAC key | Reduce: external anchoring; roadmap: KMS-held key, WORM export |
 | RR-7 | No MFA/SSO for dashboard in MVP | Roadmap item with high priority |
-| RR-8 | DNS rebinding against webhook SSRF guard | Roadmap: IP-pinned transport |
+| RR-8 | DNS rebinding against outbound SSRF guards | Reduced: connectors pin the validated address (M4) and webhooks reuse that transport (M5). Remaining: an allowlisted internal host name that an attacker can re-point still reaches whatever it resolves to |
 | RR-9 | Approver error / social engineering | Reduce: evidence display, SoD, caps; roadmap: two-person rule for critical operations |
 | RR-10 | Per-tenant audit serialization limits throughput | Accept for MVP; roadmap: batched Merkle checkpoints |

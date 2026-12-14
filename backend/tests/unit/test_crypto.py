@@ -143,3 +143,29 @@ def test_decision_receipt_roundtrip() -> None:
     other = ReceiptSigner.from_b64(None).private_key.public_key()
     with pytest.raises(ValueError, match="signature"):
         verify_receipt(receipt, other, operation_hash="op1")
+
+
+def test_token_lifetime_is_checked_against_the_callers_clock() -> None:
+    """Expiry follows the injected clock (the policy engine's notion of now), not wall time."""
+    issued_at = 2_000_000_000.0  # far from the real clock on purpose
+    tok = issue_user_context_token(
+        SECRET, subject="u", roles=[], agent_id=AGENT, ttl_seconds=120, now=issued_at
+    )
+    assert verify_user_context_token(tok, secret=SECRET, agent_id=AGENT, now=issued_at + 60).subject == "u"
+    with pytest.raises(DelegationError) as exc:
+        verify_user_context_token(tok, secret=SECRET, agent_id=AGENT, now=issued_at + 120 + 31)
+    assert exc.value.code == "token_expired"
+    with pytest.raises(DelegationError) as exc:
+        verify_user_context_token(tok, secret=SECRET, agent_id=AGENT, now=issued_at - 600)
+    assert exc.value.code == "token_issued_in_future"
+
+
+def test_token_with_non_numeric_time_claims_is_rejected() -> None:
+    bad = jwt.encode(
+        {"sub": "u", "roles": [], "agt": str(AGENT), "aud": "honeybee", "iat": "yesterday", "exp": "never"},
+        SECRET,
+        algorithm="HS256",
+    )
+    with pytest.raises(DelegationError) as exc:
+        verify_user_context_token(bad, secret=SECRET, agent_id=AGENT)
+    assert exc.value.code == "token_invalid"

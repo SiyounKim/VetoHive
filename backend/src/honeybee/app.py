@@ -1,0 +1,270 @@
+"""FastAPI application factory.
+
+``api_surface`` selects what one process serves: the agent-facing gateway, the administrative
+API used by the dashboard, or both (local development). Running them as separate processes on
+separate networks keeps agents from reaching administrative endpoints at all.
+"""
+
+from __future__ import annotations
+
+import hmac
+import json
+import re
+import time
+import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from importlib.metadata import PackageNotFoundError, version
+from typing import Any
+
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, Response
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
+from sqlalchemy import text
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from honeybee.api import admin, auth, gateway, ops
+from honeybee.api.errors import INTERNAL_ERROR_MESSAGE, error_body, install_error_handlers, log
+from honeybee.config import Settings, get_settings
+from honeybee.gateway.service import GatewayService
+from honeybee.services import Services
+
+try:
+    __version__ = version("honeybee-security")
+except PackageNotFoundError:  # pragma: no cover - source checkout without install
+    __version__ = "0.0.0"
+
+_REQUEST_ID_RE = re.compile(r"[A-Za-z0-9_-]{8,64}")
+
+_SECURITY_HEADERS: list[tuple[bytes, bytes]] = [
+    (b"x-content-type-options", b"nosniff"),
+    (b"x-frame-options", b"DENY"),
+    (b"referrer-policy", b"no-referrer"),
+    (b"cross-origin-opener-policy", b"same-origin"),
+    (b"cross-origin-resource-policy", b"same-origin"),
+    (b"cache-control", b"no-store"),
+]
+_API_CSP = (b"content-security-policy", b"default-src 'none'; frame-ancestors 'none'")
+
+
+class RequestContextMiddleware:
+    """Request id, security headers and a request body size cap for every HTTP request.
+
+    The body cap applies to declared and streamed (chunked) bodies alike, so no handler can be
+    made to buffer an unbounded request.
+    """
+
+    def __init__(self, app: ASGIApp, *, max_body_bytes: int, hsts: bool, docs_paths: frozenset[str]):
+        self.app = app
+        self.max_body = max_body_bytes
+        self.hsts = hsts
+        self.docs_paths = docs_paths
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        headers = dict(scope.get("headers") or [])
+        inbound = headers.get(b"x-request-id", b"").decode("latin-1")
+        request_id = inbound if _REQUEST_ID_RE.fullmatch(inbound) else uuid.uuid4().hex
+        scope.setdefault("state", {})["request_id"] = request_id
+        started = time.perf_counter()
+
+        declared = headers.get(b"content-length", b"")
+        if declared.isdigit() and int(declared) > self.max_body:
+            body = error_body_raw(
+                request_id, "payload_too_large", f"Request body exceeds {self.max_body} bytes"
+            )
+            await _send_json(send, 413, body, request_id, self._extra_headers(scope))
+            return
+
+        received = 0
+        exceeded = False
+        replaced = False
+        response_started = False
+        extra = self._extra_headers(scope)
+
+        async def limited_receive() -> Message:
+            # Past the cap the handler sees a disconnect (it stops reading), and whatever it
+            # answers is replaced by a 413 below: the cap holds for every endpoint.
+            nonlocal received, exceeded
+            if exceeded:
+                return {"type": "http.disconnect"}
+            message = await receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+                if received > self.max_body:
+                    exceeded = True
+                    return {"type": "http.disconnect"}
+            return message
+
+        async def send_with_headers(message: Message) -> None:
+            nonlocal replaced, response_started
+            if message["type"] == "http.response.start":
+                response_started = True
+            if exceeded:
+                if message["type"] == "http.response.start" and not replaced:
+                    replaced = True
+                    body = error_body_raw(
+                        request_id, "payload_too_large", f"Request body exceeds {self.max_body} bytes"
+                    )
+                    await _send_json(send, 413, body, request_id, extra)
+                return
+            if message["type"] == "http.response.start":
+                raw = list(message.get("headers") or [])
+                present = {k.lower() for k, _ in raw}
+                raw.append((b"x-request-id", request_id.encode()))
+                raw.append(
+                    (b"server-timing", f"app;dur={(time.perf_counter() - started) * 1000:.1f}".encode())
+                )
+                raw.extend((k, v) for k, v in extra if k not in present)
+                message["headers"] = raw
+            await send(message)
+
+        try:
+            await self.app(scope, limited_receive, send_with_headers)
+        except Exception:
+            if response_started:
+                raise  # too late for an error response; the server drops the connection
+            # Answered here rather than by Starlette's outermost error middleware so that error
+            # responses carry the same security headers and request id as every other response.
+            log.exception("unhandled error (request %s)", request_id)
+            body = error_body_raw(request_id, "internal_error", INTERNAL_ERROR_MESSAGE)
+            await _send_json(send, 500, body, request_id, extra)
+
+    def _extra_headers(self, scope: Scope) -> list[tuple[bytes, bytes]]:
+        extra = list(_SECURITY_HEADERS)
+        if scope.get("path") not in self.docs_paths:
+            extra.append(_API_CSP)
+        if self.hsts:
+            extra.append((b"strict-transport-security", b"max-age=31536000; includeSubDomains"))
+        return extra
+
+
+def error_body_raw(request_id: str, code: str, message: str) -> dict[str, Any]:
+    return {"error": {"code": code, "message": message, "request_id": request_id}}
+
+
+async def _send_json(
+    send: Send, status: int, body: dict[str, Any], request_id: str, extra: list[tuple[bytes, bytes]]
+) -> None:
+    payload = json.dumps(body).encode()
+    headers = [
+        (b"content-type", b"application/json"),
+        (b"content-length", str(len(payload)).encode()),
+        (b"x-request-id", request_id.encode()),
+        (b"connection", b"close"),
+        *extra,
+    ]
+    await send({"type": "http.response.start", "status": status, "headers": headers})
+    await send({"type": "http.response.body", "body": payload})
+
+
+def create_app(settings: Settings | None = None, services: Services | None = None) -> FastAPI:
+    """Build the ASGI app. Pass ``services`` to inject test doubles (clock, connectors, DB)."""
+    if settings is None:
+        settings = services.settings if services is not None else get_settings()
+    production = settings.env == "production"
+    owns_services = services is None
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        if getattr(app.state, "services", None) is None:
+            _attach(app, Services.from_settings(settings))
+        try:
+            yield
+        finally:
+            if owns_services:
+                await app.state.services.aclose()
+
+    docs = not production
+    app = FastAPI(
+        title="Honeybee Security API",
+        version=__version__,
+        summary="Zero-trust security gateway and control plane for AI agents",
+        lifespan=lifespan,
+        docs_url="/docs" if docs else None,
+        redoc_url=None,
+        openapi_url="/openapi.json" if docs else None,
+    )
+    app.state.services = None
+    if services is not None:
+        _attach(app, services)
+
+    install_error_handlers(app)
+    surface = settings.api_surface
+    if surface in ("all", "gateway"):
+        app.include_router(gateway.router)
+    if surface in ("all", "admin"):
+        app.include_router(auth.router)
+        app.include_router(admin.router)
+        app.include_router(ops.router)
+
+    @app.get("/healthz", include_in_schema=False)
+    async def healthz() -> dict[str, str]:
+        return {"status": "ok"}
+
+    @app.get("/readyz", include_in_schema=False)
+    async def readyz(request: Request) -> JSONResponse:
+        svc: Services = request.app.state.services
+        checks: dict[str, str] = {}
+        try:
+            async with svc.db.system_tx() as tx:
+                await tx.execute(text("SELECT 1"))
+            checks["database"] = "ok"
+        except Exception:  # noqa: BLE001 - readiness reports, it does not raise
+            checks["database"] = "unavailable"
+        if svc.redis is not None:
+            try:
+                await svc.redis.ping()
+                checks["redis"] = "ok"
+            except Exception:  # noqa: BLE001
+                checks["redis"] = "degraded"  # rate limiting falls back to per-process buckets
+        ready = checks["database"] == "ok"
+        return JSONResponse(
+            {"status": "ready" if ready else "not_ready", "checks": checks}, status_code=200 if ready else 503
+        )
+
+    @app.get("/metrics", include_in_schema=False)
+    async def metrics(request: Request) -> Response:
+        svc: Services = request.app.state.services
+        token = settings.metrics_token.get_secret_value() if settings.metrics_token else None
+        if not settings.metrics_enabled or (token is None and production):
+            return JSONResponse(error_body(request, "not_found", "Not found"), status_code=404)
+        if token is not None:
+            supplied = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
+            if not hmac.compare_digest(supplied.encode(), token.encode()):
+                return JSONResponse(
+                    error_body(request, "unauthorized", "Metrics token required"), status_code=401
+                )
+        return Response(generate_latest(svc.metrics.registry), media_type=CONTENT_TYPE_LATEST)
+
+    if settings.cors_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=settings.cors_origins,
+            allow_credentials=True,
+            allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+            allow_headers=[
+                "Content-Type",
+                "X-CSRF-Token",
+                "Authorization",
+                "X-Honeybee-User-Context",
+                "X-Request-ID",
+            ],
+            expose_headers=["X-Request-ID"],
+            max_age=600,
+        )
+    app.add_middleware(
+        RequestContextMiddleware,
+        max_body_bytes=settings.max_request_bytes,
+        hsts=settings.cookie_secure,
+        docs_paths=frozenset({"/docs", "/docs/oauth2-redirect"}),
+    )
+    return app
+
+
+def _attach(app: FastAPI, services: Services) -> None:
+    app.state.services = services
+    app.state.gateway = GatewayService(services)

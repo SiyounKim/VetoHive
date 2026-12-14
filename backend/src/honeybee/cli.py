@@ -1,0 +1,159 @@
+"""Operator command line: ``honeybee <command>``.
+
+* ``serve``          run the API (uvicorn)
+* ``migrate``        apply database migrations as the schema owner
+* ``create-tenant``  provision a tenant and its first administrator
+* ``verify-audit``   recompute a tenant's audit HMAC chain
+* ``gen-secrets``    print fresh random keys for a production environment file
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import base64
+import getpass
+import os
+import secrets
+import sys
+import uuid
+
+from honeybee.config import get_settings
+
+
+def _owner_url() -> str:
+    settings = get_settings()
+    if settings.database_owner_url is None:
+        sys.exit("HONEYBEE_DATABASE_OWNER_URL is required for this command")
+    return settings.database_owner_url.get_secret_value()
+
+
+def cmd_serve(args: argparse.Namespace) -> None:
+    import uvicorn
+
+    if args.surface:
+        os.environ["HONEYBEE_API_SURFACE"] = args.surface
+        get_settings.cache_clear()
+    uvicorn.run(
+        "honeybee.app:create_app",
+        factory=True,
+        host=args.host,
+        port=args.port,
+        workers=args.workers,
+        proxy_headers=False,  # client IPs come from trusted_proxy_count, not uvicorn
+        server_header=False,
+        access_log=True,
+    )
+
+
+def cmd_migrate(_: argparse.Namespace) -> None:
+    from alembic import command
+    from alembic.config import Config
+
+    os.environ.setdefault("HONEYBEE_DATABASE_OWNER_URL", _owner_url())
+    here = os.path.dirname(os.path.abspath(__file__))
+    ini = os.environ.get("HONEYBEE_ALEMBIC_INI") or os.path.join(here, "..", "..", "alembic.ini")
+    command.upgrade(Config(ini), "head")
+    print("migrations applied")
+
+
+async def _create_tenant(args: argparse.Namespace, password: str) -> None:
+    from honeybee.audit import AuditLogger
+    from honeybee.bootstrap import provision_tenant
+    from honeybee.db.session import Database
+
+    settings = get_settings()
+    db = Database(_owner_url(), pool_size=1, max_overflow=0)
+    try:
+        result = await provision_tenant(
+            db,
+            AuditLogger({1: settings.audit_hmac_key.get_secret_value().encode()}),
+            slug=args.slug,
+            name=args.name,
+            admin_email=args.admin_email,
+            admin_password=password,
+            plan=args.plan,
+        )
+    finally:
+        await db.dispose()
+    print(f"tenant {args.slug} created: id={result.tenant_id} admin_user={result.admin_user_id}")
+
+
+def cmd_create_tenant(args: argparse.Namespace) -> None:
+    if args.admin_password_file:
+        with open(args.admin_password_file, encoding="utf-8") as fh:
+            password = fh.read().strip()
+    else:
+        password = getpass.getpass("Administrator password (min 12 chars): ")
+    asyncio.run(_create_tenant(args, password))
+
+
+async def _verify(tenant_id: uuid.UUID) -> bool:
+    from honeybee.audit import AuditLogger
+    from honeybee.db.session import Database
+
+    settings = get_settings()
+    db = Database(settings.database_url.get_secret_value(), pool_size=1, max_overflow=0)
+    try:
+        async with db.tenant_tx(tenant_id) as tx:
+            result = await AuditLogger({1: settings.audit_hmac_key.get_secret_value().encode()}).verify(
+                tx, tenant_id
+            )
+    finally:
+        await db.dispose()
+    print(result.as_dict())
+    return result.ok
+
+
+def cmd_verify_audit(args: argparse.Namespace) -> None:
+    sys.exit(0 if asyncio.run(_verify(uuid.UUID(args.tenant_id))) else 2)
+
+
+def cmd_gen_secrets(_: argparse.Namespace) -> None:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
+
+    receipt = Ed25519PrivateKey.generate().private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption())
+    print(f"HONEYBEE_API_KEY_PEPPER={secrets.token_urlsafe(48)}")
+    print(f"HONEYBEE_AUDIT_HMAC_KEY={secrets.token_urlsafe(48)}")
+    print(f"HONEYBEE_HONEYTOKEN_HMAC_KEY={secrets.token_urlsafe(48)}")
+    print(f"HONEYBEE_ENCRYPTION_KEYS=1:{base64.b64encode(secrets.token_bytes(32)).decode()}")
+    print(f"HONEYBEE_RECEIPT_SIGNING_KEY={base64.b64encode(receipt).decode()}")
+    print(f"HONEYBEE_METRICS_TOKEN={secrets.token_urlsafe(32)}")
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(prog="honeybee", description="Honeybee Security operator CLI")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("serve", help="run the API server")
+    p.add_argument("--host", default="127.0.0.1")
+    p.add_argument("--port", type=int, default=8000)
+    p.add_argument("--workers", type=int, default=1)
+    p.add_argument("--surface", choices=["all", "gateway", "admin"])
+    p.set_defaults(func=cmd_serve)
+
+    p = sub.add_parser("migrate", help="apply database migrations")
+    p.set_defaults(func=cmd_migrate)
+
+    p = sub.add_parser("create-tenant", help="provision a tenant and its first administrator")
+    p.add_argument("--slug", required=True)
+    p.add_argument("--name", required=True)
+    p.add_argument("--admin-email", required=True)
+    p.add_argument("--admin-password-file", help="read the password from a file instead of prompting")
+    p.add_argument("--plan", default="trial")
+    p.set_defaults(func=cmd_create_tenant)
+
+    p = sub.add_parser("verify-audit", help="verify a tenant's audit chain")
+    p.add_argument("--tenant-id", required=True)
+    p.set_defaults(func=cmd_verify_audit)
+
+    p = sub.add_parser("gen-secrets", help="print fresh production secrets")
+    p.set_defaults(func=cmd_gen_secrets)
+
+    args = parser.parse_args(argv)
+    args.func(args)
+
+
+if __name__ == "__main__":  # pragma: no cover
+    main()

@@ -10,6 +10,8 @@ Claims:
 * ``aud``: must be ``"honeybee"``
 * ``iat``/``exp``: lifetime at most ``MAX_LIFETIME_SECONDS``
 * ``attrs``: optional attribute map for ABAC (department, region, ...)
+* ``sid``: optional conversation/session id. When present it *replaces* the agent-supplied
+  session id, so an agent cannot dodge information-flow tracking by rotating session ids
 
 The agent cannot mint tokens for arbitrary users, which closes the confused-deputy path
 (design review W5).
@@ -17,6 +19,7 @@ The agent cannot mint tokens for arbitrary users, which closes the confused-depu
 
 from __future__ import annotations
 
+import re
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -28,6 +31,7 @@ AUDIENCE = "honeybee"
 MAX_LIFETIME_SECONDS = 15 * 60
 LEEWAY_SECONDS = 30
 MAX_TOKEN_BYTES = 4096
+_SID_RE = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 
 
 class DelegationError(Exception):
@@ -42,6 +46,7 @@ class DelegatedUser:
     roles: frozenset[str]
     attributes: dict[str, Any] = field(default_factory=dict)
     token_id: str | None = None
+    session_id: str | None = None
 
 
 def issue_user_context_token(
@@ -52,6 +57,7 @@ def issue_user_context_token(
     agent_id: uuid.UUID,
     ttl_seconds: int = 300,
     attributes: dict[str, Any] | None = None,
+    session_id: str | None = None,
     now: float | None = None,
 ) -> str:
     """Reference issuer (used by SDKs, tests and the demo customer backend)."""
@@ -67,6 +73,8 @@ def issue_user_context_token(
     }
     if attributes:
         claims["attrs"] = attributes
+    if session_id:
+        claims["sid"] = session_id
     return jwt.encode(claims, secret, algorithm="HS256")
 
 
@@ -81,15 +89,27 @@ def verify_user_context_token(
             secret,
             algorithms=["HS256"],  # explicit allowlist: no "none", no algorithm confusion
             audience=AUDIENCE,
-            leeway=LEEWAY_SECONDS,
-            options={"require": ["sub", "exp", "iat", "aud", "agt"]},
+            # Time claims are checked below against the caller's clock (the same clock the
+            # policy engine uses), not against the library's own wall-clock reading.
+            options={
+                "require": ["sub", "exp", "iat", "aud", "agt"],
+                "verify_exp": False,
+                "verify_iat": False,
+                "verify_nbf": False,
+            },
         )
-    except jwt.ExpiredSignatureError as exc:
-        raise DelegationError("token_expired") from exc
     except jwt.InvalidTokenError as exc:
         raise DelegationError("token_invalid") from exc
 
     current = now if now is not None else time.time()
+    for claim in ("exp", "iat", "nbf"):
+        value = claims.get(claim)
+        if claim in claims and (isinstance(value, bool) or not isinstance(value, int | float)):
+            raise DelegationError("token_invalid")
+    if current > claims["exp"] + LEEWAY_SECONDS:
+        raise DelegationError("token_expired")
+    if "nbf" in claims and current + LEEWAY_SECONDS < claims["nbf"]:
+        raise DelegationError("token_not_yet_valid")
     if claims["exp"] - claims["iat"] > MAX_LIFETIME_SECONDS:
         raise DelegationError("token_lifetime_too_long")
     if claims["iat"] > current + LEEWAY_SECONDS:
@@ -105,6 +125,13 @@ def verify_user_context_token(
     attrs = claims.get("attrs") or {}
     if not isinstance(attrs, dict):
         raise DelegationError("token_attrs_invalid")
+    sid = claims.get("sid")
+    if sid is not None and (not isinstance(sid, str) or not _SID_RE.fullmatch(sid)):
+        raise DelegationError("token_session_invalid")
     return DelegatedUser(
-        subject=subject, roles=frozenset(roles), attributes=attrs, token_id=claims.get("jti")
+        subject=subject,
+        roles=frozenset(roles),
+        attributes=attrs,
+        token_id=claims.get("jti"),
+        session_id=sid,
     )

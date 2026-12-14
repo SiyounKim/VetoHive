@@ -18,6 +18,8 @@ from honeybee.policy import (
 )
 from tests.unit.policy.factories import inp, later, policy
 
+CUSTOMER = UserFacts("cust-1", frozenset({"customer"}))
+
 P = policy()
 
 
@@ -94,7 +96,7 @@ def test_resource_patterns_restrict_capability() -> None:
             "scoped": {"capabilities": [{"tools": ["crm.get_customer"], "resources": ["crm:customer/eu-*"]}]}
         }
     )
-    x = inp("crm.get_customer", resource="crm:customer/eu-17")
+    x = inp("crm.get_customer", resource="crm:customer/eu-17", user=CUSTOMER)
     x = replace(x, agent=replace(x.agent, roles=frozenset({"scoped"})))
     assert decide(x, p).decision == Decision.ALLOW
     assert decide(replace(x, resource="crm:customer/us-3"), p).reason_codes == ["no_capability"]
@@ -126,6 +128,14 @@ def test_confused_deputy_blocked() -> None:
 def test_invalid_user_context_never_degrades_to_autonomous() -> None:
     r = decide(inp("kb.search", user_context_error="token_expired"))
     assert r.reason_codes == ["user_context_invalid"]
+
+
+def test_permission_gated_tool_needs_a_verified_user() -> None:
+    """A manipulated agent cannot skip the user-permission check by omitting the user token."""
+    r = decide(inp("crm.get_customer"))
+    assert r.decision == Decision.DENY
+    assert r.reason_codes == ["user_context_required"]
+    assert decide(inp("crm.get_customer", user=CUSTOMER)).decision == Decision.ALLOW
 
 
 def test_user_context_required() -> None:
@@ -188,7 +198,7 @@ def test_internal_email_allowed_external_escalated() -> None:
 
 
 def test_allow_rule_attaches_obligations_but_never_grants() -> None:
-    r = decide(inp("crm.get_customer"), RP)
+    r = decide(inp("crm.get_customer", user=CUSTOMER), RP)
     assert r.decision == Decision.ALLOW
     assert r.obligations.redact_output == frozenset({"credit_card", "kr_rrn"})
     assert r.obligations.max_output_items == 50

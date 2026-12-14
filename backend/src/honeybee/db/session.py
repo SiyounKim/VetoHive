@@ -17,12 +17,24 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 
 class Database:
-    def __init__(self, url: str, *, pool_size: int = 10, max_overflow: int = 10, echo: bool = False):
+    def __init__(
+        self,
+        url: str,
+        *,
+        pool_size: int = 10,
+        max_overflow: int = 10,
+        echo: bool = False,
+        pre_ping: bool = False,
+    ):
+        # No per-checkout ping by default (it costs one round trip per transaction, and a tool
+        # call runs several). Connections are recycled; after a database restart the first
+        # use of a dead connection fails closed and SQLAlchemy invalidates the stale pool.
         self.engine: AsyncEngine = create_async_engine(
             url,
             pool_size=pool_size,
             max_overflow=max_overflow,
-            pool_pre_ping=True,
+            pool_pre_ping=pre_ping,
+            pool_recycle=1800,
             echo=echo,
         )
         self.sessionmaker = async_sessionmaker(self.engine, expire_on_commit=False, autoflush=False)
@@ -45,6 +57,17 @@ class Database:
         """
         async with self.sessionmaker() as session, session.begin():
             yield session
+
+    @staticmethod
+    async def bind_tenant(session: AsyncSession, tenant_id: uuid.UUID) -> None:
+        """Bind an open system transaction to a tenant after an authentication lookup.
+
+        Saves a second transaction on hot paths (lookup, then tenant-scoped reads). The setting
+        is transaction-local, exactly as in ``tenant_tx``.
+        """
+        if not isinstance(tenant_id, uuid.UUID):
+            raise TypeError("tenant_id must be a UUID")
+        await session.execute(select(func.set_config("app.tenant_id", str(tenant_id), True)))
 
     async def dispose(self) -> None:
         await self.engine.dispose()

@@ -1,0 +1,175 @@
+"""Credential brokering and SSRF protection for HTTP connectors (no real network)."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import AsyncIterator
+from typing import Any
+
+import httpx
+import pytest
+
+from honeybee.app import create_app
+from honeybee.clock import FixedClock
+from honeybee.config import Settings
+from honeybee.db.session import Database
+from honeybee.gateway.connectors import ConnectorRegistry
+from honeybee.services import Services
+from tests.integration.conftest import (
+    ADMIN_PASSWORD,
+    Session,
+    call,
+    create_agent,
+    login,
+    publish_policy,
+    tool_def,
+)
+
+pytestmark = pytest.mark.db
+
+PUBLIC_IP = "203.0.113.10"  # TEST-NET-3: treated as public by the resolver stub below
+DNS = {
+    "api.partner.example": ["93.184.216.34"],
+    "metadata.attacker.example": ["169.254.169.254"],  # DNS pointing at cloud metadata
+    "intranet.attacker.example": ["10.0.0.5"],
+}
+
+
+@pytest.fixture
+def upstream() -> list[httpx.Request]:
+    return []
+
+
+@pytest.fixture
+async def http_services(
+    settings: Settings, database: Database, clock: FixedClock, upstream: list[httpx.Request]
+) -> AsyncIterator[Services]:
+    def handler(request: httpx.Request) -> httpx.Response:
+        upstream.append(request)
+        if request.url.path.startswith("/v1/orders/"):
+            return httpx.Response(
+                200, json={"order": request.url.path.rsplit("/", 1)[-1], "state": "shipped"}
+            )
+        if request.url.path == "/big":
+            return httpx.Response(200, content=b'{"x": "' + b"a" * (2 * 1024 * 1024) + b'"}')
+        return httpx.Response(500, json={"error": "boom"})
+
+    async def resolver(host: str) -> list[str]:
+        return DNS.get(host, [PUBLIC_IP])
+
+    registry = ConnectorRegistry(
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)), resolver=resolver
+    )
+    svc = Services.from_settings(settings, db=database, clock=clock, connectors=registry)
+    yield svc
+    await registry.aclose()
+
+
+@pytest.fixture
+async def http_client(http_services: Services) -> AsyncIterator[httpx.AsyncClient]:
+    app = create_app(http_services.settings, http_services)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as c:
+        yield c
+
+
+@pytest.fixture
+async def http_admin(http_services: Services, owner_database: Database) -> AsyncIterator[Session]:
+    from honeybee.bootstrap import provision_tenant
+    from tests.conftest import unique_slug
+
+    slug = unique_slug("conn")
+    await provision_tenant(owner_database, http_services.audit, slug=slug, name="Conn",
+                           admin_email=f"admin@{slug}.example", admin_password=ADMIN_PASSWORD)  # fmt: skip
+    s = await login(http_services, slug, f"admin@{slug}.example", ADMIN_PASSWORD)
+    yield s
+    await s.client.aclose()
+
+
+ORDER_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {"order_id": {"type": "string", "maxLength": 64}},
+    "required": ["order_id"],
+    "additionalProperties": False,
+}
+
+
+async def _setup(admin: Session, url: str, name: str = "orders.get") -> None:
+    await admin.ok(
+        "post",
+        "/v1/admin/tools",
+        tool_def(
+            name,
+            input_schema=ORDER_SCHEMA,
+            connector={
+                "type": "http",
+                "method": "GET",
+                "url": url,
+                "auth": {"type": "bearer", "secret": "partner-token"},
+            },
+        ),
+    )
+    await admin.ok("put", "/v1/admin/connector-secrets/partner-token", {"value": "partner-api-token-123"})
+    await publish_policy(admin, {"agent_roles": {"ops": {"capabilities": [{"tools": ["orders.*"]}]}}})
+
+
+async def test_gateway_injects_credentials_the_agent_never_sees(
+    http_client: httpx.AsyncClient, http_admin: Session, upstream: list[httpx.Request]
+) -> None:
+    await _setup(http_admin, "https://api.partner.example/v1/orders/{order_id}")
+    agent = await create_agent(http_admin, ["ops"])
+    r = await call(http_client, agent, "orders.get", {"order_id": "A-1/x"})
+    assert r.status_code == 200, r.text
+    assert r.json()["result"]["state"] == "shipped"
+    assert "partner-api-token-123" not in r.text
+    sent = upstream[-1]
+    # Pinned to the checked address (no second DNS lookup), with the original name for TLS.
+    assert sent.url.host == "93.184.216.34"
+    assert sent.headers["host"] == "api.partner.example"
+    assert sent.extensions["sni_hostname"] == "api.partner.example"
+    assert sent.headers["authorization"] == "Bearer partner-api-token-123"
+    assert "x-honeybee-receipt" in sent.headers
+    # Argument values are percent-encoded into a single path segment.
+    assert sent.url.raw_path.decode() == "/v1/orders/A-1%2Fx"
+    # An outright traversal attempt is flagged by detection and held for a human.
+    before = len(upstream)
+    r = await call(http_client, agent, "orders.get", {"order_id": "../../admin/users"})
+    assert r.status_code == 202, r.text
+    assert len(upstream) == before
+    tools = await http_admin.ok("get", "/v1/admin/tools")
+    assert "partner-api-token-123" not in json.dumps(tools)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://169.254.169.254/latest/meta-data/{order_id}",
+        "https://metadata.attacker.example/{order_id}",
+        "https://intranet.attacker.example/{order_id}",
+        "http://[::ffff:169.254.169.254]/{order_id}",
+    ],
+)
+async def test_ssrf_destinations_are_refused(
+    http_client: httpx.AsyncClient, http_admin: Session, upstream: list[httpx.Request], url: str
+) -> None:
+    await _setup(http_admin, url)
+    agent = await create_agent(http_admin, ["ops"])
+    r = await call(http_client, agent, "orders.get", {"order_id": "1"})
+    assert r.status_code == 502
+    assert r.json()["error"]["code"] == "destination_not_allowed"
+    assert upstream == []
+    events = await http_admin.ok("get", "/v1/admin/events?category=ssrf")
+    assert events["events"]
+
+
+async def test_oversized_and_failing_upstreams_fail_safely(
+    http_client: httpx.AsyncClient, http_admin: Session
+) -> None:
+    await _setup(http_admin, "https://api.partner.example/big", name="orders.big")
+    agent = await create_agent(http_admin, ["ops"])
+    r = await call(http_client, agent, "orders.big", {"order_id": "1"})
+    assert r.status_code == 502
+    assert r.json()["error"]["code"] == "upstream_response_too_large"
+    await _setup(http_admin, "https://api.partner.example/fail", name="orders.fail")
+    r = await call(http_client, agent, "orders.fail", {"order_id": "1"})
+    assert r.status_code == 502
+    assert r.json()["error"]["code"] == "upstream_error"

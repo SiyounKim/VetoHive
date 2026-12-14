@@ -231,6 +231,9 @@ def redact_text(text: str, types: frozenset[str] | set[str]) -> tuple[str, dict[
     return "".join(out), counts
 
 
+DATA_TYPE_NAMES: frozenset[str] = frozenset(t.name for t in DATA_TYPES)
+
+
 def redact_value(value: Any, types: frozenset[str] | set[str]) -> tuple[Any, dict[str, int]]:
     """Redact strings inside a JSON-like value; returns (new_value, counts)."""
     totals: dict[str, int] = {}

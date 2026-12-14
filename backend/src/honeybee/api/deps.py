@@ -1,0 +1,78 @@
+"""Request dependencies: services, client address, agent and user principals, permissions."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Coroutine
+from typing import Any
+
+from fastapi import Depends, Request
+
+from honeybee.api.errors import ApiError
+from honeybee.auth.agents import AgentPrincipal, authenticate_agent
+from honeybee.auth.rbac import has_permission
+from honeybee.auth.users import CSRF_HEADER, SESSION_COOKIE, UserPrincipal, resolve_session
+from honeybee.services import Services
+
+UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+
+
+def get_services(request: Request) -> Services:
+    services: Services = request.app.state.services
+    return services
+
+
+def client_ip(request: Request) -> str | None:
+    """Client address; X-Forwarded-For is honoured only behind the configured number of proxies."""
+    services = get_services(request)
+    hops = services.settings.trusted_proxy_count
+    if hops > 0:
+        forwarded = request.headers.get("x-forwarded-for", "")
+        parts = [p.strip() for p in forwarded.split(",") if p.strip()]
+        if len(parts) >= hops:
+            return parts[-hops][:64]
+    return request.client.host if request.client else None
+
+
+async def agent_principal(request: Request) -> AgentPrincipal:
+    services = get_services(request)
+    header = request.headers.get("authorization", "")
+    scheme, _, token = header.partition(" ")
+    if scheme.lower() != "bearer" or not token:
+        raise ApiError(401, "unauthorized", "Agent API key required", headers={"WWW-Authenticate": "Bearer"})
+    principal = await authenticate_agent(services, token.strip())
+    if principal is None:
+        raise ApiError(
+            401, "unauthorized", "Invalid agent credentials", headers={"WWW-Authenticate": "Bearer"}
+        )
+    request.state.principal = principal
+    return principal
+
+
+def agent_scope(scope: str) -> Callable[..., Coroutine[Any, Any, AgentPrincipal]]:
+    async def dep(principal: AgentPrincipal = Depends(agent_principal)) -> AgentPrincipal:
+        if scope not in principal.scopes:
+            raise ApiError(403, "insufficient_scope", f"API key lacks scope {scope}")
+        return principal
+
+    return dep
+
+
+async def user_principal(request: Request) -> UserPrincipal:
+    services = get_services(request)
+    token = request.cookies.get(SESSION_COOKIE, "")
+    principal = await resolve_session(services, token)
+    if principal is None:
+        raise ApiError(401, "unauthorized", "Login required")
+    if request.method in UNSAFE_METHODS and not principal.csrf_ok(request.headers.get(CSRF_HEADER)):
+        raise ApiError(403, "csrf_failed", "Missing or invalid CSRF token")
+    request.state.principal = principal
+    return principal
+
+
+def require(permission: str) -> Callable[..., Coroutine[Any, Any, UserPrincipal]]:
+    async def dep(principal: UserPrincipal = Depends(user_principal)) -> UserPrincipal:
+        if not has_permission(principal.roles, permission):
+            raise ApiError(403, "forbidden", f"Missing permission {permission}")
+        return principal
+
+    return dep

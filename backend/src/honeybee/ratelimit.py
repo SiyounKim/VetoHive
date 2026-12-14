@@ -1,0 +1,104 @@
+"""Token-bucket rate limiting (denial of service / denial of wallet, threat T31).
+
+Redis gives limits that hold across gateway replicas. If Redis is unavailable the limiter
+degrades to per-process buckets instead of disabling limits.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from collections import OrderedDict
+from dataclasses import dataclass
+from typing import Any, Protocol
+
+log = logging.getLogger("honeybee.ratelimit")
+
+
+@dataclass(frozen=True, slots=True)
+class RateDecision:
+    allowed: bool
+    retry_after: float = 0.0
+    remaining: float = 0.0
+
+
+class RateLimiter(Protocol):
+    async def hit(self, key: str, *, per_minute: int, burst: int | None = None) -> RateDecision: ...
+
+
+class MemoryRateLimiter:
+    def __init__(self, max_keys: int = 100_000, clock: Any = time.monotonic):
+        self._buckets: OrderedDict[str, tuple[float, float]] = OrderedDict()
+        self._max_keys = max_keys
+        self._clock = clock
+        self._lock = asyncio.Lock()
+
+    async def hit(self, key: str, *, per_minute: int, burst: int | None = None) -> RateDecision:
+        if per_minute <= 0:
+            return RateDecision(False, 60.0, 0.0)
+        capacity = float(burst or per_minute)
+        rate = per_minute / 60.0
+        async with self._lock:
+            now = self._clock()
+            tokens, updated = self._buckets.get(key, (capacity, now))
+            tokens = min(capacity, tokens + (now - updated) * rate)
+            if tokens >= 1.0:
+                tokens -= 1.0
+                decision = RateDecision(True, 0.0, tokens)
+            else:
+                decision = RateDecision(False, (1.0 - tokens) / rate, tokens)
+            self._buckets[key] = (tokens, now)
+            self._buckets.move_to_end(key)
+            while len(self._buckets) > self._max_keys:
+                self._buckets.popitem(last=False)
+            return decision
+
+
+_LUA = """
+local key = KEYS[1]
+local rate = tonumber(ARGV[1])
+local capacity = tonumber(ARGV[2])
+local t = redis.call('TIME')
+local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+local data = redis.call('HMGET', key, 'tokens', 'ts')
+local tokens = tonumber(data[1]) or capacity
+local ts = tonumber(data[2]) or now
+tokens = math.min(capacity, tokens + math.max(0, now - ts) / 1000.0 * rate)
+local allowed = 0
+local retry = 0
+if tokens >= 1 then
+  tokens = tokens - 1
+  allowed = 1
+else
+  retry = (1 - tokens) / rate
+end
+redis.call('HSET', key, 'tokens', tostring(tokens), 'ts', tostring(now))
+redis.call('PEXPIRE', key, math.ceil(capacity / rate * 1000) + 1000)
+return {allowed, tostring(retry), tostring(tokens)}
+"""
+
+
+class RedisRateLimiter:
+    def __init__(self, client: Any, prefix: str = "hb:rl:", fallback: MemoryRateLimiter | None = None):
+        self._redis = client
+        self._prefix = prefix
+        self._script = client.register_script(_LUA)
+        self._fallback = fallback or MemoryRateLimiter()
+        self._last_warning = 0.0
+
+    async def hit(self, key: str, *, per_minute: int, burst: int | None = None) -> RateDecision:
+        if per_minute <= 0:
+            return RateDecision(False, 60.0, 0.0)
+        capacity = burst or per_minute
+        try:
+            allowed, retry, remaining = await self._script(
+                keys=[self._prefix + key], args=[per_minute / 60.0, capacity]
+            )
+            return RateDecision(bool(int(allowed)), float(retry), float(remaining))
+        except Exception:  # degrade to local limits, never to "no limits"
+            now = time.monotonic()
+            if now - self._last_warning > 60:
+                self._last_warning = now
+                log.warning("redis rate limiter unavailable; using per-process limits", exc_info=True)
+            return await self._fallback.hit(key, per_minute=per_minute, burst=burst)

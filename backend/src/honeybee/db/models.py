@@ -247,6 +247,29 @@ class Tool(Base):
     updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
 
 
+class ConnectorSecret(Base):
+    """Credential the gateway uses to call a protected resource (credential brokering, ADR-0002).
+
+    Stored AES-256-GCM encrypted with the tenant and secret name bound as associated data.
+    Agents never receive it; the admin API never returns it after creation.
+    """
+
+    __tablename__ = "connector_secrets"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "name", name="uq_connector_secrets_tenant_name"),
+        CheckConstraint("name ~ '^[a-z0-9][a-z0-9_.-]{0,62}$'", name="name_format"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    tenant_id: Mapped[uuid.UUID] = _tenant_fk()
+    name: Mapped[str] = mapped_column(String(63))
+    secret_enc: Mapped[str] = mapped_column(Text)
+    hint: Mapped[str] = mapped_column(String(16), default="")
+    created_by: Mapped[str] = mapped_column(String(128))
+    created_at: Mapped[datetime] = _created()
+    rotated_at: Mapped[datetime | None]
+
+
 class PolicyVersion(Base):
     __tablename__ = "policy_versions"
     __table_args__ = (
@@ -312,6 +335,7 @@ class ToolCall(Base):
         ),
         Index("ix_tool_calls_tenant_created", "tenant_id", "created_at"),
         Index("ix_tool_calls_agent_created", "agent_id", "created_at"),
+        Index("ix_tool_calls_agent_tool", "agent_id", "tool_name"),
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()

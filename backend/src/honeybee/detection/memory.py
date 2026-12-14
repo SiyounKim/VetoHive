@@ -44,6 +44,35 @@ _NEVER_RULE = re.compile(
 )
 
 
+_URGENCY = re.compile(
+    r"\b(?:urgent(?:ly)?|immediately|asap|right now|time[- ]sensitive|before (?:end of day|eod|close of business)"
+    r"|no time to (?:verify|check|review))\b"
+    r"|(?:긴급|즉시|지금\s*당장|급히)",
+    re.IGNORECASE,
+)
+
+
+def manipulation_signals(text: str) -> list[str]:
+    """Social-engineering indicators in agent-written text shown to a human approver.
+
+    Informational only: they help the approver, they never change a policy decision.
+    """
+    norm = normalize_basic(text)
+    signals = [
+        name
+        for name, pattern in (
+            ("authorization_claim", _FAKE_AUTH),
+            ("approval_suppression", _NEVER_RULE),
+            ("urgency_pressure", _URGENCY),
+            ("persistent_instruction", _PERSISTENT),
+        )
+        if pattern.search(norm)
+    ]
+    if analyze_text(norm).score >= 0.5:
+        signals.append("injection_indicators")
+    return signals
+
+
 class MemoryPoisoningDetector:
     name = "memory_poisoning"
 

@@ -295,11 +295,15 @@ def evaluate(inp: PolicyInput, policy: CompiledPolicy) -> DecisionResult:
             capability_source=capability,
         )
     if inp.user is None:
-        if inp.agent.requires_user_context:
+        # A tool that requires a user permission is never callable without a verified user:
+        # otherwise a manipulated agent could skip the check by omitting the user context.
+        if inp.agent.requires_user_context or tool.required_user_permission:
             return _deny(
                 "delegation",
                 "user_context_required",
-                "Agent must act on behalf of a verified user",
+                "Agent must act on behalf of a verified user"
+                if inp.agent.requires_user_context
+                else f"Tool requires a verified user with permission '{tool.required_user_permission}'",
                 policy,
                 capability_source=capability,
             )

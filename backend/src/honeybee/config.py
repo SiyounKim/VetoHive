@@ -32,6 +32,7 @@ _SECRET_FIELDS = (
     "database_url",
     "database_owner_url",
     "redis_url",
+    "metrics_token",
 )
 
 
@@ -85,6 +86,9 @@ class Settings(BaseSettings):
     max_request_bytes: int = 256 * 1024
     max_json_depth: int = 32
     connector_timeout_seconds: float = 10.0
+    # Private-network hosts the gateway may call (self-hosted resources behind the gateway).
+    # Everything else must resolve to public addresses; link-local/metadata is always refused.
+    connector_private_hosts: list[str] = Field(default_factory=list)
     default_agent_rate_per_minute: int = 120
     default_tenant_rate_per_minute: int = 2400
     max_pending_approvals_per_agent: int = 20
@@ -107,11 +111,14 @@ class Settings(BaseSettings):
     # --- Modules ----------------------------------------------------------------------
     deception_enabled: bool = True
     metrics_enabled: bool = True
+    # Bearer token required on /metrics (counters aggregate across tenants: never expose them
+    # to tenant users). Without a token, /metrics is only served outside production.
+    metrics_token: SecretStr | None = None
     otel_endpoint: str | None = None
     webhook_allow_private_targets: bool = False  # only for isolated local demos
     background_tasks_enabled: bool = True
 
-    @field_validator("cors_origins", mode="before")
+    @field_validator("cors_origins", "connector_private_hosts", mode="before")
     @classmethod
     def _split_origins(cls, v: object) -> object:
         if isinstance(v, str):

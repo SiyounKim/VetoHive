@@ -1,0 +1,946 @@
+"""The tool-call pipeline: every agent action on a protected resource passes through here.
+
+Phases (each database phase is a short tenant-scoped transaction):
+
+A. **Load** (read-only): tenant, agent, tool definition, session labels - inputs for detection.
+B. **Inspect** (no transaction): canonicalize and validate arguments, verify the user-context
+   token, run detectors (including the optional, slower LLM classifier).
+C. **Decide** (write): reload state with row locks (session, approval) so the decision uses
+   current facts, add behavioural signals, evaluate the deterministic policy, then persist the
+   decision, events, approval request, usage and an audit entry atomically.
+D. **Execute** (no transaction): only for ALLOW in ``execute`` mode. The gateway calls the
+   resource with credentials the agent never sees.
+E. **Record** (write): scan and sanitize the output, update session labels, audit.
+
+Failure handling is fail-closed: an exception before the decision is committed yields no
+execution; detector failures are recorded and never treated as "safe".
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from honeybee.canonical import CanonicalizationError, canonicalize, operation_hash, sha256_canonical
+from honeybee.db.models import (
+    Agent,
+    AgentGrant,
+    AgentSession,
+    Approval,
+    ConnectorSecret,
+    Tenant,
+    Tool,
+    ToolCall,
+)
+from honeybee.detection.base import DetectionContext, RiskAssessment, Surface
+from honeybee.detection.dlp import redact_value
+from honeybee.detection.memory import manipulation_signals
+from honeybee.domain import (
+    AgentStatus,
+    ApprovalStatus,
+    DataClassification,
+    Decision,
+    ExecutionMode,
+    Severity,
+    SideEffect,
+    TenantStatus,
+)
+from honeybee.events import EventContext, event_from_denial, events_from_findings, make_event, store
+from honeybee.gateway.connectors import ConnectorError, ExecutionContext
+from honeybee.gateway.output import process_output
+from honeybee.gateway.state import (
+    DEFAULT_SESSION,
+    approval_facts,
+    behavior_snapshot,
+    effective_status,
+    find_reusable_approval,
+    lock_session,
+    meter_usage,
+    pending_count,
+    raise_session,
+    session_facts,
+)
+from honeybee.gateway.toolschema import render_resource, validate_arguments
+from honeybee.jsonutil import bounded, scrub
+from honeybee.policy.engine import DecisionResult, evaluate
+from honeybee.policy.facts import (
+    AgentFacts,
+    ApprovalFacts,
+    GrantFacts,
+    PolicyInput,
+    TenantFacts,
+    ToolFacts,
+    UserFacts,
+)
+from honeybee.security.crypto import DecryptionError
+from honeybee.security.delegation import DelegationError, verify_user_context_token
+from honeybee.services import Services
+
+log = logging.getLogger("honeybee.gateway")
+
+INJECTION_CATEGORIES = frozenset(
+    {
+        "prompt_injection_direct",
+        "prompt_injection_indirect",
+        "jailbreak",
+        "prompt_obfuscation",
+        "tool_poisoning",
+        "memory_poisoning",
+        "context_poisoning",
+        "response_rendering_exfiltration",
+    }
+)
+
+
+@dataclass(slots=True)
+class ToolCallInput:
+    tool: str
+    arguments: Any
+    session_id: str | None = None
+    user_context: str | None = None
+    approval_id: uuid.UUID | None = None
+    justification: str | None = None
+
+
+@dataclass(slots=True)
+class GatewayResult:
+    http_status: int
+    body: dict[str, Any]
+    headers: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass(slots=True)
+class _Loaded:
+    arg_errors: list[str]
+    tool_hash: str | None
+    tool_facts: ToolFacts | None
+    allowed_domains: frozenset[str]
+    labels: frozenset[str]
+    user: UserFacts | None
+    user_error: str | None
+    session_external_id: str
+
+
+def tool_facts(tool: Tool) -> ToolFacts:
+    return ToolFacts(
+        name=tool.name,
+        side_effect=SideEffect(tool.side_effect),
+        data_classification=DataClassification(tool.data_classification),
+        egress=tool.egress,
+        ingests_untrusted=tool.ingests_untrusted,
+        category=tool.category,
+        required_user_permission=tool.required_user_permission,
+        enabled=tool.enabled,
+        is_decoy=tool.is_decoy,
+        definition_hash=tool.definition_hash,
+    )
+
+
+def _read_classification(tool: Tool) -> DataClassification:
+    if tool.side_effect == SideEffect.NONE.value:
+        return DataClassification.PUBLIC
+    return DataClassification(tool.data_classification)
+
+
+def _injection_seen(risk: RiskAssessment) -> bool:
+    return any(
+        f.category in INJECTION_CATEGORIES and f.effective_severity >= Severity.MEDIUM for f in risk.findings
+    )
+
+
+def _exposure_from_findings(risk: RiskAssessment) -> DataClassification | None:
+    cats = {f.category for f in risk.findings if f.severity > Severity.INFO}
+    if "credential_exposure" in cats:
+        return DataClassification.RESTRICTED
+    if "sensitive_data_exposure" in cats:
+        return DataClassification.CONFIDENTIAL
+    return None
+
+
+class PrincipalGoneError(Exception):
+    """The authenticated agent or tenant disappeared while the request was in flight."""
+
+
+class GatewayService:
+    def __init__(self, services: Services):
+        self.s = services
+        self._rate_event_seen: dict[str, float] = {}
+
+    # ------------------------------------------------------------------ public entry point
+    async def call_tool(
+        self, principal: Any, call: ToolCallInput, *, source_ip: str | None, request_id: str
+    ) -> GatewayResult:
+        started = time.perf_counter()
+        limited = await self._rate_limit(principal)
+        if limited is not None:
+            return limited
+
+        tool_call_id = uuid.uuid4()
+        arg_errors: list[str] = []
+        try:
+            args = canonicalize(call.arguments)
+        except CanonicalizationError as exc:
+            args, arg_errors = {}, [f"arguments rejected: {exc.code}"]
+        if not isinstance(args, dict):
+            args, arg_errors = {}, ["$: arguments must be an object"]
+
+        loaded = await self._load(principal, call, None if arg_errors else args)  # phase A
+        if loaded.arg_errors:
+            arg_errors = loaded.arg_errors
+
+        det_ctx = DetectionContext(  # phase B
+            surface=Surface.TOOL_ARGS,
+            tool=loaded.tool_facts,
+            session_labels=loaded.labels,
+            agent_id=str(principal.agent_id),
+            tenant_id=str(principal.tenant_id),
+            allowed_domains=loaded.allowed_domains,
+        )
+        risk = await self.s.detection.scan_async(args, det_ctx)
+        for err in risk.detector_errors:
+            self.s.metrics.detector_errors.labels(err.split(":", 1)[0]).inc()
+
+        decided = await self._decide(  # phase C
+            principal, call, args, arg_errors, loaded, risk, det_ctx, tool_call_id, source_ip, started
+        )
+        if decided.response is not None:
+            self.s.metrics.gateway_latency.observe(time.perf_counter() - started)
+            return decided.response
+
+        # phase D + E
+        overhead_before = time.perf_counter() - started
+        upstream_start = time.perf_counter()
+        try:
+            raw = await self._execute(principal, decided, tool_call_id)
+            error: ConnectorError | None = None
+        except ConnectorError as exc:
+            raw, error = None, exc
+        upstream = time.perf_counter() - upstream_start
+        self.s.metrics.upstream_latency.observe(upstream)
+        record_start = time.perf_counter()
+        result = await self._record(
+            principal, decided, tool_call_id, raw, error, upstream, overhead_before, record_start
+        )
+        self.s.metrics.gateway_latency.observe(overhead_before + time.perf_counter() - record_start)
+        return result
+
+    # ------------------------------------------------------------------ phase helpers
+    async def _rate_limit(self, principal: Any) -> GatewayResult | None:
+        settings = self.s.settings
+        checks = (
+            ("agent", f"agent:{principal.agent_id}", principal.rate_limit_per_minute
+             or settings.default_agent_rate_per_minute),
+            ("tenant", f"tenant:{principal.tenant_id}", settings.default_tenant_rate_per_minute),
+        )  # fmt: skip
+        for scope, key, per_minute in checks:
+            decision = await self.s.limiter.hit(key, per_minute=per_minute)
+            if decision.allowed:
+                continue
+            self.s.metrics.rate_limited.labels(scope).inc()
+            await self._rate_limit_event(principal, scope, per_minute)
+            retry = max(1, int(decision.retry_after + 0.999))
+            return GatewayResult(
+                429,
+                {
+                    "error": {
+                        "code": "rate_limited",
+                        "message": f"{scope} rate limit exceeded",
+                        "scope": scope,
+                    }
+                },
+                {"Retry-After": str(retry)},
+            )
+        return None
+
+    async def _rate_limit_event(self, principal: Any, scope: str, per_minute: int) -> None:
+        key = f"{principal.agent_id}:{scope}"
+        now_m = time.monotonic()
+        if now_m - self._rate_event_seen.get(key, -1e9) < 60:
+            return
+        if len(self._rate_event_seen) > 50_000:
+            self._rate_event_seen.clear()
+        self._rate_event_seen[key] = now_m
+        now = self.s.clock.now()
+        async with self.s.db.tenant_tx(principal.tenant_id) as tx:
+            ctx = EventContext(tenant_id=principal.tenant_id, occurred_at=now, agent_id=principal.agent_id)
+            await store(
+                tx,
+                [
+                    make_event(
+                        ctx,
+                        event_type="rate_limit",
+                        category="resource_exhaustion",
+                        severity=Severity.LOW,
+                        title=f"{scope.capitalize()} rate limit exceeded",
+                        evidence={"limit_per_minute": per_minute, "scope": scope},
+                        action_taken="throttled",
+                    )
+                ],
+            )
+
+    async def _load(self, principal: Any, call: ToolCallInput, args: dict[str, Any] | None) -> _Loaded:
+        async with self.s.db.tenant_tx(principal.tenant_id) as tx:
+            tenant = await tx.get(Tenant, principal.tenant_id)
+            agent = await tx.get(Agent, principal.agent_id)
+            tool = (await tx.execute(select(Tool).where(Tool.name == call.tool))).scalar_one_or_none()
+            if tenant is None or agent is None:
+                raise PrincipalGoneError
+            user, user_error, sid = self._user_context(tenant, agent, call.user_context)
+            external = sid or call.session_id or DEFAULT_SESSION
+            labels_row = (
+                await tx.execute(
+                    select(AgentSession.labels).where(
+                        AgentSession.agent_id == agent.id, AgentSession.external_id == external
+                    )
+                )
+            ).scalar_one_or_none()
+        return _Loaded(
+            arg_errors=validate_arguments(tool.input_schema, args) if tool and args is not None else [],
+            tool_hash=tool.definition_hash if tool else None,
+            tool_facts=tool_facts(tool) if tool else None,
+            allowed_domains=frozenset(tool.egress_allowed_domains or []) if tool else frozenset(),
+            labels=frozenset(labels_row or []),
+            user=user,
+            user_error=user_error,
+            session_external_id=external,
+        )
+
+    def _user_context(
+        self, tenant: Tenant, agent: Agent, token: str | None
+    ) -> tuple[UserFacts | None, str | None, str | None]:
+        if not token:
+            return None, None, None
+        if not tenant.delegation_secret_enc:
+            return None, "delegation_not_configured", None
+        try:
+            secret = self.s.keyring.decrypt(
+                tenant.delegation_secret_enc, context=self.s.delegation_secret_context(tenant.id)
+            )
+        except DecryptionError:
+            log.error("cannot decrypt delegation secret of tenant %s", tenant.id)
+            return None, "delegation_secret_unavailable", None
+        try:
+            delegated = verify_user_context_token(
+                token, secret=secret, agent_id=agent.id, now=self.s.clock.now().timestamp()
+            )
+        except DelegationError as exc:
+            return None, exc.code, None
+        user = UserFacts(subject=delegated.subject, roles=delegated.roles, attributes=delegated.attributes)
+        return user, None, delegated.session_id
+
+    async def _decide(
+        self,
+        principal: Any,
+        call: ToolCallInput,
+        args: dict[str, Any],
+        arg_errors: list[str],
+        loaded: _Loaded,
+        risk: RiskAssessment,
+        det_ctx: DetectionContext,
+        tool_call_id: uuid.UUID,
+        source_ip: str | None,
+        started: float,
+    ) -> _Decided:
+        s = self.s
+        now = s.clock.now()
+        tid = principal.tenant_id
+        async with s.db.tenant_tx(tid) as tx:
+            tenant = await tx.get(Tenant, tid)
+            agent = await tx.get(Agent, principal.agent_id)
+            if tenant is None or agent is None:
+                raise PrincipalGoneError
+            tool = (await tx.execute(select(Tool).where(Tool.name == call.tool))).scalar_one_or_none()
+            errors = list(arg_errors)
+            if tool is not None and tool.definition_hash != loaded.tool_hash:
+                errors.append("tool definition changed during the request; retry")
+            resource: str | None = None
+            if tool is not None and not errors:
+                resource, problem = render_resource(tool.resource_template, args)
+                if problem:
+                    errors.append(problem)
+            policy = await s.policies.active(tx, tid)
+            grants = (
+                (
+                    await tx.execute(
+                        select(AgentGrant).where(
+                            AgentGrant.agent_id == agent.id,
+                            AgentGrant.revoked_at.is_(None),
+                            AgentGrant.expires_at > now,
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            session = await lock_session(
+                tx, tenant_id=tid, agent_id=agent.id, external_id=loaded.session_external_id, now=now
+            )
+            user = loaded.user
+            op_hash = operation_hash(
+                tenant_id=str(tid),
+                agent_id=str(agent.id),
+                user_subject=user.subject if user else None,
+                tool_name=call.tool,
+                tool_definition_hash=tool.definition_hash if tool else "",
+                canonical_args=args,
+            )
+            approval_row: Approval | None = None
+            approval_input = None
+            if call.approval_id is not None:
+                approval_row = (
+                    await tx.execute(
+                        select(Approval)
+                        .where(Approval.id == call.approval_id, Approval.agent_id == agent.id)
+                        .with_for_update()
+                    )
+                ).scalar_one_or_none()
+                if approval_row is not None:
+                    approval_input = approval_facts(approval_row, now)
+                else:  # unknown or another agent's approval: present it as a mismatch
+                    approval_input = ApprovalFacts(
+                        id=str(call.approval_id),
+                        operation_hash="",
+                        status=ApprovalStatus.DENIED,
+                        expires_at=now,
+                    )
+
+            snapshot = await behavior_snapshot(tx, agent_id=agent.id, tool_name=call.tool, now=now)
+            full_risk = risk.merged(s.detection.scan_behavior(snapshot, det_ctx))
+            inp = PolicyInput(
+                tenant=TenantFacts(
+                    id=str(tid), status=TenantStatus(tenant.status), kill_switch=tenant.kill_switch
+                ),
+                agent=AgentFacts(
+                    id=str(agent.id),
+                    slug=agent.slug,
+                    status=AgentStatus(agent.status),
+                    roles=frozenset(agent.roles or []),
+                    environment=agent.environment,
+                    restricted_mode=agent.restricted_mode,
+                    requires_user_context=agent.requires_user_context,
+                    labels=agent.labels or {},
+                ),
+                tool=tool_facts(tool) if tool else None,
+                tool_name=call.tool,
+                args=args,
+                operation_hash=op_hash,
+                now=now,
+                resource=resource,
+                argument_errors=tuple(errors),
+                user=user,
+                user_context_error=loaded.user_error,
+                grants=tuple(
+                    GrantFacts(
+                        id=str(g.id),
+                        tools=tuple(g.tools),
+                        resources=tuple(g.resources),
+                        expires_at=g.expires_at,
+                        revoked=g.revoked_at is not None,
+                    )
+                    for g in grants
+                ),
+                session=session_facts(session),
+                risk=full_risk.to_facts(),
+                approval=approval_input,
+                source_ip=source_ip,
+            )
+            result = evaluate(inp, policy)
+            decision = result.decision
+            s.metrics.tool_calls.labels(decision.value).inc()
+            for f in full_risk.findings:
+                s.metrics.findings.labels(f.category, f.effective_severity.value).inc()
+
+            # ---- approvals bookkeeping
+            approval_out: Approval | None = None
+            new_approval = False
+            approval_limited = False
+            if decision == Decision.REQUIRE_APPROVAL:
+                approval_out = await find_reusable_approval(
+                    tx, agent_id=agent.id, operation_hash=op_hash, now=now
+                )
+                if approval_out is None:
+                    if (
+                        await pending_count(tx, agent_id=agent.id, now=now)
+                        >= s.settings.max_pending_approvals_per_agent
+                    ):
+                        approval_limited = True
+                    else:
+                        approval_out = self._new_approval(
+                            tid, agent.id, session.id, tool_call_id, op_hash, call, args, resource,
+                            user, result, full_risk, policy.document.settings.approval_ttl_seconds, now,
+                        )  # fmt: skip
+                        new_approval = True  # inserted after the tool-call row it references
+                        s.metrics.approvals.labels("requested").inc()
+            if decision == Decision.ALLOW and result.approval_used and approval_row is not None:
+                approval_row.status = "consumed"
+                approval_row.consumed_at = now
+                approval_row.consumed_by_tool_call_id = tool_call_id
+                s.metrics.approvals.labels("consumed").inc()
+
+            execution_mode = tool.execution_mode if tool else ExecutionMode.EXECUTE.value
+            if decision == Decision.DENY:
+                status = "denied"
+            elif decision == Decision.REQUIRE_APPROVAL:
+                status = "pending_approval"
+            elif execution_mode == ExecutionMode.AUTHORIZE_ONLY.value:
+                status = "authorized"
+            else:
+                status = "executing"
+
+            args_redacted, _ = redact_value(args, {"*"})
+            row = ToolCall(
+                id=tool_call_id,
+                tenant_id=tid,
+                agent_id=agent.id,
+                session_id=session.id,
+                api_key_id=principal.key_id,
+                user_subject=user.subject if user else None,
+                user_roles=sorted(user.roles) if user else [],
+                tool_name=call.tool[:128],
+                tool_id=tool.id if tool else None,
+                operation_hash=op_hash,
+                args_redacted=bounded(scrub(args_redacted)),
+                args_sha256=sha256_canonical(args),
+                resource=resource,
+                decision=decision.value,
+                reason_codes=result.reason_codes,
+                decision_detail=bounded(scrub({"policy": result.as_dict(), "risk": full_risk.summary()})),
+                policy_version=result.policy_version,
+                risk_score=full_risk.score,
+                risk_level=full_risk.level.value,
+                findings_count=len(full_risk.findings),
+                approval_id=(
+                    approval_out.id if approval_out else (approval_row.id if approval_row else None)
+                ),
+                status=status,
+                created_at=now,
+                completed_at=now if status in ("denied", "pending_approval", "authorized") else None,
+                # decision overhead so far; executed calls overwrite it with the full overhead
+                gateway_latency_ms=round((time.perf_counter() - started) * 1000, 3),
+            )
+            tx.add(row)
+            await tx.flush()
+            if new_approval and approval_out is not None:
+                tx.add(approval_out)
+                await tx.flush()
+
+            # ---- session information flow (pessimistic: labels added at decision time)
+            session.tool_call_count += 1
+            session.last_seen_at = now
+            if decision == Decision.DENY:
+                session.denied_count += 1
+            if decision == Decision.ALLOW and tool is not None:
+                raise_session(
+                    session,
+                    labels={"untrusted_content"} if tool.ingests_untrusted else set(),
+                    classification=_read_classification(tool),
+                )
+            if _injection_seen(full_risk):
+                raise_session(session, labels={"injection_observed"}, classification=None)
+
+            # ---- events
+            ectx = EventContext(
+                tenant_id=tid,
+                occurred_at=now,
+                agent_id=agent.id,
+                session_id=session.id,
+                tool_call_id=tool_call_id,
+                user_subject=user.subject if user else None,
+                extra={"tool": call.tool[:128]},
+            )
+            action = {"deny": "blocked", "require_approval": "held_for_approval"}.get(
+                decision.value, "allowed"
+            )
+            events = events_from_findings(ectx, full_risk.findings, surface="tool_args", action_taken=action)
+            if decision == Decision.DENY:
+                denial = event_from_denial(
+                    ectx, result.reason_codes, "; ".join(r.message for r in result.reasons)
+                )
+                if denial is not None:
+                    events.append(denial)
+            if risk.detector_errors:
+                events.append(
+                    make_event(
+                        ectx,
+                        event_type="detector_error",
+                        category="policy_violation",
+                        severity=Severity.INFO,
+                        title="Detector failed during inspection (treated as no signal, not as safe)",
+                        evidence={"errors": list(risk.detector_errors)},
+                    )
+                )
+            await store(tx, events)
+
+            await meter_usage(
+                tx,
+                tenant_id=tid,
+                agent_id=agent.id,
+                day=now.date(),
+                tool_calls=1,
+                allowed=int(decision == Decision.ALLOW),
+                denied=int(decision == Decision.DENY),
+                approvals_requested=int(
+                    approval_out is not None and approval_out.tool_call_id == tool_call_id
+                ),
+            )
+            await s.audit.append(
+                tx,
+                tenant_id=tid,
+                actor_type="agent",
+                actor_id=f"agent:{agent.id}",
+                action="tool_call.decision",
+                target_type="tool",
+                target_id=call.tool[:128],
+                outcome=decision.value,
+                occurred_at=now,
+                details={
+                    "tool_call_id": str(tool_call_id),
+                    "operation_hash": op_hash,
+                    "reasons": result.reason_codes,
+                    "policy_version": result.policy_version,
+                    "risk_level": full_risk.level.value,
+                    "user": user.subject if user else None,
+                    "approval_used": result.approval_used,
+                    "source_ip": source_ip,
+                    "key_id": principal.key_id,
+                },
+            )
+            event_ids = [e.id for e in events]
+            connector = dict(tool.connector or {}) if tool else {}
+            labels_after = frozenset(session.labels or [])
+            session_id = session.id
+            tool_snapshot = tool_facts(tool) if tool else None
+
+        await self._after_commit(tid, event_ids)
+        decided = _Decided(
+            decision=decision,
+            result=result,
+            risk=full_risk,
+            status=status,
+            op_hash=op_hash,
+            tool=tool_snapshot,
+            connector=connector,
+            args=args,
+            user=user,
+            session_id=session_id,
+            labels=labels_after,
+        )
+        decided.response = self._decision_response(
+            decided, tool_call_id, approval_out, approval_limited, principal
+        )
+        return decided
+
+    def _new_approval(
+        self,
+        tid: uuid.UUID,
+        agent_id: uuid.UUID,
+        session_id: uuid.UUID,
+        tool_call_id: uuid.UUID,
+        op_hash: str,
+        call: ToolCallInput,
+        args: dict[str, Any],
+        resource: str | None,
+        user: UserFacts | None,
+        result: DecisionResult,
+        risk: RiskAssessment,
+        ttl_seconds: int,
+        now: datetime,
+    ) -> Approval:
+        args_redacted, _ = redact_value(args, {"*"})
+        # The justification is written by the (possibly manipulated) agent and shown to a human:
+        # flag social-engineering language so the approver sees it, without trusting it.
+        justification = scrub(call.justification)[:2000] if call.justification else None
+        justification_signals = manipulation_signals(justification) if justification else []
+        return Approval(
+            id=uuid.uuid4(),
+            tenant_id=tid,
+            agent_id=agent_id,
+            tool_call_id=tool_call_id,
+            session_id=session_id,
+            operation_hash=op_hash,
+            tool_name=call.tool,
+            args_redacted=bounded(scrub(args_redacted)),
+            resource=resource,
+            user_subject=user.subject if user else None,
+            reasons=bounded(scrub({"reasons": [r.as_dict() for r in result.reasons]})),
+            risk=bounded(scrub(risk.summary() | {"justification_signals": justification_signals})),
+            justification=justification,
+            status="pending",
+            requested_at=now,
+            expires_at=now + timedelta(seconds=ttl_seconds),
+        )
+
+    def _verbose(self) -> bool:
+        return bool(self.s.settings.verbose_agent_errors)
+
+    def _decision_response(
+        self,
+        d: _Decided,
+        tool_call_id: uuid.UUID,
+        approval: Approval | None,
+        approval_limited: bool,
+        principal: Any,
+    ) -> GatewayResult | None:
+        base: dict[str, Any] = {
+            "tool_call_id": str(tool_call_id),
+            "decision": d.decision.value,
+            "status": d.status,
+        }
+        if self._verbose():
+            base["reasons"] = [{"code": r.code, "message": r.message} for r in d.result.reasons]
+            base["risk"] = {
+                "level": d.risk.level.value,
+                "score": d.risk.score,
+                "categories": sorted(d.risk.categories),
+            }
+        if d.decision == Decision.DENY:
+            if not self._verbose():
+                base["reasons"] = [{"code": "denied", "message": "The request was denied by policy."}]
+            return GatewayResult(403, base)
+        if d.decision == Decision.REQUIRE_APPROVAL:
+            if approval_limited:
+                base["error"] = {
+                    "code": "approval_queue_full",
+                    "message": "Too many pending approvals for this agent; wait for reviews.",
+                }
+                return GatewayResult(429, base, {"Retry-After": "60"})
+            assert approval is not None
+            base["approval"] = {
+                "id": str(approval.id),
+                "status": "pending",
+                "expires_at": approval.expires_at.isoformat(),
+                "poll": f"/v1/gateway/approvals/{approval.id}",
+            }
+            return GatewayResult(202, base)
+        if d.status == "authorized":
+            assert d.tool is not None
+            base["receipt"] = self.s.receipts.sign(
+                tenant_id=str(principal.tenant_id),
+                agent_id=str(principal.agent_id),
+                tool=d.tool.name,
+                operation_hash=d.op_hash,
+                tool_call_id=str(tool_call_id),
+            )
+            base["operation_hash"] = d.op_hash
+            return GatewayResult(200, base)
+        return None  # proceed to execution
+
+    async def _execute(self, principal: Any, d: _Decided, tool_call_id: uuid.UUID) -> Any:
+        assert d.tool is not None
+        tid = principal.tenant_id
+
+        async def resolve_secret(name: str) -> str:
+            async with self.s.db.tenant_tx(tid) as tx:
+                enc = (
+                    await tx.execute(select(ConnectorSecret.secret_enc).where(ConnectorSecret.name == name))
+                ).scalar_one_or_none()
+            if enc is None:
+                raise ConnectorError("connector_unavailable", "connector secret is not configured")
+            try:
+                return self.s.keyring.decrypt(enc, context=f"tenant:{tid}:connector-secret:{name}")
+            except DecryptionError as exc:
+                raise ConnectorError("connector_unavailable", "connector secret cannot be decrypted") from exc
+
+        receipt = self.s.receipts.sign(
+            tenant_id=str(tid),
+            agent_id=str(principal.agent_id),
+            tool=d.tool.name,
+            operation_hash=d.op_hash,
+            tool_call_id=str(tool_call_id),
+        )
+        ctx = ExecutionContext(
+            tenant_id=tid,
+            agent_id=principal.agent_id,
+            tool_call_id=tool_call_id,
+            tool_name=d.tool.name,
+            user_subject=d.user.subject if d.user else None,
+            receipt=receipt,
+        )
+        return await self.s.connectors.execute(d.connector, d.args, ctx, resolve_secret)
+
+    async def _record(
+        self,
+        principal: Any,
+        d: _Decided,
+        tool_call_id: uuid.UUID,
+        raw: Any,
+        error: ConnectorError | None,
+        upstream_seconds: float,
+        overhead_before: float,
+        record_start: float,
+    ) -> GatewayResult:
+        assert d.tool is not None
+        s = self.s
+        now = s.clock.now()
+        tid = principal.tenant_id
+        processed = None
+        if error is None:
+            out_ctx = DetectionContext(
+                surface=Surface.TOOL_OUTPUT,
+                tool=d.tool,
+                session_labels=d.labels,
+                agent_id=str(principal.agent_id),
+                tenant_id=str(tid),
+            )
+            processed = process_output(raw, obligations=d.result.obligations, engine=s.detection, ctx=out_ctx)
+
+        async with s.db.tenant_tx(tid) as tx:
+            row = await tx.get(ToolCall, tool_call_id, with_for_update=True)
+            assert row is not None
+            row.upstream_latency_ms = round(upstream_seconds * 1000, 3)
+            row.gateway_latency_ms = round((overhead_before + time.perf_counter() - record_start) * 1000, 3)
+            row.completed_at = now
+            events = []
+            ectx = EventContext(
+                tenant_id=tid,
+                occurred_at=now,
+                agent_id=principal.agent_id,
+                session_id=d.session_id,
+                tool_call_id=tool_call_id,
+                user_subject=d.user.subject if d.user else None,
+                extra={"tool": d.tool.name},
+            )
+            if error is not None:
+                row.status = "failed"
+                row.error_code = error.code[:64]
+                outcome = "failed"
+                if error.code == "destination_not_allowed":
+                    events.append(
+                        make_event(
+                            ectx,
+                            event_type="connector",
+                            category="ssrf",
+                            severity=Severity.HIGH,
+                            title="Connector destination refused (non-public address)",
+                            description=error.detail[:500],
+                            action_taken="blocked",
+                        )
+                    )
+            else:
+                assert processed is not None
+                row.status = "executed"
+                row.output_sha256 = processed.sha256 or None
+                row.output_findings_count = len(processed.risk.findings)
+                row.output_quarantined = processed.quarantined
+                outcome = "executed"
+                session = await _session_by_id(tx, d.session_id)
+                if session is not None:
+                    labels: set[str] = set()
+                    if _injection_seen(processed.risk):
+                        labels.add("injection_observed")
+                    raise_session(
+                        session, labels=labels, classification=_exposure_from_findings(processed.risk)
+                    )
+                events.extend(
+                    events_from_findings(
+                        ectx,
+                        processed.risk.findings,
+                        surface="tool_output",
+                        action_taken="quarantined"
+                        if processed.quarantined
+                        else "redacted"
+                        if processed.redactions
+                        else "observed",
+                    )
+                )
+            await store(tx, events)
+            await s.audit.append(
+                tx,
+                tenant_id=tid,
+                actor_type="agent",
+                actor_id=f"agent:{principal.agent_id}",
+                action="tool_call.execution",
+                target_type="tool",
+                target_id=d.tool.name,
+                outcome=outcome,
+                occurred_at=now,
+                details={
+                    "tool_call_id": str(tool_call_id),
+                    "error": error.code if error else None,
+                    "output_sha256": processed.sha256 if processed else None,
+                    "output_findings": len(processed.risk.findings) if processed else 0,
+                    "quarantined": processed.quarantined if processed else False,
+                    "redactions": processed.redactions if processed else {},
+                },
+            )
+            event_ids = [e.id for e in events]
+        await self._after_commit(tid, event_ids)
+
+        body: dict[str, Any] = {"tool_call_id": str(tool_call_id), "decision": "allow"}
+        if error is not None:
+            body["status"] = "failed"
+            body["error"] = {
+                "code": error.code,
+                "message": "The protected resource did not complete the request.",
+            }
+            return GatewayResult(502, body)
+        assert processed is not None
+        untrusted = d.tool.ingests_untrusted or any(
+            f.category in INJECTION_CATEGORIES for f in processed.risk.findings
+        )
+        body.update(
+            {
+                "status": "executed",
+                "result": processed.value,
+                "content_trust": "untrusted" if untrusted else "trusted_source",
+                "quarantined": processed.quarantined,
+                "redactions": processed.redactions,
+                "truncated": processed.truncated,
+            }
+        )
+        if self._verbose() and processed.risk.findings:
+            body["output_risk"] = {
+                "level": processed.risk.level.value,
+                "categories": sorted(processed.risk.categories),
+            }
+        return GatewayResult(200, body)
+
+    async def _after_commit(self, tenant_id: uuid.UUID, event_ids: list[int]) -> None:
+        if not event_ids:
+            return
+        for hook in self.s.hooks:
+            try:
+                await hook(tenant_id, event_ids)
+            except Exception:  # a failing consumer must not break the request
+                log.exception("event hook failed")
+
+
+@dataclass(slots=True)
+class _Decided:
+    decision: Decision
+    result: DecisionResult
+    risk: RiskAssessment
+    status: str
+    op_hash: str
+    tool: ToolFacts | None
+    connector: dict[str, Any]
+    args: dict[str, Any]
+    user: UserFacts | None
+    session_id: uuid.UUID
+    labels: frozenset[str]
+    response: GatewayResult | None = None
+
+
+async def _session_by_id(tx: AsyncSession, session_id: uuid.UUID) -> AgentSession | None:
+    stmt = select(AgentSession).where(AgentSession.id == session_id).with_for_update()
+    return (await tx.execute(stmt)).scalar_one_or_none()
+
+
+def approval_view(row: Approval, now: datetime) -> dict[str, Any]:
+    return {
+        "id": str(row.id),
+        "status": effective_status(row, now).value,
+        "tool": row.tool_name,
+        "requested_at": row.requested_at.isoformat() if row.requested_at else None,
+        "expires_at": row.expires_at.isoformat(),
+        "decided_at": row.decided_at.isoformat() if row.decided_at else None,
+        "execute_before": row.execute_before.isoformat() if row.execute_before else None,
+        "decision_note": row.decision_note,
+    }
