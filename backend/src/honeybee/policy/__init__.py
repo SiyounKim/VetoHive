@@ -1,0 +1,33 @@
+"""Deterministic policy engine (pure, no I/O). See ADR-0001."""
+
+from honeybee.policy.document import DEFAULT_POLICY, PolicyDocument
+from honeybee.policy.engine import CompiledPolicy, DecisionResult, Reason, evaluate
+from honeybee.policy.facts import (
+    AgentFacts,
+    ApprovalFacts,
+    GrantFacts,
+    PolicyInput,
+    RiskFacts,
+    SessionFacts,
+    TenantFacts,
+    ToolFacts,
+    UserFacts,
+)
+
+__all__ = [
+    "DEFAULT_POLICY",
+    "AgentFacts",
+    "ApprovalFacts",
+    "CompiledPolicy",
+    "DecisionResult",
+    "GrantFacts",
+    "PolicyDocument",
+    "PolicyInput",
+    "Reason",
+    "RiskFacts",
+    "SessionFacts",
+    "TenantFacts",
+    "ToolFacts",
+    "UserFacts",
+    "evaluate",
+]

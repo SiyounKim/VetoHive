@@ -1,0 +1,299 @@
+"""Property-based invariants of the policy engine (ADR-0001, ADR-0004; SR-05, SR-06, SR-10, SR-12).
+
+Hypothesis generates random policies (roles, rules, conditions, settings) and random request
+facts, then checks invariants that must hold for *every* valid policy:
+
+I1 determinism
+I2 identity stops (kill switch, inactive tenant, inactive agent) always deny
+I3 deny by default: no capability -> deny
+I4 risk monotonicity: higher risk never relaxes a decision
+I5 session-taint monotonicity: more labels / higher exposure never relax a decision
+I6 restricted mode never relaxes a decision
+I7 approvals never override deny, and are only usable for the exact operation hash
+I8 expired or revoked grants never change a decision
+I9 adding a deny rule never relaxes a decision
+"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import timedelta
+from typing import Any
+
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
+from pydantic import ValidationError
+
+from honeybee.domain import AgentStatus, ApprovalStatus, DataClassification, Decision, Severity
+from honeybee.policy import (
+    AgentFacts,
+    ApprovalFacts,
+    CompiledPolicy,
+    GrantFacts,
+    PolicyDocument,
+    PolicyInput,
+    RiskFacts,
+    SessionFacts,
+    TenantFacts,
+    UserFacts,
+    evaluate,
+)
+from tests.unit.policy.factories import NOW, TOOLS
+
+TOOL_NAMES = [*TOOLS, "unknown.tool"]
+TOOL_PATTERNS = ["*", "crm.*", "kb.search", "email.send", "payments.*", "docs.*", "web.fetch", "admin.*"]
+AGENT_ROLES = ["support", "reader", "finance", "ghost"]
+USER_ROLES = ["customer", "support_staff", "auditor"]
+CONDITIONS: list[dict[str, Any]] = [
+    {"attr": "args.amount", "op": "gt", "value": 100},
+    {"attr": "args.amount", "op": "lte", "value": 50},
+    {"attr": "args.to", "op": "domain_not_in", "value": ["acme.example"]},
+    {"attr": "risk.level", "op": "gte", "value": "medium"},
+    {"attr": "risk.categories", "op": "contains", "value": "prompt_injection"},
+    {"attr": "session.labels", "op": "contains", "value": "untrusted_content"},
+    {"attr": "session.max_classification", "op": "gte", "value": "confidential"},
+    {"attr": "tool.data_classification", "op": "gte", "value": "confidential"},
+    {"attr": "user.roles", "op": "contains", "value": "customer"},
+    {"attr": "request.hour_utc", "op": "between", "value": [0, 6]},
+    {"attr": "args.missing", "op": "exists"},
+]
+ARGS = [{}, {"amount": 20}, {"amount": 9000}, {"to": "a@acme.example"}, {"to": "x@gmail.com"}, {"to": "x@@y"}]
+SEVERITIES = list(Severity)
+CLASSES = list(DataClassification)
+
+
+def chance(percent: int) -> st.SearchStrategy[bool]:
+    """Weighted boolean: early-exit conditions are kept rare so deep layers get exercised."""
+    # Hypothesis biases integers toward 0, so the rare outcome is placed at the top of the range.
+    return st.integers(0, 99).map(lambda n: n >= 100 - percent)
+
+
+@st.composite
+def rules(draw: st.DrawFn) -> list[dict[str, Any]]:
+    out = []
+    for i in range(draw(st.integers(0, 5))):
+        rule: dict[str, Any] = {
+            "id": f"r{i}",
+            "effect": draw(st.sampled_from(["deny", "require_approval", "allow"])),
+            "match": {"tools": draw(st.lists(st.sampled_from(TOOL_PATTERNS), min_size=1, max_size=2))},
+            "conditions": draw(st.lists(st.sampled_from(CONDITIONS), max_size=2)),
+        }
+        if draw(st.booleans()):
+            rule["match"]["agent_roles"] = draw(
+                st.lists(st.sampled_from(AGENT_ROLES), min_size=1, max_size=2)
+            )
+        if rule["effect"] == "allow" and draw(st.booleans()):
+            rule["obligations"] = {"redact_output": ["credit_card"]}
+        out.append(rule)
+    return out
+
+
+@st.composite
+def policies(draw: st.DrawFn) -> CompiledPolicy:
+    broad = st.sampled_from(["*", "*", "*", *TOOL_PATTERNS])
+    agent_roles = {
+        name: {"capabilities": [{"tools": draw(st.lists(broad, min_size=1, max_size=3))}]}
+        for name in ("support", "reader", "finance")
+        if draw(chance(85))
+    }
+    user_roles = {
+        "customer": {"permissions": ["crm.read"]},
+        "support_staff": {"permissions": draw(st.sampled_from([["crm.read", "payments.*"], ["*"], []]))},
+    }
+    doc = {
+        "agent_roles": agent_roles,
+        "user_roles": user_roles,
+        "rules": draw(rules()),
+        "settings": {
+            "irreversible_requires_approval": draw(st.booleans()),
+            "untrusted_egress_action": draw(st.sampled_from(["require_approval", "deny", "allow"])),
+            "deny_at_risk": draw(st.sampled_from([None, "high", "critical"])),
+            "approval_at_risk": draw(st.sampled_from([None, "medium", "high"])),
+            "restricted_mode_requires_approval": draw(st.booleans()),
+        },
+    }
+    return CompiledPolicy.compile(PolicyDocument.model_validate(doc), version=1)
+
+
+@st.composite
+def inputs(draw: st.DrawFn) -> PolicyInput:
+    common = [t for t in TOOL_NAMES if t not in ("unknown.tool", "admin.export_all")]
+    tool_name = draw(st.sampled_from(TOOL_NAMES) if draw(chance(10)) else st.sampled_from(common))
+    op_hash = "op-" + draw(st.sampled_from(["a", "b"]))
+    grants = tuple(
+        GrantFacts(
+            f"g{i}",
+            tuple(draw(st.lists(st.sampled_from(TOOL_PATTERNS), min_size=1, max_size=2))),
+            expires_at=NOW + timedelta(minutes=draw(st.integers(-120, 120))),
+            revoked=draw(st.booleans()),
+        )
+        for i in range(draw(st.integers(0, 2)))
+    )
+    user = None
+    if draw(st.booleans()):
+        user = UserFacts("u1", frozenset(draw(st.lists(st.sampled_from(USER_ROLES), min_size=1, max_size=2))))
+    approval = None
+    if draw(st.booleans()):
+        approval = ApprovalFacts(
+            "ap1",
+            draw(st.sampled_from([op_hash, "op-other"])),
+            draw(st.sampled_from(list(ApprovalStatus))),
+            expires_at=NOW + timedelta(minutes=30),
+            execute_before=NOW + timedelta(minutes=draw(st.integers(-10, 10))),
+        )
+    return PolicyInput(
+        tenant=TenantFacts(id="t1", kill_switch=draw(chance(3))),
+        agent=AgentFacts(
+            id="a1",
+            slug="bot",
+            status=AgentStatus.SUSPENDED if draw(chance(3)) else AgentStatus.ACTIVE,
+            roles=frozenset(draw(st.lists(st.sampled_from(AGENT_ROLES), min_size=1, max_size=3))),
+            restricted_mode=draw(chance(20)),
+            requires_user_context=draw(chance(10)),
+        ),
+        tool=TOOLS.get(tool_name),
+        tool_name=tool_name,
+        args=draw(st.sampled_from(ARGS)),
+        operation_hash=op_hash,
+        now=NOW,
+        argument_errors=("bad",) if draw(chance(3)) else (),
+        user=user,
+        user_context_error="token_expired" if draw(chance(3)) else None,
+        grants=grants,
+        session=SessionFacts(
+            labels=frozenset(
+                draw(st.lists(st.sampled_from(["untrusted_content", "injection_observed"]), max_size=2))
+            ),
+            max_classification=draw(st.sampled_from(CLASSES)),
+        ),
+        risk=RiskFacts(0.5, draw(st.sampled_from(SEVERITIES)), frozenset()),
+        approval=approval,
+    )
+
+
+def rank(d: Decision) -> int:
+    return d.rank
+
+
+CFG = settings(max_examples=400, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+
+
+@CFG
+@given(policies(), inputs())
+def test_i1_determinism(p: CompiledPolicy, x: PolicyInput) -> None:
+    assert evaluate(x, p) == evaluate(x, p)
+
+
+@CFG
+@given(policies(), inputs())
+def test_i2_identity_stops_always_deny(p: CompiledPolicy, x: PolicyInput) -> None:
+    for stopped in (
+        replace(x, tenant=replace(x.tenant, kill_switch=True)),
+        replace(x, agent=replace(x.agent, status=AgentStatus.SUSPENDED)),
+    ):
+        assert evaluate(stopped, p).decision == Decision.DENY
+
+
+@CFG
+@given(policies(), inputs())
+def test_i3_no_capability_means_deny(p: CompiledPolicy, x: PolicyInput) -> None:
+    stripped = replace(x, agent=replace(x.agent, roles=frozenset()), grants=())
+    assert evaluate(stripped, p).decision == Decision.DENY
+
+
+@CFG
+@given(policies(), inputs())
+def test_i4_risk_monotonicity(p: CompiledPolicy, x: PolicyInput) -> None:
+    ranks = [
+        rank(evaluate(replace(x, risk=RiskFacts(0.5, s, frozenset({"prompt_injection"}))), p).decision)
+        for s in SEVERITIES
+    ]
+    assert ranks == sorted(ranks), ranks
+
+
+@CFG
+@given(policies(), inputs())
+def test_i5_session_taint_monotonicity(p: CompiledPolicy, x: PolicyInput) -> None:
+    base = rank(evaluate(x, p).decision)
+    more_labels = replace(x, session=replace(x.session, labels=x.session.labels | {"untrusted_content"}))
+    higher = replace(x, session=replace(x.session, max_classification=DataClassification.RESTRICTED))
+    assert rank(evaluate(more_labels, p).decision) >= base
+    assert rank(evaluate(higher, p).decision) >= base
+
+
+@CFG
+@given(policies(), inputs())
+def test_i6_restricted_mode_never_relaxes(p: CompiledPolicy, x: PolicyInput) -> None:
+    free = replace(x, agent=replace(x.agent, restricted_mode=False))
+    restricted = replace(x, agent=replace(x.agent, restricted_mode=True))
+    assert rank(evaluate(restricted, p).decision) >= rank(evaluate(free, p).decision)
+
+
+@CFG
+@given(policies(), inputs())
+def test_i7_approval_semantics(p: CompiledPolicy, x: PolicyInput) -> None:
+    without = evaluate(replace(x, approval=None), p)
+    with_approval = evaluate(x, p)
+    if without.decision == Decision.DENY:
+        assert with_approval.decision == Decision.DENY
+    if without.decision == Decision.ALLOW:
+        assert with_approval.decision == Decision.ALLOW
+    if with_approval.approval_used is not None:
+        assert x.approval is not None
+        assert x.approval.operation_hash == x.operation_hash
+        assert x.approval.status == ApprovalStatus.APPROVED
+    if x.approval is not None and x.approval.operation_hash != x.operation_hash:
+        assert with_approval.decision != Decision.ALLOW or without.decision == Decision.ALLOW
+
+
+@CFG
+@given(policies(), inputs())
+def test_i8_dead_grants_are_inert(p: CompiledPolicy, x: PolicyInput) -> None:
+    dead = (
+        GrantFacts("dead-1", ("*",), expires_at=NOW - timedelta(seconds=1)),
+        GrantFacts("dead-2", ("*",), expires_at=NOW + timedelta(days=1), revoked=True),
+    )
+    assert evaluate(replace(x, grants=x.grants + dead), p).decision == evaluate(x, p).decision
+
+
+@CFG
+@given(
+    policies(), inputs(), st.sampled_from(TOOL_PATTERNS), st.lists(st.sampled_from(CONDITIONS), max_size=2)
+)
+def test_i9_adding_deny_rule_never_relaxes(
+    p: CompiledPolicy, x: PolicyInput, pattern: str, conds: list[dict[str, Any]]
+) -> None:
+    doc = p.document.model_dump(mode="json")
+    doc["rules"] = [
+        *doc["rules"],
+        {"id": "extra-deny", "effect": "deny", "match": {"tools": [pattern]}, "conditions": conds},
+    ]
+    stricter = CompiledPolicy.compile(PolicyDocument.model_validate(doc), version=2)
+    assert rank(evaluate(x, stricter).decision) >= rank(evaluate(x, p).decision)
+
+
+def test_anti_monotone_risk_rules_are_rejected() -> None:
+    """The validator guards I4 against tenant-authored rules such as 'deny if risk < high'."""
+    for op, value in (("lt", "high"), ("neq", "critical"), ("not_contains", "x"), ("in", ["low"])):
+        try:
+            PolicyDocument.model_validate(
+                {
+                    "rules": [
+                        {
+                            "id": "inv",
+                            "effect": "deny",
+                            "match": {"tools": ["*"]},
+                            "conditions": [
+                                {
+                                    "attr": "risk.level" if op != "not_contains" else "session.labels",
+                                    "op": op,
+                                    "value": value,
+                                }
+                            ],
+                        }
+                    ]
+                }
+            )
+        except ValidationError:
+            continue
+        raise AssertionError(f"anti-monotone operator {op} was accepted")

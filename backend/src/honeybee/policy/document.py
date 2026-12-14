@@ -1,0 +1,262 @@
+"""Policy document schema (policy-as-code).
+
+A tenant's authorization policy is a single versioned JSON document with:
+
+* ``agent_roles``: RBAC for agents. Roles grant *capabilities* (tool patterns x resource patterns).
+* ``user_roles``: RBAC for delegated end users. Roles grant *permissions* that tools require.
+* ``rules``: ABAC guardrails with effect ``deny`` | ``require_approval`` | ``allow``.
+  ``allow`` rules attach obligations (e.g. output redaction) but can never grant a capability:
+  capability comes only from roles and time-limited grants (deny by default).
+* ``settings``: built-in safety invariants (irreversible operations, information flow, risk).
+* ``response_rules``: incident-response playbooks (consumed by the response engine).
+
+Validation enforces hard limits (document size, rule count, pattern length) so that a policy
+cannot degrade evaluation performance, and there are no regular expressions anywhere.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from honeybee.canonical import sha256_canonical
+from honeybee.domain import DataClassification, Severity
+
+MAX_RULES = 500
+MAX_ROLES = 200
+MAX_PATTERNS = 64
+MAX_PATTERN_LEN = 256
+MAX_CONDITIONS = 16
+
+_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,63}$")
+_ROLE_RE = re.compile(r"^[a-z0-9][a-z0-9_.:-]{0,63}$")
+_PATTERN_RE = re.compile(r"^[A-Za-z0-9_.:/*@-]{1,256}$")
+ATTRIBUTE_ROOTS = ("agent", "user", "tool", "resource", "args", "session", "risk", "request")
+_ATTR_RE = re.compile(r"^[a-z_]+(\.[A-Za-z0-9_-]{1,64}){0,8}$")
+
+ConditionOp = Literal[
+    "eq",
+    "neq",
+    "in",
+    "not_in",
+    "contains",
+    "not_contains",
+    "contains_any",
+    "gt",
+    "gte",
+    "lt",
+    "lte",
+    "between",
+    "not_between",
+    "glob",
+    "not_glob",
+    "exists",
+    "not_exists",
+    "domain_in",
+    "domain_not_in",
+]
+
+
+def _check_patterns(values: list[str]) -> list[str]:
+    if len(values) > MAX_PATTERNS:
+        raise ValueError(f"at most {MAX_PATTERNS} patterns")
+    for v in values:
+        if not _PATTERN_RE.fullmatch(v):
+            raise ValueError(f"invalid pattern {v!r} (allowed: letters, digits, _ . : / @ - and '*')")
+    return values
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class Condition(_Strict):
+    attr: str
+    op: ConditionOp
+    value: Any = None
+
+    @field_validator("attr")
+    @classmethod
+    def _attr_path(cls, v: str) -> str:
+        if not _ATTR_RE.fullmatch(v) or v.split(".", 1)[0] not in ATTRIBUTE_ROOTS:
+            raise ValueError(f"attribute must start with one of {ATTRIBUTE_ROOTS}")
+        return v
+
+    @model_validator(mode="after")
+    def _value_shape(self) -> Condition:
+        op, value = self.op, self.value
+        if op in ("exists", "not_exists"):
+            if value is not None:
+                raise ValueError(f"{op} takes no value")
+        elif op in ("between", "not_between"):
+            if (
+                not isinstance(value, list)
+                or len(value) != 2
+                or not all(isinstance(x, int | float) and not isinstance(x, bool) for x in value)
+                or value[0] > value[1]
+            ):
+                raise ValueError(f"{op} requires [low, high] numbers")
+        elif op in ("in", "not_in", "contains_any", "domain_in", "domain_not_in"):
+            if not isinstance(value, list) or not value or len(value) > 256:
+                raise ValueError(f"{op} requires a non-empty list (max 256)")
+        elif op in ("gt", "gte", "lt", "lte"):
+            if isinstance(value, bool) or not isinstance(value, int | float | str):
+                raise ValueError(f"{op} requires a number or an ordered level name")
+        elif op in ("glob", "not_glob"):
+            patterns = value if isinstance(value, list) else [value]
+            if not all(isinstance(p, str) and 0 < len(p) <= MAX_PATTERN_LEN for p in patterns):
+                raise ValueError(f"{op} requires pattern string(s)")
+        elif value is None:
+            raise ValueError(f"{op} requires a value")
+        return self
+
+
+class RuleMatch(_Strict):
+    tools: list[str] = Field(min_length=1)
+    agents: list[str] = Field(default_factory=lambda: ["*"])
+    agent_roles: list[str] = Field(default_factory=list)
+    user_roles: list[str] = Field(default_factory=list)
+    environments: list[str] = Field(default_factory=list)
+
+    _v_tools = field_validator("tools", "agents")(_check_patterns)
+
+
+class Obligations(_Strict):
+    # DLP data types to redact from tool output before it reaches the agent ("*" = all).
+    redact_output: list[str] = Field(default_factory=list)
+    max_output_items: int | None = Field(default=None, ge=1, le=10_000)
+    quarantine_output_at: Severity | None = None
+
+
+def _check_id(v: str) -> str:
+    if not _ID_RE.fullmatch(v):
+        raise ValueError("id must match ^[a-z0-9][a-z0-9_.-]{0,63}$")
+    return v
+
+
+# Operators that are monotone non-decreasing in "how risky" an attribute is. Restrictive rules
+# may only use these on risk/session attributes, so higher risk or more session taint can never
+# make a decision MORE permissive (ADR-0004). Without this, a rule such as
+# ``deny if risk.level < high`` would invert the guarantee.
+MONOTONE_OPS = frozenset({"gt", "gte", "contains", "contains_any", "exists"})
+MONOTONE_ROOTS = ("risk.", "session.")
+
+
+class Rule(_Strict):
+    id: str
+    description: str = Field(default="", max_length=500)
+    effect: Literal["deny", "require_approval", "allow"]
+    match: RuleMatch
+    conditions: list[Condition] = Field(default_factory=list, max_length=MAX_CONDITIONS)
+    obligations: Obligations | None = None
+
+    _v_id = field_validator("id")(_check_id)
+
+    @model_validator(mode="after")
+    def _monotone_risk_conditions(self) -> Rule:
+        if self.effect == "allow":
+            return self
+        for cond in self.conditions:
+            if cond.attr.startswith(MONOTONE_ROOTS) and cond.op not in MONOTONE_OPS:
+                raise ValueError(
+                    f"rule {self.id}: restrictive rules may only use {sorted(MONOTONE_OPS)} on "
+                    f"risk/session attributes (got {cond.op} on {cond.attr}); otherwise higher risk "
+                    "could relax a decision"
+                )
+        return self
+
+
+class Capability(_Strict):
+    tools: list[str] = Field(min_length=1)
+    resources: list[str] = Field(default_factory=lambda: ["*"])
+
+    _v = field_validator("tools", "resources")(_check_patterns)
+
+
+class AgentRole(_Strict):
+    description: str = Field(default="", max_length=500)
+    capabilities: list[Capability] = Field(default_factory=list, max_length=MAX_PATTERNS)
+
+
+class UserRole(_Strict):
+    description: str = Field(default="", max_length=500)
+    permissions: list[str] = Field(default_factory=list)
+
+    _v = field_validator("permissions")(_check_patterns)
+
+
+class PolicySettings(_Strict):
+    irreversible_requires_approval: bool = True
+    # Information-flow rule (ADR-0006): egress after untrusted content + sensitive data.
+    untrusted_egress_action: Literal["require_approval", "deny", "allow"] = "require_approval"
+    untrusted_egress_min_classification: DataClassification = DataClassification.CONFIDENTIAL
+    # Monotonic risk escalation (ADR-0004). None disables the respective escalation.
+    deny_at_risk: Severity | None = Severity.CRITICAL
+    approval_at_risk: Severity | None = Severity.HIGH
+    restricted_mode_requires_approval: bool = True
+    quarantine_output_at: Severity | None = Severity.HIGH
+    approval_ttl_seconds: int = Field(default=900, ge=60, le=86_400)
+    approval_execute_window_seconds: int = Field(default=600, ge=30, le=86_400)
+    max_grant_duration_hours: int = Field(default=168, ge=1, le=24 * 90)
+    allow_self_approval: bool = False
+
+
+ResponseActionName = Literal[
+    "create_incident", "notify", "restrict_agent", "propose_suspension", "suspend_agent", "revoke_grants"
+]
+
+
+class ResponseTrigger(_Strict):
+    min_severity: Severity = Severity.HIGH
+    categories: list[str] = Field(default_factory=list)
+    event_types: list[str] = Field(default_factory=list)
+    detectors: list[str] = Field(default_factory=list)
+
+
+class ResponseRule(_Strict):
+    id: str
+    description: str = Field(default="", max_length=500)
+    when: ResponseTrigger
+    actions: list[ResponseActionName] = Field(min_length=1)
+
+    _v_id = field_validator("id")(_check_id)
+
+
+class PolicyDocument(_Strict):
+    schema_version: Literal["1.0"] = "1.0"
+    description: str = Field(default="", max_length=2000)
+    settings: PolicySettings = Field(default_factory=PolicySettings)
+    agent_roles: dict[str, AgentRole] = Field(default_factory=dict)
+    user_roles: dict[str, UserRole] = Field(default_factory=dict)
+    rules: list[Rule] = Field(default_factory=list, max_length=MAX_RULES)
+    response_rules: list[ResponseRule] = Field(default_factory=list, max_length=100)
+
+    @field_validator("agent_roles", "user_roles")
+    @classmethod
+    def _role_names(cls, v: dict[str, Any]) -> dict[str, Any]:
+        if len(v) > MAX_ROLES:
+            raise ValueError(f"at most {MAX_ROLES} roles")
+        for name in v:
+            if not _ROLE_RE.fullmatch(name):
+                raise ValueError(f"invalid role name {name!r}")
+        return v
+
+    @model_validator(mode="after")
+    def _unique_ids(self) -> PolicyDocument:
+        ids = [r.id for r in self.rules]
+        if len(ids) != len(set(ids)):
+            raise ValueError("rule ids must be unique")
+        rids = [r.id for r in self.response_rules]
+        if len(rids) != len(set(rids)):
+            raise ValueError("response rule ids must be unique")
+        return self
+
+    def content_hash(self) -> str:
+        return sha256_canonical(self.model_dump(mode="json"))
+
+
+DEFAULT_POLICY = PolicyDocument(
+    description="Default deny-by-default policy. No agent can call any tool until a role grants it.",
+)

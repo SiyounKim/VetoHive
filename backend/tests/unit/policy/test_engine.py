@@ -1,0 +1,322 @@
+"""Layer-by-layer behaviour of the policy engine (SR-05, SR-06, SR-08, SR-11, SR-12, SR-13)."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+
+import pytest
+
+from honeybee.domain import AgentStatus, ApprovalStatus, DataClassification, Decision, Severity
+from honeybee.policy import (
+    ApprovalFacts,
+    GrantFacts,
+    RiskFacts,
+    SessionFacts,
+    TenantFacts,
+    UserFacts,
+    evaluate,
+)
+from tests.unit.policy.factories import inp, later, policy
+
+P = policy()
+
+
+def decide(x, p=P):  # type: ignore[no-untyped-def]
+    return evaluate(x, p)
+
+
+# ---- Layer 0: identity ----------------------------------------------------------------
+
+
+def test_allowed_baseline() -> None:
+    r = decide(inp("kb.search"))
+    assert r.decision == Decision.ALLOW
+    assert r.capability_source == "role:support"
+
+
+@pytest.mark.parametrize(
+    ("change", "code"),
+    [
+        ({"tenant": TenantFacts(id="t", kill_switch=True)}, "tenant_kill_switch"),
+        ({"tenant": TenantFacts(id="t", status="suspended")}, "tenant_inactive"),  # type: ignore[arg-type]
+    ],
+)
+def test_tenant_level_stops(change: dict[str, object], code: str) -> None:
+    r = decide(inp("kb.search", **change))
+    assert r.decision == Decision.DENY
+    assert r.reason_codes == [code]
+
+
+@pytest.mark.parametrize("status", [AgentStatus.SUSPENDED, AgentStatus.DECOMMISSIONED])
+def test_suspended_agent_denied_even_with_valid_approval(status: AgentStatus) -> None:
+    base = inp("payments.refund", user=UserFacts("staff", frozenset({"support_staff"})))
+    approval = ApprovalFacts(
+        "a1", base.operation_hash, ApprovalStatus.APPROVED, later(hours=1), later(minutes=5)
+    )
+    r = decide(replace(base, agent=replace(base.agent, status=status), approval=approval))
+    assert r.decision == Decision.DENY
+    assert r.reason_codes == [f"agent_{status.value}"]
+
+
+# ---- Layer 1/2: tool and capability ---------------------------------------------------
+
+
+def test_unknown_tool_denied() -> None:
+    assert decide(inp("shell.exec")).reason_codes == ["unknown_tool"]
+
+
+def test_decoy_tool_denied_with_distinct_code() -> None:
+    assert decide(inp("admin.export_all")).reason_codes == ["decoy_tool"]
+
+
+def test_invalid_arguments_denied() -> None:
+    r = decide(inp("kb.search", argument_errors=("query: required",)))
+    assert r.reason_codes == ["invalid_arguments"]
+
+
+def test_deny_by_default_without_capability() -> None:
+    reader = inp("crm.get_customer")
+    reader = replace(reader, agent=replace(reader.agent, roles=frozenset({"reader"})))
+    assert decide(reader).reason_codes == ["no_capability"]
+    nobody = replace(reader, agent=replace(reader.agent, roles=frozenset()))
+    assert decide(nobody).reason_codes == ["no_capability"]
+
+
+def test_undefined_role_grants_nothing() -> None:
+    x = inp("kb.search")
+    x = replace(x, agent=replace(x.agent, roles=frozenset({"superuser"})))
+    assert decide(x).decision == Decision.DENY
+
+
+def test_resource_patterns_restrict_capability() -> None:
+    p = policy(
+        agent_roles={
+            "scoped": {"capabilities": [{"tools": ["crm.get_customer"], "resources": ["crm:customer/eu-*"]}]}
+        }
+    )
+    x = inp("crm.get_customer", resource="crm:customer/eu-17")
+    x = replace(x, agent=replace(x.agent, roles=frozenset({"scoped"})))
+    assert decide(x, p).decision == Decision.ALLOW
+    assert decide(replace(x, resource="crm:customer/us-3"), p).reason_codes == ["no_capability"]
+    assert decide(replace(x, resource=None), p).reason_codes == ["no_capability"]
+
+
+def test_time_limited_grant() -> None:
+    x = inp("crm.get_customer")
+    x = replace(x, agent=replace(x.agent, roles=frozenset()))
+    active = GrantFacts("g1", ("crm.*",), expires_at=later(hours=1))
+    expired = GrantFacts("g2", ("crm.*",), expires_at=later(seconds=-1))
+    revoked = GrantFacts("g3", ("crm.*",), expires_at=later(hours=1), revoked=True)
+    assert decide(replace(x, grants=(active,))).capability_source == "grant:g1"
+    assert decide(replace(x, grants=(expired,))).reason_codes == ["no_capability"]
+    assert decide(replace(x, grants=(revoked,))).reason_codes == ["no_capability"]
+
+
+# ---- Layer 3: delegation ----------------------------------------------------------------
+
+
+def test_confused_deputy_blocked() -> None:
+    """AC-03: the agent may refund, but the customer it acts for may not."""
+    customer = UserFacts("cust-42", frozenset({"customer"}))
+    r = decide(inp("payments.refund", user=customer))
+    assert r.decision == Decision.DENY
+    assert r.reason_codes == ["user_not_permitted"]
+
+
+def test_invalid_user_context_never_degrades_to_autonomous() -> None:
+    r = decide(inp("kb.search", user_context_error="token_expired"))
+    assert r.reason_codes == ["user_context_invalid"]
+
+
+def test_user_context_required() -> None:
+    x = inp("kb.search")
+    x = replace(x, agent=replace(x.agent, requires_user_context=True))
+    assert decide(x).reason_codes == ["user_context_required"]
+    assert decide(replace(x, user=UserFacts("u", frozenset({"customer"})))).decision == Decision.ALLOW
+
+
+# ---- Layer 4: rules ---------------------------------------------------------------------
+
+
+REFUND_RULES = [
+    {
+        "id": "refund-limit",
+        "effect": "deny",
+        "description": "Refunds above 5000 are never automated",
+        "match": {"tools": ["payments.refund"]},
+        "conditions": [{"attr": "args.amount", "op": "gt", "value": 5000}],
+    },
+    {
+        "id": "external-email",
+        "effect": "require_approval",
+        "match": {"tools": ["email.send"]},
+        "conditions": [{"attr": "args.to", "op": "domain_not_in", "value": ["acme.example"]}],
+    },
+    {
+        "id": "redact-crm",
+        "effect": "allow",
+        "match": {"tools": ["crm.*"]},
+        "obligations": {"redact_output": ["credit_card", "kr_rrn"], "max_output_items": 50},
+    },
+]
+RP = policy(rules=REFUND_RULES)
+STAFF = UserFacts("staff-1", frozenset({"support_staff"}))
+
+
+def test_deny_rule_applies() -> None:
+    r = decide(inp("payments.refund", user=STAFF, args={"amount": 9000}), RP)
+    assert r.decision == Decision.DENY
+    assert r.matched_rules == ("refund-limit",)
+
+
+def test_missing_attribute_fails_closed_for_deny_rule() -> None:
+    """Omitting 'amount' must not skip the limit (tri-state: indeterminate -> rule applies)."""
+    r = decide(inp("payments.refund", user=STAFF, args={}), RP)
+    assert r.decision == Decision.DENY
+    assert "indeterminate" in r.reasons[0].message
+
+
+def test_unparseable_recipient_fails_closed() -> None:
+    r = decide(inp("email.send", args={"to": "ceo@acme.example@evil.example"}), RP)
+    assert r.decision == Decision.REQUIRE_APPROVAL
+    assert "external-email" in r.matched_rules
+
+
+def test_internal_email_allowed_external_escalated() -> None:
+    assert decide(inp("email.send", args={"to": "team@acme.example"}), RP).decision == Decision.ALLOW
+    assert decide(inp("email.send", args={"to": "x@gmail.com"}), RP).decision == Decision.REQUIRE_APPROVAL
+
+
+def test_allow_rule_attaches_obligations_but_never_grants() -> None:
+    r = decide(inp("crm.get_customer"), RP)
+    assert r.decision == Decision.ALLOW
+    assert r.obligations.redact_output == frozenset({"credit_card", "kr_rrn"})
+    assert r.obligations.max_output_items == 50
+    x = inp("crm.get_customer")
+    x = replace(x, agent=replace(x.agent, roles=frozenset()))
+    assert decide(x, RP).reason_codes == ["no_capability"]
+
+
+def test_deny_overrides_allow_and_approval() -> None:
+    p = policy(
+        rules=[
+            {"id": "a", "effect": "allow", "match": {"tools": ["kb.*"]}},
+            {"id": "b", "effect": "require_approval", "match": {"tools": ["kb.*"]}},
+            {"id": "c", "effect": "deny", "match": {"tools": ["kb.search"]}},
+        ]
+    )
+    r = decide(inp("kb.search"), p)
+    assert r.decision == Decision.DENY
+    assert [x.rule_id for x in r.reasons] == ["c"]
+
+
+def test_rule_matching_on_user_roles_and_environment() -> None:
+    p = policy(
+        rules=[
+            {"id": "prod-only", "effect": "deny", "match": {"tools": ["*"], "environments": ["staging"]}},
+            {
+                "id": "cust",
+                "effect": "require_approval",
+                "match": {"tools": ["kb.*"], "user_roles": ["customer"]},
+            },
+        ]
+    )
+    assert decide(inp("kb.search"), p).decision == Decision.ALLOW
+    cust = inp("kb.search", user=UserFacts("c", frozenset({"customer"})))
+    assert decide(cust, p).decision == Decision.REQUIRE_APPROVAL
+    staging = replace(cust, agent=replace(cust.agent, environment="staging"))
+    assert decide(staging, p).decision == Decision.DENY
+
+
+# ---- Layer 5: risk, flow, operation ----------------------------------------------------
+
+
+def test_critical_risk_denies_high_risk_escalates() -> None:
+    assert decide(inp("kb.search", risk=RiskFacts(0.99, Severity.CRITICAL))).reason_codes == [
+        "risk_threshold_deny"
+    ]
+    r = decide(inp("kb.search", risk=RiskFacts(0.8, Severity.HIGH)))
+    assert r.decision == Decision.REQUIRE_APPROVAL
+    assert r.reason_codes == ["risk_threshold_approval"]
+
+
+def test_high_risk_does_not_escalate_pure_computation() -> None:
+    assert decide(inp("calc.eval", risk=RiskFacts(0.8, Severity.HIGH))).decision == Decision.ALLOW
+
+
+def test_lethal_trifecta_information_flow_rule() -> None:
+    """AC-01: untrusted content + confidential data + egress -> approval."""
+    tainted = SessionFacts(frozenset({"untrusted_content"}), DataClassification.CONFIDENTIAL)
+    r = decide(inp("email.send", session=tainted, args={"to": "team@acme.example"}))
+    assert r.decision == Decision.REQUIRE_APPROVAL
+    assert r.reason_codes == ["untrusted_egress"]
+    # Either factor alone is not enough.
+    only_untrusted = SessionFacts(frozenset({"untrusted_content"}), DataClassification.INTERNAL)
+    only_sensitive = SessionFacts(frozenset(), DataClassification.RESTRICTED)
+    assert decide(inp("email.send", session=only_untrusted)).decision == Decision.ALLOW
+    assert decide(inp("email.send", session=only_sensitive)).decision == Decision.ALLOW
+    deny_mode = policy(settings={"untrusted_egress_action": "deny"})
+    assert decide(inp("email.send", session=tainted), deny_mode).reason_codes == ["untrusted_egress"]
+    assert decide(inp("email.send", session=tainted), deny_mode).decision == Decision.DENY
+
+
+def test_irreversible_requires_approval_by_default() -> None:
+    r = decide(inp("payments.refund", user=STAFF))
+    assert r.decision == Decision.REQUIRE_APPROVAL
+    assert r.reason_codes == ["irreversible_operation"]
+
+
+def test_restricted_mode() -> None:
+    x = inp("tickets.update")
+    x = replace(x, agent=replace(x.agent, restricted_mode=True))
+    assert decide(x).reason_codes == ["agent_restricted_mode"]
+    reads = replace(x, tool_name="kb.search", tool=inp("kb.search").tool)
+    assert decide(reads).decision == Decision.ALLOW
+
+
+# ---- Layer 6: approvals -----------------------------------------------------------------
+
+
+def _approval(
+    status: ApprovalStatus = ApprovalStatus.APPROVED, op: str = "op-hash-1", **kw: object
+) -> ApprovalFacts:
+    return ApprovalFacts(
+        "appr-1",
+        op,
+        status,
+        kw.get("expires_at", later(hours=1)),
+        kw.get("execute_before", later(minutes=5)),  # type: ignore[arg-type]
+    )
+
+
+def test_valid_approval_satisfies_requirement() -> None:
+    r = decide(inp("payments.refund", user=STAFF, approval=_approval()))
+    assert r.decision == Decision.ALLOW
+    assert r.approval_used == "appr-1"
+
+
+@pytest.mark.parametrize(
+    ("approval", "code"),
+    [
+        (_approval(op="different-op"), "approval_operation_mismatch"),  # AC-04 scope substitution
+        (_approval(ApprovalStatus.CONSUMED), "approval_already_used"),  # AC-05 replay
+        (_approval(ApprovalStatus.DENIED), "approval_denied"),
+        (_approval(ApprovalStatus.EXPIRED), "approval_expired"),
+        (_approval(execute_before=later(seconds=-1)), "approval_expired"),
+    ],
+)
+def test_unusable_approvals_deny(approval: ApprovalFacts, code: str) -> None:
+    r = decide(inp("payments.refund", user=STAFF, approval=approval))
+    assert r.decision == Decision.DENY
+    assert r.reason_codes == [code]
+
+
+def test_pending_approval_keeps_waiting() -> None:
+    r = decide(inp("payments.refund", user=STAFF, approval=_approval(ApprovalStatus.PENDING)))
+    assert r.decision == Decision.REQUIRE_APPROVAL
+
+
+def test_approval_cannot_override_deny() -> None:
+    r = decide(inp("payments.refund", user=STAFF, args={"amount": 9000}, approval=_approval()), RP)
+    assert r.decision == Decision.DENY
+    assert r.reason_codes == ["policy_rule_deny"]

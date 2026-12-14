@@ -1,0 +1,115 @@
+"""Immutable facts the policy engine decides on.
+
+The gateway loads these from the database, the delegation token and the detection engine;
+the engine itself performs no I/O and reads no clock (``now`` is a fact). This is what makes
+decisions reproducible and property-testable.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any
+
+from honeybee.domain import (
+    AgentStatus,
+    ApprovalStatus,
+    DataClassification,
+    Severity,
+    SideEffect,
+    TenantStatus,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class TenantFacts:
+    id: str
+    status: TenantStatus = TenantStatus.ACTIVE
+    kill_switch: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class AgentFacts:
+    id: str
+    slug: str
+    status: AgentStatus = AgentStatus.ACTIVE
+    roles: frozenset[str] = frozenset()
+    environment: str = "production"
+    restricted_mode: bool = False
+    requires_user_context: bool = False
+    labels: Mapping[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class GrantFacts:
+    id: str
+    tools: tuple[str, ...]
+    resources: tuple[str, ...] = ("*",)
+    expires_at: datetime | None = None
+    revoked: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class UserFacts:
+    subject: str
+    roles: frozenset[str] = frozenset()
+    attributes: Mapping[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class ToolFacts:
+    name: str
+    side_effect: SideEffect
+    data_classification: DataClassification = DataClassification.CONFIDENTIAL
+    egress: bool = False
+    ingests_untrusted: bool = False
+    category: str = "general"
+    required_user_permission: str | None = None
+    enabled: bool = True
+    is_decoy: bool = False
+    definition_hash: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class SessionFacts:
+    labels: frozenset[str] = frozenset()
+    max_classification: DataClassification = DataClassification.PUBLIC
+    tool_call_count: int = 0
+    denied_count: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class RiskFacts:
+    score: float = 0.0
+    level: Severity = Severity.INFO
+    categories: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True, slots=True)
+class ApprovalFacts:
+    id: str
+    operation_hash: str
+    status: ApprovalStatus
+    expires_at: datetime
+    execute_before: datetime | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class PolicyInput:
+    tenant: TenantFacts
+    agent: AgentFacts
+    tool: ToolFacts | None
+    tool_name: str
+    args: Mapping[str, Any]
+    operation_hash: str
+    now: datetime
+    resource: str | None = None
+    argument_errors: tuple[str, ...] = ()
+    user: UserFacts | None = None
+    user_context_error: str | None = None
+    grants: tuple[GrantFacts, ...] = ()
+    session: SessionFacts = field(default_factory=SessionFacts)
+    risk: RiskFacts = field(default_factory=RiskFacts)
+    approval: ApprovalFacts | None = None
+    source_ip: str | None = None
