@@ -39,6 +39,11 @@ pgdata/
 
 # Evaluation scratch (committed results live in evaluation/results)
 evaluation/.cache/
+# Harness checks (--limit runs, small trials): never reported
+evaluation/results/*-trial*
+# Samples derived from external benchmarks: rebuilt from pinned commits, only manifests are kept
+evaluation/datasets/agentdojo/*.jsonl
+evaluation/datasets/injecagent/*.jsonl
 
 # Local service data (Redis snapshots)
 *.rdb

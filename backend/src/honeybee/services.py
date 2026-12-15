@@ -90,7 +90,7 @@ class Services:
             ),
             keyring=KeyRing(parse_key_ring(settings.encryption_keys.get_secret_value())),
             audit=AuditLogger({1: audit_key}),
-            detection=build_default_engine(async_detectors=detectors),
+            detection=build_default_engine(use_ml=settings.ml_classifier_enabled, async_detectors=detectors),
             policies=PolicyStore(),
             limiter=limiter,
             connectors=connectors

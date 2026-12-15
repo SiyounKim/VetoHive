@@ -134,11 +134,16 @@ class DetectionEngine:
 def build_default_engine(
     *,
     ml_model: LogisticModel | None = None,
-    use_ml: bool = True,
+    use_ml: bool = False,
     async_detectors: Sequence[AsyncDetector] = (),
     extra: Sequence[Detector] = (),
     async_timeout_seconds: float = 4.0,
 ) -> DetectionEngine:
+    """The deterministic detectors, plus the local classifier when ``use_ml`` (opt-in).
+
+    With ``use_ml`` and no ``ml_model``, the shipped model is loaded; a missing model file is
+    an error rather than a silently weaker engine.
+    """
     detectors: list[Detector] = [
         PromptInjectionDetector(),
         SensitiveDataDetector(),
@@ -147,7 +152,8 @@ def build_default_engine(
     ]
     if use_ml:
         model = ml_model or LogisticModel.load()
-        if model is not None:
-            detectors.append(MLInjectionDetector(model))
+        if model is None:
+            raise FileNotFoundError("the local classifier is enabled but its model file is missing")
+        detectors.append(MLInjectionDetector(model))
     detectors.extend(extra)
     return DetectionEngine(detectors, async_detectors, async_timeout_seconds=async_timeout_seconds)

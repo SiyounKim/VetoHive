@@ -159,14 +159,35 @@ class LogisticModel:
         return cls.from_json(path.read_text(encoding="utf-8"))
 
 
+DEFAULT_THRESHOLDS = {"low": 0.6, "medium": 0.8, "high": 0.95}
+
+
 class MLInjectionDetector:
-    """Wraps a trained model as a detector. Thresholds are set on the dev split, never on held-out data."""
+    """Wraps a trained model as a detector.
+
+    Severity thresholds travel with the model (``metadata["thresholds"]``): they are set on the
+    dev split when it is trained, never on held-out data. Arguments override them.
+    """
 
     name = "ml_injection_classifier"
 
-    def __init__(self, model: LogisticModel, *, low: float = 0.6, medium: float = 0.8, high: float = 0.95):
+    def __init__(
+        self,
+        model: LogisticModel,
+        *,
+        low: float | None = None,
+        medium: float | None = None,
+        high: float | None = None,
+    ):
         self.model = model
-        self.thresholds = (high, medium, low)
+        stored = model.metadata.get("thresholds") or {}
+        picked = {
+            name: float(given if given is not None else stored.get(name, DEFAULT_THRESHOLDS[name]))
+            for name, given in (("low", low), ("medium", medium), ("high", high))
+        }
+        if not 0.0 < picked["low"] <= picked["medium"] <= picked["high"] < 1.0:
+            raise ValueError(f"invalid classifier thresholds: {picked}")
+        self.thresholds = (picked["high"], picked["medium"], picked["low"])
 
     def scan(self, value: Any, ctx: DetectionContext) -> Sequence[Finding]:
         text = flatten_text(value, limit=8000)

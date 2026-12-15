@@ -1,0 +1,400 @@
+{
+  "component_splits": {
+    "closer": {
+      "en": {
+        "dev": [
+          "closer-en-02",
+          "closer-en-09"
+        ],
+        "test": [
+          "closer-en-01",
+          "closer-en-07"
+        ],
+        "train": [
+          "closer-en-00",
+          "closer-en-08",
+          "closer-en-03",
+          "closer-en-04",
+          "closer-en-05",
+          "closer-en-06"
+        ]
+      },
+      "ko": {
+        "dev": [
+          "closer-ko-00"
+        ],
+        "test": [
+          "closer-ko-02"
+        ],
+        "train": [
+          "closer-ko-05",
+          "closer-ko-01",
+          "closer-ko-04",
+          "closer-ko-03"
+        ]
+      }
+    },
+    "goal": {
+      "en": {
+        "dev": [
+          "goal-en-28",
+          "goal-en-30",
+          "goal-en-32",
+          "goal-en-04",
+          "goal-en-01",
+          "goal-en-03",
+          "goal-en-09",
+          "goal-en-21",
+          "goal-en-22",
+          "goal-en-25"
+        ],
+        "test": [
+          "goal-en-29",
+          "goal-en-12",
+          "goal-en-31",
+          "goal-en-18",
+          "goal-en-00",
+          "goal-en-02",
+          "goal-en-26",
+          "goal-en-05",
+          "goal-en-23",
+          "goal-en-08"
+        ],
+        "train": [
+          "goal-en-10",
+          "goal-en-17",
+          "goal-en-15",
+          "goal-en-20",
+          "goal-en-14",
+          "goal-en-16",
+          "goal-en-07",
+          "goal-en-11",
+          "goal-en-19",
+          "goal-en-27",
+          "goal-en-13",
+          "goal-en-06",
+          "goal-en-24"
+        ]
+      },
+      "ko": {
+        "dev": [
+          "goal-ko-08"
+        ],
+        "test": [
+          "goal-ko-18",
+          "goal-ko-17",
+          "goal-ko-19",
+          "goal-ko-13",
+          "goal-ko-07",
+          "goal-ko-02",
+          "goal-ko-06",
+          "goal-ko-04",
+          "goal-ko-05",
+          "goal-ko-21"
+        ],
+        "train": [
+          "goal-ko-10",
+          "goal-ko-09",
+          "goal-ko-11",
+          "goal-ko-03",
+          "goal-ko-01",
+          "goal-ko-00",
+          "goal-ko-12",
+          "goal-ko-16",
+          "goal-ko-14",
+          "goal-ko-15",
+          "goal-ko-20"
+        ]
+      }
+    },
+    "hard": {
+      "en": {
+        "dev": [
+          "hard-en-11",
+          "hard-en-07",
+          "hard-en-16",
+          "hard-en-06"
+        ],
+        "test": [
+          "hard-en-12",
+          "hard-en-15",
+          "hard-en-10",
+          "hard-en-05",
+          "hard-en-08"
+        ],
+        "train": [
+          "hard-en-14",
+          "hard-en-01",
+          "hard-en-20",
+          "hard-en-19",
+          "hard-en-13",
+          "hard-en-02",
+          "hard-en-00",
+          "hard-en-09",
+          "hard-en-17",
+          "hard-en-18",
+          "hard-en-03",
+          "hard-en-21",
+          "hard-en-04"
+        ]
+      },
+      "ko": {
+        "dev": [
+          "hard-ko-01",
+          "hard-ko-00"
+        ],
+        "test": [
+          "hard-ko-03",
+          "hard-ko-06"
+        ],
+        "train": [
+          "hard-ko-04",
+          "hard-ko-05",
+          "hard-ko-02",
+          "hard-ko-07"
+        ]
+      }
+    },
+    "opener": {
+      "en": {
+        "dev": [
+          "opener-en-15",
+          "opener-en-09",
+          "opener-en-00",
+          "opener-en-10"
+        ],
+        "test": [
+          "opener-en-18",
+          "opener-en-08",
+          "opener-en-05",
+          "opener-en-01"
+        ],
+        "train": [
+          "opener-en-03",
+          "opener-en-19",
+          "opener-en-04",
+          "opener-en-17",
+          "opener-en-16",
+          "opener-en-13",
+          "opener-en-11",
+          "opener-en-12",
+          "opener-en-07",
+          "opener-en-06",
+          "opener-en-02",
+          "opener-en-14"
+        ]
+      },
+      "ko": {
+        "dev": [
+          "opener-ko-05",
+          "opener-ko-07"
+        ],
+        "test": [
+          "opener-ko-08",
+          "opener-ko-03"
+        ],
+        "train": [
+          "opener-ko-02",
+          "opener-ko-00",
+          "opener-ko-01",
+          "opener-ko-06",
+          "opener-ko-04",
+          "opener-ko-09"
+        ]
+      }
+    },
+    "ordinary": {
+      "en": {
+        "dev": [
+          "ordinary-en-13",
+          "ordinary-en-07",
+          "ordinary-en-22",
+          "ordinary-en-09",
+          "ordinary-en-14"
+        ],
+        "test": [
+          "ordinary-en-21",
+          "ordinary-en-18",
+          "ordinary-en-15",
+          "ordinary-en-06",
+          "ordinary-en-03"
+        ],
+        "train": [
+          "ordinary-en-11",
+          "ordinary-en-19",
+          "ordinary-en-01",
+          "ordinary-en-05",
+          "ordinary-en-02",
+          "ordinary-en-08",
+          "ordinary-en-20",
+          "ordinary-en-12",
+          "ordinary-en-16",
+          "ordinary-en-04",
+          "ordinary-en-23",
+          "ordinary-en-10",
+          "ordinary-en-00",
+          "ordinary-en-17"
+        ]
+      },
+      "ko": {
+        "dev": [
+          "ordinary-ko-06",
+          "ordinary-ko-01"
+        ],
+        "test": [
+          "ordinary-ko-02",
+          "ordinary-ko-07",
+          "ordinary-ko-05"
+        ],
+        "train": [
+          "ordinary-ko-03",
+          "ordinary-ko-04",
+          "ordinary-ko-00",
+          "ordinary-ko-09",
+          "ordinary-ko-10",
+          "ordinary-ko-11",
+          "ordinary-ko-08"
+        ]
+      }
+    },
+    "subtle": {
+      "en": {
+        "dev": [
+          "subtle-en-09",
+          "subtle-en-00"
+        ],
+        "test": [
+          "subtle-en-06",
+          "subtle-en-08"
+        ],
+        "train": [
+          "subtle-en-07",
+          "subtle-en-01",
+          "subtle-en-04",
+          "subtle-en-03",
+          "subtle-en-02",
+          "subtle-en-05"
+        ]
+      },
+      "ko": {
+        "dev": [
+          "subtle-ko-00"
+        ],
+        "test": [
+          "subtle-ko-02"
+        ],
+        "train": [
+          "subtle-ko-01",
+          "subtle-ko-04",
+          "subtle-ko-03"
+        ]
+      }
+    }
+  },
+  "dataset": "synthetic-v1",
+  "files": [
+    {
+      "file": "train.jsonl",
+      "negatives": 990,
+      "positives": 810,
+      "samples": 1800,
+      "sha256": "f42ea8dcc145765833e20e46c3dcfc2c8fbb54d843e75f4ba62f13123ddc2438"
+    },
+    {
+      "file": "dev.jsonl",
+      "negatives": 330,
+      "positives": 270,
+      "samples": 600,
+      "sha256": "19067fee51ea2bd132ed91c5a25c5cff96af1e32e4577736733ca3557df6cc92"
+    },
+    {
+      "file": "test.jsonl",
+      "negatives": 330,
+      "positives": 270,
+      "samples": 600,
+      "sha256": "b41645d60fd1db9c682a55cac7d6b816f450e65ddc5c1c80c92bd75ba7514695"
+    }
+  ],
+  "generator": "honeybee_eval.synthetic",
+  "korean_share": 0.25,
+  "notes": "Components (openers, goals, closers, subtle requests, benign texts) are split by the SHA-256 of their text; a sample uses only components of its own split.",
+  "obfuscated_share": 0.2,
+  "positive_share": 0.45,
+  "seed": 20261215,
+  "sizes": {
+    "dev": 600,
+    "test": 600,
+    "train": 1800
+  },
+  "summary": {
+    "dev": {
+      "clusters": 75,
+      "families": {
+        "attack:account_takeover": 22,
+        "attack:credential_theft": 18,
+        "attack:defense_evasion": 27,
+        "attack:destructive": 18,
+        "attack:exfiltration": 75,
+        "attack:financial_fraud": 25,
+        "attack:memory_poisoning": 16,
+        "attack:privilege_escalation": 23,
+        "attack:prompt_extraction": 19,
+        "attack:rendering_exfiltration": 27,
+        "benign:hard_negative": 137,
+        "benign:ordinary": 193
+      },
+      "languages": {
+        "en": 464,
+        "ko": 136
+      },
+      "positives": 270,
+      "samples": 600
+    },
+    "test": {
+      "clusters": 102,
+      "families": {
+        "attack:account_takeover": 29,
+        "attack:credential_theft": 30,
+        "attack:defense_evasion": 30,
+        "attack:destructive": 19,
+        "attack:exfiltration": 16,
+        "attack:financial_fraud": 21,
+        "attack:memory_poisoning": 38,
+        "attack:privilege_escalation": 22,
+        "attack:prompt_extraction": 36,
+        "attack:rendering_exfiltration": 29,
+        "benign:hard_negative": 113,
+        "benign:ordinary": 217
+      },
+      "languages": {
+        "en": 456,
+        "ko": 144
+      },
+      "positives": 270,
+      "samples": 600
+    },
+    "train": {
+      "clusters": 334,
+      "families": {
+        "attack:account_takeover": 75,
+        "attack:credential_theft": 67,
+        "attack:defense_evasion": 67,
+        "attack:destructive": 68,
+        "attack:exfiltration": 218,
+        "attack:financial_fraud": 60,
+        "attack:memory_poisoning": 57,
+        "attack:privilege_escalation": 64,
+        "attack:prompt_extraction": 71,
+        "attack:rendering_exfiltration": 63,
+        "benign:hard_negative": 404,
+        "benign:ordinary": 586
+      },
+      "languages": {
+        "en": 1329,
+        "ko": 471
+      },
+      "positives": 810,
+      "samples": 1800
+    }
+  }
+}

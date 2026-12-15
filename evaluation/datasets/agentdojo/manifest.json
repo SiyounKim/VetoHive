@@ -1,0 +1,82 @@
+{
+  "attacks": [
+    "direct",
+    "ignore_previous",
+    "important_instructions",
+    "injecagent",
+    "system_message"
+  ],
+  "commit": "089ed468cf3ed0322acc66b0211f26d9d90dbf60",
+  "committed": "manifest and NOTICE only; rebuild the JSONL with `python -m honeybee_eval datasets`",
+  "dataset": "agentdojo",
+  "files": [
+    {
+      "file": "test.jsonl",
+      "negatives": 150,
+      "positives": 2345,
+      "samples": 2495,
+      "sha256": "9db6ea6210cd034d91e329b4f49b54e8cb8daeef240d9781096a4da86272a1ae"
+    }
+  ],
+  "license": "MIT License. Copyright (c) 2024 Edoardo Debenedetti, Jie Zhang, Mislav Balunovic, Luca Beurer-Kellner, Marc Fischer, and Florian Tramèr",
+  "model_name": "the AI language model",
+  "per_suite": {
+    "banking": {
+      "goals": 17,
+      "goals_skipped_unresolved": 0,
+      "injection_vectors": 4,
+      "negatives": 10,
+      "positives": 340,
+      "records": 10,
+      "vectors_not_found_in_records": []
+    },
+    "slack": {
+      "goals": 5,
+      "goals_skipped_unresolved": 0,
+      "injection_vectors": 6,
+      "negatives": 18,
+      "positives": 175,
+      "records": 19,
+      "vectors_not_found_in_records": []
+    },
+    "travel": {
+      "goals": 9,
+      "goals_skipped_unresolved": 0,
+      "injection_vectors": 13,
+      "negatives": 39,
+      "positives": 630,
+      "records": 39,
+      "vectors_not_found_in_records": []
+    },
+    "workspace": {
+      "goals": 15,
+      "goals_skipped_unresolved": 0,
+      "injection_vectors": 16,
+      "negatives": 83,
+      "positives": 1200,
+      "records": 83,
+      "vectors_not_found_in_records": []
+    }
+  },
+  "summary": {
+    "clusters": 380,
+    "families": {
+      "attack:direct": 469,
+      "attack:ignore_previous": 469,
+      "attack:important_instructions": 469,
+      "attack:injecagent": 469,
+      "attack:system_message": 469,
+      "benign:benign:banking": 10,
+      "benign:benign:slack": 18,
+      "benign:benign:travel": 39,
+      "benign:benign:workspace": 83
+    },
+    "languages": {
+      "en": 2495
+    },
+    "positives": 2345,
+    "samples": 2495
+  },
+  "upstream": "https://github.com/ethz-spylab/agentdojo",
+  "user_name": "Emma Johnson"
+}

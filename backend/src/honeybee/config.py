@@ -101,6 +101,9 @@ class Settings(BaseSettings):
     llm_classifier_max_input_chars: int = 6000
 
     llm_classifier_daily_tokens: int = 2_000_000  # per tenant, in-process (denial-of-wallet bound)
+    # Local statistical classifier (detection/models/injection_lr.json, trained on synthetic data).
+    # Opt-in: at its dev-set thresholds about 8% of benign texts get a LOW signal (docs/evaluation.md).
+    ml_classifier_enabled: bool = False
 
     # --- LLM providers (proxy) --------------------------------------------------------
     # A provider is available only when its key (or, for "local", its URL) is configured.

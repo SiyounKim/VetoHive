@@ -1,0 +1,57 @@
+"""What a result was produced with: code revision, machine, interpreter, time."""
+
+from __future__ import annotations
+
+import datetime as dt
+import os
+import platform
+import shutil
+
+# only `git`, on Honeybee's own checkout
+import subprocess  # nosec B404
+import sys
+from pathlib import Path
+from typing import Any
+
+
+def git_revision(start: Path) -> dict[str, Any]:
+    """Commit of Honeybee's own repository and whether tracked files had uncommitted changes."""
+    git = shutil.which("git")
+    if git is None:
+        return {"commit": None, "dirty": None}
+    try:
+        commit = subprocess.run(  # noqa: S603 - fixed arguments, our own repository
+            [git, "-C", str(start), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=10,
+        ).stdout.strip()
+        status = subprocess.run(  # noqa: S603
+            [git, "-C", str(start), "status", "--porcelain", "--untracked-files=no"],
+            capture_output=True, text=True, check=True, timeout=10,
+        ).stdout  # fmt: skip
+    except (OSError, subprocess.SubprocessError):
+        return {"commit": None, "dirty": None}
+    return {"commit": commit, "dirty": bool(status.strip())}
+
+
+def cpu_model() -> str:
+    try:
+        for line in Path("/proc/cpuinfo").read_text(encoding="utf-8").splitlines():
+            if line.startswith("model name"):
+                return line.split(":", 1)[1].strip()
+    except OSError:
+        pass
+    return platform.processor() or "unknown"
+
+
+def describe(start: Path) -> dict[str, Any]:
+    return {
+        "generated_at": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
+        "code": git_revision(start),
+        "python": sys.version.split()[0],
+        "platform": platform.platform(),
+        "cpu": cpu_model(),
+        "cpu_count": os.cpu_count(),
+    }

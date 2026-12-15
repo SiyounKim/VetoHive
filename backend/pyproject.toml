@@ -44,6 +44,8 @@ dev = [
     "mypy>=2.4",
     "pip-audit>=2.10",
     "bandit>=1.9",
+    "pyyaml>=6.0",
+    "types-pyyaml>=6.0",
 ]
 
 [build-system]
@@ -83,6 +85,8 @@ ignore = [
 # Detection rule tables: regular expressions are clearer as unbroken literals.
 "src/honeybee/detection/{injection,dlp,memory}.py" = ["E501"]
 "src/honeybee_eval/**" = ["S311"]  # seeded PRNG for reproducible synthetic data, not security use
+# Synthetic dataset components: natural-language sentences are clearer as unbroken literals.
+"src/honeybee_eval/synthetic.py" = ["S311", "E501"]
 "src/honeybee_demo/**" = ["S311"]
 
 [tool.mypy]
@@ -90,7 +94,7 @@ python_version = "3.12"
 strict = true
 plugins = ["pydantic.mypy"]
 mypy_path = "src"
-packages = ["honeybee", "honeybee_demo"]
+packages = ["honeybee", "honeybee_demo", "honeybee_eval"]
 warn_unused_ignores = true
 
 [[tool.mypy.overrides]]

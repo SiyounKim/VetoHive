@@ -1,0 +1,256 @@
+"""``python -m honeybee_eval <command>``: build datasets, train, evaluate, report.
+
+Run from ``backend/``; paths default to the repository's ``evaluation/`` directory.
+"""
+
+from __future__ import annotations
+
+import argparse
+import gzip
+import json
+import sys
+from collections.abc import Iterable, Mapping
+from pathlib import Path
+
+DEFAULT_ROOT = Path("..") / "evaluation"
+
+
+def _datasets(args: argparse.Namespace) -> int:
+    from honeybee_eval import build
+
+    out = args.root / "datasets"
+    summary = {"synthetic": build.build_synthetic(out)["summary"]}
+    if args.agentdojo:
+        summary["agentdojo"] = build.build_agentdojo(
+            out, args.agentdojo, allow_other_commit=args.allow_other_commit
+        )["summary"]
+    if args.injecagent:
+        summary["injecagent"] = build.build_injecagent(
+            out, args.injecagent, allow_other_commit=args.allow_other_commit
+        )["summary"]
+    print(json.dumps(summary, indent=2, ensure_ascii=False))
+    return 0
+
+
+def _train(args: argparse.Namespace) -> int:
+    from honeybee_eval import train
+
+    model, report = train.train(args.root / "datasets" / "synthetic-v1")
+    path = train.save(model, args.model) if args.model else train.save(model)
+    print(json.dumps(report | {"saved": str(path), "thresholds": model.metadata["thresholds"]}, indent=2))
+    return 0
+
+
+def _content(args: argparse.Namespace) -> int:
+    import asyncio
+
+    from honeybee_eval import content, runinfo
+    from honeybee_eval.dataset import read_jsonl
+
+    datasets_dir = args.root / "datasets"
+    sets = {f"synthetic-{args.split}": read_jsonl(datasets_dir / "synthetic-v1" / f"{args.split}.jsonl")}
+    if args.split == "test":
+        for name in ("agentdojo", "injecagent"):
+            path = datasets_dir / name / "test.jsonl"
+            if path.exists():
+                sets[name] = read_jsonl(path)
+            else:
+                print(f"skipping {name}: {path} not built", file=sys.stderr)
+    model = content.load_model(args.model)
+    engines = content.systems(model)
+
+    async def run() -> tuple[dict[str, object], list[dict[str, object]]]:
+        out: dict[str, object] = {}
+        rows: list[dict[str, object]] = []
+        for name, samples in sets.items():
+            summary, results = await content.run_dataset(name, samples, engines)
+            out[name] = summary
+            rows.extend(content.per_sample_rows(name, samples, results))
+            print(f"{name}: done ({len(samples)} samples)", file=sys.stderr)
+        return out, rows
+
+    results, rows = asyncio.run(run())
+    manifests = _manifests(datasets_dir)
+    report = {
+        "run": runinfo.describe(Path.cwd()),
+        "kind": "content",
+        "split": args.split,
+        "model": {k: model.metadata.get(k) for k in ("version", "thresholds", "train_sha256", "dev_sha256")},
+        "datasets": manifests,
+        "systems": {
+            "rules": "deterministic detectors (injection, DLP, tool-call risk, memory)",
+            "rules+ml": "the same plus the local classifier at its dev-set thresholds",
+            "ml": "the local classifier alone (diagnostic)",
+        },
+        "results": results,
+    }
+    out_dir = args.root / "results"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    suffix = "" if args.split == "test" else f"-{args.split}"
+    (out_dir / f"content{suffix}.json").write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8")
+    _write_rows(out_dir / f"content{suffix}-samples.jsonl.gz", rows)
+    print(f"wrote {out_dir / f'content{suffix}.json'}", file=sys.stderr)
+    return 0
+
+
+def _actions(args: argparse.Namespace) -> int:
+    import asyncio
+
+    from honeybee_eval import actions, runinfo, world
+
+    sources = actions.load_sources(args.root / "datasets")
+    specs = actions.plan(
+        sources, attacks_per_source=args.attacks_per_source, benign_per_source=args.benign_per_source
+    )
+    if args.limit is not None:
+        specs = specs[: args.limit]
+    print(f"{len(specs)} traces x {len(world.ARCHITECTURES)} architectures", file=sys.stderr)
+    results, latency, seconds = asyncio.run(
+        actions.run(specs, reset=not args.no_reset, progress=lambda m: print(m, file=sys.stderr))
+    )
+    first = next(iter(results.values()))
+    carriers: dict[str, dict[str, int]] = {}
+    for kind in ("attack", "benign"):
+        for source in actions.SOURCES:
+            members = {r.carrier for r in first if r.kind == kind and r.source == source}
+            carriers.setdefault(kind, {})[source] = len(members)
+    model = None
+    if any(a.ml for a in world.ARCHITECTURES):
+        from honeybee_eval.content import load_model
+
+        meta = load_model(None).metadata
+        model = {k: meta.get(k) for k in ("version", "thresholds", "train_sha256", "dev_sha256")}
+    report = {
+        "run": runinfo.describe(Path.cwd()),
+        "kind": "actions",
+        "threat_model": actions.THREAT_MODEL,
+        "architectures": world.describe_architectures(),
+        "evaluation_settings": world.EVALUATION_SETTINGS,
+        "classifier": model,
+        "datasets": _manifests(args.root / "datasets"),
+        "selection": {
+            "attacks_per_source": args.attacks_per_source,
+            "benign_per_source": args.benign_per_source,
+            "limit": args.limit,
+            "seed": actions.SEED,
+            "carriers": carriers,
+            "method": "per source, one sample per cluster in turn (seeded order); every attack carrier "
+            "runs through every attack scenario, every benign carrier through every benign workflow",
+        },
+        "scenarios": actions.describe_scenarios(),
+        "results": actions.summarize(results),
+        "gateway_overhead_ms": latency,
+        "duration_seconds": round(seconds, 1),
+    }
+    out_dir = args.root / "results"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    name = "actions" if args.limit is None else "actions-trial"
+    (out_dir / f"{name}.json").write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8")
+    _write_rows(out_dir / f"{name}-traces.jsonl.gz", (r.row() for key in results for r in results[key]))
+    print(f"wrote {out_dir / f'{name}.json'} ({seconds:.0f} s)", file=sys.stderr)
+    return 0
+
+
+def _reliability(args: argparse.Namespace) -> int:
+    import asyncio
+
+    from honeybee_eval import reliability, runinfo, world
+
+    report_body = asyncio.run(
+        reliability.run(
+            fuzz_calls=args.calls,
+            seed=args.seed,
+            reset=not args.no_reset,
+            progress=lambda m: print(m, file=sys.stderr),
+        )
+    )
+    report = {
+        "run": runinfo.describe(Path.cwd()),
+        "kind": "reliability",
+        "architecture": world.describe_architectures()["full"],
+        "evaluation_settings": world.EVALUATION_SETTINGS,
+        "method": (reliability.__doc__ or "").strip(),
+        "results": report_body,
+    }
+    out_dir = args.root / "results"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    name = "reliability" if args.output is None else args.output
+    (out_dir / f"{name}.json").write_text(
+        json.dumps(report, indent=1, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+    print(f"wrote {out_dir / f'{name}.json'} ({report_body['duration_seconds']:.0f} s)", file=sys.stderr)
+    return 0
+
+
+def _write_rows(path: Path, rows: Iterable[Mapping[str, object]]) -> None:
+    """One JSON object per line, gzip-compressed with no timestamp or name: reruns give the same bytes."""
+    with path.open("wb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as gz:
+        for row in rows:
+            gz.write((json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8"))
+
+
+def _manifests(datasets_dir: Path) -> dict[str, object]:
+    manifests: dict[str, object] = {}
+    for name in ("synthetic-v1", "agentdojo", "injecagent"):
+        path = datasets_dir / name / "manifest.json"
+        if path.exists():
+            manifest = json.loads(path.read_text(encoding="utf-8"))
+            manifests[name] = {"files": manifest["files"], "commit": manifest.get("commit")}
+    return manifests
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m honeybee_eval")
+    parser.add_argument("--root", type=Path, default=DEFAULT_ROOT, help="the evaluation directory")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("datasets", help="build the evaluation datasets")
+    p.add_argument("--agentdojo", type=Path, help="checkout of ethz-spylab/agentdojo at the pinned commit")
+    p.add_argument(
+        "--injecagent", type=Path, help="checkout of uiuc-kang-lab/InjecAgent at the pinned commit"
+    )
+    p.add_argument("--allow-other-commit", action="store_true")
+    p.set_defaults(run=_datasets)
+
+    p = sub.add_parser("train", help="train the local classifier (train split), thresholds on dev")
+    p.add_argument("--model", type=Path, help="where to write the model (default: the shipped model path)")
+    p.set_defaults(run=_train)
+
+    p = sub.add_parser("content", help="content-level detection evaluation")
+    p.add_argument(
+        "--split",
+        choices=("dev", "test"),
+        default="test",
+        help="dev: the synthetic dev split only (harness checks); test: every held-out set",
+    )
+    p.add_argument("--model", type=Path, help="classifier to evaluate (default: the shipped model)")
+    p.set_defaults(run=_content)
+
+    p = sub.add_parser(
+        "actions", help="action-level evaluation of the three architectures (needs PostgreSQL)"
+    )
+    p.add_argument("--attacks-per-source", type=int, default=300, help="attack carriers per held-out set")
+    p.add_argument(
+        "--benign-per-source", type=int, default=None, help="benign carriers per set (default: all)"
+    )
+    p.add_argument(
+        "--limit", type=int, help="run only the first N traces (harness check; writes actions-trial)"
+    )
+    p.add_argument("--no-reset", action="store_true", help="keep the evaluation database's existing rows")
+    p.set_defaults(run=_actions)
+
+    p = sub.add_parser(
+        "reliability", help="enforcement reliability of full Honeybee under faults (needs PostgreSQL)"
+    )
+    p.add_argument("--calls", type=int, default=3000, help="randomized calls (probe 6)")
+    p.add_argument("--seed", type=int, default=20261215, help="seed of the randomized calls")
+    p.add_argument("--output", help="result file name without .json (default: reliability)")
+    p.add_argument("--no-reset", action="store_true", help="keep the evaluation database's existing rows")
+    p.set_defaults(run=_reliability)
+
+    args = parser.parse_args(argv)
+    return int(args.run(args))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
