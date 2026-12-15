@@ -63,5 +63,10 @@ CATEGORIES: dict[str, CategoryInfo] = {
 }
 
 
+# Signals that would tell an attacker which bait is fake. They are recorded for defenders and
+# never shown to agents, whatever the error verbosity.
+DECEPTION_CATEGORIES = frozenset({"honeytoken_use", "decoy_interaction"})
+
+
 def info(category: str) -> CategoryInfo:
     return CATEGORIES.get(category, CategoryInfo(category.replace("_", " ").capitalize(), (), ()))

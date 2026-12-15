@@ -115,10 +115,12 @@ class Settings(BaseSettings):
     # to tenant users). Without a token, /metrics is only served outside production.
     metrics_token: SecretStr | None = None
     otel_endpoint: str | None = None
-    webhook_allow_private_targets: bool = False  # only for isolated local demos
+    # Private-network hosts webhooks may target (e.g. an internal SIEM collector). Operator
+    # configuration only: tenant administrators cannot reach the private network otherwise.
+    webhook_private_hosts: list[str] = Field(default_factory=list)
     background_tasks_enabled: bool = True
 
-    @field_validator("cors_origins", "connector_private_hosts", mode="before")
+    @field_validator("cors_origins", "connector_private_hosts", "webhook_private_hosts", mode="before")
     @classmethod
     def _split_origins(cls, v: object) -> object:
         if isinstance(v, str):
@@ -140,8 +142,6 @@ class Settings(BaseSettings):
             problems.append("encryption_keys uses the development key")
         if not self.cookie_secure:
             problems.append("cookie_secure must be true in production")
-        if self.webhook_allow_private_targets:
-            problems.append("webhook_allow_private_targets must be false in production")
         if "honeybee_app:honeybee_app@" in self.database_url.get_secret_value():
             problems.append("database_url uses the development password")
         if problems:

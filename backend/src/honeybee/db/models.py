@@ -8,7 +8,7 @@ use CHECK constraints instead of PostgreSQL enums to keep migrations simple.
 from __future__ import annotations
 
 import uuid
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 from sqlalchemy import (
@@ -39,6 +39,16 @@ NAMING_CONVENTION = {
     "fk": "fk_%(table_name)s_%(column_0_name)s_%(referred_table_name)s",
     "pk": "pk_%(table_name)s",
 }
+
+
+def _utcnow() -> datetime:
+    """Python-side ``onupdate``: the new value is known after a flush.
+
+    A SQL ``now()`` default leaves the attribute expired after the UPDATE, and reading it once the
+    session has closed fails. Code that has the injected clock sets ``updated_at`` itself; this only
+    fills the column when it did not (or set it to its current value).
+    """
+    return datetime.now(UTC)
 
 
 class Base(DeclarativeBase):
@@ -96,7 +106,7 @@ class Tenant(Base):
     # AES-GCM encrypted HS256 secret for verifying user-context (delegation) tokens.
     delegation_secret_enc: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = _created()
-    updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
+    updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=_utcnow)
 
 
 class User(Base):
@@ -121,7 +131,7 @@ class User(Base):
     locked_until: Mapped[datetime | None]
     last_login_at: Mapped[datetime | None]
     created_at: Mapped[datetime] = _created()
-    updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
+    updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=_utcnow)
 
 
 class UserSession(Base):
@@ -168,7 +178,7 @@ class Agent(Base):
     rate_limit_per_minute: Mapped[int | None] = mapped_column(Integer)
     daily_token_budget: Mapped[int | None] = mapped_column(Integer)
     created_at: Mapped[datetime] = _created()
-    updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
+    updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=_utcnow)
 
 
 class AgentApiKey(Base):
@@ -244,7 +254,7 @@ class Tool(Base):
     version: Mapped[int] = mapped_column(Integer, default=1)
     description_findings: Mapped[dict[str, Any]] = mapped_column(default=dict)
     created_at: Mapped[datetime] = _created()
-    updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
+    updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=_utcnow)
 
 
 class ConnectorSecret(Base):
@@ -454,6 +464,15 @@ class Incident(Base):
         _check_in("severity", SEVERITIES, "severity"),
         _check_in("status", ("open", "investigating", "contained", "resolved", "closed"), "status"),
         UniqueConstraint("tenant_id", "number", name="uq_incidents_tenant_number"),
+        Index(
+            "uq_incidents_open_dedupe",
+            "tenant_id",
+            "dedupe_key",
+            unique=True,
+            postgresql_where=text(
+                "status IN ('open', 'investigating', 'contained') AND dedupe_key IS NOT NULL"
+            ),
+        ),
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
@@ -469,7 +488,7 @@ class Incident(Base):
     evidence: Mapped[dict[str, Any]] = mapped_column(default=dict)
     event_count: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = _created()
-    updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
+    updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=_utcnow)
     resolved_at: Mapped[datetime | None]
 
 
@@ -496,6 +515,15 @@ class ResponseAction(Base):
             "action_type",
         ),
         _check_in("status", ("proposed", "executed", "rejected", "failed", "skipped"), "status"),
+        Index(
+            "uq_response_actions_pending",
+            "tenant_id",
+            "target_agent_id",
+            "action_type",
+            unique=True,
+            postgresql_where=text("status = 'proposed'"),
+        ),
+        Index("ix_response_actions_tenant_time", "tenant_id", "action_type", "proposed_at"),
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
@@ -569,6 +597,7 @@ class Webhook(Base):
     name: Mapped[str] = mapped_column(String(200))
     url: Mapped[str] = mapped_column(String(2048))
     secret_enc: Mapped[str] = mapped_column(Text)
+    secret_fingerprint: Mapped[str | None] = mapped_column(String(16))
     min_severity: Mapped[str] = mapped_column(String(16), default="high")
     event_types: Mapped[list[str]] = mapped_column(default=list)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)

@@ -9,31 +9,27 @@ Outbound HTTP safety:
 * Placeholders may only appear in the URL path; values are percent-encoded, so arguments
   cannot change the host or inject path segments.
 * Redirects are not followed; responses are size-limited; timeouts are enforced.
-* Destinations resolving to private, loopback or link-local addresses are refused unless the
-  host is explicitly allowlisted (self-hosted deployments with internal services). Cloud
-  metadata addresses are always refused.
-* The connection is pinned to the address that was checked (the URL is rewritten to the IP,
-  with the original ``Host`` header and TLS SNI/certificate name), so a second DNS answer
-  cannot redirect the request (DNS rebinding). Production deployments should still restrict
-  gateway egress at the network layer as defence in depth.
+* Destinations are checked and pinned by :mod:`honeybee.egress`: private and loopback addresses
+  only for allowlisted hosts, link-local/metadata never, and the connection is bound to the
+  checked address (no DNS rebinding). Production deployments should still restrict gateway
+  egress at the network layer as defence in depth.
 """
 
 from __future__ import annotations
 
 import asyncio
-import ipaddress
 import json
 import re
-import socket
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import quote, urlsplit, urlunsplit
+from urllib.parse import quote, urlsplit
 
 import httpx
 
 from honeybee.canonical import CanonicalizationError, parse_json_strict
+from honeybee.egress import EgressError, EgressGuard, Resolver
 
 MAX_RESPONSE_BYTES = 1024 * 1024
 _PLACEHOLDER = re.compile(r"\{([a-z_][a-z0-9_]{0,63})\}")
@@ -65,15 +61,6 @@ class ExecutionContext:
 
 SecretResolver = Callable[[str], Awaitable[str]]
 BuiltinHandler = Callable[[dict[str, Any], ExecutionContext], Awaitable[Any]]
-
-
-def _is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> tuple[bool, bool]:
-    """Return (always_blocked, non_public). Link-local covers cloud metadata (169.254.169.254)."""
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        return _is_blocked_ip(ip.ipv4_mapped)
-    if ip.is_link_local or ip.is_multicast or ip.is_unspecified or ip.is_reserved:
-        return True, True
-    return False, not ip.is_global
 
 
 def validate_connector(config: dict[str, Any], schema_properties: set[str]) -> None:
@@ -143,13 +130,12 @@ class ConnectorRegistry:
         private_host_allowlist: frozenset[str] = frozenset(),
         default_timeout: float = 10.0,
         builtins: dict[str, BuiltinHandler] | None = None,
-        resolver: Callable[[str], Awaitable[list[str]]] | None = None,
+        resolver: Resolver | None = None,
     ):
         self._client = http_client or httpx.AsyncClient(follow_redirects=False, trust_env=False)
-        self._allow_private = {h.lower() for h in private_host_allowlist}
+        self._egress = EgressGuard(private_host_allowlist=private_host_allowlist, resolver=resolver)
         self._timeout = default_timeout
         self.builtins: dict[str, BuiltinHandler] = dict(builtins or {})
-        self._resolve = resolver or _resolve_host
 
     async def aclose(self) -> None:
         await self._client.aclose()
@@ -179,25 +165,6 @@ class ConnectorRegistry:
             return {"echo": args}
         return config.get("response", {"ok": True})
 
-    async def _check_destination(self, host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
-        """Resolve once, refuse non-public answers, return the address to connect to."""
-        host = host.lower().rstrip(".")
-        try:
-            literal = ipaddress.ip_address(host.strip("[]"))
-            addresses = [literal]
-        except ValueError:
-            try:
-                addresses = [ipaddress.ip_address(a) for a in await self._resolve(host)]
-            except (OSError, ValueError) as exc:
-                raise ConnectorError("upstream_unreachable", "name resolution failed") from exc
-        if not addresses:
-            raise ConnectorError("upstream_unreachable", "name resolution failed")
-        for ip in addresses:
-            always, private = _is_blocked_ip(ip)
-            if always or (private and host not in self._allow_private):
-                raise ConnectorError("destination_not_allowed", f"{host} resolves to a non-public address")
-        return addresses[0]
-
     async def _http(
         self, config: dict[str, Any], args: dict[str, Any], ctx: ExecutionContext, secrets: SecretResolver
     ) -> Any:
@@ -212,18 +179,10 @@ class ConnectorRegistry:
             return quote(str(value), safe="")
 
         url = _PLACEHOLDER.sub(fill, str(config["url"]))
-        parts = urlsplit(url)
-        hostname = parts.hostname or ""
-        pinned = await self._check_destination(hostname)
-        extensions: dict[str, Any] = {}
-        host_header: str | None = None
-        if pinned.compressed != hostname.strip("[]"):  # a name, not an IP literal: pin the address
-            ip_host = f"[{pinned.compressed}]" if pinned.version == 6 else pinned.compressed
-            netloc = ip_host + (f":{parts.port}" if parts.port else "")
-            host_header = hostname + (f":{parts.port}" if parts.port else "")
-            url = urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
-            if parts.scheme == "https":
-                extensions["sni_hostname"] = hostname  # TLS still verifies the certificate name
+        try:
+            target = await self._egress.pin(url)
+        except EgressError as exc:
+            raise ConnectorError(exc.code, exc.detail) from exc
 
         query_names = list(config.get("query", []) or [])
         params = {n: args[n] for n in query_names if n in args and not isinstance(args[n], dict | list)}
@@ -239,8 +198,7 @@ class ConnectorRegistry:
             "User-Agent": "honeybee-gateway/1.0",
             **{str(k): str(v) for k, v in (config.get("headers") or {}).items()},
         }
-        if host_header:
-            headers["Host"] = host_header
+        headers.update(target.headers())
         if ctx.receipt:
             headers["X-Honeybee-Receipt"] = ctx.receipt
         if ctx.user_subject and config.get("forward_user", True):
@@ -255,12 +213,12 @@ class ConnectorRegistry:
         try:
             async with self._client.stream(
                 method,
-                url,
+                target.url,
                 params=params or None,
                 json=body,
                 headers=headers,
                 timeout=timeout,
-                extensions=extensions or None,
+                extensions=target.extensions or None,
             ) as response:
                 chunks: list[bytes] = []
                 size = 0
@@ -290,9 +248,3 @@ class ConnectorRegistry:
         if status >= 400:
             return {"error": {"status": status, "body": payload}}
         return payload
-
-
-async def _resolve_host(host: str) -> list[str]:
-    loop = asyncio.get_running_loop()
-    infos = await loop.getaddrinfo(host, None, type=socket.SOCK_STREAM)
-    return sorted({str(info[4][0]) for info in infos})

@@ -16,6 +16,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from honeybee.db.models import SecurityEvent
+from honeybee.db.session import COMMITTED_EVENTS_KEY
 from honeybee.detection.base import Finding
 from honeybee.detection.taxonomy import ATLAS_VERSION, info
 from honeybee.domain import RecommendedAction, Severity
@@ -25,7 +26,7 @@ SCHEMA_VERSION = "honeybee.event.v1"
 
 # Policy decisions that are security signals on their own (most denials are routine).
 DENIAL_EVENTS: dict[str, tuple[str, Severity]] = {
-    "decoy_tool": ("decoy_interaction", Severity.HIGH),
+    "decoy_tool": ("decoy_interaction", Severity.CRITICAL),  # no legitimate workflow calls a decoy
     "user_not_permitted": ("privilege_escalation", Severity.MEDIUM),
     "user_context_invalid": ("privilege_escalation", Severity.MEDIUM),
     "approval_operation_mismatch": ("unauthorized_tool_use", Severity.HIGH),
@@ -158,10 +159,29 @@ def make_event(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class EventRef:
+    """What consumers learn about a committed event without loading it (filtering, routing)."""
+
+    tenant_id: uuid.UUID
+    id: int
+    event_type: str
+    category: str
+    severity: Severity
+    agent_id: uuid.UUID | None
+    detector: str | None = None
+
+
 async def store(session: AsyncSession, events: Sequence[SecurityEvent]) -> None:
-    if events:
-        session.add_all(events)
-        await session.flush()
+    """Add events to the transaction. They are published to consumers only after it commits."""
+    if not events:
+        return
+    session.add_all(events)
+    await session.flush()
+    session.info.setdefault(COMMITTED_EVENTS_KEY, []).extend(
+        EventRef(e.tenant_id, e.id, e.event_type, e.category, Severity(e.severity), e.agent_id, e.detector)
+        for e in events
+    )
 
 
 def export_event(e: SecurityEvent) -> dict[str, Any]:

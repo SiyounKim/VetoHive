@@ -11,7 +11,7 @@ import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, ClassVar
 
 import httpx
 import pytest
@@ -52,6 +52,8 @@ class Recorder:
     calls: list[dict[str, Any]] = field(default_factory=list)
     # Runs inside the "record" connector, i.e. at the moment the protected action executes.
     probe: Callable[[ExecutionContext], Awaitable[None]] | None = None
+    # What the "record" connector returns instead of echoing its arguments.
+    reply: Any = None
 
 
 def build_connectors(recorder: Recorder) -> ConnectorRegistry:
@@ -61,7 +63,7 @@ def build_connectors(recorder: Recorder) -> ConnectorRegistry:
         recorder.calls.append(
             {"tool": ctx.tool_name, "args": args, "user": ctx.user_subject, "receipt": ctx.receipt}
         )
-        return {"ok": True, "received": args}
+        return recorder.reply if recorder.reply is not None else {"ok": True, "received": args}
 
     async def leaky(args: dict[str, Any], ctx: ExecutionContext) -> Any:
         recorder.calls.append({"tool": ctx.tool_name, "args": args})
@@ -95,13 +97,51 @@ def recorder() -> Recorder:
     return Recorder()
 
 
+class WebhookSink:
+    """Stands in for tenant webhook receivers: records requests, answers with queued statuses."""
+
+    # Fake DNS for webhook hosts. Documentation ranges (TEST-NET) are not global, so the public
+    # receiver gets an ordinary public address; nothing is ever sent to it (MockTransport).
+    DNS: ClassVar[dict[str, list[str]]] = {
+        "siem.example": ["93.184.216.34"],
+        "metadata.example": ["169.254.169.254"],
+        "intranet.example": ["10.1.2.3"],
+    }
+
+    def __init__(self) -> None:
+        self.requests: list[httpx.Request] = []
+        self.statuses: list[int] = []
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        return httpx.Response(self.statuses.pop(0) if self.statuses else 204)
+
+    async def resolve(self, host: str) -> list[str]:
+        if host not in self.DNS:
+            raise OSError("unknown host")
+        return self.DNS[host]
+
+
+@pytest.fixture
+def webhook_sink() -> WebhookSink:
+    return WebhookSink()
+
+
 @pytest.fixture
 async def services(
-    settings: Settings, database: Database, clock: FixedClock, recorder: Recorder
+    settings: Settings, database: Database, clock: FixedClock, recorder: Recorder, webhook_sink: WebhookSink
 ) -> AsyncIterator[Services]:
     connectors = build_connectors(recorder)
-    svc = Services.from_settings(settings, db=database, clock=clock, connectors=connectors)
+    svc = Services.from_settings(
+        settings,
+        db=database,
+        clock=clock,
+        connectors=connectors,
+        webhook_client=httpx.AsyncClient(transport=httpx.MockTransport(webhook_sink.handler)),
+        webhook_resolver=webhook_sink.resolve,
+    )
     yield svc
+    await svc.webhooks.aclose()
     await connectors.aclose()  # the shared database pool is closed by the session fixture
 
 
@@ -173,6 +213,17 @@ async def login(services: Services, tenant_slug: str, email: str, password: str)
     assert resp.status_code == 200, resp.text
     body = resp.json()
     return Session(c, body["csrf_token"], body["user"])
+
+
+async def role_session(admin: Session, services: Services, tenant: TenantInfo, role: str) -> Session:
+    """Create a dashboard user with one role and log them in."""
+    email = f"{role}@{tenant.slug}.example"
+    await admin.ok(
+        "post",
+        "/v1/admin/users",
+        {"email": email, "display_name": role, "password": USER_PASSWORD, "roles": [role]},
+    )
+    return await login(services, tenant.slug, email, USER_PASSWORD)
 
 
 @pytest.fixture
@@ -337,6 +388,16 @@ async def call(
     return await client.post(
         "/v1/gateway/tool-calls", json={"tool": tool, "arguments": arguments, **extra}, headers=headers
     )
+
+
+POISONED_READ = {"doc_id": "vendor-report"}  # docs.read -> the "poisoned" connector (HIGH)
+
+
+async def read_poisoned(client: httpx.AsyncClient, agent: AgentInfo) -> None:
+    """A tool output carrying a prompt injection: quarantined, HIGH events."""
+    r = await call(client, agent, "docs.read", POISONED_READ)
+    assert r.status_code == 200, r.text
+    assert r.json()["quarantined"] is True, r.text
 
 
 async def delegation_secret(admin: Session) -> str:

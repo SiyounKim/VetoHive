@@ -68,9 +68,9 @@ and names how it is verified. Status values come from actual test runs recorded 
 |---|---|---|---|
 | SR-23 | Tamper-evident per-tenant HMAC chain; DB-level append-only; verification API | W11, T25 | `test_audit_chain.py` |
 | SR-24 | Security events in a structured, SIEM-compatible schema with ATLAS/OWASP tags | — | `test_events.py` |
-| SR-25 | Configurable automated responses. High-impact actions are proposed for approval by default; auto-suspension circuit breaker; no retaliatory external actions | W9, T41 | `test_response.py` |
-| SR-26 | Webhooks signed (HMAC + timestamp) and SSRF-guarded | T42, T43 | `test_webhooks.py` |
-| SR-27 | Deception module optional, isolated and synthetic-only; decoy interaction emits a critical event; core works without it | W10 | `test_deception.py` |
+| SR-25 | Configurable automated responses. High-impact actions are proposed for approval by default; auto-suspension circuit breaker; responses never trigger responses; no retaliatory external actions | W9, T41, T47 | `test_response.py` |
+| SR-26 | Webhooks signed (HMAC + timestamp), secrets shown once and encrypted at rest, SSRF-guarded at creation and at every delivery, delivered off the request path | T42, T43, T48, T49 | `test_webhooks.py`, `test_webhook_signature.py` |
+| SR-27 | Deception module optional, isolated and synthetic-only; honeytokens stored as keyed hashes; decoy interaction emits a critical event; agents are not told what tripped; core works without it | W10, T44–T46, T50 | `test_deception.py`, `test_honeytokens.py`, `test_module_isolation.py` |
 
 ### Evaluation
 

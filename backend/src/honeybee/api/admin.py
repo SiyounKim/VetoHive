@@ -17,6 +17,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from honeybee.agent_control import Actor, cancel_pending_approvals, set_agent_status
 from honeybee.api.deps import get_services, require
 from honeybee.api.errors import ApiError
 from honeybee.auth.agents import AGENT_SCOPES, DEFAULT_KEY_SCOPES, new_key_material
@@ -166,9 +167,13 @@ async def kill_switch(
                 )
             ],
         )
+        cancelled = 0
+        if body.enabled:  # an emergency stop also empties the approval queue (AC-11)
+            cancelled = await cancel_pending_approvals(services, tx, None, f"kill switch: {body.reason}")
         await _audit(services, tx, p, "tenant.kill_switch", target_type="tenant", target_id=str(p.tenant_id),
-                     details={"enabled": body.enabled, "reason": body.reason})  # fmt: skip
-    return {"kill_switch": body.enabled}
+                     details={"enabled": body.enabled, "reason": body.reason,
+                              "approvals_cancelled": cancelled})  # fmt: skip
+    return {"kill_switch": body.enabled, "approvals_cancelled": cancelled}
 
 
 @router.post("/tenant/delegation-secret")
@@ -492,34 +497,16 @@ class StatusChange(_In):
     reason: str = Field(min_length=3, max_length=1000)
 
 
+def _actor(p: UserPrincipal) -> Actor:
+    return Actor("user", p.actor_id, user_subject=p.email, user_id=p.user_id)
+
+
 async def _set_status(
     services: Services, p: UserPrincipal, agent_id: uuid.UUID, status: AgentStatus, reason: str
 ) -> Agent:
-    now = services.clock.now()
     async with services.db.tenant_tx(p.tenant_id) as tx:
         agent = await _agent_or_404(tx, agent_id, lock=True)
-        previous = agent.status
-        agent.status = status.value
-        agent.status_reason = reason
-        agent.status_changed_at = now
-        agent.status_changed_by = p.actor_id
-        ctx = EventContext(tenant_id=p.tenant_id, occurred_at=now, agent_id=agent.id, user_subject=p.email)
-        await store(
-            tx,
-            [
-                make_event(
-                    ctx,
-                    event_type="response_action",
-                    category="policy_violation",
-                    severity=Severity.MEDIUM if status == AgentStatus.SUSPENDED else Severity.INFO,
-                    title=f"Agent {agent.slug} {status.value}",
-                    description=reason,
-                    action_taken=f"agent_{status.value}",
-                )
-            ],
-        )
-        await _audit(services, tx, p, f"agent.{status.value}", target_type="agent", target_id=str(agent.id),
-                     details={"from": previous, "reason": reason})  # fmt: skip
+        await set_agent_status(services, tx, p.tenant_id, agent, status, reason, _actor(p))
     return agent
 
 
@@ -894,7 +881,7 @@ async def update_tool(
             tool.version += 1
             tool.definition_hash = new_hash  # pending approvals for the old definition no longer match
         tool.description_findings = risk.summary()
-        tool.updated_at = services.clock.now()  # explicit: avoids a server-side refresh after commit
+        tool.updated_at = services.clock.now()
         if enabled is not None:
             tool.enabled = enabled
         if risk.level >= Severity.MEDIUM and not body.acknowledge_description_findings:

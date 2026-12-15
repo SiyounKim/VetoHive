@@ -212,6 +212,10 @@ class PolicySettings(_Strict):
     approval_execute_window_seconds: int = Field(default=600, ge=30, le=86_400)
     max_grant_duration_hours: int = Field(default=168, ge=1, le=24 * 90)
     allow_self_approval: bool = False
+    # Automated-response circuit breaker (W9): beyond this many automatic suspensions within the
+    # window, further suspensions become proposals for a human and an alert is raised.
+    auto_suspension_limit: int = Field(default=3, ge=0, le=1000)
+    auto_suspension_window_minutes: int = Field(default=60, ge=1, le=24 * 60)
 
 
 ResponseActionName = Literal[
@@ -221,9 +225,20 @@ ResponseActionName = Literal[
 
 class ResponseTrigger(_Strict):
     min_severity: Severity = Severity.HIGH
-    categories: list[str] = Field(default_factory=list)
-    event_types: list[str] = Field(default_factory=list)
-    detectors: list[str] = Field(default_factory=list)
+    categories: list[str] = Field(default_factory=list, max_length=64)
+    event_types: list[str] = Field(default_factory=list, max_length=64)
+    detectors: list[str] = Field(default_factory=list, max_length=64)
+
+    @field_validator("categories")
+    @classmethod
+    def _known_categories(cls, v: list[str]) -> list[str]:
+        # A misspelled category would silently never trigger, so unknown names are rejected.
+        from honeybee.detection.taxonomy import CATEGORIES  # lazy: detection imports policy facts
+
+        unknown = sorted(set(v) - set(CATEGORIES))
+        if unknown:
+            raise ValueError(f"unknown event categories {unknown}")
+        return v
 
 
 class ResponseRule(_Strict):
@@ -242,7 +257,8 @@ class PolicyDocument(_Strict):
     agent_roles: dict[str, AgentRole] = Field(default_factory=dict)
     user_roles: dict[str, UserRole] = Field(default_factory=dict)
     rules: list[Rule] = Field(default_factory=list, max_length=MAX_RULES)
-    response_rules: list[ResponseRule] = Field(default_factory=list, max_length=100)
+    # None = the built-in defaults below; [] = no automated response at all (explicit opt-out).
+    response_rules: list[ResponseRule] | None = Field(default=None, max_length=100)
 
     @field_validator("agent_roles", "user_roles")
     @classmethod
@@ -259,13 +275,36 @@ class PolicyDocument(_Strict):
         ids = [r.id for r in self.rules]
         if len(ids) != len(set(ids)):
             raise ValueError("rule ids must be unique")
-        rids = [r.id for r in self.response_rules]
+        rids = [r.id for r in self.response_rules or ()]
         if len(rids) != len(set(rids)):
             raise ValueError("response rule ids must be unique")
         return self
 
+    def effective_response_rules(self) -> tuple[ResponseRule, ...]:
+        return DEFAULT_RESPONSE_RULES if self.response_rules is None else tuple(self.response_rules)
+
     def content_hash(self) -> str:
         return sha256_canonical(self.model_dump(mode="json"))
+
+
+# Conservative defaults (W9/W10): incidents for serious events; deception triggers alert and
+# restrict the agent (side effects need approval). Nothing suspends automatically by default.
+DEFAULT_RESPONSE_RULES: tuple[ResponseRule, ...] = (
+    ResponseRule(
+        id="incident-on-high",
+        description="Open or extend an incident for high and critical events",
+        when=ResponseTrigger(min_severity=Severity.HIGH),
+        actions=["create_incident"],
+    ),
+    ResponseRule(
+        id="deception-contain",
+        description="Honeytoken use or decoy interaction: alert and restrict, never auto-suspend",
+        when=ResponseTrigger(
+            min_severity=Severity.MEDIUM, categories=["honeytoken_use", "decoy_interaction"]
+        ),
+        actions=["create_incident", "notify", "restrict_agent"],
+    ),
+)
 
 
 DEFAULT_POLICY = PolicyDocument(

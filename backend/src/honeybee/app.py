@@ -24,10 +24,11 @@ from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from sqlalchemy import text
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from honeybee.api import admin, auth, gateway, ops
+from honeybee.api import admin, auth, gateway, incidents, ops, webhooks
 from honeybee.api.errors import INTERNAL_ERROR_MESSAGE, error_body, install_error_handlers, log
 from honeybee.config import Settings, get_settings
 from honeybee.gateway.service import GatewayService
+from honeybee.plugins import enabled_modules
 from honeybee.services import Services
 
 try:
@@ -172,11 +173,14 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         if getattr(app.state, "services", None) is None:
             _attach(app, Services.from_settings(settings))
+        svc: Services = app.state.services
+        if settings.background_tasks_enabled and svc.webhooks is not None:
+            svc.webhooks.start()
         try:
             yield
         finally:
             if owns_services:
-                await app.state.services.aclose()
+                await svc.aclose()
 
     docs = not production
     app = FastAPI(
@@ -200,6 +204,10 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
         app.include_router(auth.router)
         app.include_router(admin.router)
         app.include_router(ops.router)
+        app.include_router(incidents.router)
+        app.include_router(webhooks.router)
+        for module in enabled_modules(settings):
+            app.include_router(module.router)
 
     @app.get("/healthz", include_in_schema=False)
     async def healthz() -> dict[str, str]:

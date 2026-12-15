@@ -9,25 +9,18 @@ from honeybee.services import Services
 from tests.integration.conftest import (
     ADMIN_PASSWORD,
     BASE_POLICY,
-    USER_PASSWORD,
     Session,
     TenantInfo,
     create_agent,
     login,
+    role_session,
     standard_setup,
 )
 
 pytestmark = pytest.mark.db
 
 
-async def _user(admin: Session, services: Services, tenant: TenantInfo, role: str) -> Session:
-    email = f"{role}@{tenant.slug}.example"
-    await admin.ok(
-        "post",
-        "/v1/admin/users",
-        {"email": email, "display_name": role, "password": USER_PASSWORD, "roles": [role]},
-    )
-    return await login(services, tenant.slug, email, USER_PASSWORD)
+_user = role_session
 
 
 async def test_role_permissions(admin: Session, services: Services, tenant: TenantInfo) -> None:

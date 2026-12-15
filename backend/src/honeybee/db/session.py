@@ -8,12 +8,20 @@ discarded at commit/rollback, so pooled connections never carry tenant context o
 
 from __future__ import annotations
 
+import logging
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
+
+log = logging.getLogger("honeybee.db")
+
+# Session.info key under which ``events.store`` records the security events a transaction wrote.
+COMMITTED_EVENTS_KEY = "hb_events"
+EventPublisher = Callable[[list[Any]], Awaitable[None]]
 
 
 class Database:
@@ -38,15 +46,20 @@ class Database:
             echo=echo,
         )
         self.sessionmaker = async_sessionmaker(self.engine, expire_on_commit=False, autoflush=False)
+        # Called with the events a transaction wrote, only after it committed (never on rollback).
+        self.on_committed_events: EventPublisher | None = None
 
     @asynccontextmanager
     async def tenant_tx(self, tenant_id: uuid.UUID) -> AsyncIterator[AsyncSession]:
         """Transaction bound to one tenant. RLS hides every other tenant's rows."""
         if not isinstance(tenant_id, uuid.UUID):  # defensive: never interpolate untyped input
             raise TypeError("tenant_id must be a UUID")
-        async with self.sessionmaker() as session, session.begin():
-            await session.execute(select(func.set_config("app.tenant_id", str(tenant_id), True)))
-            yield session
+        async with self.sessionmaker() as session:
+            async with session.begin():
+                await session.execute(select(func.set_config("app.tenant_id", str(tenant_id), True)))
+                yield session
+            committed = session.info.pop(COMMITTED_EVENTS_KEY, None)
+        await self._publish(committed)
 
     @asynccontextmanager
     async def system_tx(self) -> AsyncIterator[AsyncSession]:
@@ -55,8 +68,19 @@ class Database:
         Under RLS this session sees no tenant rows at all; it is only useful for calling the
         narrow ``SECURITY DEFINER`` authentication lookup functions.
         """
-        async with self.sessionmaker() as session, session.begin():
-            yield session
+        async with self.sessionmaker() as session:
+            async with session.begin():
+                yield session
+            committed = session.info.pop(COMMITTED_EVENTS_KEY, None)
+        await self._publish(committed)
+
+    async def _publish(self, committed: list[Any] | None) -> None:
+        if not committed or self.on_committed_events is None:
+            return
+        try:
+            await self.on_committed_events(committed)
+        except Exception:  # the transaction is already committed; consumers must not undo that
+            log.exception("committed-event consumer failed")
 
     @staticmethod
     async def bind_tenant(session: AsyncSession, tenant_id: uuid.UUID) -> None:

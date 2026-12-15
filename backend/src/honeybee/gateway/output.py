@@ -49,15 +49,20 @@ def _truncate(value: Any, limit: int) -> tuple[Any, bool]:
     return value, False
 
 
-def process_output(
-    raw: Any, *, obligations: ObligationSet, engine: DetectionEngine, ctx: DetectionContext
-) -> ProcessedOutput:
+async def scan_output(
+    raw: Any, *, engine: DetectionEngine, ctx: DetectionContext
+) -> tuple[Any, RiskAssessment]:
+    """Step 1 with every detector, including asynchronous ones (LLM classifier, plugins)."""
     value = jsonable(raw)
+    return value, await engine.scan_async(value, ctx)
+
+
+def process_output(value: Any, *, obligations: ObligationSet, risk: RiskAssessment) -> ProcessedOutput:
+    """Steps 2-4 for an output already scanned by :func:`scan_output`."""
     try:
         digest = sha256_canonical(value)
     except (TypeError, ValueError):
         digest = ""
-    risk = engine.scan(value, ctx)
     threshold = obligations.quarantine_output_at
     attack = RiskAssessment(tuple(f for f in risk.findings if f.category not in DATA_CATEGORIES))
     if threshold is not None and attack.findings and attack.level >= threshold:

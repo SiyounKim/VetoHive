@@ -38,3 +38,19 @@ class Metrics:
         self.approvals = Counter(
             "honeybee_approvals_total", "Approval lifecycle events", ["event"], registry=self.registry
         )
+        self.webhook_deliveries = Counter(
+            "honeybee_webhook_deliveries_total",
+            "Webhook delivery outcomes",
+            ["outcome"],
+            registry=self.registry,
+        )
+        self.webhook_dropped = Counter(
+            "honeybee_webhook_dropped_total", "Notifications dropped because the queue was full",
+            registry=self.registry,
+        )  # fmt: skip
+        self.response_actions = Counter(
+            "honeybee_response_actions_total",
+            "Automated response actions",
+            ["action", "status"],
+            registry=self.registry,
+        )

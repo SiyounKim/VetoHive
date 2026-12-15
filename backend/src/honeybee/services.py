@@ -7,11 +7,15 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any
 
+import httpx
+
 from honeybee.audit import AuditLogger
 from honeybee.clock import Clock, SystemClock
 from honeybee.config import Settings, parse_key_ring
 from honeybee.db.session import Database
 from honeybee.detection.engine import AsyncDetector, DetectionEngine, build_default_engine
+from honeybee.egress import Resolver
+from honeybee.eventbus import EventBus
 from honeybee.gateway.connectors import ConnectorRegistry
 from honeybee.metrics import Metrics
 from honeybee.policy.store import PolicyStore
@@ -36,7 +40,10 @@ class Services:
     clock: Clock = field(default_factory=SystemClock)
     metrics: Metrics = field(default_factory=Metrics)
     redis: Any = None
-    hooks: list[Any] = field(default_factory=list)  # post-commit event consumers (response, webhooks)
+    bus: EventBus = field(default_factory=EventBus)  # committed security events -> consumers
+    plugins: dict[str, Any] = field(default_factory=dict)  # optional modules, by name
+    response: Any = None  # honeybee.response.ResponseEngine
+    webhooks: Any = None  # honeybee.webhooks.WebhookDispatcher
 
     @classmethod
     def from_settings(
@@ -47,6 +54,8 @@ class Services:
         clock: Clock | None = None,
         connectors: ConnectorRegistry | None = None,
         async_detectors: list[AsyncDetector] | None = None,
+        webhook_client: httpx.AsyncClient | None = None,
+        webhook_resolver: Resolver | None = None,
     ) -> Services:
         redis_client = None
         limiter: RateLimiter
@@ -63,7 +72,7 @@ class Services:
         )
         if receipt_key is None:
             log.warning("no receipt signing key configured; using an ephemeral key")
-        return cls(
+        services = cls(
             settings=settings,
             db=db
             or Database(
@@ -85,6 +94,31 @@ class Services:
             clock=clock or SystemClock(),
             redis=redis_client,
         )
+        services.install_consumers(webhook_client=webhook_client, webhook_resolver=webhook_resolver)
+        return services
+
+    def install_consumers(
+        self, *, webhook_client: httpx.AsyncClient | None = None, webhook_resolver: Resolver | None = None
+    ) -> None:
+        """Response engine, webhooks and enabled optional modules, subscribed once per container."""
+        from honeybee.plugins import enabled_modules
+        from honeybee.response import ResponseEngine
+        from honeybee.webhooks import WebhookDispatcher
+
+        if self.response is not None:
+            return
+        self.webhooks = WebhookDispatcher(
+            self,
+            http_client=webhook_client,
+            resolver=webhook_resolver,
+            private_hosts=frozenset(self.settings.webhook_private_hosts),
+        )
+        self.response = ResponseEngine(self, notify=self.webhooks.notify)
+        self.bus.subscribe("response", self.response.on_events)
+        self.bus.subscribe("webhooks", self.webhooks.on_events)
+        for module in enabled_modules(self.settings):
+            module.install(self)
+        self.db.on_committed_events = self.bus.publish
 
     @property
     def api_key_pepper(self) -> str:
@@ -94,6 +128,8 @@ class Services:
         return f"tenant:{tenant_id}:delegation"
 
     async def aclose(self) -> None:
+        if self.webhooks is not None:
+            await self.webhooks.aclose()
         await self.connectors.aclose()
         if self.redis is not None:
             await self.redis.aclose()

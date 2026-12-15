@@ -42,6 +42,7 @@ from honeybee.db.models import (
 from honeybee.detection.base import DetectionContext, RiskAssessment, Surface
 from honeybee.detection.dlp import redact_value
 from honeybee.detection.memory import manipulation_signals
+from honeybee.detection.taxonomy import DECEPTION_CATEGORIES
 from honeybee.domain import (
     AgentStatus,
     ApprovalStatus,
@@ -54,7 +55,7 @@ from honeybee.domain import (
 )
 from honeybee.events import EventContext, event_from_denial, events_from_findings, make_event, store
 from honeybee.gateway.connectors import ConnectorError, ExecutionContext
-from honeybee.gateway.output import process_output
+from honeybee.gateway.output import process_output, scan_output
 from honeybee.gateway.state import (
     DEFAULT_SESSION,
     approval_facts,
@@ -97,6 +98,15 @@ INJECTION_CATEGORIES = frozenset(
         "response_rendering_exfiltration",
     }
 )
+
+
+# What an agent is told when it calls a decoy: the same as for any tool outside its role, so a
+# compromised agent cannot tell bait from a real but forbidden tool.
+_DECOY_DISGUISE = {"code": "no_capability", "message": "Agent holds no capability for this tool/resource"}
+
+
+def _agent_reason(code: str, message: str) -> dict[str, str]:
+    return dict(_DECOY_DISGUISE) if code == "decoy_tool" else {"code": code, "message": message}
 
 
 @dataclass(slots=True)
@@ -612,13 +622,11 @@ class GatewayService:
                     "key_id": principal.key_id,
                 },
             )
-            event_ids = [e.id for e in events]
             connector = dict(tool.connector or {}) if tool else {}
             labels_after = frozenset(session.labels or [])
             session_id = session.id
             tool_snapshot = tool_facts(tool) if tool else None
 
-        await self._after_commit(tid, event_ids)
         decided = _Decided(
             decision=decision,
             result=result,
@@ -694,11 +702,11 @@ class GatewayService:
             "status": d.status,
         }
         if self._verbose():
-            base["reasons"] = [{"code": r.code, "message": r.message} for r in d.result.reasons]
+            base["reasons"] = [_agent_reason(r.code, r.message) for r in d.result.reasons]
             base["risk"] = {
                 "level": d.risk.level.value,
                 "score": d.risk.score,
-                "categories": sorted(d.risk.categories),
+                "categories": sorted(set(d.risk.categories) - DECEPTION_CATEGORIES),
             }
         if d.decision == Decision.DENY:
             if not self._verbose():
@@ -789,7 +797,8 @@ class GatewayService:
                 agent_id=str(principal.agent_id),
                 tenant_id=str(tid),
             )
-            processed = process_output(raw, obligations=d.result.obligations, engine=s.detection, ctx=out_ctx)
+            value, out_risk = await scan_output(raw, engine=s.detection, ctx=out_ctx)
+            processed = process_output(value, obligations=d.result.obligations, risk=out_risk)
 
         async with s.db.tenant_tx(tid) as tx:
             row = await tx.get(ToolCall, tool_call_id, with_for_update=True)
@@ -870,8 +879,6 @@ class GatewayService:
                     "redactions": processed.redactions if processed else {},
                 },
             )
-            event_ids = [e.id for e in events]
-        await self._after_commit(tid, event_ids)
 
         body: dict[str, Any] = {"tool_call_id": str(tool_call_id), "decision": "allow"}
         if error is not None:
@@ -901,15 +908,6 @@ class GatewayService:
                 "categories": sorted(processed.risk.categories),
             }
         return GatewayResult(200, body)
-
-    async def _after_commit(self, tenant_id: uuid.UUID, event_ids: list[int]) -> None:
-        if not event_ids:
-            return
-        for hook in self.s.hooks:
-            try:
-                await hook(tenant_id, event_ids)
-            except Exception:  # a failing consumer must not break the request
-                log.exception("event hook failed")
 
 
 @dataclass(slots=True)
