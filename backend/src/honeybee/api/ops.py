@@ -1,4 +1,5 @@
-"""Security operations API: approvals, events, tool-call log, audit trail, overview, usage.
+"""Security operations API: approvals, events, tool-call log, audit trail, overview, usage,
+detection metrics.
 
 Approval decisions enforce separation of duties: the end user on whose behalf an agent asked
 for an operation cannot approve it (unless the policy explicitly allows self-approval), and an
@@ -9,13 +10,13 @@ from __future__ import annotations
 
 import json
 import uuid
-from datetime import datetime, timedelta
-from typing import Any, Literal
+from datetime import UTC, datetime, time, timedelta
+from typing import Any, Literal, get_args
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import Select, and_, func, select
+from sqlalchemy import Select, and_, case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from honeybee.api.deps import get_services, require
@@ -38,6 +39,7 @@ from honeybee.events import export_event, to_cef
 from honeybee.gateway.service import approval_view
 from honeybee.gateway.state import effective_status
 from honeybee.services import Services
+from honeybee.stats import wilson_interval
 
 router = APIRouter(prefix="/v1/admin", tags=["operations"])
 
@@ -808,6 +810,24 @@ async def usage(
                 .group_by(UsageDaily.agent_id)
             )
         ).all()
+        # Per model from the request log (usage_daily has no model dimension). Blocked and denied
+        # requests count as requests but carry no tokens or cost.
+        cost = func.coalesce(func.sum(LlmRequest.cost_micros), 0)
+        per_model = (
+            await tx.execute(
+                select(
+                    LlmRequest.provider,
+                    LlmRequest.model,
+                    func.count(),
+                    func.coalesce(func.sum(LlmRequest.input_tokens), 0),
+                    func.coalesce(func.sum(LlmRequest.output_tokens), 0),
+                    cost,
+                )
+                .where(LlmRequest.created_at >= datetime.combine(start, time.min, tzinfo=UTC))
+                .group_by(LlmRequest.provider, LlmRequest.model)
+                .order_by(cost.desc(), func.count().desc(), LlmRequest.provider, LlmRequest.model)
+            )
+        ).all()
         slugs = await _agent_slugs(tx, {r[0] for r in per_agent})
 
     def row(values: Any) -> dict[str, int]:
@@ -826,4 +846,132 @@ async def usage(
             {"agent_id": str(r[0]), "agent_slug": slugs.get(r[0])} | row(r[1:])
             for r in sorted(per_agent, key=lambda r: -int(r[1]))
         ],
+        "per_model": [
+            {
+                "provider": provider,
+                "model": model,
+                "requests": int(n),
+                "input_tokens": int(tin),
+                "output_tokens": int(tout),
+                "cost_usd": round(int(micros) / 1_000_000, 6),
+            }
+            for provider, model, n, tin, tout, micros in per_model
+        ],
+    }
+
+
+EVENT_STATUSES: tuple[str, ...] = get_args(EventStatus)
+
+
+@router.get("/detection-metrics")
+async def detection_metrics(
+    request: Request,
+    days: int = Query(30, ge=1, le=366),
+    p: UserPrincipal = Depends(require("metrics:read")),
+) -> dict[str, Any]:
+    """Detector volume and analyst-labelled precision, plus what the gateway blocked and why.
+
+    Findings are grouped by detector; events without one come from deterministic controls and
+    are grouped by event type (``kind: "enforcement"``). Platform response actions are excluded.
+    Precision uses only events an analyst labelled during triage: ``resolved`` counts as a
+    confirmed detection, ``false_positive`` as a false alarm; ``new`` and ``acknowledged`` events
+    are excluded. It therefore describes this tenant's labelled traffic, with a Wilson 95%
+    interval for the sample size, and is not a benchmark: detection and false-positive rates on
+    held-out datasets come from the evaluation suite.
+    """
+    services = get_services(request)
+    now = services.clock.now()
+    since = now - timedelta(days=days)
+    # Findings come from a named detector or, without one, from a deterministic control
+    # (policy_decision, token_budget...), reported under its event type. The platform's own
+    # containment actions (response_action) are not findings and are only counted as excluded.
+    source = func.coalesce(SecurityEvent.detector, SecurityEvent.event_type).label("source")
+    kind = case((SecurityEvent.detector.is_(None), "enforcement"), else_="detector").label("kind")
+    in_window = SecurityEvent.occurred_at >= since
+    is_finding = SecurityEvent.event_type != "response_action"
+    async with services.db.tenant_tx(p.tenant_id) as tx:
+        cells = (
+            await tx.execute(
+                select(source, kind, SecurityEvent.severity, SecurityEvent.status, func.count())
+                .where(in_window, is_finding)
+                .group_by(source, kind, SecurityEvent.severity, SecurityEvent.status)
+            )
+        ).all()
+        categories = (
+            await tx.execute(
+                select(SecurityEvent.category, func.count())
+                .where(in_window, is_finding)
+                .group_by(SecurityEvent.category)
+                .order_by(func.count().desc(), SecurityEvent.category)
+            )
+        ).all()
+        platform_actions = (
+            await tx.execute(select(func.count()).where(in_window, ~is_finding).select_from(SecurityEvent))
+        ).scalar_one()
+        # unnest() is a set-returning function, so it is expanded in a subquery and grouped outside.
+        reasons = (
+            select(func.unnest(ToolCall.reason_codes).label("reason"))
+            .where(ToolCall.created_at >= since, ToolCall.decision == "deny")
+            .subquery()
+        )
+        deny_reasons = (
+            await tx.execute(
+                select(reasons.c.reason, func.count())
+                .group_by(reasons.c.reason)
+                .order_by(func.count().desc(), reasons.c.reason)
+                .limit(12)
+            )
+        ).all()
+        llm_outcomes = (
+            await tx.execute(
+                select(LlmRequest.outcome, func.count())
+                .where(LlmRequest.created_at >= since)
+                .group_by(LlmRequest.outcome)
+                .order_by(func.count().desc(), LlmRequest.outcome)
+            )
+        ).all()
+
+    detectors: dict[str, dict[str, Any]] = {}
+    for name, source_kind, severity, status, n in cells:
+        entry = detectors.setdefault(
+            name,
+            {
+                "detector": name,
+                "kind": source_kind,
+                "events": 0,
+                "by_severity": {s.value: 0 for s in Severity},
+                "by_status": dict.fromkeys(EVENT_STATUSES, 0),
+            },
+        )
+        entry["events"] += int(n)
+        entry["by_severity"][severity] = entry["by_severity"].get(severity, 0) + int(n)
+        entry["by_status"][status] = entry["by_status"].get(status, 0) + int(n)
+
+    rows: list[dict[str, Any]] = []
+    for entry in sorted(detectors.values(), key=lambda e: (-e["events"], e["detector"])):
+        confirmed = entry["by_status"]["resolved"]
+        labelled = confirmed + entry["by_status"]["false_positive"]
+        interval = wilson_interval(confirmed, labelled)
+        rows.append(
+            entry
+            | {
+                "labelled": labelled,
+                "precision": round(confirmed / labelled, 4) if labelled else None,
+                "precision_ci95": [round(interval[0], 4), round(interval[1], 4)] if interval else None,
+            }
+        )
+    return {
+        "days": days,
+        "since": since.isoformat(),
+        "generated_at": now.isoformat(),
+        "totals": {
+            "events": sum(r["events"] for r in rows),
+            "labelled": sum(r["labelled"] for r in rows),
+            "false_positive": sum(r["by_status"]["false_positive"] for r in rows),
+            "platform_actions_excluded": int(platform_actions),
+        },
+        "detectors": rows,
+        "categories": [{"category": c, "events": int(n)} for c, n in categories],
+        "deny_reasons": [{"reason": r, "count": int(n)} for r, n in deny_reasons],
+        "llm_outcomes": [{"outcome": o, "count": int(n)} for o, n in llm_outcomes],
     }

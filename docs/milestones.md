@@ -2,8 +2,9 @@
 
 Every number here comes from running the full backend suite (`uv run pytest -q`, unit tests
 plus integration tests against PostgreSQL 16 and Redis) at the named commit. Counts for M1–M3
-were re-run on 2026-12-15 in clean worktrees of those commits; M4 to M7 were run when the
-milestone was completed. Nothing here is a benchmark: latency and detection-quality numbers
+were re-run on 2026-12-15 in clean worktrees of those commits; M4 to M8 were run when the
+milestone was completed. From M8 on, the dashboard's own checks are listed in each
+milestone's contents. Nothing here is a benchmark: latency and detection-quality numbers
 belong to the evaluation ([evaluation.md](evaluation.md)) and are reported only from real
 runs.
 
@@ -16,7 +17,79 @@ runs.
 | M4 | `4633320` | Gateway pipeline, approvals, audit chain, events, rate limits, admin API | 386 passed |
 | M5 | `43e218b` | Event bus, automated response and incidents, signed webhooks, shared egress guard, deception module | 440 passed |
 | M6 | `7467c13` | Provider-independent LLM proxy, MCP endpoint, full-length scanning | 552 passed |
-| M7 | this commit | Enterprise demo: synthetic protected services with receipt verification, tenant seed, attack scenario | 573 passed |
+| M7 | `2a390b4` | Enterprise demo: synthetic protected services with receipt verification, tenant seed, attack scenario | 573 passed |
+| M8 | this commit | Operator dashboard (Next.js), detection metrics API, containment and sign-in fixes found through it | 594 passed |
+
+## M8 contents
+
+Static checks:
+
+- **Backend:** `ruff check` and `ruff format --check` clean, `mypy --strict` clean (90
+  source files), `bandit -ll` no findings. The suite ran with `HONEYBEE_REQUIRE_DB_TESTS=1`, so
+  no database test was skipped.
+- **Dashboard** (`dashboard/`): `tsc --noEmit` (strict) and ESLint with zero warnings are
+  clean. Vitest: 83 of 83.
+- **Dashboard end to end:** Playwright 22 of 22, run against a seeded local stack (API and demo
+  services as separate processes over HTTP, plus a production build of the dashboard).
+  - axe-core checked every page against WCAG 2.2 A and AA, in light and dark mode.
+  - The run fails on any CSP violation, page error or console error.
+
+What was built:
+
+- **Dashboard** ([dashboard.md](dashboard.md), SR-33). Twelve pages, five detail views and a
+  sign-in page: overview, approvals, security events, incidents, tool calls, agents, policies,
+  audit log, usage and cost, detection, users, and tenant with the kill switch.
+  - It talks only to the admin API, through a same-origin path allowlist.
+  - It uses a per-request nonce CSP and renders agent text inertly, with hidden and bidi
+    characters revealed.
+  - Charts are hand-built, accessible SVG with table views, a separate dark palette and an
+    optional texture.
+- **Admin API**:
+  - `GET /v1/admin/detection-metrics` reports findings by source, keeping deterministic
+    controls apart from detectors and leaving out platform response actions. It also gives the
+    deny reasons, the LLM proxy outcomes, and analyst-labelled precision with Wilson 95%
+    intervals (`honeybee.stats`).
+  - `GET /v1/admin/usage` adds a per-model breakdown.
+- **Threat model**:
+  - T24, T29, T30, T31 and T32 are updated, and TB4 now passes through the dashboard.
+  - New threats: T60 (hidden characters), T61 (approver pressure), T62 (clickjacking), T63 (open
+    redirect), T64 (reaching other surfaces through the dashboard), T65 (forged client address),
+    T66 (tool listing while contained) and T67 (caching).
+  - New residual risk RR-22: the shared sign-in throttle without a trusted proxy, and account
+    lockout by anyone who knows the e-mail address. RR-9 now lists the dashboard's
+    anti-manipulation aids.
+
+Fixes found while building and testing:
+
+- **Tool listing while contained.** A suspended agent, or any agent while the kill switch was
+  engaged, could still list its tools over REST and MCP. Listing now returns 403, like every
+  other gateway call.
+- **Forged client address.** A browser could send `X-Forwarded-For` through the dashboard's
+  rewrite and choose its own per-IP sign-in throttle bucket. The dashboard now drops
+  client-address headers unless a trusted proxy is configured. A new unit test covers the API's
+  trusted-hop rule.
+- **Stale lockout flag.** The users list showed an account as locked after its lockout had
+  expired.
+- **Detection metrics.** The first version counted the platform's own response actions as
+  findings, lumped with deterministic controls under an "unknown" detector. Response actions
+  are now left out, and each control is reported under its own name.
+- **Audit action names.** Agent status changes were recorded under the resulting state
+  (`agent.suspended`, `agent.active`). They now use verbs like every other action
+  (`agent.suspend`, `agent.reactivate`, `agent.decommission`). Entries written earlier keep their
+  old names, because the chain is append-only.
+- **Accessibility (found by axe).**
+  - Links in body text could be told apart from the surrounding text by colour alone, at 1.33:1.
+    They are now underlined.
+  - Chart rows had accessible names that did not match their visible labels.
+  - Scrollable tables and code blocks could not be reached by keyboard.
+- **Raw invisible characters.** Source and test files contained raw bidi and zero-width
+  characters, which are now `\u` escapes. A scan of the repository finds none left.
+
+Not verified:
+
+- MFA or SSO, which does not exist yet (RR-7).
+- Browsers other than Chromium.
+- Screen readers other than through axe's rules.
 
 ## M7 contents
 

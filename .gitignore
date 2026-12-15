@@ -19,6 +19,10 @@ node_modules/
 out/
 *.tsbuildinfo
 next-env.d.ts
+# Playwright: results, reports, and the signed-in session the e2e setup stores
+test-results/
+playwright-report/
+.auth/
 
 # Environment and secrets
 .env

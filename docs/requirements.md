@@ -39,7 +39,7 @@ and names how it is verified. Status values come from actual test runs recorded 
 | ID | Requirement | Traces to | Verification |
 |---|---|---|---|
 | SR-05 | Deny by default: no tool executes without an explicit capability (role or unexpired grant) | T08 | `test_engine.py`, `test_invariants.py` |
-| SR-06 | Suspended agents, revoked keys, disabled tenants and the tenant kill switch deny all requests immediately (status is not cached) | AC-11 | `test_engine.py`, `test_gateway_flows.py` |
+| SR-06 | Suspended agents, revoked keys, disabled tenants and the tenant kill switch deny all requests immediately, tool listing included (status is not cached) | AC-11, T66 | `test_engine.py`, `test_gateway_flows.py`, `test_mcp.py` |
 | SR-07 | Arguments are validated against strict JSON Schema; duplicate keys, oversize payloads, excessive depth and control/bidi/tag characters are rejected; the canonical form is executed | W13, T03 | `test_canonical.py` |
 | SR-08 | Delegated requests require a valid signed user-context token; effective permission = agent ∩ user | W5, T02 | `test_delegation.py` |
 | SR-09 | Policy rules: deny-overrides; indeterminate conditions make deny/approval rules apply | W13, T10 | `test_conditions.py`, `test_invariants.py` |
@@ -85,6 +85,12 @@ and names how it is verified. Status values come from actual test runs recorded 
 | ID | Requirement | Traces to | Verification |
 |---|---|---|---|
 | SR-32 | A reference verifier lets a protected resource accept only calls carrying the gateway-held credential and a fresh, single-use receipt bound to the tool, tool call, agent and (optionally) tenant. The demo's services use it, contain only synthetic data and deliver nothing outside the process | T19, T58, T59 | `tests/unit/demo/test_receipts.py`, `tests/unit/demo/test_services.py`, `test_demo_scenario.py`, `tests/unit/test_module_isolation.py` |
+
+### Dashboard
+
+| ID | Requirement | Traces to | Verification |
+|---|---|---|---|
+| SR-33 | The dashboard has the following controls ([dashboard.md](dashboard.md)):<br>• It forwards only `/v1/auth/*` and `/v1/admin/*` to a fixed API origin.<br>• It renders agent-written text as inert, framed, untrusted text, with hidden and bidi characters made visible.<br>• It uses a per-request nonce CSP without `unsafe-inline` and forbids framing.<br>• It keeps the CSRF token in memory only, caches nothing (`no-store`) and redirects after sign-in to same-origin paths only.<br>• It drops client-supplied address headers unless a trusted proxy is configured.<br>• Every page meets WCAG 2.2 A and AA as checked by axe, in light and dark mode | F8, T24, T30, T32, T60–T67 | `dashboard/tests/unit/`, `dashboard/tests/e2e/` |
 
 ### Evaluation
 

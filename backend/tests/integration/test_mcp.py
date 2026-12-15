@@ -108,6 +108,17 @@ async def test_requests_need_a_session_issued_to_this_agent(admin: Session, supp
     assert r.status_code == 400
 
 
+async def test_suspended_agent_cannot_list_tools(admin: Session, support: McpClient) -> None:
+    await support.initialize()
+    assert (await support.request("tools/list")).status_code == 200
+    await admin.ok("post", f"/v1/admin/agents/{support.agent.id}/suspend", {"reason": "quarantine"})
+    r = await support.request("tools/list")
+    assert r.status_code == 403
+    error = r.json()["error"]
+    assert error["code"] == -32003 and error["data"] == {"code": "agent_suspended"}
+    assert "result" not in r.json()
+
+
 async def test_tools_list_matches_gateway_visibility(support: McpClient) -> None:
     await support.initialize()
     r = await support.request("tools/list")

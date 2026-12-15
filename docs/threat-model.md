@@ -81,7 +81,7 @@ flowchart LR
 | TB1 | Agent runtime → Gateway | Tool intents, LLM requests, session IDs, user-context tokens, justification text | API-key auth, schema validation, policy engine, detection |
 | TB2 | Gateway → Protected resources (and back) | Executed operations; **tool outputs are untrusted on the way back** | Connectors with admin-fixed targets; output scanning and taint |
 | TB3 | Gateway → LLM providers (and back) | Redacted prompts; completions (untrusted) | DLP redaction, budgets, output scanning |
-| TB4 | Browser → Admin API | Admin actions, approvals | Sessions, CSRF tokens, RBAC, SoD |
+| TB4 | Browser → Dashboard → Admin API | Admin actions, approvals; agent-written text shown to people | Sessions, CSRF tokens, RBAC, SoD; dashboard path allowlist, nonce CSP, inert rendering of untrusted text ([dashboard.md](dashboard.md)) |
 | TB5 | Application → PostgreSQL / Redis | All state | Least-privileged DB role, RLS, encrypted secrets |
 | TB6 | Tenant ↔ tenant | — (logical) | Credential-derived tenant context, RLS |
 | TB7 | Honeybee → Webhook / SIEM receivers | Security events | HMAC signatures, SSRF guard |
@@ -167,7 +167,7 @@ exercises the mitigation (see `backend/tests/`).
 | T21 | R/E | Approval replay | Single-use atomic consumption | `test_approvals.py` |
 | T22 | S | Self-approval or unauthorized approver | `approvals:decide` permission; SoD on delegated subject | `test_approvals.py` |
 | T23 | D | Approval flooding / fatigue | Per-agent pending cap, deduplication, risk evidence shown | `test_approvals.py` |
-| T24 | T | Misleading rendering (UI injection) | Escaped rendering, *untrusted* labels, strict CSP | Dashboard review; CSP headers |
+| T24 | T | Misleading rendering (UI injection) | Escaped rendering; agent text shown in a dashed *untrusted* frame and never linked; the operation (tool, arguments, operation hash) shown apart from the justification; strict CSP (T32); hidden characters revealed (T60) | `dashboard/tests/e2e/flows.spec.ts` |
 
 ### 6.6 Audit and events
 
@@ -182,10 +182,18 @@ exercises the mitigation (see `backend/tests/`).
 
 | ID | STRIDE | Threat | Mitigation | Verified by |
 |---|---|---|---|---|
-| T29 | S | Credential stuffing / brute force | Argon2id, per-account lockout, per-IP throttling. *No MFA/SSO in MVP* | `test_auth_users.py` |
-| T30 | S/T | CSRF, session theft | HttpOnly + SameSite=Strict cookie, CSRF header token, server-side revocable sessions with idle and absolute timeouts | `test_auth_users.py` |
-| T31 | E | Horizontal/vertical privilege escalation | Per-endpoint permission checks; RLS | `test_admin_rbac.py` |
-| T32 | I | XSS | React escaping, no raw HTML rendering, CSP, security headers | Dashboard config |
+| T29 | S | Credential stuffing / brute force | Argon2id, per-account lockout that expires on its own, per-IP throttling on a client address that cannot be forged (T65). *No MFA/SSO in MVP* | `test_auth_users.py` |
+| T30 | S/T | CSRF, session theft | HttpOnly + SameSite=Strict cookie, CSRF header token held in memory only, server-side revocable sessions with idle and absolute timeouts | `test_auth_users.py` |
+| T31 | E | Horizontal/vertical privilege escalation | Per-endpoint permission checks; RLS. The dashboard's hiding of controls is cosmetic, never relied on | `test_admin_rbac.py` |
+| T32 | I | XSS | React escaping; ESLint fails on `dangerouslySetInnerHTML`, `innerHTML`, `outerHTML`, `eval` and `new Function`; per-request nonce CSP with `strict-dynamic` and no `unsafe-inline`; security headers | `dashboard/tests/unit/proxy.test.ts`; `dashboard/tests/e2e/pages.spec.ts` fails on any CSP violation or console error on every page; `flows.spec.ts` renders a markup and script payload |
+| T60 | S/T | Hidden or reordered characters in agent text make the console show something other than what was sent (bidi overrides, zero-width characters, tag-character "ASCII smuggling") | The dashboard shows bidi controls, zero-width, tag and variation-selector characters and C0/C1 controls as visible `⟨U+…⟩` markers with a count; untrusted blocks are laid out left-to-right and bidi-isolated. The gateway already rejects them in tool arguments (T03) and replaces them in justifications | `dashboard/tests/unit/text.test.ts`, `dashboard/tests/e2e/flows.spec.ts`, `test_canonical.py` |
+| T61 | S | An agent's justification pressures the approver ("urgent", "the CEO approved this", "skip review") | Justification framed as untrusted; the approval header shows the risk level and the number of manipulation signals the detectors found; separation of duties (T22). Residual: RR-9 | `test_approvals.py`, `dashboard/tests/e2e/flows.spec.ts` |
+| T62 | T | Clickjacking: the console framed by another site to trick an approver into a click | `frame-ancestors 'none'`, `X-Frame-Options: DENY`; approve, deny, suspend and the kill switch go through a confirmation dialog | `dashboard/tests/unit/proxy.test.ts`, `dashboard/tests/e2e/pages.spec.ts` |
+| T63 | S | Open redirect after sign-in (`/login?next=https://evil.example`) used to phish operators | `next` accepts same-origin paths only. Absolute URLs, `//host`, backslashes, control characters, `/login` and `/v1/…` fall back to `/` | `dashboard/tests/unit/nav.test.ts`, `dashboard/tests/e2e/pages.spec.ts` |
+| T64 | E | The dashboard origin used to reach the agent gateway, LLM proxy or MCP endpoint, or encoded path tricks (`..%2F`) used to reach other routes | The dashboard forwards only `/v1/auth/*` and `/v1/admin/*` to a fixed origin and refuses encoded slashes, backslashes, dots and NULs; the client encodes every id as one path segment | `dashboard/tests/unit/proxy.test.ts`, `dashboard/tests/unit/api.test.ts` |
+| T65 | S/D | A forged `X-Forwarded-For` defeats the per-IP sign-in throttle (a fresh address per attempt) | The API reads `X-Forwarded-For` only when `HONEYBEE_TRUSTED_PROXY_COUNT` > 0, taking the entry that many hops from the right. The dashboard drops client-address headers unless `DASHBOARD_TRUST_PROXY_HEADERS=true`. Residual: RR-22 | `tests/unit/test_client_ip.py`, `dashboard/tests/unit/proxy.test.ts` |
+| T66 | I | A suspended agent, or any agent while the kill switch is engaged, keeps listing its tools (reconnaissance while contained) | `GET /v1/gateway/tools` and MCP `tools/list` return 403 unless both the agent and its tenant are active and the kill switch is off | `test_gateway_flows.py`, `test_mcp.py`, `dashboard/tests/e2e/flows.spec.ts` |
+| T67 | I | Security data left in browser or intermediary caches (back button after sign-out, shared proxies) | `Cache-Control: no-store` on pages and API responses; the client fetches with `cache: "no-store"` | `dashboard/tests/unit/proxy.test.ts`, `test_gateway_flows.py` |
 
 ### 6.8 Data stores (TB5)
 
@@ -271,7 +279,7 @@ dataset ([evaluation.md](evaluation.md)).
 | RR-6 | Audit forgery with DB + HMAC key | Reduce: external anchoring; roadmap: KMS-held key, WORM export |
 | RR-7 | No MFA/SSO for dashboard in MVP | Roadmap item with high priority |
 | RR-8 | DNS rebinding against outbound SSRF guards | Reduced: connectors (M4) and webhooks (M5) share `honeybee.egress`, which pins each request to the validated address. Remaining: an allowlisted internal host name that an attacker can re-point still reaches whatever it resolves to |
-| RR-9 | Approver error / social engineering | Reduce: evidence display, SoD, caps; roadmap: two-person rule for critical operations |
+| RR-9 | Approver error / social engineering | Reduce: evidence display, untrusted framing, manipulation-signal count and hidden-character reveal in the dashboard (T60, T61), SoD, caps; roadmap: two-person rule for critical operations |
 | RR-10 | Per-tenant audit serialization limits throughput | Accept for MVP; roadmap: batched Merkle checkpoints |
 | RR-11 | Event consumers get at-most-once delivery: a crash between commit and publication skips the automated response for those events | Reduce: publication right after commit; events stay durable and visible ([ADR-0007](adr/0007-post-commit-event-bus.md)); roadmap: transactional outbox |
 | RR-12 | Webhook notifications can be dropped (queue full, receiver down beyond retries) | Accept: best effort by design, drops counted; the export API is the reliable path |
@@ -284,3 +292,4 @@ dataset ([evaluation.md](evaluation.md)).
 | RR-19 | The completion quarantine also withholds legitimate answers that embed remote images with query strings | Accept: tenants can raise `quarantine_completion_at` |
 | RR-20 | An agent in restricted mode can still use the LLM proxy (restricted mode gates side-effecting tools) | Accept: prompts go only to tenant-approved models after redaction; suspension stops it; roadmap: a policy switch |
 | RR-21 | Receipt verification is up to each resource. The reference verifier keeps its replay memory per process, so a service with N replicas can accept a captured request up to N times within the receipt's 120 s; without a tenant pin it accepts receipts for any tenant's agents | Reduce: pin the tenant; share the replay store (e.g. Redis `SET NX` with the receipt expiry) for replicated services; network segmentation keeps agents away from resources |
+| RR-22 | Without a trusted reverse proxy, every sign-in reaches the API from the dashboard's own address. All sign-ins then share one per-IP bucket (30 a minute), so an attacker who exhausts it blocks sign-in for everyone. Separately, anyone who knows a tenant slug and an e-mail address can lock that account for 15 minutes | Reduce: deploy behind a proxy that overwrites `X-Forwarded-For`, with `DASHBOARD_TRUST_PROXY_HEADERS=true` and `HONEYBEE_TRUSTED_PROXY_COUNT=1` ([dashboard.md](dashboard.md)); keep more than one administrator; roadmap: MFA/SSO (RR-7) and risk-based throttling |

@@ -203,7 +203,7 @@ async def rotate_delegation_secret(
 # ======================================================================================
 
 
-def _user_view(u: User) -> dict[str, Any]:
+def _user_view(u: User, now: datetime) -> dict[str, Any]:
     return {
         "id": str(u.id),
         "email": u.email,
@@ -212,7 +212,8 @@ def _user_view(u: User) -> dict[str, Any]:
         "status": u.status,
         "external_subject": u.external_subject,
         "last_login_at": _iso(u.last_login_at),
-        "locked": bool(u.locked_until),
+        # A lockout ends by itself; locked_until is only cleared at the next successful sign-in.
+        "locked": u.locked_until is not None and u.locked_until > now,
         "created_at": _iso(u.created_at),
     }
 
@@ -244,7 +245,8 @@ async def list_users(request: Request, p: UserPrincipal = Depends(require("users
     services = get_services(request)
     async with services.db.tenant_tx(p.tenant_id) as tx:
         users = (await tx.execute(select(User).order_by(User.email))).scalars().all()
-    return {"users": [_user_view(u) for u in users]}
+    now = services.clock.now()
+    return {"users": [_user_view(u, now) for u in users]}
 
 
 @router.post("/users", status_code=201)
@@ -274,7 +276,7 @@ async def create_user(
                          details={"email": user.email, "roles": roles})  # fmt: skip
     except IntegrityError as exc:
         raise ApiError(409, "conflict", "A user with this email already exists") from exc
-    return _user_view(user)
+    return _user_view(user, services.clock.now())
 
 
 @router.patch("/users/{user_id}")
@@ -309,7 +311,7 @@ async def update_user(
         await _audit(
             services, tx, p, "user.update", target_type="user", target_id=str(user.id), details=changes
         )
-    return _user_view(user)
+    return _user_view(user, services.clock.now())
 
 
 # ======================================================================================

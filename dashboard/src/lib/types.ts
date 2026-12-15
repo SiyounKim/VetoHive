@@ -1,0 +1,384 @@
+// Response shapes of the Honeybee admin API (backend/src/honeybee/api). Field names follow the
+// API exactly. Every string that originates from an agent, a tool, a document or an end user is
+// typed `string` like any other: the rendering layer treats them as untrusted text.
+
+export type Severity = "info" | "low" | "medium" | "high" | "critical";
+export const SEVERITIES: readonly Severity[] = ["info", "low", "medium", "high", "critical"];
+
+export type Decision = "allow" | "deny" | "require_approval";
+export const DECISIONS: readonly Decision[] = ["allow", "deny", "require_approval"];
+
+export interface Me {
+  user_id: string;
+  tenant_id: string;
+  email: string;
+  display_name: string;
+  roles: string[];
+  permissions: string[];
+}
+
+export interface Session {
+  csrf_token: string;
+  user: Me;
+}
+
+export interface Tenant {
+  id: string;
+  slug: string;
+  name: string;
+  status: string;
+  plan: string;
+  kill_switch: boolean;
+  kill_switch_reason: string | null;
+  kill_switch_changed_at: string | null;
+  delegation_configured: boolean;
+}
+
+export interface Overview {
+  window_hours: number;
+  bucket: "hour" | "day";
+  generated_at: string;
+  kill_switch: boolean;
+  tool_calls: { total: number; allow: number; deny: number; require_approval: number };
+  events_by_severity: Record<Severity, number>;
+  top_categories: { category: string; count: number }[];
+  series: {
+    tool_calls: { t: string; decision: Decision; count: number }[];
+    events: { t: string; severity: Severity; count: number }[];
+  };
+  top_denied_agents: { agent_id: string; agent_slug: string | null; denied: number }[];
+  gateway_latency_ms: { p50: number | null; p95: number | null };
+  agents: Record<string, number>;
+  pending_approvals: number;
+  open_incidents: number;
+  unresolved_high_events: number;
+}
+
+export interface Agent {
+  id: string;
+  slug: string;
+  name: string;
+  description: string;
+  environment: string;
+  status: string;
+  status_reason: string | null;
+  status_changed_at: string | null;
+  roles: string[];
+  restricted_mode: boolean;
+  requires_user_context: boolean;
+  rate_limit_per_minute: number | null;
+  daily_token_budget: number | null;
+  labels: Record<string, string>;
+  created_at: string;
+}
+
+export interface AgentListItem extends Agent {
+  calls_24h: number;
+  denied_24h: number;
+  approvals_24h: number;
+  last_activity_at: string | null;
+}
+
+export interface AgentKey {
+  key_id: string;
+  name: string;
+  scopes: string[];
+  state: "active" | "revoked" | "expired";
+  created_at: string;
+  expires_at: string | null;
+  last_used_at: string | null;
+  revoked_at: string | null;
+}
+
+export interface Grant {
+  id: string;
+  agent_id: string;
+  tools: string[];
+  resources: string[];
+  reason: string;
+  granted_by: string;
+  state: "active" | "revoked" | "expired";
+  created_at: string;
+  expires_at: string;
+  revoked_at: string | null;
+}
+
+export interface AgentDetail extends Agent {
+  keys: AgentKey[];
+  grants: Grant[];
+}
+
+export interface AgentSession {
+  id: string;
+  external_id: string | null;
+  labels: string[];
+  max_classification: string;
+  tool_call_count: number;
+  denied_count: number;
+  created_at: string;
+  last_seen_at: string;
+}
+
+export type ApprovalStatus = "pending" | "approved" | "denied" | "expired" | "consumed" | "cancelled";
+
+export interface Approval {
+  id: string;
+  status: ApprovalStatus;
+  tool: string;
+  requested_at: string | null;
+  expires_at: string;
+  decided_at: string | null;
+  execute_before: string | null;
+  decision_note: string | null;
+  agent_id: string;
+  agent_slug: string | null;
+  tool_call_id: string | null;
+  session_id: string | null;
+  operation_hash: string;
+  arguments_redacted: unknown;
+  resource: string | null;
+  user_subject: string | null;
+  reasons: unknown[];
+  risk: Record<string, unknown>;
+  justification: { text: string | null; trust: "untrusted"; manipulation_signals: unknown[] };
+  decided_by_email: string | null;
+  consumed_at: string | null;
+}
+
+export interface SecurityEvent {
+  schema: string;
+  id: number;
+  uid: string;
+  tenant_id: string;
+  time: string | null;
+  type: string;
+  category: string;
+  severity: Severity;
+  confidence: number;
+  title: string;
+  description: string | null;
+  agent_id: string | null;
+  agent_slug?: string | null;
+  session_id: string | null;
+  tool_call_id: string | null;
+  user_subject: string | null;
+  detector: string | null;
+  evidence: unknown;
+  recommended_action: string | null;
+  action_taken: string | null;
+  status: "new" | "acknowledged" | "resolved" | "false_positive";
+  incident_id: string | null;
+  frameworks: {
+    mitre_atlas: { version: string; techniques: string[] };
+    owasp_llm_top10_2025: string[];
+  };
+}
+
+export interface ToolCall {
+  id: string;
+  seq: number;
+  agent_id: string;
+  agent_slug: string | null;
+  tool: string;
+  decision: Decision;
+  status: string;
+  reason_codes: string[];
+  risk_level: Severity;
+  risk_score: number | null;
+  findings_count: number;
+  user_subject: string | null;
+  resource: string | null;
+  session_id: string | null;
+  approval_id: string | null;
+  error_code: string | null;
+  output_quarantined: boolean;
+  gateway_latency_ms: number | null;
+  upstream_latency_ms: number | null;
+  created_at: string;
+  completed_at: string | null;
+}
+
+export interface ToolCallDetail extends ToolCall {
+  operation_hash: string;
+  arguments_redacted: unknown;
+  args_sha256: string;
+  decision_detail: unknown;
+  policy_version: number | null;
+  output_sha256: string | null;
+  output_findings_count: number;
+  api_key_id: string | null;
+  events: SecurityEvent[];
+}
+
+export interface LlmRequest {
+  id: string;
+  seq: number;
+  agent_id: string;
+  agent_slug: string | null;
+  session_id: string | null;
+  provider: string;
+  model: string;
+  outcome: string;
+  reason_codes: string[];
+  risk_level: Severity;
+  finish_reason: string | null;
+  error_code: string | null;
+  max_tokens: number;
+  reserved_tokens: number;
+  input_tokens: number;
+  output_tokens: number;
+  cost_usd: number;
+  findings_count: number;
+  redactions_count: number;
+  latency_ms: number | null;
+  created_at: string;
+  completed_at: string | null;
+}
+
+export type IncidentStatus = "open" | "investigating" | "contained" | "resolved" | "closed";
+
+export interface Incident {
+  id: string;
+  number: number;
+  title: string;
+  severity: Severity;
+  status: IncidentStatus;
+  summary: string | null;
+  agent_id: string | null;
+  assignee_user_id: string | null;
+  event_count: number;
+  evidence: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+  resolved_at: string | null;
+}
+
+export interface ResponseAction {
+  id: string;
+  incident_id: string | null;
+  action: string;
+  target_agent_id: string | null;
+  status: "proposed" | "executed" | "rejected" | "failed" | "skipped";
+  reason: string;
+  automatic: boolean;
+  triggered_by_event_id: number | null;
+  proposed_at: string;
+  decided_by: string | null;
+  decided_at: string | null;
+  executed_at: string | null;
+  result: Record<string, unknown>;
+}
+
+export interface IncidentDetail extends Incident {
+  timeline: {
+    at: string;
+    actor_type: string;
+    actor_id: string;
+    kind: string;
+    message: string;
+    data: Record<string, unknown>;
+  }[];
+  events: SecurityEvent[];
+  response_actions: ResponseAction[];
+}
+
+export interface PolicyVersion {
+  version: number;
+  status: "draft" | "active" | "archived";
+  document_hash: string;
+  comment: string;
+  created_by: string;
+  created_at: string;
+  activated_by: string | null;
+  activated_at: string | null;
+  document?: Record<string, unknown>;
+}
+
+export interface AuditEntry {
+  seq: number;
+  occurred_at: string;
+  actor_type: string;
+  actor_id: string;
+  action: string;
+  target_type: string | null;
+  target_id: string | null;
+  outcome: string;
+  details: Record<string, unknown> | null;
+  key_version: number;
+  prev_mac: string;
+  mac: string;
+}
+
+export interface AuditVerification {
+  ok: boolean;
+  checked: number;
+  head_seq: number | null;
+  error: string | null;
+  failed_seq: number | null;
+  verified_at: string;
+}
+
+export interface UsageRow {
+  tool_calls: number;
+  allowed: number;
+  denied: number;
+  approvals_requested: number;
+  llm_requests: number;
+  llm_input_tokens: number;
+  llm_output_tokens: number;
+  llm_cost_micros: number;
+  classifier_tokens: number;
+}
+
+export interface Usage {
+  from: string;
+  days: number;
+  totals: UsageRow & { llm_cost_usd: number };
+  per_day: (UsageRow & { day: string })[];
+  per_agent: (UsageRow & { agent_id: string; agent_slug: string | null })[];
+  per_model: {
+    provider: string;
+    model: string;
+    requests: number;
+    input_tokens: number;
+    output_tokens: number;
+    cost_usd: number;
+  }[];
+}
+
+export interface DetectorMetrics {
+  /** A detector's name, or for findings without one the event type of the deterministic control. */
+  detector: string;
+  kind: "detector" | "enforcement";
+  events: number;
+  by_severity: Record<Severity, number>;
+  by_status: Record<SecurityEvent["status"], number>;
+  labelled: number;
+  precision: number | null;
+  precision_ci95: [number, number] | null;
+}
+
+export interface DetectionMetrics {
+  days: number;
+  since: string;
+  generated_at: string;
+  totals: { events: number; labelled: number; false_positive: number; platform_actions_excluded: number };
+  detectors: DetectorMetrics[];
+  categories: { category: string; events: number }[];
+  deny_reasons: { reason: string; count: number }[];
+  llm_outcomes: { outcome: string; count: number }[];
+}
+
+export interface User {
+  id: string;
+  email: string;
+  display_name: string;
+  roles: string[];
+  status: "active" | "disabled";
+  external_subject: string | null;
+  last_login_at: string | null;
+  locked: boolean;
+  created_at: string;
+}
+
+export const ROLES = ["admin", "security_analyst", "approver", "policy_author", "agent_manager", "viewer"] as const;

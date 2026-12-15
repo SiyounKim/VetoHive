@@ -1,0 +1,32 @@
+import { describe, expect, it } from "vitest";
+import { fmtCompact, fmtDateTime, fmtPct, fmtRelative, fmtUsd, humanize, shortId } from "@/lib/format";
+
+describe("formatting", () => {
+  it("shows times in UTC", () => {
+    expect(fmtDateTime("2026-12-15T23:59:58+09:00")).toBe("Dec 15, 14:59:58 UTC");
+    expect(fmtDateTime(null)).toBe("–");
+    expect(fmtDateTime("garbage")).toBe("–");
+  });
+  it("formats money for tiny per-request costs", () => {
+    expect(fmtUsd(0)).toBe("$0.00");
+    expect(fmtUsd(0.000123)).toBe("$0.000123");
+    expect(fmtUsd(0.5)).toBe("$0.50");
+    expect(fmtUsd(1234.5)).toBe("$1,234.50");
+  });
+  it("formats counts, percentages and codes", () => {
+    expect(fmtCompact(9_999)).toBe("9,999");
+    expect(fmtCompact(12_345)).toBe("12.3K");
+    expect(fmtPct(0.1234)).toBe("12.3%");
+    expect(fmtPct(Number.NaN)).toBe("–");
+    expect(humanize("require_approval")).toBe("Require approval");
+    expect(humanize("tenant.kill_switch")).toBe("Tenant kill switch");
+    expect(shortId("7f3c2a10-aaaa")).toBe("7f3c2a10");
+  });
+  it("describes relative times", () => {
+    const now = Date.parse("2026-12-15T12:00:00Z");
+    expect(fmtRelative("2026-12-15T11:59:58Z", now)).toBe("just now");
+    expect(fmtRelative("2026-12-15T11:00:00Z", now)).toBe("1 hour ago");
+    expect(fmtRelative("2026-12-17T12:00:00Z", now)).toBe("in 2 days");
+    expect(fmtRelative(null, now)).toBe("never");
+  });
+});

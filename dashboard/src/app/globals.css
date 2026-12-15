@@ -1,0 +1,225 @@
+@import "tailwindcss";
+
+/*
+ * Design tokens. Chart colors come from the validated reference palette (dataviz skill,
+ * references/palette.md): categorical slots 1-3, the fixed status scale and the chart chrome.
+ * Light and dark are each selected for their own surface, not an automatic inversion.
+ * Dark values are declared under both scopes: the OS setting (media query) and the in-app
+ * theme toggle (data-theme), which wins both ways.
+ */
+
+:root {
+  color-scheme: light;
+  --page: #f9f9f9;
+  --surface: #ffffff;
+  --surface-raised: #ffffff;
+  --ink: #191919;
+  --ink-2: #666666;
+  --line: rgba(11, 11, 11, 0.1);
+  --grid: #e7e7e7;
+  --baseline: #c2c2c2;
+  --hover: rgba(11, 11, 11, 0.04);
+  --accent: #1b64be; /* buttons: white text 5.8:1 */
+  --accent-hover: #1757ac;
+  --link: #1757ac; /* 6.7:1 on the page plane */
+  --focus: #257de0;
+  --danger: #b42324; /* text and destructive buttons: 6.5:1 */
+  --danger-wash: rgba(220, 60, 61, 0.08);
+  --success-ink: #006c10;
+
+  /* Categorical slots 1-3 (validated all-pairs in both modes). */
+  --s1: #257de0;
+  --s2: #f47230;
+  --s3: #00b894;
+
+  /* Status scale: fixed, never themed, always paired with an icon and a label. */
+  --st-good: #0aac23;
+  --st-warning: #fbb315;
+  --st-serious: #f18a59;
+  --st-critical: #dc3c3d;
+  /* Severity levels below the status scale use the chart chrome greys (de-emphasis). */
+  --st-low: #666666;
+  --st-info: #c2c2c2;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) {
+    color-scheme: dark;
+    --page: #0b0b0b;
+    --surface: #191919;
+    --surface-raised: #202020;
+    --ink: #efefef;
+    --ink-2: #9c9c9c;
+    --line: rgba(255, 255, 255, 0.1);
+    --grid: #303030;
+    --baseline: #474747;
+    --hover: rgba(255, 255, 255, 0.05);
+    --accent: #2370cd;
+    --accent-hover: #1b64be;
+    --link: #84b9f3;
+    --focus: #338ced;
+    --danger: #ff8a8a;
+    --danger-wash: rgba(220, 60, 61, 0.16);
+    --success-ink: #53c556;
+    --s1: #338ced;
+    --s2: #e76624;
+    --s3: #00a888;
+    --st-low: #9c9c9c;
+    --st-info: #474747;
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #0b0b0b;
+  --surface: #191919;
+  --surface-raised: #202020;
+  --ink: #efefef;
+  --ink-2: #9c9c9c;
+  --line: rgba(255, 255, 255, 0.1);
+  --grid: #303030;
+  --baseline: #474747;
+  --hover: rgba(255, 255, 255, 0.05);
+  --accent: #2370cd;
+  --accent-hover: #1b64be;
+  --link: #84b9f3;
+  --focus: #338ced;
+  --danger: #ff8a8a;
+  --danger-wash: rgba(220, 60, 61, 0.16);
+  --success-ink: #53c556;
+  --s1: #338ced;
+  --s2: #e76624;
+  --s3: #00a888;
+  --st-low: #9c9c9c;
+  --st-info: #474747;
+}
+
+@theme inline {
+  --font-sans: system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "SFMono-Regular", "Cascadia Mono", Menlo, Consolas, monospace;
+  --color-page: var(--page);
+  --color-surface: var(--surface);
+  --color-raised: var(--surface-raised);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-line: var(--line);
+  --color-grid: var(--grid);
+  --color-hover: var(--hover);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-link: var(--link);
+  --color-focus: var(--focus);
+  --color-danger: var(--danger);
+  --color-danger-wash: var(--danger-wash);
+  --color-success-ink: var(--success-ink);
+}
+
+html {
+  background: var(--page);
+  color: var(--ink);
+  font-family: var(--font-sans);
+}
+
+body {
+  min-height: 100vh;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+/* Figures: proportional for hero numbers, tabular only where numbers align in columns. */
+.num-col {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- Chart marks (SVG): fills by role, never inline colors ------------------------------- */
+.viz-s1 { fill: var(--s1); }
+.viz-s2 { fill: var(--s2); }
+.viz-s3 { fill: var(--s3); }
+.viz-st-critical { fill: var(--st-critical); }
+.viz-st-serious { fill: var(--st-serious); }
+.viz-st-warning { fill: var(--st-warning); }
+.viz-st-good { fill: var(--st-good); }
+.viz-st-low { fill: var(--st-low); }
+.viz-st-info { fill: var(--st-info); }
+.viz-grid { stroke: var(--grid); stroke-width: 1; shape-rendering: crispEdges; }
+.viz-baseline { stroke: var(--baseline); stroke-width: 1; shape-rendering: crispEdges; }
+.viz-tick { fill: var(--ink-2); font-size: 11px; font-variant-numeric: tabular-nums; }
+.viz-track { fill: var(--grid); }
+.viz-mark { transition: opacity 120ms ease; }
+.viz-dim .viz-mark { opacity: 0.35; }
+.viz-dim .viz-mark.viz-active { opacity: 1; }
+
+/* Legend and badge keys mirror the mark: swatches use background colors by role. */
+.key-s1 { background: var(--s1); }
+.key-s2 { background: var(--s2); }
+.key-s3 { background: var(--s3); }
+.key-st-critical { background: var(--st-critical); }
+.key-st-serious { background: var(--st-serious); }
+.key-st-warning { background: var(--st-warning); }
+.key-st-good { background: var(--st-good); }
+.key-st-low { background: var(--st-low); }
+.key-st-info { background: var(--st-info); }
+.ink-st-critical { color: var(--st-critical); }
+.ink-st-serious { color: var(--st-serious); }
+.ink-st-warning { color: var(--st-warning); }
+.ink-st-good { color: var(--st-good); }
+.ink-st-low { color: var(--st-low); }
+.ink-st-info { color: var(--st-info); }
+
+/*
+ * Texture: the accessibility channel for color-vision deficiency, print and forced colors.
+ * Opt-in (header toggle), automatic in print and forced-colors mode, never decorative.
+ * Patterns are defined once in the root layout (<TexturePatterns />).
+ */
+:root[data-texture="on"] .viz-s2 { fill: url(#hb-tex-s2); }
+:root[data-texture="on"] .viz-s3 { fill: url(#hb-tex-s3); }
+:root[data-texture="on"] .viz-st-serious { fill: url(#hb-tex-serious); }
+:root[data-texture="on"] .viz-st-warning { fill: url(#hb-tex-warning); }
+:root[data-texture="on"] .key-s2,
+:root[data-texture="on"] .key-st-serious {
+  background-image: repeating-linear-gradient(45deg, rgba(0, 0, 0, 0.45) 0 1.5px, transparent 1.5px 4px);
+}
+:root[data-texture="on"] .key-s3,
+:root[data-texture="on"] .key-st-warning {
+  background-image: repeating-linear-gradient(135deg, rgba(0, 0, 0, 0.45) 0 1.5px, transparent 1.5px 4px);
+}
+@media print {
+  .viz-s2 { fill: url(#hb-tex-s2); }
+  .viz-s3 { fill: url(#hb-tex-s3); }
+  .viz-st-serious { fill: url(#hb-tex-serious); }
+  .viz-st-warning { fill: url(#hb-tex-warning); }
+}
+@media (forced-colors: active) {
+  .viz-mark { forced-color-adjust: none; }
+  .viz-s2 { fill: url(#hb-tex-s2); }
+  .viz-s3 { fill: url(#hb-tex-s3); }
+  .viz-st-serious { fill: url(#hb-tex-serious); }
+  .viz-st-warning { fill: url(#hb-tex-warning); }
+}
+
+/* Data that refetches keeps its frame: previous render at reduced opacity, no skeleton. */
+.refetching {
+  opacity: 0.6;
+  transition: opacity 150ms ease;
+}
+
+/* Native dialog backdrop. */
+dialog::backdrop {
+  background: rgba(11, 11, 11, 0.45);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+
+/* Pattern backgrounds (kept separate from .viz-* so texture rules never apply to themselves). */
+.tex-bg-s2 { fill: var(--s2); }
+.tex-bg-s3 { fill: var(--s3); }
+.tex-bg-serious { fill: var(--st-serious); }
+.tex-bg-warning { fill: var(--st-warning); }

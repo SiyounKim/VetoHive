@@ -22,7 +22,7 @@ from typing import Any
 
 MAX_SAFE_INT = 2**53 - 1
 # ZWNJ/ZWJ are legitimate in several scripts and in emoji sequences.
-_ALLOWED_FORMAT_CHARS = {"‌", "‍"}
+_ALLOWED_FORMAT_CHARS = {"\u200c", "\u200d"}
 _ALLOWED_CONTROLS = {"\t", "\n", "\r"}
 
 

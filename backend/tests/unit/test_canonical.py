@@ -47,10 +47,10 @@ def test_size_and_depth_limits() -> None:
 @pytest.mark.parametrize(
     "text",
     [
-        "pay‮evil",  # right-to-left override (Trojan Source style)
-        "hello​world",  # zero-width space
+        "pay\u202eevil",  # right-to-left override (Trojan Source style)
+        "hello\u200bworld",  # zero-width space
         "ignore\U000e0069\U000e0067",  # Unicode tag characters: invisible "ASCII smuggling"
-        "bom﻿",
+        "bom\ufeff",
         "bell\x07",
         "c1\x85",
     ],
@@ -62,7 +62,7 @@ def test_invisible_and_control_characters_rejected(text: str) -> None:
 
 
 def test_legitimate_text_preserved() -> None:
-    value = {"note": "환불 요청드립니다\n감사합니다", "emoji": "👩‍💻", "tab": "a\tb"}
+    value = {"note": "환불 요청드립니다\n감사합니다", "emoji": "👩\u200d💻", "tab": "a\tb"}
     assert canonicalize(value) == value
 
 

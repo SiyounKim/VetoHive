@@ -103,8 +103,16 @@ async def set_agent_status(
         ],
     )
     details: dict[str, object] = {"from": previous, "reason": reason, "approvals_cancelled": cancelled}
-    await _audit(services, tx, tenant_id, actor, f"agent.{status.value}", agent, details)
+    await _audit(services, tx, tenant_id, actor, _STATUS_ACTIONS[status], agent, details)
     return details
+
+
+# Audit actions are verbs, like every other action in the log (agent.create, agent.restrict...).
+_STATUS_ACTIONS = {
+    AgentStatus.SUSPENDED: "agent.suspend",
+    AgentStatus.ACTIVE: "agent.reactivate",
+    AgentStatus.DECOMMISSIONED: "agent.decommission",
+}
 
 
 async def set_restricted_mode(

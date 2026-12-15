@@ -51,6 +51,7 @@ INSTRUCTIONS = (
 
 PARSE_ERROR, INVALID_REQUEST, METHOD_NOT_FOUND, INVALID_PARAMS = -32700, -32600, -32601, -32602
 RATE_LIMITED = -32001
+FORBIDDEN = -32003  # implementation-defined server error: the agent may not act right now
 _KNOWN_METHODS = {"initialize", "ping", "tools/list", "tools/call"}
 _TOOL_NAME_RE = re.compile(TOOL_NAME)
 
@@ -216,7 +217,12 @@ async def mcp(request: Request, principal: AgentPrincipal = Depends(agent_scope(
 
 
 async def _tools_list(services: Services, principal: AgentPrincipal) -> dict[str, Any]:
-    tools = await visible_tools(services, principal)
+    try:
+        tools = await visible_tools(services, principal)
+    except ApiError as exc:
+        if exc.status != 403:
+            raise
+        raise _RpcError(FORBIDDEN, exc.message, http_status=403, data={"code": exc.code}) from exc
     return {
         "tools": [
             {

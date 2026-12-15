@@ -146,20 +146,34 @@ async def test_kill_switch_and_suspension_stop_everything(
     await standard_setup(admin)
     agent = await create_agent(admin, ["support"])
     args = {"to": "a@acme.example", "subject": "s", "body": "b"}
+
+    async def listing() -> tuple[int, str | None]:
+        """A stopped agent cannot even enumerate the tools behind the gateway."""
+        r = await client.get("/v1/gateway/tools", headers=agent.headers)
+        return r.status_code, (r.json().get("error") or {}).get("code")
+
     assert (await call(client, agent, "email.send", args)).status_code == 200
+    assert await listing() == (200, None)
 
     await admin.ok("post", "/v1/admin/tenant/kill-switch", {"enabled": True, "reason": "incident drill"})
     r = await call(client, agent, "email.send", args)
     assert r.status_code == 403
     assert codes(r) == ["tenant_kill_switch"]
+    assert await listing() == (403, "tenant_kill_switch")
     await admin.ok("post", "/v1/admin/tenant/kill-switch", {"enabled": False, "reason": "drill over"})
     assert (await call(client, agent, "email.send", args)).status_code == 200
+    assert await listing() == (200, None)
 
     await admin.ok("post", f"/v1/admin/agents/{agent.id}/suspend", {"reason": "suspicious behaviour"})
     r = await call(client, agent, "email.send", args)
     assert codes(r) == ["agent_suspended"]
+    assert await listing() == (403, "agent_suspended")
     await admin.ok("post", f"/v1/admin/agents/{agent.id}/reactivate", {"reason": "investigated, benign"})
     assert (await call(client, agent, "email.send", args)).status_code == 200
+    assert await listing() == (200, None)
+    audit = await admin.ok("get", "/v1/admin/audit?action=agent.")
+    newest_first = [e["action"] for e in audit["entries"]]
+    assert newest_first[:2] == ["agent.reactivate", "agent.suspend"]
 
 
 async def test_authorize_only_tools_return_a_verifiable_receipt(

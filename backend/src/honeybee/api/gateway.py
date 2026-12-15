@@ -21,7 +21,8 @@ from honeybee.api.deps import agent_scope, client_ip, get_services
 from honeybee.api.errors import ApiError
 from honeybee.auth.agents import AgentPrincipal
 from honeybee.canonical import CanonicalizationError, parse_json_strict
-from honeybee.db.models import Agent, AgentGrant, Approval, Tool
+from honeybee.db.models import Agent, AgentGrant, Approval, Tenant, Tool
+from honeybee.domain import AgentStatus, TenantStatus
 from honeybee.gateway.service import GatewayService, PrincipalGoneError, ToolCallInput, approval_view
 from honeybee.policy.glob import any_match
 from honeybee.services import Services
@@ -103,16 +104,37 @@ async def tool_call(
     return JSONResponse(result.body, status_code=result.http_status, headers=result.headers)
 
 
+def listing_blocked(agent: Agent, tenant: Tenant) -> ApiError | None:
+    """Why an agent may not even see its tools: the same stops the policy engine applies to calls.
+
+    A suspended (quarantined) agent, an agent of a suspended tenant, or any agent while the
+    tenant kill switch is engaged learns nothing about the tools behind the gateway.
+    """
+    if tenant.kill_switch:
+        return ApiError(403, "tenant_kill_switch", "Tenant-wide emergency stop is active")
+    if tenant.status != TenantStatus.ACTIVE:
+        return ApiError(403, f"tenant_{tenant.status}", f"Tenant is {tenant.status}")
+    if agent.status != AgentStatus.ACTIVE:
+        return ApiError(403, f"agent_{agent.status}", f"Agent is {agent.status}")
+    return None
+
+
 async def visible_tools(services: Services, principal: AgentPrincipal) -> list[Tool]:
     """Enabled tools the agent's roles or live grants cover, plus decoys when deception is on.
 
     Decoys are listed to every agent: a compromised agent cannot tell bait from real tools.
+    Raises 403 while the agent is suspended or its tenant is stopped (see ``listing_blocked``).
     """
     now = services.clock.now()
     async with services.db.tenant_tx(principal.tenant_id) as tx:
         agent = await tx.get(Agent, principal.agent_id)
         if agent is None:  # removed while the request was in flight
             raise ApiError(401, "unauthorized", "Invalid agent credentials")
+        tenant = await tx.get(Tenant, principal.tenant_id)
+        assert tenant is not None
+        blocked = listing_blocked(agent, tenant)
+        if blocked is not None:
+            raise blocked
         policy = await services.policies.active(tx, principal.tenant_id)
         tools = (
             (await tx.execute(select(Tool).where(Tool.enabled.is_(True)).order_by(Tool.name))).scalars().all()

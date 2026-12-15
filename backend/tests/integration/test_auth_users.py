@@ -25,7 +25,7 @@ async def test_login_me_logout(client: httpx.AsyncClient, admin: Session) -> Non
 
 
 async def test_login_failures_are_generic_and_lock_the_account(
-    client: httpx.AsyncClient, admin: Session, tenant: TenantInfo
+    client: httpx.AsyncClient, admin: Session, tenant: TenantInfo, clock: FixedClock
 ) -> None:
     async def attempt(
         password: str, slug: str = tenant.slug, email: str = tenant.admin_email
@@ -45,6 +45,15 @@ async def test_login_failures_are_generic_and_lock_the_account(
     assert locked.status_code == 401
     events = await admin.ok("get", "/v1/admin/events?category=authentication_failure")
     assert any("locked" in e["title"] for e in events["events"])
+
+    async def admin_locked() -> bool:
+        users = (await admin.ok("get", "/v1/admin/users"))["users"]
+        return next(u["locked"] for u in users if u["email"] == tenant.admin_email)
+
+    assert await admin_locked()
+    clock.advance(minutes=16)  # the lockout (15 min) ends by itself
+    assert not await admin_locked()
+    assert (await attempt(ADMIN_PASSWORD)).status_code == 200
 
 
 async def test_csrf_and_session_are_required(client: httpx.AsyncClient, admin: Session) -> None:

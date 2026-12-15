@@ -175,6 +175,11 @@ async def test_prompt_is_redacted_and_only_digests_are_kept(
         1, INPUT_TOKENS, OUTPUT_TOKENS,
     )  # fmt: skip
     assert usage["llm_cost_micros"] == EXPECTED_COST_MICROS
+    per_model = (await admin.ok("get", "/v1/admin/usage?days=1"))["per_model"]
+    assert per_model == [
+        {"provider": "mock", "model": "demo-1", "requests": 1, "input_tokens": INPUT_TOKENS,
+         "output_tokens": OUTPUT_TOKENS, "cost_usd": EXPECTED_COST_MICROS / 1_000_000},
+    ]  # fmt: skip
 
     [entry] = await llm_log(admin)
     assert entry["outcome"] == "completed" and entry["cost_usd"] == EXPECTED_COST_MICROS / 1_000_000
