@@ -38,3 +38,6 @@ evaluation/.cache/
 
 # Local service data (Redis snapshots)
 *.rdb
+
+# Demo credentials written by `python -m honeybee_demo seed` (agent keys, passwords)
+.demo/

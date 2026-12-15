@@ -2,7 +2,7 @@
 
 Every number here comes from running the full backend suite (`uv run pytest -q`, unit tests
 plus integration tests against PostgreSQL 16 and Redis) at the named commit. Counts for M1–M3
-were re-run on 2026-12-15 in clean worktrees of those commits; M4 to M6 were run when the
+were re-run on 2026-12-15 in clean worktrees of those commits; M4 to M7 were run when the
 milestone was completed. Nothing here is a benchmark: latency and detection-quality numbers
 belong to the evaluation ([evaluation.md](evaluation.md)) and are reported only from real
 runs.
@@ -15,7 +15,32 @@ runs.
 | M3 | `1925629` | Hybrid detection: injection rules, DLP, statistics, anomaly, memory, optional LLM classifier | 308 passed |
 | M4 | `4633320` | Gateway pipeline, approvals, audit chain, events, rate limits, admin API | 386 passed |
 | M5 | `43e218b` | Event bus, automated response and incidents, signed webhooks, shared egress guard, deception module | 440 passed |
-| M6 | this commit | Provider-independent LLM proxy, MCP endpoint, full-length scanning | 552 passed |
+| M6 | `7467c13` | Provider-independent LLM proxy, MCP endpoint, full-length scanning | 552 passed |
+| M7 | this commit | Enterprise demo: synthetic protected services with receipt verification, tenant seed, attack scenario | 573 passed |
+
+## M7 contents
+
+Static checks: `ruff check` and `ruff format --check` clean, `mypy --strict` clean (87
+source files, now including the `honeybee_demo` package), `bandit -ll` no findings. No
+platform code changed in this milestone.
+
+- **Protected services** (SR-32): a synthetic CRM, document store, e-mail outbox, payments
+  and agent memory (`python -m honeybee_demo services`). Each call needs the gateway-held
+  service credential and a fresh, single-use decision receipt for that tool, tool call and
+  agent, optionally pinned to the tenant. Side effects stay in memory; data is fictitious.
+- **Seed**: configures a provisioned tenant through the admin API. It creates a SOC
+  analyst, the tool registry with HTTP connectors, the policy, four agents with keys, the
+  delegation secret and the decoys.
+- **Scenario**: 22 checks covering AC-01 to AC-08, AC-11 and AC-12, and SR-09, SR-11, SR-13,
+  SR-23 and SR-31. The final check is the outcome in the services themselves.
+- **Recorded runs** ([demo-scenario.md](demo-scenario.md)): 22 of 22 as expected, in-process
+  and as separate processes over HTTP (uvicorn, PostgreSQL, Redis).
+- **Threat model**: T19 now names its verification. New: T58 (receipt replay at a resource),
+  T59 (cross-tenant receipts), RR-21 (per-process replay memory, unpinned tenants).
+- **Fixes found while building and testing**:
+  - The verifier skipped the tool-call and agent checks when the gateway's headers were
+    absent. Missing headers now count as a mismatch.
+  - The verifier accepted receipts for any tenant. It can now pin one.
 
 ## M6 contents
 

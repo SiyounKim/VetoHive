@@ -80,6 +80,12 @@ and names how it is verified. Status values come from actual test runs recorded 
 | SR-30 | Padding cannot hide content from detection or redaction: full-length scans beyond the detector window | T51 | `tests/unit/detection/test_full_scan.py` |
 | SR-31 | MCP `tools/list` and `tools/call` enforce exactly the REST gateway's controls; sessions bound to the agent; browser origins allowlisted | F6, T40, T55–T57 | `test_mcp.py` |
 
+### Protected resources and the demo
+
+| ID | Requirement | Traces to | Verification |
+|---|---|---|---|
+| SR-32 | A reference verifier lets a protected resource accept only calls carrying the gateway-held credential and a fresh, single-use receipt bound to the tool, tool call, agent and (optionally) tenant. The demo's services use it, contain only synthetic data and deliver nothing outside the process | T19, T58, T59 | `tests/unit/demo/test_receipts.py`, `tests/unit/demo/test_services.py`, `test_demo_scenario.py`, `tests/unit/test_module_isolation.py` |
+
 ### Evaluation
 
 | ID | Requirement | Verification |

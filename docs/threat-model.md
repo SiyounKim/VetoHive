@@ -155,7 +155,9 @@ exercises the mitigation (see `backend/tests/`).
 | T16 | E | SSRF / path traversal through arguments | Admin-fixed base URL and method; path params percent-encoded with no safe characters; redirects disabled; destination resolved once and the connection pinned to the validated address (no DNS-rebinding window); link-local/metadata addresses always refused, private ranges only for allowlisted hosts | `test_connectors.py`, `tests/unit/gateway/test_connectors.py` |
 | T17 | I | Over-broad data returned to the agent | Output obligations (redaction by data type), classification labels | `test_gateway_flows.py` |
 | T18 | T | Indirect prompt injection in tool output | Output scanning, session taint, quarantine above threshold | `test_gateway_flows.py` |
-| T19 | S | Direct access to resources bypassing gateway | Credential brokering + network segmentation (SA-1) | Compose network config (`docker-compose.yml`) |
+| T19 | S | Direct access to resources bypassing gateway | Credential brokering + network segmentation (SA-1). Resources can also verify the decision receipt the gateway attaches to every executed call (reference verifier: `honeybee_demo.receipts`): the call needs the gateway-held credential and a fresh receipt for that tool, tool call and agent | `tests/unit/demo/test_services.py`, `test_demo_scenario.py`; network segmentation: Compose config (M10) |
+| T58 | S/R | Captured request or receipt replayed at a resource | Receipts expire after 120 s and name the tool, tool call and agent; the verifier accepts each tool call once and refuses new receipts when its replay memory is full (fails closed) | `tests/unit/demo/test_receipts.py` |
+| T59 | E | A receipt issued for one tenant's agent is accepted by another tenant's resource (one signing key serves all tenants) | Receipts carry the tenant id; verifiers pin the tenant (`tenant_id`, `DEMO_TENANT_ID` in the demo) | `tests/unit/demo/test_receipts.py` |
 
 ### 6.5 Approval workflow
 
@@ -281,3 +283,4 @@ dataset ([evaluation.md](evaluation.md)).
 | RR-18 | A tenant-wide token budget serializes that tenant's LLM decisions on an advisory lock | Accept for MVP; roadmap: sharded counters |
 | RR-19 | The completion quarantine also withholds legitimate answers that embed remote images with query strings | Accept: tenants can raise `quarantine_completion_at` |
 | RR-20 | An agent in restricted mode can still use the LLM proxy (restricted mode gates side-effecting tools) | Accept: prompts go only to tenant-approved models after redaction; suspension stops it; roadmap: a policy switch |
+| RR-21 | Receipt verification is up to each resource. The reference verifier keeps its replay memory per process, so a service with N replicas can accept a captured request up to N times within the receipt's 120 s; without a tenant pin it accepts receipts for any tenant's agents | Reduce: pin the tenant; share the replay store (e.g. Redis `SET NX` with the receipt expiry) for replicated services; network segmentation keeps agents away from resources |

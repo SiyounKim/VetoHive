@@ -90,7 +90,7 @@ python_version = "3.12"
 strict = true
 plugins = ["pydantic.mypy"]
 mypy_path = "src"
-packages = ["honeybee"]
+packages = ["honeybee", "honeybee_demo"]
 warn_unused_ignores = true
 
 [[tool.mypy.overrides]]

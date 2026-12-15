@@ -88,3 +88,26 @@ def test_the_deception_module_cannot_reach_out_or_touch_real_secrets() -> None:
         source = p.read_text()
         for name in ("keyring", "ConnectorSecret", "secret_enc"):
             assert name not in source, f"{p.name} references {name}"
+
+
+# ---------------------------------------------------------------------------------------
+# The demo (M7) stands for a customer's systems: it must not be part of the product, and the
+# protected services must not depend on Honeybee internals (only on HTTP and the receipt format).
+# ---------------------------------------------------------------------------------------
+
+DEMO = SRC.parent / "honeybee_demo"
+CUSTOMER_SIDE = ("services.py", "data.py", "receipts.py")
+
+
+def test_the_product_never_imports_the_demo() -> None:
+    for p in SRC.rglob("*.py"):
+        assert not {i for i in _imports(p) if i.startswith("honeybee_demo")}, p
+
+
+def test_demo_services_use_no_honeybee_internals() -> None:
+    files = {p.name: p for p in DEMO.glob("*.py")}
+    assert set(CUSTOMER_SIDE) <= set(files)
+    for name in CUSTOMER_SIDE:
+        imported = _imports(files[name])
+        internal = {i for i in imported if i == "honeybee" or i.startswith("honeybee.")}
+        assert not internal, f"{name} imports {sorted(internal)}"
