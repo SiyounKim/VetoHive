@@ -331,6 +331,7 @@ def _agent_view(a: Agent) -> dict[str, Any]:
         "restricted_mode": a.restricted_mode,
         "requires_user_context": a.requires_user_context,
         "rate_limit_per_minute": a.rate_limit_per_minute,
+        "daily_token_budget": a.daily_token_budget,
         "labels": a.labels or {},
         "created_at": _iso(a.created_at),
     }
@@ -345,6 +346,8 @@ class AgentCreate(_In):
     restricted_mode: bool = False
     requires_user_context: bool = False
     rate_limit_per_minute: int | None = Field(default=None, ge=1, le=100_000)
+    # LLM proxy tokens per UTC day; None = the policy's llm.agent_daily_token_budget.
+    daily_token_budget: int | None = Field(default=None, ge=1, le=2_000_000_000)
     labels: dict[str, str] = Field(default_factory=dict, max_length=20)
 
 
@@ -356,7 +359,12 @@ class AgentUpdate(_In):
     restricted_mode: bool | None = None
     requires_user_context: bool | None = None
     rate_limit_per_minute: int | None = Field(default=None, ge=1, le=100_000)
+    daily_token_budget: int | None = Field(default=None, ge=1, le=2_000_000_000)
     labels: dict[str, str] | None = Field(default=None, max_length=20)
+
+
+# Fields where an explicit null means "use the default" rather than "leave unchanged".
+_NULLABLE_AGENT_FIELDS = frozenset({"rate_limit_per_minute", "daily_token_budget"})
 
 
 async def _agent_or_404(tx: AsyncSession, agent_id: uuid.UUID, *, lock: bool = False) -> Agent:
@@ -417,6 +425,7 @@ async def create_agent(
         restricted_mode=body.restricted_mode,
         requires_user_context=body.requires_user_context,
         rate_limit_per_minute=body.rate_limit_per_minute,
+        daily_token_budget=body.daily_token_budget,
         labels=body.labels,
         owner_user_id=p.user_id,
         status="active",
@@ -483,7 +492,7 @@ async def update_agent(
             value = getattr(body, field_name)
             if field_name == "roles" and value is not None:
                 value = sorted(set(value))
-            if value is None and field_name != "rate_limit_per_minute":
+            if value is None and field_name not in _NULLABLE_AGENT_FIELDS:
                 continue
             changes[field_name] = {"from": getattr(agent, field_name), "to": value}
             setattr(agent, field_name, value)

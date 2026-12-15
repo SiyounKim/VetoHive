@@ -100,13 +100,28 @@ class Settings(BaseSettings):
     llm_classifier_timeout_seconds: float = 4.0
     llm_classifier_max_input_chars: int = 6000
 
+    llm_classifier_daily_tokens: int = 2_000_000  # per tenant, in-process (denial-of-wallet bound)
+
     # --- LLM providers (proxy) --------------------------------------------------------
+    # A provider is available only when its key (or, for "local", its URL) is configured.
+    # Base URLs are operator configuration: tenants and agents cannot choose where calls go.
     openai_api_key: SecretStr | None = None
+    openai_base_url: str = "https://api.openai.com/v1"
     anthropic_api_key: SecretStr | None = None
+    anthropic_base_url: str = "https://api.anthropic.com"
     gemini_api_key: SecretStr | None = None
+    gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta"
     local_llm_base_url: str | None = None  # OpenAI-compatible server (vLLM, Ollama, llama.cpp)
     local_llm_api_key: SecretStr | None = None
-    llm_timeout_seconds: float = 60.0
+    # Per attempt. Calls are not streamed, so this must cover a whole completion.
+    llm_timeout_seconds: float = 120.0
+    llm_max_request_bytes: int = 4 * 1024 * 1024  # body cap for POST /v1/llm/chat only
+    llm_max_retries: int = Field(default=1, ge=0, le=5)
+    # Deterministic offline provider "mock" (tests, demos). Default: on outside production.
+    llm_mock_enabled: bool | None = None
+    # Browser origins allowed to call /v1/mcp (DNS-rebinding protection). Agents running on
+    # servers send no Origin header; any request that does must come from one of these.
+    mcp_allowed_origins: list[str] = Field(default_factory=list)
 
     # --- Modules ----------------------------------------------------------------------
     deception_enabled: bool = True
@@ -120,7 +135,13 @@ class Settings(BaseSettings):
     webhook_private_hosts: list[str] = Field(default_factory=list)
     background_tasks_enabled: bool = True
 
-    @field_validator("cors_origins", "connector_private_hosts", "webhook_private_hosts", mode="before")
+    @field_validator(
+        "cors_origins",
+        "connector_private_hosts",
+        "webhook_private_hosts",
+        "mcp_allowed_origins",
+        mode="before",
+    )
     @classmethod
     def _split_origins(cls, v: object) -> object:
         if isinstance(v, str):
@@ -131,6 +152,8 @@ class Settings(BaseSettings):
     def _production_guard(self) -> Settings:
         if self.verbose_agent_errors is None:
             self.verbose_agent_errors = self.env != "production"
+        if self.llm_mock_enabled is None:
+            self.llm_mock_enabled = self.env != "production"
         if self.env != "production":
             return self
         problems: list[str] = []
@@ -144,6 +167,11 @@ class Settings(BaseSettings):
             problems.append("cookie_secure must be true in production")
         if "honeybee_app:honeybee_app@" in self.database_url.get_secret_value():
             problems.append("database_url uses the development password")
+        for name in ("openai_base_url", "anthropic_base_url", "gemini_base_url"):
+            if not getattr(self, name).startswith("https://"):
+                problems.append(f"{name} must use https in production")
+        if self.llm_mock_enabled:
+            problems.append("llm_mock_enabled must be false in production (it returns canned completions)")
         if problems:
             raise ValueError("Refusing to start with insecure production config: " + "; ".join(problems))
         return self

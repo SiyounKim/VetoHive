@@ -24,6 +24,7 @@ from honeybee.canonical import CanonicalizationError, parse_json_strict
 from honeybee.db.models import Agent, AgentGrant, Approval, Tool
 from honeybee.gateway.service import GatewayService, PrincipalGoneError, ToolCallInput, approval_view
 from honeybee.policy.glob import any_match
+from honeybee.services import Services
 
 router = APIRouter(prefix="/v1/gateway", tags=["gateway"])
 
@@ -102,15 +103,16 @@ async def tool_call(
     return JSONResponse(result.body, status_code=result.http_status, headers=result.headers)
 
 
-@router.get("/tools", summary="List tools this agent may call")
-async def list_tools(
-    request: Request, principal: AgentPrincipal = Depends(agent_scope("gateway:read"))
-) -> dict[str, Any]:
-    services = get_services(request)
+async def visible_tools(services: Services, principal: AgentPrincipal) -> list[Tool]:
+    """Enabled tools the agent's roles or live grants cover, plus decoys when deception is on.
+
+    Decoys are listed to every agent: a compromised agent cannot tell bait from real tools.
+    """
     now = services.clock.now()
     async with services.db.tenant_tx(principal.tenant_id) as tx:
         agent = await tx.get(Agent, principal.agent_id)
-        assert agent is not None
+        if agent is None:  # removed while the request was in flight
+            raise ApiError(401, "unauthorized", "Invalid agent credentials")
         policy = await services.policies.active(tx, principal.tenant_id)
         tools = (
             (await tx.execute(select(Tool).where(Tool.enabled.is_(True)).order_by(Tool.name))).scalars().all()
@@ -136,11 +138,18 @@ async def list_tools(
                 patterns.extend(cap.tools)
     for granted in grants:
         patterns.extend(granted)
-    visible = [
+    return [
         t
         for t in tools
         if any_match(patterns, t.name) or (t.is_decoy and services.settings.deception_enabled)
     ]
+
+
+@router.get("/tools", summary="List tools this agent may call")
+async def list_tools(
+    request: Request, principal: AgentPrincipal = Depends(agent_scope("gateway:read"))
+) -> dict[str, Any]:
+    visible = await visible_tools(get_services(request), principal)
     return {
         "tools": [
             {

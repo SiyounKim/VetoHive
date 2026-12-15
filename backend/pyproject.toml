@@ -20,6 +20,8 @@ dependencies = [
     "jsonschema>=4.26",
     "pyjwt>=2.15",
     "prometheus-client>=0.26",
+    "anthropic>=2.21,<3",
+    "httpx2>=2.18,<3",  # the Anthropic SDK's HTTP client: transport errors are classified by type
 ]
 
 [project.optional-dependencies]

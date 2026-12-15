@@ -49,7 +49,7 @@ and names how it is verified. Status values come from actual test runs recorded 
 | SR-13 | Session information-flow control: egress after untrusted ingestion + confidential access requires approval (configurable to deny) | W7 | `test_engine.py`, `test_gateway_flows.py` |
 | SR-14 | Agents never receive resource credentials; connector targets are administrator-fixed; path parameters are encoded | W1, T16 | `test_connectors.py` |
 | SR-15 | Decisions are recorded before execution; if recording fails the operation is not executed | W15, T26 | `test_gateway_flows.py` |
-| SR-16 | Per-agent and per-tenant rate limits; per-agent daily LLM token budgets | W17, T07, T37 | `test_rate_limit.py`, `test_llm_proxy.py` |
+| SR-16 | Per-agent and per-tenant rate limits; per-agent and per-tenant daily LLM token budgets reserved before the provider call | W17, T07, T37 | `test_rate_limit.py`, `test_llm_proxy.py` |
 
 ### Detection and data protection
 
@@ -71,6 +71,14 @@ and names how it is verified. Status values come from actual test runs recorded 
 | SR-25 | Configurable automated responses. High-impact actions are proposed for approval by default; auto-suspension circuit breaker; responses never trigger responses; no retaliatory external actions | W9, T41, T47 | `test_response.py` |
 | SR-26 | Webhooks signed (HMAC + timestamp), secrets shown once and encrypted at rest, SSRF-guarded at creation and at every delivery, delivered off the request path | T42, T43, T48, T49 | `test_webhooks.py`, `test_webhook_signature.py` |
 | SR-27 | Deception module optional, isolated and synthetic-only; honeytokens stored as keyed hashes; decoy interaction emits a critical event; agents are not told what tripped; core works without it | W10, T44–T46, T50 | `test_deception.py`, `test_honeytokens.py`, `test_module_isolation.py` |
+
+### LLM proxy and MCP
+
+| ID | Requirement | Traces to | Verification |
+|---|---|---|---|
+| SR-29 | LLM proxy is opt-in per tenant; models allowlisted; credentials always redacted from prompts and completions, more types per policy; per-provider data-classification ceiling; completions quarantined at a policy threshold; only digests of prompts and completions stored; decision and budget reservation committed before the provider call | F10, T36–T38, T52, T54 | `test_llm_proxy.py`, `tests/unit/llm/` |
+| SR-30 | Padding cannot hide content from detection or redaction: full-length scans beyond the detector window | T51 | `tests/unit/detection/test_full_scan.py` |
+| SR-31 | MCP `tools/list` and `tools/call` enforce exactly the REST gateway's controls; sessions bound to the agent; browser origins allowlisted | F6, T40, T55–T57 | `test_mcp.py` |
 
 ### Evaluation
 

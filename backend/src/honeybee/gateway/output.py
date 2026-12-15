@@ -54,7 +54,7 @@ async def scan_output(
 ) -> tuple[Any, RiskAssessment]:
     """Step 1 with every detector, including asynchronous ones (LLM classifier, plugins)."""
     value = jsonable(raw)
-    return value, await engine.scan_async(value, ctx)
+    return value, await engine.scan_full_async(value, ctx)
 
 
 def process_output(value: Any, *, obligations: ObligationSet, risk: RiskAssessment) -> ProcessedOutput:

@@ -9,6 +9,7 @@ A tenant's authorization policy is a single versioned JSON document with:
   capability comes only from roles and time-limited grants (deny by default).
 * ``settings``: built-in safety invariants (irreversible operations, information flow, risk).
 * ``response_rules``: incident-response playbooks (consumed by the response engine).
+* ``llm``: which models agents may reach through the LLM proxy, token budgets, redaction.
 
 Validation enforces hard limits (document size, rule count, pattern length) so that a policy
 cannot degrade evaluation performance, and there are no regular expressions anywhere.
@@ -123,22 +124,23 @@ class RuleMatch(_Strict):
     _v_tools = field_validator("tools", "agents")(_check_patterns)
 
 
+def _known_data_types(v: list[str]) -> list[str]:
+    # A misspelled type would silently redact nothing, so unknown names are rejected.
+    from honeybee.detection.dlp import DATA_TYPE_NAMES  # lazy: detection imports policy facts
+
+    unknown = sorted(set(v) - DATA_TYPE_NAMES - {"*"})
+    if unknown:
+        raise ValueError(f"unknown data types {unknown}; known types: {sorted(DATA_TYPE_NAMES)}")
+    return v
+
+
 class Obligations(_Strict):
     # DLP data types to redact from tool output before it reaches the agent ("*" = all).
     redact_output: list[str] = Field(default_factory=list)
     max_output_items: int | None = Field(default=None, ge=1, le=10_000)
     quarantine_output_at: Severity | None = None
 
-    @field_validator("redact_output")
-    @classmethod
-    def _known_data_types(cls, v: list[str]) -> list[str]:
-        # A misspelled type would silently redact nothing, so unknown names are rejected.
-        from honeybee.detection.dlp import DATA_TYPE_NAMES  # lazy: detection imports policy facts
-
-        unknown = sorted(set(v) - DATA_TYPE_NAMES - {"*"})
-        if unknown:
-            raise ValueError(f"unknown data types {unknown}; known types: {sorted(DATA_TYPE_NAMES)}")
-        return v
+    _v_types = field_validator("redact_output")(_known_data_types)
 
 
 def _check_id(v: str) -> str:
@@ -218,6 +220,72 @@ class PolicySettings(_Strict):
     auto_suspension_window_minutes: int = Field(default=60, ge=1, le=24 * 60)
 
 
+# Characters allowed in "provider:model" names and patterns (Ollama tags use ":", Hugging Face
+# names use "/").
+_MODEL_PATTERN_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}:[A-Za-z0-9*][A-Za-z0-9._:/*@-]{0,127}$")
+
+
+class ModelPrice(_Strict):
+    """Tenant-supplied price for cost reporting (no vendor prices are built in: they change)."""
+
+    model: str  # "provider:model" pattern, first match wins
+    input_usd_per_mtok: float = Field(ge=0, le=10_000)
+    output_usd_per_mtok: float = Field(ge=0, le=10_000)
+
+    @field_validator("model")
+    @classmethod
+    def _pattern(cls, v: str) -> str:
+        if not _MODEL_PATTERN_RE.fullmatch(v):
+            raise ValueError(f"invalid model pattern {v!r} (expected provider:model)")
+        return v
+
+
+class LLMPolicy(_Strict):
+    """Proxied model access (``POST /v1/llm/chat``). Disabled, and deny-by-default, until set."""
+
+    enabled: bool = False
+    # "provider:model" patterns, e.g. "anthropic:claude-opus-5-5", "local:*". Empty = none.
+    allowed_models: list[str] = Field(default_factory=list, max_length=MAX_PATTERNS)
+    # Agent roles that may use the proxy; empty = any agent whose API key holds ``llm:proxy``.
+    agent_roles: list[str] = Field(default_factory=list, max_length=MAX_PATTERNS)
+    max_tokens_cap: int = Field(default=4096, ge=1, le=128_000)
+    max_prompt_chars: int = Field(default=100_000, ge=1_000, le=2_000_000)
+    max_messages: int = Field(default=100, ge=1, le=1_000)
+    # Daily token budget for agents without their own ``daily_token_budget``; None = unlimited.
+    agent_daily_token_budget: int | None = Field(default=200_000, ge=1)
+    tenant_daily_token_budget: int | None = Field(default=None, ge=1)
+    # Data types redacted from prompts before they leave the gateway. Credentials always are.
+    redact_prompt: list[str] = Field(default_factory=list)
+    redact_completion: list[str] = Field(default_factory=list)
+    # Attack risk (injection, jailbreak, exfiltration lures; not sensitive data, which is
+    # redacted) at or above which the prompt is not sent. None = never block.
+    block_prompt_at: Severity | None = Severity.CRITICAL
+    # Attack risk at or above which the completion is withheld from the agent.
+    quarantine_completion_at: Severity | None = Severity.HIGH
+    # Highest session classification (ADR-0006) whose context may go to each provider, e.g.
+    # {"openai": "internal"} keeps sessions that read confidential data on other providers.
+    provider_max_classification: dict[str, DataClassification] = Field(default_factory=dict)
+    pricing: list[ModelPrice] = Field(default_factory=list, max_length=MAX_PATTERNS)
+
+    @field_validator("allowed_models")
+    @classmethod
+    def _models(cls, v: list[str]) -> list[str]:
+        for item in v:
+            if not _MODEL_PATTERN_RE.fullmatch(item):
+                raise ValueError(f"invalid model pattern {item!r} (expected provider:model)")
+        return v
+
+    @field_validator("agent_roles")
+    @classmethod
+    def _roles(cls, v: list[str]) -> list[str]:
+        for name in v:
+            if not _ROLE_RE.fullmatch(name):
+                raise ValueError(f"invalid role name {name!r}")
+        return v
+
+    _v_types = field_validator("redact_prompt", "redact_completion")(_known_data_types)
+
+
 ResponseActionName = Literal[
     "create_incident", "notify", "restrict_agent", "propose_suspension", "suspend_agent", "revoke_grants"
 ]
@@ -259,6 +327,7 @@ class PolicyDocument(_Strict):
     rules: list[Rule] = Field(default_factory=list, max_length=MAX_RULES)
     # None = the built-in defaults below; [] = no automated response at all (explicit opt-out).
     response_rules: list[ResponseRule] | None = Field(default=None, max_length=100)
+    llm: LLMPolicy = Field(default_factory=LLMPolicy)
 
     @field_validator("agent_roles", "user_roles")
     @classmethod

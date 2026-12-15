@@ -17,6 +17,7 @@ from honeybee.detection.engine import AsyncDetector, DetectionEngine, build_defa
 from honeybee.egress import Resolver
 from honeybee.eventbus import EventBus
 from honeybee.gateway.connectors import ConnectorRegistry
+from honeybee.llm.registry import ProviderRegistry, build_registry
 from honeybee.metrics import Metrics
 from honeybee.policy.store import PolicyStore
 from honeybee.ratelimit import MemoryRateLimiter, RateLimiter, RedisRateLimiter
@@ -44,6 +45,7 @@ class Services:
     plugins: dict[str, Any] = field(default_factory=dict)  # optional modules, by name
     response: Any = None  # honeybee.response.ResponseEngine
     webhooks: Any = None  # honeybee.webhooks.WebhookDispatcher
+    llm: ProviderRegistry = field(default_factory=ProviderRegistry)  # configured LLM providers
 
     @classmethod
     def from_settings(
@@ -56,7 +58,13 @@ class Services:
         async_detectors: list[AsyncDetector] | None = None,
         webhook_client: httpx.AsyncClient | None = None,
         webhook_resolver: Resolver | None = None,
+        llm_providers: ProviderRegistry | None = None,
     ) -> Services:
+        llm = llm_providers if llm_providers is not None else build_registry(settings)
+        detectors = list(async_detectors or ())
+        classifier = _llm_classifier(settings, llm)
+        if classifier is not None:
+            detectors.append(classifier)
         redis_client = None
         limiter: RateLimiter
         if settings.redis_url is not None:
@@ -82,7 +90,7 @@ class Services:
             ),
             keyring=KeyRing(parse_key_ring(settings.encryption_keys.get_secret_value())),
             audit=AuditLogger({1: audit_key}),
-            detection=build_default_engine(async_detectors=async_detectors or ()),
+            detection=build_default_engine(async_detectors=detectors),
             policies=PolicyStore(),
             limiter=limiter,
             connectors=connectors
@@ -93,6 +101,7 @@ class Services:
             receipts=ReceiptSigner.from_b64(receipt_key),
             clock=clock or SystemClock(),
             redis=redis_client,
+            llm=llm,
         )
         services.install_consumers(webhook_client=webhook_client, webhook_resolver=webhook_resolver)
         return services
@@ -131,9 +140,32 @@ class Services:
         if self.webhooks is not None:
             await self.webhooks.aclose()
         await self.connectors.aclose()
+        await self.llm.aclose()
         if self.redis is not None:
             await self.redis.aclose()
         await self.db.dispose()
+
+
+def _llm_classifier(settings: Settings, llm: ProviderRegistry) -> AsyncDetector | None:
+    """The optional LLM-assisted classifier (ADR-0004: it can add findings, never allow)."""
+    name, model = settings.llm_classifier_provider, settings.llm_classifier_model
+    if not name and not model:
+        return None
+    if not name or not model:
+        raise ValueError("set both llm_classifier_provider and llm_classifier_model, or neither")
+    provider = llm.get(name)
+    if provider is None:
+        # Configured but unusable: refuse to start rather than silently run without it.
+        raise ValueError(f"llm_classifier_provider {name!r} is not configured (missing key or URL)")
+    from honeybee.detection.llm_classifier import DailyTokenBudget, LLMClassifierDetector
+
+    return LLMClassifierDetector(
+        provider,
+        model,
+        timeout_seconds=settings.llm_classifier_timeout_seconds,
+        max_input_chars=settings.llm_classifier_max_input_chars,
+        budget=DailyTokenBudget(settings.llm_classifier_daily_tokens),
+    )
 
 
 def random_secret(nbytes: int = 32) -> str:

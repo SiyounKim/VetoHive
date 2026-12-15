@@ -28,7 +28,9 @@ def upgrade() -> None:
         "incidents",
         ["tenant_id", "dedupe_key"],
         unique=True,
-        postgresql_where=sa.text("status IN ('open', 'investigating', 'contained') AND dedupe_key IS NOT NULL"),
+        postgresql_where=sa.text(
+            "status IN ('open', 'investigating', 'contained') AND dedupe_key IS NOT NULL"
+        ),
     )
     op.create_index(
         "uq_response_actions_pending",

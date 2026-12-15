@@ -627,25 +627,45 @@ class UsageDaily(Base):
     classifier_tokens: Mapped[int] = mapped_column(BigInteger, default=0)
 
 
+LLM_OUTCOMES = ("pending", "completed", "quarantined", "failed", "denied", "blocked", "budget_exceeded")
+
+
 class LlmRequest(Base):
+    """One proxied LLM call. Neither prompt nor completion is stored: only hashes and counts."""
+
     __tablename__ = "llm_requests"
-    __table_args__ = (Index("ix_llm_requests_tenant_created", "tenant_id", "created_at"),)
+    __table_args__ = (
+        Index("ix_llm_requests_tenant_created", "tenant_id", "created_at"),
+        Index("ix_llm_requests_agent_created", "agent_id", "created_at"),
+        _check_in("outcome", LLM_OUTCOMES, "outcome"),
+    )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
+    seq: Mapped[int] = mapped_column(BigInteger, Identity(), unique=True)
     tenant_id: Mapped[uuid.UUID] = _tenant_fk()
     agent_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"))
     session_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    api_key_id: Mapped[str | None] = mapped_column(String(32))
     provider: Mapped[str] = mapped_column(String(32))
     model: Mapped[str] = mapped_column(String(128))
+    max_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    # Budget held at decision time (estimated input + max_tokens), reconciled on completion.
+    reserved_tokens: Mapped[int] = mapped_column(Integer, default=0)
     input_tokens: Mapped[int] = mapped_column(Integer, default=0)
     output_tokens: Mapped[int] = mapped_column(Integer, default=0)
     cost_micros: Mapped[int] = mapped_column(BigInteger, default=0)
     latency_ms: Mapped[float | None] = mapped_column(Float)
     outcome: Mapped[str] = mapped_column(String(32))
+    reason_codes: Mapped[list[str]] = mapped_column(default=list)
+    risk_level: Mapped[str] = mapped_column(String(16), default="info")
+    finish_reason: Mapped[str | None] = mapped_column(String(32))
+    error_code: Mapped[str | None] = mapped_column(String(64))
     findings_count: Mapped[int] = mapped_column(Integer, default=0)
     redactions_count: Mapped[int] = mapped_column(Integer, default=0)
-    prompt_sha256: Mapped[str] = mapped_column(String(64))
+    prompt_sha256: Mapped[str] = mapped_column(String(64))  # of the prompt as forwarded (redacted)
+    completion_sha256: Mapped[str | None] = mapped_column(String(64))  # before redaction
     created_at: Mapped[datetime] = _created()
+    completed_at: Mapped[datetime | None]
 
 
 class DeceptionAsset(Base):

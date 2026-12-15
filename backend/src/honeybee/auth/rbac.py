@@ -15,6 +15,7 @@ READ = {
     "events:read",
     "incidents:read",
     "tool_calls:read",
+    "llm_requests:read",
     "metrics:read",
 }
 

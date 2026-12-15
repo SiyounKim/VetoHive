@@ -14,6 +14,7 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from honeybee.canonical import sha256_canonical
 from honeybee.db.models import PolicyVersion
 from honeybee.policy.document import DEFAULT_POLICY, PolicyDocument
 from honeybee.policy.engine import CompiledPolicy
@@ -49,15 +50,17 @@ class PolicyStore:
                 )
             )
         ).scalar_one()
+        # Integrity is checked on the JSON as stored, not on a re-serialization: a newer schema
+        # that adds a defaulted section must not invalidate documents written by an older one.
+        if sha256_canonical(document) != doc_hash:
+            log.error(
+                "policy v%s of tenant %s does not match its stored hash; failing closed", version, tenant_id
+            )
+            return DENY_ALL
         try:
             compiled = CompiledPolicy.compile(PolicyDocument.model_validate(document), version=version)
         except ValidationError:
             log.error("active policy v%s of tenant %s is invalid; failing closed", version, tenant_id)
-            return DENY_ALL
-        if compiled.content_hash != doc_hash:
-            log.error(
-                "policy v%s of tenant %s does not match its stored hash; failing closed", version, tenant_id
-            )
             return DENY_ALL
         if len(self._cache) >= self._max:
             self._cache.clear()

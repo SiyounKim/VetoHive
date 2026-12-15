@@ -295,6 +295,10 @@ class PromptInjectionDetector:
         strong = {"exfiltration", "privilege_request"} & analysis.families.keys()
         if score >= 0.95 and strong and len(analysis.families) >= 3:
             severity = Severity.CRITICAL
+        if ctx.surface == Surface.LLM_COMPLETION and "rendering_exfiltration" in analysis.families:
+            # In a model's own output the remote image link *is* the exfiltration: a client that
+            # renders it sends the encoded data without any user action.
+            severity = max(severity, Severity.HIGH, key=lambda s: s.rank)
         evidence = {
             "families": sorted(analysis.families),
             "matches": analysis.matches[:8],

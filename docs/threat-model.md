@@ -195,18 +195,27 @@ exercises the mitigation (see `backend/tests/`).
 
 ### 6.9 LLM proxy (TB3)
 
+Design: [ADR-0009](adr/0009-llm-proxy-and-mcp-endpoint.md).
+
 | ID | STRIDE | Threat | Mitigation | Verified by |
 |---|---|---|---|---|
-| T36 | I | PII/secrets sent to third-party providers | DLP redaction before forwarding (per-tenant setting), provider allowlist | `test_llm_proxy.py` |
-| T37 | D | Denial of wallet | Daily token budgets, `max_tokens` caps | `test_llm_proxy.py` |
-| T38 | T | Malicious completions (exfil links, injected instructions) | Output scanning, findings returned and logged | `test_llm_proxy.py` |
+| T36 | I | PII/secrets sent to third-party providers | Credentials always redacted before forwarding, more data types per tenant (`llm.redact_prompt`); model allowlist (`provider:model`); per-provider ceiling on the session's accumulated data classification; only SHA-256 digests of prompts and completions are stored | `test_llm_proxy.py` |
+| T37 | D | Denial of wallet | Daily token budgets per agent and per tenant, reserved before the call (estimated input + `max_tokens`) under row and advisory locks and reconciled after it; caps on `max_tokens`, message count and prompt size; separate `llm-` rate-limit buckets. A timeout or broken exchange keeps its reservation, and only never-sent requests and retryable error statuses are retried, so nothing is billed twice unaccounted | `test_llm_proxy.py`, `tests/unit/llm/test_providers.py` |
+| T38 | T | Malicious completions (exfil links, injected instructions) | Completion scanning; quarantine (content withheld) at `llm.quarantine_completion_at`, default high; a remote image link with a query string in a completion is high severity; credentials redacted from completions; injection findings taint the session | `test_llm_proxy.py`, `tests/unit/detection/test_full_scan.py` |
+| T51 | I/T | Padding pushes a secret or an injection past the detection window | Redaction covers up to 8 M characters in overlapping windows; full scans run the deterministic detectors over whatever the default window (50 k characters, 10 k strings) did not reach, up to 4 M characters | `tests/unit/detection/test_full_scan.py`, `test_llm_proxy.py` |
+| T52 | E | Routing around the model allowlist | Provider and model checked before any call; provider base URLs are operator configuration; server-side refusal fallbacks not enabled (the provider cannot switch to an unapproved model); Gemini model names validated before they become part of a URL path | `test_llm_proxy.py`, `tests/unit/llm/test_providers.py` |
+| T53 | I/T | Ambient SDK configuration alters requests or logs prompts | Anthropic credentials, base URL and tracing options passed explicitly; SDK loggers held at WARNING; the adapter refuses to start while `ANTHROPIC_CUSTOM_HEADERS` is set | `tests/unit/llm/test_providers.py` |
+| T54 | E | Prompt injection through the proxy to reach tools | The proxy executes nothing; injection seen in a prompt taints the agent session, so later egress needs approval (SR-13) | `test_llm_proxy.py` |
 
 ### 6.10 MCP endpoint
 
 | ID | STRIDE | Threat | Mitigation | Verified by |
 |---|---|---|---|---|
 | T39 | T | Tool poisoning / rug pull | Admin-owned registry, description scanning, pinned definition hash in operation hash | `test_tools_registry.py` |
-| T40 | I | Capability enumeration | `tools/list` filtered to the agent's capabilities | `test_mcp.py` |
+| T40 | I | Capability enumeration | `tools/list` returns exactly the gateway's visible tools for the agent; decoys listed like ordinary tools | `test_mcp.py` |
+| T55 | S | MCP session hijacking or fixation | Session ids `nonce.mac` HMAC-bound to the agent they were issued to; forged ids or another agent's ids → 404; one MCP session = one information-flow session | `test_mcp.py` |
+| T56 | S | DNS rebinding / browser-originated requests | Requests with an `Origin` header refused unless operator-allowlisted; bearer API keys only (no cookies) | `test_mcp.py` |
+| T57 | E | Bypassing gateway controls through the MCP transport | `tools/call` runs the REST gateway's pipeline (policy, approvals, detection, audit, rate limits); approvals passed as `_meta["honeybee/approval_id"]` and re-validated; key scope `mcp` required | `test_mcp.py` |
 
 ### 6.11 Incident response and webhooks (TB7)
 
@@ -266,3 +275,9 @@ dataset ([evaluation.md](evaluation.md)).
 | RR-12 | Webhook notifications can be dropped (queue full, receiver down beyond retries) | Accept: best effort by design, drops counted; the export API is the reliable path |
 | RR-13 | Honeytoken index cached per process for up to 30 s | Accept: a new token may go unrecognised on other replicas for that long |
 | RR-14 | Verbose agent errors (default outside production) reveal risk levels and reason codes | Accept outside production; production defaults to coarse errors |
+| RR-15 | LLM adapters were tested against mocked transports only, not the live provider APIs | Reduce: smoke-test each provider before enabling it; roadmap: contract tests with keys held in CI secrets |
+| RR-16 | LLM scan cache and budget-event deduplication are per process: with several replicas, resent history can be reported once per replica | Accept |
+| RR-17 | Budget reservations use estimated input tokens; a request whose real input exceeds the estimate can overshoot the budget by the difference | Accept: bounded per request, reconciled with provider-reported usage |
+| RR-18 | A tenant-wide token budget serializes that tenant's LLM decisions on an advisory lock | Accept for MVP; roadmap: sharded counters |
+| RR-19 | The completion quarantine also withholds legitimate answers that embed remote images with query strings | Accept: tenants can raise `quarantine_completion_at` |
+| RR-20 | An agent in restricted mode can still use the LLM proxy (restricted mode gates side-effecting tools) | Accept: prompts go only to tenant-approved models after redaction; suspension stops it; roadmap: a policy switch |

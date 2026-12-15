@@ -188,7 +188,7 @@ class GatewayService:
         self, principal: Any, call: ToolCallInput, *, source_ip: str | None, request_id: str
     ) -> GatewayResult:
         started = time.perf_counter()
-        limited = await self._rate_limit(principal)
+        limited = await self.rate_limit(principal)
         if limited is not None:
             return limited
 
@@ -213,7 +213,7 @@ class GatewayService:
             tenant_id=str(principal.tenant_id),
             allowed_domains=loaded.allowed_domains,
         )
-        risk = await self.s.detection.scan_async(args, det_ctx)
+        risk = await self.s.detection.scan_full_async(args, det_ctx)
         for err in risk.detector_errors:
             self.s.metrics.detector_errors.labels(err.split(":", 1)[0]).inc()
 
@@ -242,12 +242,15 @@ class GatewayService:
         return result
 
     # ------------------------------------------------------------------ phase helpers
-    async def _rate_limit(self, principal: Any) -> GatewayResult | None:
+    async def rate_limit(self, principal: Any, *, prefix: str = "") -> GatewayResult | None:
+        """Per-agent and per-tenant request buckets. ``prefix`` gives a surface its own buckets
+        (the LLM proxy uses ``"llm-"``), so model calls do not consume the tool-call budget."""
         settings = self.s.settings
         checks = (
-            ("agent", f"agent:{principal.agent_id}", principal.rate_limit_per_minute
+            (f"{prefix}agent", f"{prefix}agent:{principal.agent_id}", principal.rate_limit_per_minute
              or settings.default_agent_rate_per_minute),
-            ("tenant", f"tenant:{principal.tenant_id}", settings.default_tenant_rate_per_minute),
+            (f"{prefix}tenant", f"{prefix}tenant:{principal.tenant_id}",
+             settings.default_tenant_rate_per_minute),
         )  # fmt: skip
         for scope, key, per_minute in checks:
             decision = await self.s.limiter.hit(key, per_minute=per_minute)

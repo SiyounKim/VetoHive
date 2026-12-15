@@ -18,9 +18,13 @@ from honeybee.detection.dlp import SensitiveDataDetector
 from honeybee.detection.injection import PromptInjectionDetector
 from honeybee.detection.memory import MemoryPoisoningDetector
 from honeybee.detection.ml import LogisticModel, MLInjectionDetector
+from honeybee.detection.normalize import WINDOW_OVERLAP, flatten_text, text_windows
 from honeybee.detection.toolrisk import ToolCallRiskDetector
 
 log = logging.getLogger("honeybee.detection")
+
+# Upper bound for full-length scanning; request and connector size limits are far below it.
+MAX_FULL_SCAN_CHARS = 4_000_000
 
 
 class AsyncDetector(Protocol):
@@ -91,6 +95,33 @@ class DetectionEngine:
             elif out:
                 extra_findings.extend(out)
         return result.merged(RiskAssessment(tuple(extra_findings), tuple(extra_errors), timings))
+
+    async def scan_full_async(
+        self, value: Any, ctx: DetectionContext, *, max_chars: int = MAX_FULL_SCAN_CHARS
+    ) -> RiskAssessment:
+        """:meth:`scan_async`, then the deterministic detectors over everything it did not reach.
+
+        Detectors read what :func:`flatten_text` yields by default: at most ``MAX_SCAN_CHARS``
+        characters from at most 10,000 strings. Without this, padding (one long string, or many
+        short ones) could push an injection or a secret past them. Asynchronous detectors (the
+        LLM classifier) only see the first window: an optional extra layer with its own limit.
+        """
+        result = await self.scan_async(value, ctx)
+        covered = len(flatten_text(value))  # a prefix of the full flattening
+        text = flatten_text(value, limit=max_chars, max_nodes=max_chars)
+        if len(text) <= covered:
+            return result
+        seen = list(result.findings)
+        extra: list[Finding] = []
+        errors: list[str] = []
+        for chunk in text_windows(text[max(0, covered - WINDOW_OVERLAP) :]):
+            part = self.scan(chunk, ctx)
+            errors.extend(e for e in part.detector_errors if e not in errors)
+            for finding in part.findings:
+                if finding not in seen:  # the same match seen again through an overlap
+                    seen.append(finding)
+                    extra.append(finding)
+        return result.merged(RiskAssessment(tuple(extra), tuple(errors)))
 
     def scan_behavior(self, snapshot: BehaviorSnapshot, ctx: DetectionContext) -> RiskAssessment:
         start = time.perf_counter()

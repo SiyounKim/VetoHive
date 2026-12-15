@@ -48,6 +48,31 @@ class Metrics:
             "honeybee_webhook_dropped_total", "Notifications dropped because the queue was full",
             registry=self.registry,
         )  # fmt: skip
+        self.llm_requests = Counter(
+            "honeybee_llm_requests_total",
+            "Proxied LLM requests by outcome",
+            ["outcome"],
+            registry=self.registry,
+        )
+        self.llm_tokens = Counter(
+            "honeybee_llm_tokens_total",
+            "Tokens reported by LLM providers",
+            ["provider", "direction"],
+            registry=self.registry,
+        )
+        self.llm_upstream_latency = Histogram(
+            "honeybee_llm_upstream_seconds",
+            "LLM provider call duration",
+            ["provider"],
+            buckets=(0.25, 0.5, 1, 2, 5, 10, 20, 40, 80, 160),
+            registry=self.registry,
+        )
+        self.mcp_requests = Counter(
+            "honeybee_mcp_requests_total",
+            "MCP JSON-RPC requests by method",
+            ["method"],
+            registry=self.registry,
+        )
         self.response_actions = Counter(
             "honeybee_response_actions_total",
             "Automated response actions",

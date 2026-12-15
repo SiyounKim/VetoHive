@@ -35,3 +35,6 @@ pgdata/
 
 # Evaluation scratch (committed results live in evaluation/results)
 evaluation/.cache/
+
+# Local service data (Redis snapshots)
+*.rdb

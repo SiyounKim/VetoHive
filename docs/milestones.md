@@ -2,7 +2,7 @@
 
 Every number here comes from running the full backend suite (`uv run pytest -q`, unit tests
 plus integration tests against PostgreSQL 16 and Redis) at the named commit. Counts for M1–M3
-were re-run on 2026-12-15 in clean worktrees of those commits; M4 and M5 were run when the
+were re-run on 2026-12-15 in clean worktrees of those commits; M4 to M6 were run when the
 milestone was completed. Nothing here is a benchmark: latency and detection-quality numbers
 belong to the evaluation ([evaluation.md](evaluation.md)) and are reported only from real
 runs.
@@ -14,12 +14,42 @@ runs.
 | M2 | `b5254f3` | Deterministic layered policy engine, property-based invariants | 140 passed |
 | M3 | `1925629` | Hybrid detection: injection rules, DLP, statistics, anomaly, memory, optional LLM classifier | 308 passed |
 | M4 | `4633320` | Gateway pipeline, approvals, audit chain, events, rate limits, admin API | 386 passed |
-| M5 | this commit | Event bus, automated response and incidents, signed webhooks, shared egress guard, deception module | 440 passed |
+| M5 | `43e218b` | Event bus, automated response and incidents, signed webhooks, shared egress guard, deception module | 440 passed |
+| M6 | this commit | Provider-independent LLM proxy, MCP endpoint, full-length scanning | 552 passed |
 
-Static checks at M5: `ruff check` and `ruff format --check` clean, `mypy --strict` clean
-(74 source files), `bandit -ll` no findings.
+## M6 contents
+
+Static checks: `ruff check` and `ruff format --check` clean, `mypy --strict` clean (80
+source files), `bandit -ll` no findings.
+
+- **LLM proxy** ([ADR-0009](adr/0009-llm-proxy-and-mcp-endpoint.md), SR-29): `POST
+  /v1/llm/chat` with adapters for OpenAI, Anthropic (official SDK), Gemini, OpenAI-compatible
+  local servers and a mock; an opt-in `llm` policy section; redaction, scanning, quarantine,
+  per-provider classification ceilings, token budgets per agent and per tenant, cost
+  accounting; only digests stored. Admin log: `GET /v1/admin/llm-requests`.
+- **MCP endpoint** (SR-31): `POST /v1/mcp` (Streamable HTTP, JSON responses) with
+  `initialize`, `ping`, `tools/list` and `tools/call` over the gateway pipeline.
+- **Full-length scanning** (SR-30): detection and redaction no longer stop at the detector
+  window.
+- **Fixes found while building and testing**:
+  - Padding past 50,000 characters hid content from detection and redaction. So did more
+    than 10,000 short strings within the 50,000.
+  - A remote-image exfiltration link in a completion rated only medium, below the default
+    quarantine threshold.
+  - Timeouts were retried: the Anthropic SDK did this internally, the other adapters
+    explicitly. A provider may bill a timed-out attempt, and the budget recorded only the
+    retry.
+  - Adding the defaulted `llm` policy section would have changed the re-derived hash of
+    every stored policy. Every existing tenant would then have failed closed to deny-all.
+  - The tool-call log did not expose the session id.
+
+Not verified: the adapters against the live provider APIs (no keys were available). They are
+tested against mocked transports only.
 
 ## M5 contents
+
+Static checks: `ruff check` and `ruff format --check` clean, `mypy --strict` clean (74
+source files), `bandit -ll` no findings.
 
 - **Event bus** ([ADR-0007](adr/0007-post-commit-event-bus.md)): events reach consumers only
   after their transaction commits; consumer failures are isolated.

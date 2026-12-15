@@ -24,10 +24,11 @@ from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from sqlalchemy import text
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from honeybee.api import admin, auth, gateway, incidents, ops, webhooks
+from honeybee.api import admin, auth, gateway, incidents, llm, mcp, ops, webhooks
 from honeybee.api.errors import INTERNAL_ERROR_MESSAGE, error_body, install_error_handlers, log
 from honeybee.config import Settings, get_settings
 from honeybee.gateway.service import GatewayService
+from honeybee.llm.proxy import LLMProxyService
 from honeybee.plugins import enabled_modules
 from honeybee.services import Services
 
@@ -56,11 +57,21 @@ class RequestContextMiddleware:
     made to buffer an unbounded request.
     """
 
-    def __init__(self, app: ASGIApp, *, max_body_bytes: int, hsts: bool, docs_paths: frozenset[str]):
+    def __init__(
+        self,
+        app: ASGIApp,
+        *,
+        max_body_bytes: int,
+        hsts: bool,
+        docs_paths: frozenset[str],
+        path_limits: dict[str, int] | None = None,
+    ):
         self.app = app
         self.max_body = max_body_bytes
         self.hsts = hsts
         self.docs_paths = docs_paths
+        # Larger caps for specific endpoints (LLM prompts); every other path gets max_body.
+        self.path_limits = dict(path_limits or {})
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -71,12 +82,11 @@ class RequestContextMiddleware:
         request_id = inbound if _REQUEST_ID_RE.fullmatch(inbound) else uuid.uuid4().hex
         scope.setdefault("state", {})["request_id"] = request_id
         started = time.perf_counter()
+        max_body = self.path_limits.get(scope.get("path", ""), self.max_body)
 
         declared = headers.get(b"content-length", b"")
-        if declared.isdigit() and int(declared) > self.max_body:
-            body = error_body_raw(
-                request_id, "payload_too_large", f"Request body exceeds {self.max_body} bytes"
-            )
+        if declared.isdigit() and int(declared) > max_body:
+            body = error_body_raw(request_id, "payload_too_large", f"Request body exceeds {max_body} bytes")
             await _send_json(send, 413, body, request_id, self._extra_headers(scope))
             return
 
@@ -95,7 +105,7 @@ class RequestContextMiddleware:
             message = await receive()
             if message["type"] == "http.request":
                 received += len(message.get("body", b""))
-                if received > self.max_body:
+                if received > max_body:
                     exceeded = True
                     return {"type": "http.disconnect"}
             return message
@@ -108,7 +118,7 @@ class RequestContextMiddleware:
                 if message["type"] == "http.response.start" and not replaced:
                     replaced = True
                     body = error_body_raw(
-                        request_id, "payload_too_large", f"Request body exceeds {self.max_body} bytes"
+                        request_id, "payload_too_large", f"Request body exceeds {max_body} bytes"
                     )
                     await _send_json(send, 413, body, request_id, extra)
                 return
@@ -200,6 +210,8 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
     surface = settings.api_surface
     if surface in ("all", "gateway"):
         app.include_router(gateway.router)
+        app.include_router(llm.router)
+        app.include_router(mcp.router)
     if surface in ("all", "admin"):
         app.include_router(auth.router)
         app.include_router(admin.router)
@@ -260,8 +272,10 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
                 "Authorization",
                 "X-Honeybee-User-Context",
                 "X-Request-ID",
+                "Mcp-Session-Id",
+                "Mcp-Protocol-Version",
             ],
-            expose_headers=["X-Request-ID"],
+            expose_headers=["X-Request-ID", "Mcp-Session-Id"],
             max_age=600,
         )
     app.add_middleware(
@@ -269,6 +283,7 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
         max_body_bytes=settings.max_request_bytes,
         hsts=settings.cookie_secure,
         docs_paths=frozenset({"/docs", "/docs/oauth2-redirect"}),
+        path_limits={"/v1/llm/chat": settings.llm_max_request_bytes},
     )
     return app
 
@@ -276,3 +291,4 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
 def _attach(app: FastAPI, services: Services) -> None:
     app.state.services = services
     app.state.gateway = GatewayService(services)
+    app.state.llm_proxy = LLMProxyService(services, app.state.gateway)

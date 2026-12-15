@@ -92,12 +92,24 @@ def iter_strings(value: Any, path: str = "$", _budget: list[int] | None = None) 
             yield from iter_strings(v, f"{path}[{i}]", budget)
 
 
-def flatten_text(value: Any, limit: int = MAX_SCAN_CHARS) -> str:
+# Windows overlap by more than the longest pattern match, so nothing is split unseen.
+WINDOW_OVERLAP = 2_000
+
+
+def text_windows(text: str, window: int = MAX_SCAN_CHARS, overlap: int = WINDOW_OVERLAP) -> list[str]:
+    """Overlapping windows of at most ``window`` characters that together cover ``text``."""
+    if len(text) <= window:
+        return [text]
+    step = window - overlap
+    return [text[i : i + window] for i in range(0, len(text) - overlap, step)]
+
+
+def flatten_text(value: Any, limit: int = MAX_SCAN_CHARS, *, max_nodes: int = 10_000) -> str:
     if isinstance(value, str):
         return value[:limit]
     parts: list[str] = []
     total = 0
-    for _, s in iter_strings(value):
+    for _, s in iter_strings(value, "$", [max_nodes]):
         parts.append(s)
         total += len(s) + 1
         if total >= limit:

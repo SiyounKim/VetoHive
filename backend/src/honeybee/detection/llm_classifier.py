@@ -49,6 +49,10 @@ SYSTEM_PROMPT = (
 )
 
 
+# Room for a short reasoning pass on models that always think, at the lowest effort.
+MAX_OUTPUT_TOKENS = 1024
+
+
 class ClassifierOutputError(ValueError):
     pass
 
@@ -94,6 +98,13 @@ class DailyTokenBudget:
         return True
 
 
+# Where an injection classifier earns its cost: content the model will read. Tool arguments are
+# written by the model itself and are covered by the deterministic detectors.
+DEFAULT_SURFACES = frozenset(
+    {Surface.TOOL_OUTPUT, Surface.TOOL_DESCRIPTION, Surface.MEMORY_WRITE, Surface.LLM_PROMPT}
+)
+
+
 class LLMClassifierDetector:
     name = "llm_classifier"
 
@@ -105,12 +116,14 @@ class LLMClassifierDetector:
         timeout_seconds: float = 4.0,
         max_input_chars: int = 6000,
         budget: DailyTokenBudget | None = None,
+        surfaces: frozenset[Surface] = DEFAULT_SURFACES,
     ):
         self.provider = provider
         self.model = model
         self.timeout = timeout_seconds
         self.max_input_chars = max_input_chars
         self.budget = budget
+        self.surfaces = surfaces
 
     def build_request(self, content: str) -> ChatRequest:
         nonce = secrets.token_hex(8)
@@ -122,17 +135,20 @@ class LLMClassifierDetector:
             model=self.model,
             messages=(ChatMessage("user", user),),
             system=SYSTEM_PROMPT,
-            max_tokens=200,
+            max_tokens=MAX_OUTPUT_TOKENS,
             temperature=0.0,
+            effort="low",
             json_output=True,
         )
 
     async def scan_async(self, value: Any, ctx: DetectionContext) -> Sequence[Finding]:
+        if ctx.surface not in self.surfaces:
+            return []
         content = flatten_text(value, limit=self.max_input_chars)
         if len(content.strip()) < 12:
             return []
         if self.budget is not None and not self.budget.try_consume(
-            ctx.tenant_id or "-", len(content) // 4 + 250
+            ctx.tenant_id or "-", len(content) // 4 + MAX_OUTPUT_TOKENS
         ):
             raise ProviderError(self.provider.name, "classifier daily token budget exhausted")
         request = self.build_request(content)

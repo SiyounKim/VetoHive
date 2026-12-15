@@ -25,7 +25,7 @@ from datetime import date
 from typing import Any
 
 from honeybee.detection.base import DetectionContext, Finding, Surface, bump
-from honeybee.detection.normalize import MAX_SCAN_CHARS, flatten_text
+from honeybee.detection.normalize import MAX_SCAN_CHARS, WINDOW_OVERLAP, flatten_text
 from honeybee.domain import Severity
 
 
@@ -180,8 +180,40 @@ class SensitiveMatch:
 
 
 def find_sensitive(text: str) -> list[SensitiveMatch]:
+    """Validated matches in the detection window (the first ``MAX_SCAN_CHARS`` characters)."""
+    return _find(text[:MAX_SCAN_CHARS])
+
+
+# Redaction is not bounded by the detection window: a long value must not carry a secret past it.
+MAX_REDACT_CHARS = 8_000_000
+
+
+def find_sensitive_all(text: str) -> list[SensitiveMatch]:
+    """Validated matches anywhere in ``text`` (up to ``MAX_REDACT_CHARS``), in order."""
+    if len(text) <= MAX_SCAN_CHARS:
+        return _find(text)
+    text = text[:MAX_REDACT_CHARS]
+    out: list[SensitiveMatch] = []
+    pos = 0
+    while True:
+        window = text[pos : pos + MAX_SCAN_CHARS]
+        last = pos + MAX_SCAN_CHARS >= len(text)
+        # Matches starting in the overlap are left to the next window, which sees them whole.
+        cutoff = len(window) if last else MAX_SCAN_CHARS - WINDOW_OVERLAP
+        for m in _find(window):
+            if m.start >= cutoff:
+                continue
+            start = pos + m.start
+            if out and start < out[-1].end:
+                continue
+            out.append(SensitiveMatch(m.type, start, pos + m.end, m.confidence))
+        if last:
+            return out
+        pos += cutoff
+
+
+def _find(text: str) -> list[SensitiveMatch]:
     """All validated matches, non-overlapping, earlier/more specific types first."""
-    text = text[:MAX_SCAN_CHARS]
     found: list[SensitiveMatch] = []
     taken: list[tuple[int, int]] = []
     for dt in DATA_TYPES:
@@ -220,7 +252,7 @@ def redact_text(text: str, types: frozenset[str] | set[str]) -> tuple[str, dict[
     counts: dict[str, int] = {}
     out: list[str] = []
     cursor = 0
-    for m in find_sensitive(text):
+    for m in find_sensitive_all(text):
         if not everything and m.type not in types:
             continue
         out.append(text[cursor : m.start])

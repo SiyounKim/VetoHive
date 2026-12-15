@@ -38,6 +38,10 @@ DENIAL_EVENTS: dict[str, tuple[str, Severity]] = {
     "unknown_tool": ("unauthorized_tool_use", Severity.LOW),
     "invalid_arguments": ("injection_in_arguments", Severity.LOW),
     "policy_rule_deny": ("unauthorized_tool_use", Severity.LOW),
+    # LLM proxy
+    "model_not_allowed": ("policy_violation", Severity.LOW),
+    "llm_role_missing": ("policy_violation", Severity.LOW),
+    "classification_exceeds_provider_limit": ("data_exfiltration", Severity.MEDIUM),
 }
 
 

@@ -9,17 +9,37 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 
 Role = Literal["system", "user", "assistant"]
+Effort = Literal["low", "medium", "high"]
+
+
+ErrorKind = Literal["http", "timeout", "unreachable", "invalid_response", "config"]
 
 
 class ProviderError(Exception):
-    def __init__(self, provider: str, message: str, *, status: int | None = None, retryable: bool = False):
+    """A failed provider call.
+
+    ``kind`` says whether the provider may have processed (and billed) the request: after a
+    ``timeout`` or an ``invalid_response`` it may have; after ``unreachable`` or an ``http``
+    error status it did not.
+    """
+
+    def __init__(
+        self,
+        provider: str,
+        message: str,
+        *,
+        status: int | None = None,
+        retryable: bool = False,
+        kind: ErrorKind = "http",
+    ):
         super().__init__(f"{provider}: {message}")
         self.provider = provider
         self.status = status
         self.retryable = retryable
+        self.kind: ErrorKind = kind
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,10 +50,18 @@ class ChatMessage:
 
 @dataclass(frozen=True, slots=True)
 class ChatRequest:
+    """A provider-neutral chat request.
+
+    ``temperature`` and ``effort`` are hints: an adapter sends them only where the provider
+    accepts them (current Claude models reject sampling parameters; OpenAI-compatible servers
+    take ``temperature`` but no effort level).
+    """
+
     model: str
     messages: tuple[ChatMessage, ...]
     max_tokens: int = 512
-    temperature: float = 0.0
+    temperature: float | None = None
+    effort: Effort | None = None
     system: str | None = None
     json_output: bool = False
     metadata: dict[str, str] = field(default_factory=dict)
@@ -54,6 +82,50 @@ class LLMProvider(Protocol):
     name: str
 
     async def chat(self, request: ChatRequest) -> ChatResponse: ...
+
+    async def aclose(self) -> None: ...
+
+
+RETRYABLE_STATUS = frozenset({408, 409, 425, 429, 500, 502, 503, 504, 529})
+
+
+async def with_retries[T](
+    attempt_once: Callable[[], Awaitable[T]],
+    *,
+    max_retries: int,
+    backoff_seconds: float,
+    sleep: Callable[[float], Awaitable[None]],
+) -> T:
+    """Retry ``retryable`` provider errors with exponential backoff.
+
+    Adapters mark an error retryable only when the provider cannot have processed the request
+    (it was never sent, or the provider answered with a retryable error status). A timeout or
+    an exchange that broke after sending is never retried: the provider may still process and
+    bill the first attempt, and the token budget could not account for both.
+    """
+    attempt = 0
+    while True:
+        try:
+            return await attempt_once()
+        except ProviderError as exc:
+            if not exc.retryable or attempt >= max_retries:
+                raise
+        await sleep(backoff_seconds * (2**attempt))
+        attempt += 1
+
+
+def obj(value: Any) -> dict[str, Any]:
+    """``value`` if it is a JSON object, else an empty one (provider responses are untrusted)."""
+    return value if isinstance(value, dict) else {}
+
+
+def items(value: Any) -> list[Any]:
+    return value if isinstance(value, list) else []
+
+
+def count(value: Any, fallback: int) -> int:
+    """A provider-reported token count, or ``fallback`` when absent or malformed."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else fallback
 
 
 def estimate_tokens(text: str) -> int:
@@ -86,3 +158,6 @@ class MockProvider:
             output_tokens=min(request.max_tokens, estimate_tokens(text)),
             finish_reason="stop",
         )
+
+    async def aclose(self) -> None:
+        return None

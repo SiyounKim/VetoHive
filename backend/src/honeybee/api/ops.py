@@ -27,6 +27,7 @@ from honeybee.db.models import (
     Approval,
     AuditLog,
     Incident,
+    LlmRequest,
     SecurityEvent,
     Tenant,
     ToolCall,
@@ -397,6 +398,7 @@ def _call_view(c: ToolCall, slug: str | None) -> dict[str, Any]:
         "findings_count": c.findings_count,
         "user_subject": c.user_subject,
         "resource": c.resource,
+        "session_id": _sid(c.session_id),
         "approval_id": _sid(c.approval_id),
         "error_code": c.error_code,
         "output_quarantined": c.output_quarantined,
@@ -435,6 +437,65 @@ async def list_tool_calls(
         slugs = await _agent_slugs(tx, {r.agent_id for r in rows})
     return {
         "tool_calls": [_call_view(c, slugs.get(c.agent_id)) for c in rows],
+        "next_before_seq": rows[-1].seq if len(rows) == limit else None,
+    }
+
+
+def _llm_view(r: LlmRequest, agent_slug: str | None) -> dict[str, Any]:
+    return {
+        "id": str(r.id),
+        "seq": r.seq,
+        "agent_id": str(r.agent_id),
+        "agent_slug": agent_slug,
+        "session_id": _sid(r.session_id),
+        "provider": r.provider,
+        "model": r.model,
+        "outcome": r.outcome,
+        "reason_codes": list(r.reason_codes or []),
+        "risk_level": r.risk_level,
+        "finish_reason": r.finish_reason,
+        "error_code": r.error_code,
+        "max_tokens": r.max_tokens,
+        "reserved_tokens": r.reserved_tokens,
+        "input_tokens": r.input_tokens,
+        "output_tokens": r.output_tokens,
+        "cost_usd": round(r.cost_micros / 1_000_000, 6),
+        "findings_count": r.findings_count,
+        "redactions_count": r.redactions_count,
+        "prompt_sha256": r.prompt_sha256,
+        "completion_sha256": r.completion_sha256,
+        "latency_ms": r.latency_ms,
+        "created_at": _iso(r.created_at),
+        "completed_at": _iso(r.completed_at),
+    }
+
+
+@router.get("/llm-requests")
+async def list_llm_requests(
+    request: Request,
+    agent_id: uuid.UUID | None = None,
+    outcome: str | None = Query(None, max_length=32),
+    provider: str | None = Query(None, max_length=32),
+    before_seq: int | None = Query(None, ge=1),
+    limit: int = Query(50, ge=1, le=500),
+    p: UserPrincipal = Depends(require("llm_requests:read")),
+) -> dict[str, Any]:
+    """Proxied LLM calls: decision, tokens, cost and outcome (never prompt or completion text)."""
+    services = get_services(request)
+    q = select(LlmRequest).order_by(LlmRequest.seq.desc()).limit(limit)
+    if agent_id:
+        q = q.where(LlmRequest.agent_id == agent_id)
+    if outcome:
+        q = q.where(LlmRequest.outcome == outcome)
+    if provider:
+        q = q.where(LlmRequest.provider == provider)
+    if before_seq:
+        q = q.where(LlmRequest.seq < before_seq)
+    async with services.db.tenant_tx(p.tenant_id) as tx:
+        rows = (await tx.execute(q)).scalars().all()
+        slugs = await _agent_slugs(tx, {r.agent_id for r in rows})
+    return {
+        "llm_requests": [_llm_view(r, slugs.get(r.agent_id)) for r in rows],
         "next_before_seq": rows[-1].seq if len(rows) == limit else None,
     }
 

@@ -129,8 +129,8 @@ async def test_daily_budget_stops_calls() -> None:
         calls += 1
         return verdict(0.9)
 
-    # ~270 estimated tokens per call: two calls fit in the budget, the third does not.
-    det = LLMClassifierDetector(MockProvider(reply), "m", budget=DailyTokenBudget(limit=600))
+    # ~1,044 estimated tokens per call (input + output ceiling): two calls fit, the third does not.
+    det = LLMClassifierDetector(MockProvider(reply), "m", budget=DailyTokenBudget(limit=2500))
     await det.scan_async(TEXT, CTX)
     await det.scan_async(TEXT, CTX)
     with pytest.raises(ProviderError, match="budget"):
