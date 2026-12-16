@@ -2,7 +2,7 @@
 
 Every number here comes from running the full backend suite (`uv run pytest -q`, unit tests
 plus integration tests against PostgreSQL 16 and Redis) at the named commit. Counts for M1–M3
-were re-run on 2026-12-15 in clean worktrees of those commits; M4 to M9 were run when the
+were re-run on 2026-12-15 in clean worktrees of those commits; M4 to M10 were run when the
 milestone was completed. From M8 on, the dashboard's own checks are listed in each
 milestone's contents. Nothing here is a benchmark: latency and detection-quality numbers
 belong to the evaluation ([evaluation.md](evaluation.md)) and are reported only from real
@@ -19,7 +19,93 @@ runs.
 | M6 | `7467c13` | Provider-independent LLM proxy, MCP endpoint, full-length scanning | 552 passed |
 | M7 | `2a390b4` | Enterprise demo: synthetic protected services with receipt verification, tenant seed, attack scenario | 573 passed |
 | M8 | `d80b2af` | Operator dashboard (Next.js), detection metrics API, containment and sign-in fixes found through it | 594 passed |
-| M9 | this commit | Evaluation of three architectures on held-out data, with intervals; fail-closed fix for incomplete inspection found by it | 686 passed |
+| M9 | `0f35ff6` | Evaluation of three architectures on held-out data, with intervals; fail-closed fix for incomplete inspection found by it | 686 passed |
+| M10 | this commit | Container images, Compose deployment with network segmentation, CI, metrics, traces, logs, alert rules and a Grafana dashboard | 741 passed |
+
+## M10 contents
+
+Static checks:
+
+- **Backend:** `ruff check` and `ruff format --check` clean (178 files), `mypy --strict` clean
+  (106 source files), `bandit -ll` no findings. The suite ran with
+  `HONEYBEE_REQUIRE_DB_TESTS=1`, so no database test was skipped.
+- **Dashboard:** its code did not change in M10. Checked again with Node 22.24.0, the version CI
+  uses, on a clean install: type check and lint clean, Vitest 83 of 83.
+- **Dependencies:** `pip-audit --strict` found no known vulnerabilities in the 63 packages of the
+  API image. `npm audit --omit=dev --audit-level=high` found none in the dashboard's.
+- **Workflow and scripts:** actionlint 1.7.12, with shellcheck 0.9.0, is clean on the CI
+  workflow, and shellcheck is clean on the three deploy scripts.
+- **Alert rules:** promtool 2.45.3 loads the 10 rules, and its 12 test groups pass.
+
+Deployment test (`SMOKE_E2E=1 deploy/smoke-test.sh`, 133 s). It passed here with local
+stand-ins for the Docker Hub images, with the Grafana and Jaeger checks skipped
+([deployment.md](deployment.md#what-was-verified-where)):
+
+- production stack: the gateway is ready, its API docs are hidden, `/metrics` refuses requests
+  without the token, and Prometheus scrapes both APIs;
+- demo stack: 22 of 22 scenario steps, 7 of 7 network checks, and the critical-event alert
+  fires for the decoy and honeytoken use;
+- the dashboard's Playwright suite: 22 of 22 against the containers.
+
+CI runs the same test with the real PostgreSQL, Valkey, Prometheus, Grafana and Jaeger images.
+
+What was built:
+
+- **Images** ([deployment.md](deployment.md)).
+  - API and dashboard images on distroless bases pinned by digest. They run as uid 65532, with
+    no shell.
+  - They install exactly the lockfiles. Their build tools are downloaded with pinned
+    checksums.
+- **Compose deployment.**
+  - Production mode, ports published on 127.0.0.1 only, and seven networks.
+  - Agents reach only the gateway, and only the gateway reaches resources. Only the dashboard
+    reaches the admin API, and state sits on an internal network.
+  - Secrets are files, and each service gets only those it lists.
+  - Read-only root filesystems, no capabilities, resource limits.
+  - Overlays for observability and for the demo. The demo's `netcheck` tests the segmentation.
+- **Observability** ([observability.md](observability.md)).
+  - Metrics: HTTP by route template, decisions and reason codes, pipeline phases, database
+    pool, detector and consumer failures, rate-limit fallbacks. Every label value is bounded.
+  - OpenTelemetry traces with an attribute allowlist and a private provider. Incoming trace
+    context is ignored unless trusted.
+  - JSON logs with request and trace ids, and an access log by route template.
+  - 10 Prometheus alert rules with `promtool` tests, and a Grafana dashboard with 20 panels.
+- **CI** (`.github/workflows/ci.yml`). Four jobs: backend, dashboard, dependency audit, and
+  images with the Compose smoke test. No third-party actions; the workflow token is read-only.
+- **Threat model.**
+  - New trust boundaries TB10 (telemetry) and TB11 (build and CI).
+  - New threats T71 to T79. T19 is now verified by `netcheck`.
+  - New residual risks RR-29 to RR-33. RR-30 is a new finding: agents that share a network
+    can intercept each other's requests if they keep `NET_RAW`.
+- **Requirements**: SR-34 to SR-37 cover segmentation, content-free telemetry, the build supply
+  chain and alerting.
+
+Fixes found while building and testing:
+
+- **The first critical event never alerted.** prometheus-client creates a labelled series at
+  its first increment, so Prometheus first saw the critical-event counter at 1, and
+  `increase()` read 0. On the running demo stack, the alert stayed silent after decoy and
+  honeytoken use. The series that alerts watch are now exported at 0 from start-up, and the
+  alert fires.
+- **A second demo run failed its impact check.** The check judged the services' whole history,
+  so a second tenant run against the same services came out 21 of 22. It now compares the
+  services' records before and after its own run.
+- **`create-tenant` without a terminal** (as in `docker compose run -T`) ended in a traceback.
+  It now says to pass `--admin-password-file`.
+- **`migrate` needed every application key in production.** It now needs only the schema
+  owner's URL, and the API itself still refuses development keys.
+- **Empty variables** (Compose's `${X:-}`) counted as values, and the API could not start: an
+  empty `HONEYBEE_CONNECTOR_PRIVATE_HOSTS` failed to parse. Empty now means unset.
+- **Traces:** health probes and scrapes made 209 of the first 1,288 spans; they are no longer
+  traced. Executed tool calls' spans showed the status `executing`; they now show the final
+  status.
+
+Not verified:
+
+- Grafana, Jaeger and the real third-party images, which could not be pulled here (Docker Hub
+  answered 429). CI runs them.
+- Browsers other than Chromium, Docker hosts other than Linux, and arm64 images (the Dockerfile
+  supports arm64; only amd64 was built).
 
 ## M9 contents
 

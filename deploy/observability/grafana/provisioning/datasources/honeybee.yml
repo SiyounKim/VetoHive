@@ -1,0 +1,18 @@
+# Grafana data sources for the Compose observability overlay (read-only: edits in the UI are refused).
+apiVersion: 1
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false
+    jsonData:
+      timeInterval: 15s  # the scrape interval, so $__rate_interval covers at least four samples
+  - name: Jaeger
+    uid: jaeger
+    type: jaeger
+    access: proxy
+    url: http://jaeger:16686
+    editable: false

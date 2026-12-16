@@ -13,6 +13,8 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from honeybee.metrics import Metrics
+
 log = logging.getLogger("honeybee.ratelimit")
 
 
@@ -80,12 +82,19 @@ return {allowed, tostring(retry), tostring(tokens)}
 
 
 class RedisRateLimiter:
-    def __init__(self, client: Any, prefix: str = "hb:rl:", fallback: MemoryRateLimiter | None = None):
+    def __init__(
+        self,
+        client: Any,
+        prefix: str = "hb:rl:",
+        fallback: MemoryRateLimiter | None = None,
+        metrics: Metrics | None = None,
+    ):
         self._redis = client
         self._prefix = prefix
         self._script = client.register_script(_LUA)
         self._fallback = fallback or MemoryRateLimiter()
         self._last_warning = 0.0
+        self.metrics = metrics  # counts checks answered by the per-process fallback
 
     async def hit(self, key: str, *, per_minute: int, burst: int | None = None) -> RateDecision:
         if per_minute <= 0:
@@ -97,6 +106,8 @@ class RedisRateLimiter:
             )
             return RateDecision(bool(int(allowed)), float(retry), float(remaining))
         except Exception:  # degrade to local limits, never to "no limits"
+            if self.metrics is not None:
+                self.metrics.rate_limit_fallback.inc()
             now = time.monotonic()
             if now - self._last_warning > 60:
                 self._last_warning = now

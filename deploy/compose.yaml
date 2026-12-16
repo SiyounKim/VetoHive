@@ -1,0 +1,252 @@
+# Honeybee Security on one machine with Docker Compose. Setup: docs/deployment.md
+#
+#   ./gen-secrets.sh                       # once: random secrets into ./secrets (git-ignored)
+#   docker compose up -d --build --wait
+#   docker compose run --rm ops create-tenant --slug acme --name "Acme" \
+#     --admin-email admin@acme.example --admin-password-file /run/secrets/tenant_admin_password
+#
+# Production settings, published on 127.0.0.1 only:
+#   dashboard  http://127.0.0.1:3000  forwards /v1/auth and /v1/admin to the admin API
+#   gateway    http://127.0.0.1:8000  agents: tool calls, LLM proxy, MCP
+#
+# Overlays add to this file: compose.observability.yaml (Prometheus, Grafana, Jaeger) and
+# compose.demo.yaml (the synthetic Acme Retail demo).
+#
+# Networks. Every one is internal (no route out) except egress and dashboard-edge.
+#   agents          agent workloads -> api-gateway, and nothing else
+#   resources       api-gateway -> protected resources (only the gateway holds their credentials)
+#   admin           dashboard -> api-admin
+#   data            api-gateway, api-admin, migrate, ops -> postgres, valkey
+#   telemetry       prometheus -> /metrics of both APIs; both APIs -> the trace backend
+#   egress          api-gateway, api-admin -> the internet (LLM providers, webhooks); publishes the gateway
+#   dashboard-edge  publishes the dashboard
+
+name: honeybee
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "3" }
+
+# Every long-running service: read-only root filesystem, no Linux capabilities, no privilege
+# escalation, rotated logs.
+x-hardened: &hardened
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging: *logging
+  restart: unless-stopped
+
+x-honeybee-image: &honeybee-image
+  image: ${HONEYBEE_API_IMAGE:-honeybee-api:local}
+  build: { context: ../backend }
+  init: true
+  tmpfs: ["/tmp:size=16m,mode=1777"]
+
+# Settings shared by both API surfaces. Secrets are files (HONEYBEE_<NAME>_FILE).
+x-honeybee-env: &honeybee-env
+  HONEYBEE_ENV: production
+  HONEYBEE_LOG_FORMAT: json
+  HONEYBEE_LOG_LEVEL: ${HONEYBEE_LOG_LEVEL:-INFO}
+  HONEYBEE_COOKIE_SECURE: "true"
+  HONEYBEE_DATABASE_URL_FILE: /run/secrets/database_url
+  HONEYBEE_REDIS_URL_FILE: /run/secrets/redis_url
+  HONEYBEE_API_KEY_PEPPER_FILE: /run/secrets/api_key_pepper
+  HONEYBEE_AUDIT_HMAC_KEY_FILE: /run/secrets/audit_hmac_key
+  HONEYBEE_HONEYTOKEN_HMAC_KEY_FILE: /run/secrets/honeytoken_hmac_key
+  HONEYBEE_ENCRYPTION_KEYS_FILE: /run/secrets/encryption_keys
+  HONEYBEE_METRICS_TOKEN_FILE: /run/secrets/metrics_token
+  HONEYBEE_OTEL_ENDPOINT: ${HONEYBEE_OTEL_ENDPOINT:-}  # empty: tracing off
+
+# Readiness: the API answers and its database is reachable (urllib, no proxy: the image has no curl).
+x-api-healthcheck: &api-healthcheck
+  test:
+    - CMD
+    - /app/venv/bin/python
+    - -c
+    - "import urllib.request as u; u.build_opener(u.ProxyHandler({})).open('http://127.0.0.1:8000/readyz', timeout=3)"
+  interval: 10s
+  timeout: 5s
+  retries: 6
+  start_period: 20s
+
+services:
+  postgres:
+    <<: *hardened
+    image: ${HONEYBEE_POSTGRES_IMAGE:-postgres:16-trixie}
+    user: "999:999"  # the image's postgres user; the data volume starts out owned by it
+    environment:
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+      HONEYBEE_OWNER_PASSWORD_FILE: /run/secrets/db_owner_password
+      HONEYBEE_APP_PASSWORD_FILE: /run/secrets/db_app_password
+      HONEYBEE_DB_NAME: honeybee
+    secrets: [postgres_password, db_owner_password, db_app_password]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+    tmpfs: ["/var/run/postgresql:size=1m,mode=1777", "/tmp:size=16m,mode=1777"]
+    shm_size: 128m
+    networks: [data]
+    healthcheck:
+      # Over TCP: during first-run initialisation the server listens on its socket only.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "honeybee"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    deploy: { resources: { limits: { memory: 1g, cpus: "1.0", pids: 256 } } }
+
+  valkey:  # rate limiting (BSD-licensed, Redis protocol)
+    <<: *hardened
+    image: ${HONEYBEE_VALKEY_IMAGE:-valkey/valkey:8.1}
+    user: "999:999"
+    # Nothing is persisted: rate-limit state is short-lived and rebuilt after a restart.
+    command:
+      - valkey-server
+      - --aclfile
+      - /run/secrets/valkey_users.acl
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+      - --protected-mode
+      - "no"  # the ACL file restricts the unauthenticated default user to PING
+      - --maxmemory
+      - 128mb
+      - --maxmemory-policy
+      - volatile-lru
+    secrets: [valkey_users.acl]
+    networks: [data]
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    deploy: { resources: { limits: { memory: 256m, cpus: "0.5", pids: 64 } } }
+
+  migrate:  # one-shot: apply database migrations as the schema owner, then exit
+    <<: [*hardened, *honeybee-image]
+    restart: "no"
+    command: ["migrate"]
+    environment:  # the owner's URL and nothing else: migrate loads no application keys
+      HONEYBEE_ENV: production
+      HONEYBEE_DATABASE_OWNER_URL_FILE: /run/secrets/database_owner_url
+    secrets: [database_owner_url]
+    networks: [data]
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  api-gateway:
+    <<: [*hardened, *honeybee-image]
+    command: ["serve", "--surface", "gateway", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      <<: *honeybee-env
+      HONEYBEE_RECEIPT_SIGNING_KEY_FILE: /run/secrets/receipt_signing_key
+      HONEYBEE_CONNECTOR_PRIVATE_HOSTS: ${HONEYBEE_CONNECTOR_PRIVATE_HOSTS:-}
+    secrets:
+      - database_url
+      - redis_url
+      - api_key_pepper
+      - audit_hmac_key
+      - honeytoken_hmac_key
+      - encryption_keys
+      - receipt_signing_key
+      - metrics_token
+    networks: [agents, resources, data, telemetry, egress]
+    ports: ["127.0.0.1:${HONEYBEE_GATEWAY_PORT:-8000}:8000"]
+    healthcheck: *api-healthcheck
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      valkey: { condition: service_healthy }
+    deploy: { resources: { limits: { memory: 768m, cpus: "1.0", pids: 128 } } }
+
+  api-admin:
+    <<: [*hardened, *honeybee-image]
+    command: ["serve", "--surface", "admin", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      <<: *honeybee-env
+    secrets:
+      - database_url
+      - redis_url
+      - api_key_pepper
+      - audit_hmac_key
+      - honeytoken_hmac_key
+      - encryption_keys
+      - metrics_token
+    networks: [admin, data, telemetry, egress]  # no published port: the dashboard is the way in
+    healthcheck: *api-healthcheck
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      valkey: { condition: service_healthy }
+    deploy: { resources: { limits: { memory: 768m, cpus: "1.0", pids: 128 } } }
+
+  dashboard:
+    <<: *hardened
+    image: ${HONEYBEE_DASHBOARD_IMAGE:-honeybee-dashboard:local}
+    build: { context: ../dashboard }
+    init: true
+    environment:
+      HONEYBEE_API_URL: http://api-admin:8000
+      DASHBOARD_TLS: "false"  # served over HTTP on loopback; set true behind a TLS proxy
+      DASHBOARD_TRUST_PROXY_HEADERS: "false"
+    tmpfs: ["/tmp:size=16m,mode=1777", "/app/.next/cache:size=64m,mode=1777"]
+    networks: [admin, dashboard-edge]
+    ports: ["127.0.0.1:${HONEYBEE_DASHBOARD_PORT:-3000}:3000"]
+    healthcheck:
+      test: ["CMD", "/nodejs/bin/node", "-e", "fetch('http://127.0.0.1:3000/login').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+    depends_on:
+      api-admin: { condition: service_healthy }
+    deploy: { resources: { limits: { memory: 512m, cpus: "1.0", pids: 128 } } }
+
+  ops:  # operator commands, run on demand: docker compose run --rm ops <command>
+    <<: [*hardened, *honeybee-image]
+    profiles: [ops]
+    restart: "no"
+    command: ["--help"]
+    environment:
+      <<: *honeybee-env
+      HONEYBEE_DATABASE_OWNER_URL_FILE: /run/secrets/database_owner_url
+    secrets:
+      - database_url
+      - database_owner_url
+      - redis_url
+      - api_key_pepper
+      - audit_hmac_key
+      - honeytoken_hmac_key
+      - encryption_keys
+      - metrics_token
+      - tenant_admin_password
+    networks: [data]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+networks:
+  agents: { internal: true }
+  resources: { internal: true }
+  admin: { internal: true }
+  data: { internal: true }
+  telemetry: { internal: true }
+  egress: {}
+  dashboard-edge: {}
+
+volumes:
+  pgdata: {}
+
+secrets:
+  postgres_password: { file: ./secrets/postgres_password }
+  db_owner_password: { file: ./secrets/db_owner_password }
+  db_app_password: { file: ./secrets/db_app_password }
+  database_url: { file: ./secrets/database_url }
+  database_owner_url: { file: ./secrets/database_owner_url }
+  redis_url: { file: ./secrets/redis_url }
+  valkey_users.acl: { file: ./secrets/valkey_users.acl }
+  api_key_pepper: { file: ./secrets/api_key_pepper }
+  audit_hmac_key: { file: ./secrets/audit_hmac_key }
+  honeytoken_hmac_key: { file: ./secrets/honeytoken_hmac_key }
+  encryption_keys: { file: ./secrets/encryption_keys }
+  receipt_signing_key: { file: ./secrets/receipt_signing_key }
+  metrics_token: { file: ./secrets/metrics_token }
+  tenant_admin_password: { file: ./secrets/tenant_admin_password }

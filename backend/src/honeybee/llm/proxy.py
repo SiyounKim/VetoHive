@@ -32,6 +32,7 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any
 
+from opentelemetry.trace import Span
 from sqlalchemy import func, select
 
 from honeybee.canonical import sha256_canonical
@@ -45,9 +46,11 @@ from honeybee.gateway.output import ALWAYS_REDACT, DATA_CATEGORIES
 from honeybee.gateway.service import INJECTION_CATEGORIES, GatewayResult, GatewayService, PrincipalGoneError
 from honeybee.gateway.state import DEFAULT_SESSION, lock_session, meter_usage, raise_session
 from honeybee.llm.base import ChatMessage, ChatRequest, ChatResponse, Effort, ProviderError, estimate_tokens
+from honeybee.metrics import label
 from honeybee.policy.document import IncompleteInspectionAction, LLMPolicy
 from honeybee.policy.glob import any_match
 from honeybee.services import Services
+from honeybee.telemetry import mark_error, phase, span
 
 log = logging.getLogger("honeybee.llm")
 
@@ -210,50 +213,77 @@ class LLMProxyService:
     async def chat(
         self, principal: Any, call: LLMCallInput, *, source_ip: str | None, request_id: str
     ) -> GatewayResult:
+        # Span attributes: identifiers, the provider (when configured) and decisions; never the
+        # model name, prompts or completions (honeybee.telemetry).
+        attributes = {
+            "honeybee.request_id": request_id,
+            "honeybee.tenant.id": str(principal.tenant_id),
+            "honeybee.agent.id": str(principal.agent_id),
+        }
+        with span(self.s.tracer, "llm.chat", attributes) as current:
+            result = await self._chat(principal, call, source_ip, current)
+            current.set_attribute("honeybee.gateway.status", result.http_status)
+            return result
+
+    async def _chat(
+        self, principal: Any, call: LLMCallInput, source_ip: str | None, current: Span
+    ) -> GatewayResult:
+        tracer, metrics = self.s.tracer, self.s.metrics
         started = time.perf_counter()
-        limited = await self.gateway.rate_limit(principal, prefix="llm-")
+        with phase(tracer, metrics, "llm", "rate_limit"):
+            limited = await self.gateway.rate_limit(principal, prefix="llm-")
         if limited is not None:
+            current.set_attribute("honeybee.decision", "rate_limited")
             return limited
         request_uuid = uuid.uuid4()
+        current.set_attribute("honeybee.llm_request.id", str(request_uuid))
+        if self.s.llm.get(call.provider) is not None:  # configured names only: never agent text
+            current.set_attribute("honeybee.llm.provider", call.provider)
         external = call.session_id or DEFAULT_SESSION
 
         # ---- A: load
-        async with self.s.db.tenant_tx(principal.tenant_id) as tx:
-            tenant = await tx.get(Tenant, principal.tenant_id)
-            agent = await tx.get(Agent, principal.agent_id)
-            if tenant is None or agent is None:
-                raise PrincipalGoneError
-            policy = await self.s.policies.active(tx, principal.tenant_id)
-            row = (
-                await tx.execute(
-                    select(AgentSession.labels, AgentSession.max_classification).where(
-                        AgentSession.agent_id == agent.id, AgentSession.external_id == external
+        with phase(tracer, metrics, "llm", "load"):
+            async with self.s.db.tenant_tx(principal.tenant_id) as tx:
+                tenant = await tx.get(Tenant, principal.tenant_id)
+                agent = await tx.get(Agent, principal.agent_id)
+                if tenant is None or agent is None:
+                    raise PrincipalGoneError
+                policy = await self.s.policies.active(tx, principal.tenant_id)
+                row = (
+                    await tx.execute(
+                        select(AgentSession.labels, AgentSession.max_classification).where(
+                            AgentSession.agent_id == agent.id, AgentSession.external_id == external
+                        )
                     )
+                ).one_or_none()
+                labels = frozenset(row[0] or []) if row else frozenset()
+                classification = DataClassification(row[1]) if row else DataClassification.PUBLIC
+                pre = authorize(
+                    tenant=tenant,
+                    agent=agent,
+                    llm=policy.document.llm,
+                    call=call,
+                    provider_available=self.s.llm.get(call.provider) is not None,
+                    session_classification=classification,
+                    attack_level=None,
                 )
-            ).one_or_none()
-            labels = frozenset(row[0] or []) if row else frozenset()
-            classification = DataClassification(row[1]) if row else DataClassification.PUBLIC
-            pre = authorize(
-                tenant=tenant,
-                agent=agent,
-                llm=policy.document.llm,
-                call=call,
-                provider_available=self.s.llm.get(call.provider) is not None,
-                session_classification=classification,
-                attack_level=None,
-            )
 
         # ---- B: inspect (skipped when the request is refused anyway)
         llm = policy.document.llm
-        if pre.allowed:
-            inspected = await self._inspect(principal, call, llm, external, labels)
-        else:
-            inspected = _Inspected(call.system, call.messages, {}, RiskAssessment())
+        with phase(tracer, metrics, "llm", "inspect"):
+            if pre.allowed:
+                inspected = await self._inspect(principal, call, llm, external, labels)
+            else:
+                inspected = _Inspected(call.system, call.messages, {}, RiskAssessment())
 
         # ---- C: decide, reserve, record
-        verdict, reserved, session_id = await self._decide(
-            principal, call, inspected, request_uuid, external, source_ip, started
-        )
+        with phase(tracer, metrics, "llm", "decide"):
+            verdict, reserved, session_id = await self._decide(
+                principal, call, inspected, request_uuid, external, source_ip, started
+            )
+        current.set_attribute("honeybee.decision", "allow" if verdict.allowed else "deny")
+        current.set_attribute("honeybee.decision.reasons", [label(verdict.code)])
+        current.set_attribute("honeybee.risk.level", inspected.risk.level.value)
         if not verdict.allowed:
             self.s.metrics.llm_requests.labels(verdict.outcome).inc()
             return self._refusal(verdict, request_uuid, inspected)
@@ -275,22 +305,26 @@ class LLMProxyService:
         upstream_start = time.perf_counter()
         response: ChatResponse | None = None
         error: ProviderError | None = None
-        try:
-            response = await asyncio.wait_for(provider.chat(request), timeout=deadline)
-        except ProviderError as exc:
-            error = exc
-        except TimeoutError:
-            error = ProviderError(call.provider, "deadline exceeded", kind="timeout")
-        except Exception as exc:  # an adapter defect: record the failure, keep the reservation
-            log.exception("LLM provider %s raised an unexpected error", call.provider)
-            error = ProviderError(call.provider, type(exc).__name__, kind="invalid_response")
+        with phase(tracer, metrics, "llm", "provider") as provider_span:
+            try:
+                response = await asyncio.wait_for(provider.chat(request), timeout=deadline)
+            except ProviderError as exc:
+                error = exc
+            except TimeoutError:
+                error = ProviderError(call.provider, "deadline exceeded", kind="timeout")
+            except Exception as exc:  # an adapter defect: record the failure, keep the reservation
+                log.exception("LLM provider %s raised an unexpected error", call.provider)
+                error = ProviderError(call.provider, type(exc).__name__, kind="invalid_response")
+            if error is not None:
+                mark_error(provider_span, f"provider.{label(error.kind)}")
         upstream = time.perf_counter() - upstream_start
         self.s.metrics.llm_upstream_latency.labels(call.provider).observe(upstream)
 
         # ---- E: record
-        return await self._record(
-            principal, call, llm, inspected, request_uuid, session_id, reserved, response, error, started
-        )
+        with phase(tracer, metrics, "llm", "record"):
+            return await self._record(
+                principal, call, llm, inspected, request_uuid, session_id, reserved, response, error, started
+            )
 
     # ------------------------------------------------------------------ phase B
     async def _inspect(
@@ -331,7 +365,7 @@ class LLMProxyService:
                 continue
             part = await self.s.detection.scan_full_async(content, ctx)
             for err in part.detector_errors:
-                self.s.metrics.detector_errors.labels(err.split(":", 1)[0]).inc()
+                self.s.metrics.detector_errors.labels(label(err.split(":", 1)[0])).inc()
             if not part.detector_errors:  # a failed scan is retried next time, not trusted
                 self._scan_cache[key] = RiskAssessment(part.findings)
                 if len(self._scan_cache) > _SCAN_CACHE_ENTRIES:
@@ -582,7 +616,7 @@ class LLMProxyService:
             )
             completion_risk = await s.detection.scan_full_async(response.text, ctx)
             for err in completion_risk.detector_errors:
-                s.metrics.detector_errors.labels(err.split(":", 1)[0]).inc()
+                s.metrics.detector_errors.labels(label(err.split(":", 1)[0])).inc()
             attack = attack_risk(completion_risk)
             threshold = llm.quarantine_completion_at
             if threshold is not None and attack.findings and attack.level >= threshold:

@@ -1,0 +1,286 @@
+#!/usr/bin/env bash
+# End-to-end test of the Compose deployment, run by CI (.github/workflows/ci.yml) and runnable
+# locally. It checks, in two phases:
+#
+# Production (compose.yaml with the observability overlay):
+#   * every service starts and passes its health check, the APIs in production mode;
+#   * the published gateway is ready, hides its API docs and serves metrics only with the token;
+#   * Prometheus scrapes both API surfaces with that token.
+# Demo (the same plus compose.demo.yaml, which runs the APIs in development mode for the mock
+# LLM provider):
+#   * a tenant can be created, the demo seeded over the admin API, and the enterprise demo
+#     scenario holds (demo-run exits non-zero if any step's outcome differs);
+#   * an agent container on the agents network reaches the gateway and nothing else (netcheck);
+#   * the alert rules load and pass their unit tests, and the critical-event alert fires after
+#     the demo's planted credential and decoy tool were used;
+#   * Grafana provisions the dashboard and its Prometheus data source;
+#   * Jaeger received the APIs' traces, and they carry decisions but no tool arguments;
+#   * with SMOKE_E2E=1, the dashboard's Playwright suite passes against the containers, for a
+#     tenant of its own, seeded and run through the scenario once (this also checks that a
+#     second scenario run against the same demo services holds). Needs dashboard/node_modules
+#     and Playwright's Chromium.
+#
+# Usage, from anywhere (the images honeybee-api:local and honeybee-dashboard:local must exist,
+# for example from `docker compose build` in deploy/):
+#
+#   deploy/smoke-test.sh
+#
+# It runs as its own Compose project (honeybee-smoke) and removes it, volumes included, on exit.
+# Secrets come from deploy/secrets/ (created by gen-secrets.sh if missing; kept afterwards).
+# SMOKE_SKIP="grafana jaeger" skips those checks where their images are unavailable, and
+# SMOKE_EXTRA_COMPOSE names one more Compose file to apply in both phases.
+set -euo pipefail
+cd "$(dirname "$0")"
+
+export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-honeybee-smoke}"
+PRODUCTION="compose.yaml:compose.observability.yaml${SMOKE_EXTRA_COMPOSE:+:$SMOKE_EXTRA_COMPOSE}"
+DEMO="compose.yaml:compose.observability.yaml:compose.demo.yaml${SMOKE_EXTRA_COMPOSE:+:$SMOKE_EXTRA_COMPOSE}"
+export DEMO_TENANT=acme-smoke DEMO_ADMIN_EMAIL=admin@acme-smoke.example
+SKIP=" ${SMOKE_SKIP:-} "
+
+step() { printf '\n== %s\n' "$*"; }
+skipped() {
+  case "$SKIP" in *" $1 "*) echo "  skipped: $1 (SMOKE_SKIP)"; return 0 ;; esac
+  return 1
+}
+
+# retry SECONDS COMMAND...: run COMMAND every 3 seconds until it succeeds or time runs out.
+retry() {
+  local deadline=$((SECONDS + $1))
+  shift
+  until "$@"; do
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      echo "  gave up after waiting for: $*" >&2
+      return 1
+    fi
+    sleep 3
+  done
+}
+
+# check NAME: one HTTP check against a published port (127.0.0.1 only, never through a proxy).
+check() {
+  python3 -I - "$1" <<'PY'
+import base64
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.request
+
+GATEWAY = f"http://127.0.0.1:{os.environ.get('HONEYBEE_GATEWAY_PORT', '8000')}"
+PROMETHEUS = f"http://127.0.0.1:{os.environ.get('HONEYBEE_PROMETHEUS_PORT', '9090')}"
+GRAFANA = f"http://127.0.0.1:{os.environ.get('HONEYBEE_GRAFANA_PORT', '3001')}"
+JAEGER = f"http://127.0.0.1:{os.environ.get('HONEYBEE_JAEGER_PORT', '16686')}"
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+# Values the demo passes as tool arguments: they must never appear in a trace.
+CONTENT = ("ben.sample", "example.org", "p-2002")
+
+
+def get(url, auth=None, raw=False, bearer=None):
+    request = urllib.request.Request(url)
+    if auth:
+        request.add_header("Authorization", "Basic " + base64.b64encode(auth.encode()).decode())
+    if bearer:
+        request.add_header("Authorization", f"Bearer {bearer}")
+    with OPENER.open(request, timeout=5) as response:
+        body = response.read()
+    return body if raw else json.loads(body)
+
+
+def status(url):
+    try:
+        with OPENER.open(url, timeout=5) as response:
+            return response.status
+    except urllib.error.HTTPError as exc:
+        return exc.code
+
+
+def secret(name):
+    with open(f"secrets/{name}", encoding="utf-8") as fh:
+        return fh.read().strip()
+
+
+def grafana_admin():
+    return "admin:" + secret("grafana_admin_password")
+
+
+def gateway_production():
+    ready = get(f"{GATEWAY}/readyz")
+    codes = {path: status(f"{GATEWAY}{path}") for path in ("/docs", "/openapi.json", "/metrics")}
+    metrics = get(f"{GATEWAY}/metrics", raw=True, bearer=secret("metrics_token")).decode()
+    ok = (
+        ready.get("status") == "ready"
+        and codes == {"/docs": 404, "/openapi.json": 404, "/metrics": 401}
+        and 'honeybee_build_info{surface="gateway"' in metrics
+    )
+    return ok, f"readyz {ready.get('status')}; without a token {codes}; metrics with the token"
+
+
+def prometheus_targets():
+    targets = get(f"{PROMETHEUS}/api/v1/targets")["data"]["activeTargets"]
+    up = sorted(
+        t["labels"]["instance"]
+        for t in targets
+        if t["labels"].get("job") == "honeybee" and t["health"] == "up"
+    )
+    return up == ["api-admin:8000", "api-gateway:8000"], f"honeybee targets up: {up}"
+
+
+def prometheus_rules():
+    rules = [r for g in get(f"{PROMETHEUS}/api/v1/rules")["data"]["groups"] for r in g["rules"]]
+    healthy = [r for r in rules if r.get("health") == "ok"]
+    return len(rules) == len(healthy) == 10, f"{len(healthy)}/{len(rules)} rules loaded and healthy"
+
+
+def critical_alert():
+    alerts = get(f"{PROMETHEUS}/api/v1/alerts")["data"]["alerts"]
+    firing = sorted(
+        a["labels"].get("category", "")
+        for a in alerts
+        if a["labels"].get("alertname") == "HoneybeeCriticalSecurityEvent" and a["state"] == "firing"
+    )
+    return {"decoy_interaction", "honeytoken_use"} <= set(firing), f"firing for {firing}"
+
+
+def grafana_health():
+    health = get(f"{GRAFANA}/api/health")
+    return health.get("database") == "ok", f"database {health.get('database')}"
+
+
+def grafana_dashboard():
+    board = get(f"{GRAFANA}/api/dashboards/uid/honeybee-overview", auth=grafana_admin())["dashboard"]
+    panels = [p for p in board["panels"] if p.get("type") != "row"]
+    return len(panels) == 20, f"{board['title']!r} with {len(panels)} panels"
+
+
+def grafana_datasource():
+    health = get(f"{GRAFANA}/api/datasources/uid/prometheus/health", auth=grafana_admin())
+    return health.get("status") == "OK", f"prometheus data source: {health.get('status')}"
+
+
+def jaeger_services():
+    names = sorted(get(f"{JAEGER}/api/services").get("data") or [])
+    return {"honeybee-admin", "honeybee-gateway"} <= set(names), f"services with traces: {names}"
+
+
+def jaeger_traces():
+    now = int(time.time() * 1_000_000)
+    url = f"{JAEGER}/api/traces?service=honeybee-gateway&limit=1000&start={now - 3_600_000_000}&end={now}"
+    body = get(url, raw=True)
+    spans = [s for t in json.loads(body)["data"] for s in t["spans"]]
+    decisions = sorted(
+        {tag["value"] for s in spans for tag in s.get("tags", []) if tag["key"] == "honeybee.decision"}
+    )
+    leaked = [c for c in CONTENT if c.encode() in body]
+    ok = {"allow", "deny", "require_approval"} <= set(decisions) and not leaked
+    return ok, f"{len(spans)} gateway spans; decisions {decisions}; tool arguments found: {leaked or 'none'}"
+
+
+name = sys.argv[1]
+try:
+    ok, detail = globals()[name.replace("-", "_")]()
+except Exception as exc:  # not up yet, or an unexpected answer: report it and let retry decide
+    ok, detail = False, f"{type(exc).__name__}: {exc}"
+print(f"  {'ok  ' if ok else 'not yet'} {name}: {detail}", flush=True)
+sys.exit(0 if ok else 1)
+PY
+}
+
+e2e_dir=""
+cleanup() {
+  local status=$?
+  [ -z "$e2e_dir" ] || rm -rf "$e2e_dir"
+  if [ "$status" -ne 0 ]; then
+    step "Failed: service status and recent logs"
+    docker compose ps -a || true
+    docker compose logs --no-color --tail=150 || true
+  fi
+  docker compose --profile ops --profile demo down --volumes --remove-orphans >/dev/null 2>&1 || true
+  exit "$status"
+}
+trap cleanup EXIT
+
+# start: bring up every long-running service of $COMPOSE_FILE and wait for its health check.
+start() {
+  local services
+  docker compose config --quiet
+  services=$(docker compose config --services | grep -vx migrate | tr '\n' ' ')
+  echo "  services: $services"
+  # shellcheck disable=SC2086 # one word per service name
+  docker compose up --detach --wait --wait-timeout 300 $services
+  docker compose ps --format 'table {{.Service}}\t{{.Status}}'
+}
+
+step "Secrets"
+[ -s secrets/redis_url ] || ./gen-secrets.sh
+
+step "Production: start the stack"
+export COMPOSE_FILE="$PRODUCTION"
+start
+step "Production: the gateway and its metrics"
+retry 30 check gateway-production
+retry 90 check prometheus-targets
+docker compose down --remove-orphans
+
+step "Demo: start the stack with the demo overlay"
+export COMPOSE_FILE="$DEMO"
+start
+retry 90 check prometheus-targets  # before the demo, so its first events are an increase
+
+step "Demo: tenant, seed and the enterprise demo scenario"
+docker compose run --rm -T ops create-tenant --slug "$DEMO_TENANT" --name "Acme Retail (synthetic)" \
+  --admin-email "$DEMO_ADMIN_EMAIL" --admin-password-file /run/secrets/tenant_admin_password
+docker compose run --rm -T demo-seed
+docker compose run --rm -T demo-run
+
+step "Network segmentation: what an agent container can reach"
+docker compose run --rm -T netcheck
+
+step "Alert rules"
+check prometheus-rules
+docker compose run --rm -T --no-deps --entrypoint promtool --workdir /etc/prometheus/tests \
+  prometheus test rules honeybee.test.yml
+docker compose run --rm -T --no-deps --entrypoint promtool prometheus \
+  check config /etc/prometheus/prometheus.yml
+retry 120 check critical-alert
+
+step "Grafana"
+if ! skipped grafana; then
+  retry 120 check grafana-health
+  check grafana-dashboard
+  retry 60 check grafana-datasource
+fi
+
+step "Jaeger"
+if ! skipped jaeger; then
+  retry 60 check jaeger-services
+  retry 30 check jaeger-traces
+fi
+
+step "Dashboard end to end (Playwright against the containers)"
+if [ "${SMOKE_E2E:-0}" != 1 ]; then
+  echo "  skipped: set SMOKE_E2E=1"
+else
+  e2e_tenant=acme-e2e
+  docker compose run --rm -T ops create-tenant --slug "$e2e_tenant" --name "Acme Retail (synthetic, e2e)" \
+    --admin-email "admin@$e2e_tenant.example" --admin-password-file /run/secrets/tenant_admin_password
+  DEMO_TENANT=$e2e_tenant DEMO_ADMIN_EMAIL="admin@$e2e_tenant.example" docker compose run --rm -T demo-seed
+  # One scenario run gives every detail page data (an incident, events, tool calls).
+  DEMO_TENANT=$e2e_tenant docker compose run --rm -T demo-run | tail -n 1
+  # The agents' keys and the delegation secret go to a private file, never to the log.
+  e2e_dir=$(mktemp -d)
+  DEMO_TENANT=$e2e_tenant docker compose run --rm -T --entrypoint /app/venv/bin/python demo-seed \
+    -c 'import sys; sys.stdout.write(open(sys.argv[1]).read())' "/home/nonroot/demo/$e2e_tenant.json" \
+    > "$e2e_dir/credentials.json"
+  secrets_dir="$PWD/secrets"
+  (
+    cd ../dashboard
+    E2E_TENANT=$e2e_tenant E2E_ADMIN_EMAIL="admin@$e2e_tenant.example" \
+      E2E_ADMIN_PASSWORD_FILE="$secrets_dir/tenant_admin_password" \
+      E2E_CREDENTIALS_FILE="$e2e_dir/credentials.json" \
+      npx playwright test --trace off
+  )
+fi
+
+step "All checks passed"

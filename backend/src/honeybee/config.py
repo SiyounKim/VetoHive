@@ -36,7 +36,7 @@ _SECRET_FIELDS = (
 )
 
 
-def _load_file_secrets() -> None:
+def load_file_secrets() -> None:
     """Populate ``HONEYBEE_X`` from ``HONEYBEE_X_FILE`` when the latter is set."""
     for field in _SECRET_FIELDS:
         env_name = f"HONEYBEE_{field.upper()}"
@@ -47,7 +47,11 @@ def _load_file_secrets() -> None:
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_prefix="HONEYBEE_", env_file=None, extra="ignore")
+    # An empty variable counts as unset, so Compose-style ``HONEYBEE_X=${X:-}`` keeps the default.
+    # List values in the environment are JSON, e.g. HONEYBEE_CONNECTOR_PRIVATE_HOSTS='["crm"]'.
+    model_config = SettingsConfigDict(
+        env_prefix="HONEYBEE_", env_file=None, extra="ignore", env_ignore_empty=True
+    )
 
     env: Literal["development", "test", "production"] = "development"
     # Which API surface this process serves. Running "gateway" and "admin" as separate
@@ -132,7 +136,15 @@ class Settings(BaseSettings):
     # Bearer token required on /metrics (counters aggregate across tenants: never expose them
     # to tenant users). Without a token, /metrics is only served outside production.
     metrics_token: SecretStr | None = None
+    # OTLP/HTTP collector base URL (e.g. http://otel-collector:4318); tracing is off when unset.
     otel_endpoint: str | None = None
+    otel_sample_ratio: float = Field(default=1.0, ge=0.0, le=1.0)
+    # Incoming traceparent headers are ignored unless this is set: callers are untrusted agents,
+    # and honouring their context would let them force sampling or splice spans into traces.
+    otel_trust_incoming_context: bool = False
+    log_format: Literal["text", "json"] = "text"
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
+    access_log: bool = True  # route template, status, duration and request id per request
     # Private-network hosts webhooks may target (e.g. an internal SIEM collector). Operator
     # configuration only: tenant administrators cannot reach the private network otherwise.
     webhook_private_hosts: list[str] = Field(default_factory=list)
@@ -149,6 +161,20 @@ class Settings(BaseSettings):
     def _split_origins(cls, v: object) -> object:
         if isinstance(v, str):
             return [o.strip() for o in v.split(",") if o.strip()]
+        return v
+
+    @field_validator("log_level", mode="before")
+    @classmethod
+    def _upper_level(cls, v: object) -> object:
+        return v.upper() if isinstance(v, str) else v
+
+    @field_validator("otel_endpoint")
+    @classmethod
+    def _otel_url(cls, v: str | None) -> str | None:
+        if not v:  # unset or empty (e.g. HONEYBEE_OTEL_ENDPOINT= in a Compose file): tracing off
+            return None
+        if not v.startswith(("http://", "https://")):
+            raise ValueError("otel_endpoint must be an http(s) URL")
         return v
 
     @model_validator(mode="after")
@@ -203,5 +229,5 @@ def parse_key_ring(raw: str) -> dict[int, bytes]:
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
-    _load_file_secrets()
+    load_file_secrets()
     return Settings()

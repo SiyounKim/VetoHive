@@ -1,0 +1,116 @@
+# Alert rules for Honeybee. Tests: promtool test rules tests/honeybee.test.yml (docs/observability.md).
+#
+# severity: critical = act now; warning = a control is degraded or a limit is close.
+# The RR-n references are residual risks in docs/threat-model.md that these alerts watch.
+# The increase() alerts rely on the API exporting their labelled series at 0 from startup
+# (Metrics.start_at_zero): a series that first appeared at 1 would hide the first event.
+groups:
+  - name: honeybee-availability
+    rules:
+      - alert: HoneybeeApiDown
+        expr: up{job="honeybee"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Honeybee API {{ $labels.instance }} is not answering"
+          description: >-
+            Prometheus cannot scrape {{ $labels.instance }}. While the gateway is down agents'
+            calls fail; nothing runs unchecked, but agents are stopped.
+
+      - alert: HoneybeeServerErrors
+        expr: |
+          sum by (instance) (rate(honeybee_http_requests_total{status=~"5.."}[5m]))
+            / sum by (instance) (rate(honeybee_http_requests_total[5m])) > 0.05
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "More than 5% of requests to {{ $labels.instance }} fail with 5xx"
+          description: >-
+            A 500 can follow a tool call that already ran (RR-25): look for agents retrying.
+
+      - alert: HoneybeeGatewayOverheadHigh
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(honeybee_gateway_overhead_seconds_bucket[5m]))) > 0.25
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "p95 gateway overhead above 250 ms"
+          description: >-
+            Time the gateway adds to a tool call, excluding the protected resource. Check the
+            phase breakdown (honeybee_phase_seconds) and database pool use.
+
+      - alert: HoneybeeDatabasePoolSaturated
+        expr: |
+          max by (instance) (honeybee_db_pool_connections{state="in_use"})
+            / max by (instance) (honeybee_db_pool_max_connections) > 0.9
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} uses over 90% of its database connections"
+          description: Requests queue for a connection next; add replicas or raise HONEYBEE_DB_POOL_SIZE.
+
+  - name: honeybee-degraded-controls
+    rules:
+      - alert: HoneybeeDetectorFailing
+        expr: sum by (instance, detector) (increase(honeybee_detector_errors_total[10m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Detector {{ $labels.detector }} failed on {{ $labels.instance }}"
+          description: >-
+            Inspection is incomplete, so side-effecting and egress calls wait for a reviewer or
+            are refused (RR-26). Agents will look blocked until the detector recovers.
+
+      - alert: HoneybeeRateLimiterFallback
+        expr: sum by (instance) (increase(honeybee_rate_limit_fallback_total[5m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} cannot reach Valkey; rate limits are per process"
+          description: >-
+            Limits still apply, but each replica counts on its own, so the effective limit is
+            multiplied by the number of replicas.
+
+      - alert: HoneybeeEventConsumerFailing
+        expr: sum by (instance, consumer) (increase(honeybee_event_consumer_failures_total[10m])) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "Event consumer {{ $labels.consumer }} is failing on {{ $labels.instance }}"
+          description: >-
+            Decisions still hold, but automated response (incidents, agent restriction) and
+            notifications may be skipped for these events (RR-11). Review recent critical events
+            by hand.
+
+      - alert: HoneybeeWebhookNotificationsDropped
+        expr: sum by (instance) (increase(honeybee_webhook_dropped_total[15m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} dropped webhook notifications"
+          description: Best effort by design (RR-12). Catch up from the cursor-based event export API.
+
+  - name: honeybee-security
+    rules:
+      - alert: HoneybeeCriticalSecurityEvent
+        expr: sum by (category) (increase(honeybee_security_events_total{severity="critical"}[5m])) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "Critical security event: {{ $labels.category }}"
+          description: >-
+            For example a decoy or planted credential was used. Open the dashboard's incidents
+            page; the automated response may already have restricted the agent.
+
+      - alert: HoneybeeAuthenticationFailuresHigh
+        expr: sum by (kind) (rate(honeybee_auth_failures_total[5m])) > 1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "More than one failed {{ $labels.kind }} authentication per second"
+          description: Possible credential guessing, or a client still using a revoked key.

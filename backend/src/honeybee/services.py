@@ -2,18 +2,23 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
+from opentelemetry.trace import NoOpTracer, Tracer
 
+from honeybee import __version__
 from honeybee.audit import AuditLogger
 from honeybee.clock import Clock, SystemClock
 from honeybee.config import Settings, parse_key_ring
 from honeybee.db.session import Database
 from honeybee.detection.engine import AsyncDetector, DetectionEngine, build_default_engine
+from honeybee.detection.taxonomy import CATEGORIES
 from honeybee.egress import Resolver
 from honeybee.eventbus import EventBus
 from honeybee.gateway.connectors import ConnectorRegistry
@@ -23,6 +28,7 @@ from honeybee.policy.store import PolicyStore
 from honeybee.ratelimit import MemoryRateLimiter, RateLimiter, RedisRateLimiter
 from honeybee.security.crypto import KeyRing
 from honeybee.security.receipts import ReceiptSigner
+from honeybee.telemetry import build_tracer
 
 log = logging.getLogger("honeybee")
 
@@ -46,6 +52,24 @@ class Services:
     response: Any = None  # honeybee.response.ResponseEngine
     webhooks: Any = None  # honeybee.webhooks.WebhookDispatcher
     llm: ProviderRegistry = field(default_factory=ProviderRegistry)  # configured LLM providers
+    # Tracing: a no-op unless otel_endpoint is set (honeybee.telemetry); flushed in aclose().
+    tracer: Tracer = field(default_factory=NoOpTracer)
+    tracer_shutdown: Callable[[], object] | None = None
+
+    def __post_init__(self) -> None:
+        # Operational counters for components that are built before the container (or
+        # injected by tests): event delivery, the Redis limiter's fallback, the DB pool.
+        self.metrics.set_build_info(__version__, self.settings.api_surface)
+        if self.bus.metrics is None:
+            self.bus.metrics = self.metrics
+        self.metrics.start_at_zero(
+            event_categories=CATEGORIES, detectors=self.detection.names, consumers=self.bus.consumers
+        )
+        if isinstance(self.limiter, RedisRateLimiter) and self.limiter.metrics is None:
+            self.limiter.metrics = self.metrics
+        pool = getattr(getattr(self.db, "engine", None), "pool", None)
+        if pool is not None:
+            self.metrics.watch_pool(pool, getattr(self.db, "pool_capacity", 0))
 
     @classmethod
     def from_settings(
@@ -78,8 +102,9 @@ class Services:
         receipt_key = (
             settings.receipt_signing_key.get_secret_value() if settings.receipt_signing_key else None
         )
-        if receipt_key is None:
+        if receipt_key is None and settings.api_surface != "admin":  # only the gateway signs receipts
             log.warning("no receipt signing key configured; using an ephemeral key")
+        tracer, tracer_shutdown = build_tracer(settings)
         services = cls(
             settings=settings,
             db=db
@@ -102,6 +127,8 @@ class Services:
             clock=clock or SystemClock(),
             redis=redis_client,
             llm=llm,
+            tracer=tracer,
+            tracer_shutdown=tracer_shutdown,
         )
         services.install_consumers(webhook_client=webhook_client, webhook_resolver=webhook_resolver)
         return services
@@ -144,6 +171,9 @@ class Services:
         if self.redis is not None:
             await self.redis.aclose()
         await self.db.dispose()
+        if self.tracer_shutdown is not None:
+            shutdown, self.tracer_shutdown = self.tracer_shutdown, None
+            await asyncio.to_thread(shutdown)  # flushes queued spans; blocks up to the export timeout
 
 
 def _llm_classifier(settings: Settings, llm: ProviderRegistry) -> AsyncDetector | None:

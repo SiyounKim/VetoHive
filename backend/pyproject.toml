@@ -20,13 +20,15 @@ dependencies = [
     "jsonschema>=4.26",
     "pyjwt>=2.15",
     "prometheus-client>=0.26",
+    # Tracing API only: spans are no-ops unless the otel extra (SDK + OTLP exporter) is installed
+    # and HONEYBEE_OTEL_ENDPOINT is set.
+    "opentelemetry-api>=1.46",
     "anthropic>=2.21,<3",
     "httpx2>=2.18,<3",  # the Anthropic SDK's HTTP client: transport errors are classified by type
 ]
 
 [project.optional-dependencies]
 otel = [
-    "opentelemetry-api>=1.46",
     "opentelemetry-sdk>=1.46",
     "opentelemetry-exporter-otlp-proto-http>=1.46",
 ]
@@ -46,6 +48,7 @@ dev = [
     "bandit>=1.9",
     "pyyaml>=6.0",
     "types-pyyaml>=6.0",
+    "opentelemetry-sdk>=1.46",  # in-memory span exporter for the tracing tests
 ]
 
 [build-system]

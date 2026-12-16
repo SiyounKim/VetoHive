@@ -1,0 +1,144 @@
+# Demo overlay: the synthetic Acme Retail services and the scripted scenario
+# (docs/demo-scenario.md). Synthetic data only. From deploy/:
+#
+#   ./gen-secrets.sh
+#   export COMPOSE_FILE=compose.yaml:compose.demo.yaml      # Windows: use ; between the files
+#   docker compose up -d --build --wait
+#   docker compose run --rm ops create-tenant --slug acme-demo --name "Acme Retail (synthetic)" \
+#     --admin-email admin@acme-retail.example --admin-password-file /run/secrets/tenant_admin_password
+#   docker compose run --rm demo-seed
+#   docker compose run --rm demo-run         # prints each step; non-zero exit if any outcome differs
+#   docker compose run --rm netcheck         # what an agent container can and cannot reach
+#
+# The API runs in development mode here: the demo's assistant uses the scripted mock LLM
+# provider, which production mode refuses to enable.
+#
+# The scenario plays the agents, the SOC analyst and the demo operator at once, so demo-run is
+# attached to all three of their networks. A real agent container joins `agents` only: netcheck
+# runs there and shows that the gateway is all it can reach.
+
+x-hardened: &hardened
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging: { driver: json-file, options: { max-size: "10m", max-file: "3" } }
+
+x-demo: &demo
+  <<: *hardened
+  image: ${HONEYBEE_API_IMAGE:-honeybee-api:local}
+  build: { context: ../backend }
+  init: true
+  entrypoint: ["/app/venv/bin/python", "-m", "honeybee_demo"]
+  tmpfs: ["/tmp:size=16m,mode=1777"]
+
+services:
+  api-gateway:
+    environment:
+      HONEYBEE_ENV: development
+      HONEYBEE_CONNECTOR_PRIVATE_HOSTS: '["demo-services"]'  # the one private host the gateway may call
+
+  api-admin:
+    environment:
+      HONEYBEE_ENV: development
+      # The demo's scripted SOC analyst signs in over plain HTTP inside the Compose network; an
+      # HTTP client does not send a Secure cookie there. (Browsers on loopback still work.)
+      HONEYBEE_COOKIE_SECURE: "false"
+
+  demo-services:  # the protected resources: a CRM, documents, email, payments, agent memory
+    <<: *demo
+    restart: unless-stopped
+    command: ["services", "--host", "0.0.0.0", "--port", "8100"]
+    environment:
+      DEMO_SERVICE_TOKEN_FILE: /run/secrets/demo_service_token
+      DEMO_ADMIN_TOKEN_FILE: /run/secrets/demo_operator_token
+      DEMO_RECEIPT_KEYS_URL: http://api-gateway:8000/v1/gateway/receipt-keys
+    secrets: [demo_service_token, demo_operator_token]
+    networks: [resources, operator]
+    healthcheck:
+      test:
+        - CMD
+        - /app/venv/bin/python
+        - -c
+        - "import urllib.request as u; u.build_opener(u.ProxyHandler({})).open('http://127.0.0.1:8100/health', timeout=3)"
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+    deploy: { resources: { limits: { memory: 256m, cpus: "0.5", pids: 64 } } }
+
+  demo-seed:  # configure the tenant over the admin API; writes the agents' keys to the demo-state volume
+    <<: *demo
+    profiles: [demo]
+    command:
+      - seed
+      - --admin-url
+      - http://api-admin:8000
+      - --tenant
+      - ${DEMO_TENANT:-acme-demo}
+      - --admin-email
+      - ${DEMO_ADMIN_EMAIL:-admin@acme-retail.example}
+      - --services-url
+      - http://demo-services:8100
+      - --out
+      - /home/nonroot/demo/${DEMO_TENANT:-acme-demo}.json
+    environment:
+      HONEYBEE_DEMO_ADMIN_PASSWORD_FILE: /run/secrets/tenant_admin_password
+      DEMO_SERVICE_TOKEN_FILE: /run/secrets/demo_service_token
+      DEMO_ADMIN_TOKEN_FILE: /run/secrets/demo_operator_token
+    secrets: [tenant_admin_password, demo_service_token, demo_operator_token]
+    volumes: ["demo-state:/home/nonroot"]
+    networks: [admin, operator]
+    depends_on:
+      api-admin: { condition: service_healthy }
+      demo-services: { condition: service_healthy }
+
+  demo-run:  # the scenario: agents call the gateway, the SOC analyst uses the admin API
+    <<: *demo
+    profiles: [demo]
+    command:
+      - run
+      - --gateway
+      - http://api-gateway:8000
+      - --admin-url
+      - http://api-admin:8000
+      - --credentials
+      - /home/nonroot/demo/${DEMO_TENANT:-acme-demo}.json
+      - --services-admin-url
+      - http://demo-services:8100
+    environment:
+      DEMO_ADMIN_TOKEN_FILE: /run/secrets/demo_operator_token
+    secrets: [demo_operator_token]
+    volumes: ["demo-state:/home/nonroot"]
+    networks: [agents, admin, operator]
+    depends_on:
+      api-gateway: { condition: service_healthy }
+      api-admin: { condition: service_healthy }
+      demo-services: { condition: service_healthy }
+
+  netcheck:  # from the agents network: the gateway answers, nothing behind it does
+    <<: *demo
+    profiles: [demo]
+    command:
+      - netcheck
+      - --reachable
+      - api-gateway:8000
+      - --unreachable
+      - api-admin:8000
+      - dashboard:3000
+      - demo-services:8100
+      - postgres:5432
+      - valkey:6379
+      - pypi.org:443
+    networks: [agents]
+    depends_on:
+      api-gateway: { condition: service_healthy }
+
+networks:
+  operator: { internal: true }  # demo operator -> demo services (planting documents, impact check)
+
+volumes:
+  demo-state: {}
+
+secrets:
+  demo_service_token: { file: ./secrets/demo_service_token }
+  demo_operator_token: { file: ./secrets/demo_operator_token }

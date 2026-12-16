@@ -46,6 +46,7 @@ class Database:
             echo=echo,
         )
         self.sessionmaker = async_sessionmaker(self.engine, expire_on_commit=False, autoflush=False)
+        self.pool_capacity = pool_size + max_overflow  # reported by honeybee_db_pool_max_connections
         # Called with the events a transaction wrote, only after it committed (never on rollback).
         self.on_committed_events: EventPublisher | None = None
 

@@ -141,7 +141,10 @@ All from `dashboard/`:
 | End to end | `npm run e2e` | Playwright with axe-core against a running, seeded stack (below) |
 
 The end-to-end suite needs the API, the demo services and a production build of the dashboard,
-all running. It also needs a tenant seeded by `python -m honeybee_demo seed`. It reads:
+all running. It also needs a tenant seeded by `python -m honeybee_demo seed` and run through
+the scenario once, so that the detail pages have an incident, approvals and events to open.
+`SMOKE_E2E=1 deploy/smoke-test.sh` does all of this against the Compose stack, and CI runs it
+on every push ([deployment.md](deployment.md#smoke-test-and-ci)). The suite reads:
 
 | Variable | Meaning |
 |---|---|
@@ -215,4 +218,4 @@ plugins support ESLint 10.
   and again on activation.
 - These have no screens yet and use the admin API directly: agent registration, connectors, the
   tool registry, webhooks, response rules and deception assets.
-- The end-to-end suite needs a seeded stack. CI wiring is part of milestone M10.
+- The end-to-end suite needs a running, seeded stack. CI provides one with Docker Compose.

@@ -1,7 +1,8 @@
-"""Command line for the demo: ``python -m honeybee_demo {services,seed,run}``.
+"""Command line for the demo: ``python -m honeybee_demo {services,seed,run,netcheck}``.
 
 Secrets come from environment variables (or a prompt), never from arguments, which other
-local users can read in the process list:
+local users can read in the process list. Each variable can instead name a file with
+``<NAME>_FILE`` (Docker secrets); a variable that is set directly wins:
 
 * ``DEMO_SERVICE_TOKEN``: the demo services' credential; the seed stores it in Honeybee as a
   connector secret, so only the gateway can call the services.
@@ -12,6 +13,9 @@ local users can read in the process list:
 
 ``seed`` writes the agents' keys and the SOC analyst's password to a credentials file created
 with mode 0600 (default ``.demo/<tenant>.json``, which git ignores).
+
+``netcheck`` takes no secrets: it checks which ``host:port`` targets this container can open a
+TCP connection to (see :mod:`honeybee_demo.netcheck`).
 """
 
 from __future__ import annotations
@@ -34,8 +38,11 @@ from honeybee_demo.seed import DEFAULT_LLM_MODEL, SeededTenant, seed
 
 def _env(name: str, *, required: bool = True) -> str | None:
     value = os.environ.get(name)
+    path = os.environ.get(f"{name}_FILE")
+    if not value and path:
+        value = Path(path).read_text(encoding="utf-8").strip()
     if required and not value:
-        raise SystemExit(f"{name} must be set")
+        raise SystemExit(f"{name} (or {name}_FILE) must be set")
     return value
 
 
@@ -68,13 +75,29 @@ def cmd_services(args: argparse.Namespace) -> None:
     uvicorn.run(create_app(config), host=args.host, port=args.port, log_level="info", access_log=True)
 
 
+def cmd_netcheck(args: argparse.Namespace) -> int:
+    from honeybee_demo.netcheck import run_checks
+
+    if not args.reachable and not args.unreachable:
+        raise SystemExit("give at least one --reachable or --unreachable target")
+    try:
+        probes = run_checks(args.reachable, args.unreachable, timeout=args.timeout)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    for result in probes:
+        print(result.render())
+    failed = sum(not result.passed for result in probes)
+    print(f"{len(probes) - failed}/{len(probes)} expectations held")
+    return 1 if failed else 0
+
+
 async def _seed(args: argparse.Namespace, password: str) -> SeededTenant:
     async with (
-        _client(args.gateway) as gateway,
+        _client(args.admin_url or args.gateway) as admin,
         _client(args.services_admin_url or args.services_url) as services,
     ):
         return await seed(
-            gateway,
+            admin,
             services,
             tenant=args.tenant,
             admin_email=args.admin_email,
@@ -93,11 +116,12 @@ async def _run(args: argparse.Namespace, seeded: SeededTenant) -> bool:
     token = _env("DEMO_ADMIN_TOKEN", required=False)
     async with AsyncExitStack() as stack:
         gateway = await stack.enter_async_context(_client(args.gateway))
+        admin = await stack.enter_async_context(_client(args.admin_url)) if args.admin_url else None
         operator = None
         if args.services_admin_url and token:
             services = await stack.enter_async_context(_client(args.services_admin_url))
             operator = ServicesOperator(services, token)
-        report = await run_scenario(gateway, seeded, operator=operator)
+        report = await run_scenario(gateway, seeded, admin=admin, operator=operator)
     print(report.render())
     return report.passed
 
@@ -110,8 +134,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8100)
 
+    admin_help = "Honeybee admin API base URL, when served apart from the gateway (default: --gateway)"
     p = sub.add_parser("seed", help="configure a freshly provisioned tenant for the demo")
     p.add_argument("--gateway", default="http://127.0.0.1:8000", help="Honeybee API base URL")
+    p.add_argument("--admin-url", help=admin_help + "; the seed uses only the admin API")
     p.add_argument("--tenant", required=True, help="tenant slug (from `honeybee create-tenant`)")
     p.add_argument("--admin-email", required=True)
     p.add_argument("--services-url", required=True, help="demo services URL as the gateway reaches it")
@@ -122,16 +148,24 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--out", help="credentials file (default .demo/<tenant>.json)")
 
     p = sub.add_parser("run", help="run the scenario against a seeded tenant")
-    p.add_argument("--gateway", default="http://127.0.0.1:8000")
+    p.add_argument("--gateway", default="http://127.0.0.1:8000", help="Honeybee gateway base URL (agents)")
+    p.add_argument("--admin-url", help=admin_help + "; used by the SOC analyst")
     p.add_argument("--credentials", required=True, help="file written by `seed`")
     p.add_argument("--services-admin-url", help="demo services URL from here, for the impact check")
 
+    p = sub.add_parser("netcheck", help="check which host:port targets this container can reach")
+    p.add_argument("--reachable", nargs="*", default=[], metavar="HOST:PORT", help="must accept TCP")
+    p.add_argument("--unreachable", nargs="*", default=[], metavar="HOST:PORT", help="must not")
+    p.add_argument("--timeout", type=float, default=2.0, help="seconds per connection attempt")
+
     args = parser.parse_args(argv)
+    if args.command == "netcheck":
+        return cmd_netcheck(args)
     try:
         if args.command == "services":
             cmd_services(args)
         elif args.command == "seed":
-            password = os.environ.get("HONEYBEE_DEMO_ADMIN_PASSWORD") or getpass.getpass(
+            password = _env("HONEYBEE_DEMO_ADMIN_PASSWORD", required=False) or getpass.getpass(
                 "Tenant admin password: "
             )
             seeded = asyncio.run(_seed(args, password))
@@ -141,7 +175,10 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"note: {note}")
             print(f"Seeded {args.tenant}. Credentials (keep private): {out}")
         else:
-            data = json.loads(Path(args.credentials).read_text(encoding="utf-8"))
+            try:
+                data = json.loads(Path(args.credentials).read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                raise DemoError(f"no credentials file at {args.credentials}; run `seed` first") from None
             return 0 if asyncio.run(_run(args, SeededTenant.from_json(data))) else 1
     except DemoError as exc:
         print(f"error: {exc}", file=sys.stderr)

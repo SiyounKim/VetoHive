@@ -895,6 +895,7 @@ dependencies = [
     { name = "httpx" },
     { name = "httpx2" },
     { name = "jsonschema" },
+    { name = "opentelemetry-api" },
     { name = "prometheus-client" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
@@ -906,7 +907,6 @@ dependencies = [
 
 [package.optional-dependencies]
 otel = [
-    { name = "opentelemetry-api" },
     { name = "opentelemetry-exporter-otlp-proto-http" },
     { name = "opentelemetry-sdk" },
 ]
@@ -916,6 +916,7 @@ dev = [
     { name = "bandit" },
     { name = "hypothesis" },
     { name = "mypy" },
+    { name = "opentelemetry-sdk" },
     { name = "pip-audit" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
@@ -936,7 +937,7 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.29" },
     { name = "httpx2", specifier = ">=2.18,<3" },
     { name = "jsonschema", specifier = ">=4.26" },
-    { name = "opentelemetry-api", marker = "extra == 'otel'", specifier = ">=1.46" },
+    { name = "opentelemetry-api", specifier = ">=1.46" },
     { name = "opentelemetry-exporter-otlp-proto-http", marker = "extra == 'otel'", specifier = ">=1.46" },
     { name = "opentelemetry-sdk", marker = "extra == 'otel'", specifier = ">=1.46" },
     { name = "prometheus-client", specifier = ">=0.26" },
@@ -954,6 +955,7 @@ dev = [
     { name = "bandit", specifier = ">=1.9" },
     { name = "hypothesis", specifier = ">=6.170" },
     { name = "mypy", specifier = ">=2.4" },
+    { name = "opentelemetry-sdk", specifier = ">=1.46" },
     { name = "pip-audit", specifier = ">=2.10" },
     { name = "pytest", specifier = ">=9.2" },
     { name = "pytest-asyncio", specifier = ">=1.5" },

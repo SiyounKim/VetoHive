@@ -6,7 +6,12 @@
 #                            INSERT/SELECT only on audit_log
 #   honeybee_auth   NOLOGIN  owns the SECURITY DEFINER auth-lookup functions; column-level
 #                            SELECT on the few columns needed to map a credential to a tenant
+#
+# Passwords come from HONEYBEE_OWNER_PASSWORD / HONEYBEE_APP_PASSWORD, or from the files named
+# by HONEYBEE_OWNER_PASSWORD_FILE / HONEYBEE_APP_PASSWORD_FILE (Docker secrets).
 set -eu
+if [ -n "${HONEYBEE_OWNER_PASSWORD_FILE:-}" ]; then HONEYBEE_OWNER_PASSWORD="$(cat "$HONEYBEE_OWNER_PASSWORD_FILE")"; fi
+if [ -n "${HONEYBEE_APP_PASSWORD_FILE:-}" ]; then HONEYBEE_APP_PASSWORD="$(cat "$HONEYBEE_APP_PASSWORD_FILE")"; fi
 : "${HONEYBEE_OWNER_PASSWORD:?set HONEYBEE_OWNER_PASSWORD}"
 : "${HONEYBEE_APP_PASSWORD:?set HONEYBEE_APP_PASSWORD}"
 DB="${HONEYBEE_DB_NAME:-honeybee}"

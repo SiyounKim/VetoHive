@@ -31,9 +31,12 @@ def _owner_url() -> str:
 def cmd_serve(args: argparse.Namespace) -> None:
     import uvicorn
 
+    from honeybee.logs import logging_config
+
     if args.surface:
         os.environ["HONEYBEE_API_SURFACE"] = args.surface
         get_settings.cache_clear()
+    settings = get_settings()
     uvicorn.run(
         "honeybee.app:create_app",
         factory=True,
@@ -42,7 +45,9 @@ def cmd_serve(args: argparse.Namespace) -> None:
         workers=args.workers,
         proxy_headers=False,  # client IPs come from trusted_proxy_count, not uvicorn
         server_header=False,
-        access_log=True,
+        # honeybee.access replaces uvicorn's access log (no raw paths, queries or client IPs).
+        access_log=False,
+        log_config=logging_config(settings.log_format, settings.log_level),
     )
 
 
@@ -50,7 +55,13 @@ def cmd_migrate(_: argparse.Namespace) -> None:
     from alembic import command
     from alembic.config import Config
 
-    os.environ.setdefault("HONEYBEE_DATABASE_OWNER_URL", _owner_url())
+    from honeybee.config import load_file_secrets
+
+    # Migrations need the schema owner's URL and nothing else, so this command neither loads nor
+    # requires the application's keys (a migration container is given only that one secret).
+    load_file_secrets()
+    if not os.environ.get("HONEYBEE_DATABASE_OWNER_URL"):
+        sys.exit("HONEYBEE_DATABASE_OWNER_URL (or HONEYBEE_DATABASE_OWNER_URL_FILE) is required")
     here = os.path.dirname(os.path.abspath(__file__))
     ini = os.environ.get("HONEYBEE_ALEMBIC_INI") or os.path.join(here, "..", "..", "alembic.ini")
     command.upgrade(Config(ini), "head")
@@ -80,12 +91,20 @@ async def _create_tenant(args: argparse.Namespace, password: str) -> None:
 
 
 def cmd_create_tenant(args: argparse.Namespace) -> None:
+    from sqlalchemy.exc import IntegrityError
+
     if args.admin_password_file:
         with open(args.admin_password_file, encoding="utf-8") as fh:
             password = fh.read().strip()
     else:
-        password = getpass.getpass("Administrator password (min 12 chars): ")
-    asyncio.run(_create_tenant(args, password))
+        try:
+            password = getpass.getpass("Administrator password (min 12 chars): ")
+        except EOFError:  # no terminal, e.g. `docker compose run -T`
+            sys.exit("no terminal to read the password from; pass --admin-password-file")
+    try:
+        asyncio.run(_create_tenant(args, password))
+    except IntegrityError:
+        sys.exit(f"tenant {args.slug!r} already exists; nothing was changed")
 
 
 async def _verify(tenant_id: uuid.UUID) -> bool:

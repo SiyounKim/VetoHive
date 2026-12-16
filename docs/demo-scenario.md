@@ -92,11 +92,64 @@ of incidents and are not part of the demo. They are covered by
 (`test_cross_tenant_isolation_through_the_api`) and `test_response.py`
 (`test_automatic_suspension_is_capped_by_the_circuit_breaker`).
 
+## Running it with Docker Compose
+
+The demo overlay adds the synthetic services and three one-off containers: `demo-seed`,
+`demo-run` and `netcheck` ([deployment.md](deployment.md)). Run the commands from `deploy/`.
+
+Generate the secrets once, then select the overlay:
+
+```bash
+./gen-secrets.sh
+```
+
+```bash
+export COMPOSE_FILE=compose.yaml:compose.demo.yaml
+```
+
+Start the stack and create the tenant. The admin password comes from the secret file:
+
+```bash
+docker compose up -d --build --wait
+```
+
+```bash
+docker compose run --rm ops create-tenant --slug acme-demo --name "Acme Retail (synthetic)" --admin-email admin@acme-retail.example --admin-password-file /run/secrets/tenant_admin_password
+```
+
+Seed the tenant over the admin API, then run the scenario. `demo-run` prints each step and
+exits non-zero if any outcome differs:
+
+```bash
+docker compose run --rm demo-seed
+```
+
+```bash
+docker compose run --rm demo-run
+```
+
+Then check what an agent container can reach:
+
+```bash
+docker compose run --rm netcheck
+```
+
+- The APIs run in development mode in this overlay, because production mode refuses the mock
+  LLM provider the demo's assistant uses.
+- The seed writes the agents' keys and the SOC analyst's password to the `demo-state` volume,
+  not to the host.
+- `DEMO_TENANT` and `DEMO_ADMIN_EMAIL` select another tenant. Create it first with the same
+  slug and e-mail address.
+- Add `compose.observability.yaml` to `COMPOSE_FILE` to follow the run in Grafana and Jaeger
+  ([observability.md](observability.md)).
+- To look around in the console, sign in at <http://127.0.0.1:3000> as the tenant admin, with
+  the password in `deploy/secrets/tenant_admin_password`.
+
 ## Running it locally
 
 Requirements: PostgreSQL 16 and Redis running locally, the backend's dependencies installed
 (`uv sync` in `backend/`), and the database roles from `deploy/postgres/init/01-roles.sh`.
-Docker Compose wiring is part of milestone M10. Run the commands from `backend/`.
+Run the commands from `backend/`.
 
 Configuration for every terminal. The demo services listen on 127.0.0.1, a private address
 the gateway may reach only because it is allowlisted:
@@ -167,9 +220,17 @@ issued for that tenant only.
 
 Run the scenario once per seeded tenant. It uses up the assistant's daily token budget and
 leaves `ops-bot` restricted, as a real incident would. Seeding a tenant a second time is
-refused; provision a new tenant to start over.
+refused; provision a new tenant to start over. Several tenants can share one set of demo
+services: the impact check compares the services' records before and after the run, so each
+run is judged only by what happened during it.
 
 ## Recorded runs
+
+On 2026-12-16, in the Compose stack, every scenario run came out 22 of 22. That includes two
+tenants run one after the other against the same `demo-services` container, and the runs of
+the deployment smoke test (`deploy/smoke-test.sh`). These local runs used stand-ins for the
+Docker Hub images ([deployment.md](deployment.md#what-was-verified-where)); CI runs the smoke
+test with the real images.
 
 On 2026-12-15, 22 of 22 steps came out as expected in both of these runs:
 

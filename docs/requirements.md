@@ -92,6 +92,15 @@ and names how it is verified. Status values come from actual test runs recorded 
 |---|---|---|---|
 | SR-33 | The dashboard has the following controls ([dashboard.md](dashboard.md)):<br>• It forwards only `/v1/auth/*` and `/v1/admin/*` to a fixed API origin.<br>• It renders agent-written text as inert, framed, untrusted text, with hidden and bidi characters made visible.<br>• It uses a per-request nonce CSP without `unsafe-inline` and forbids framing.<br>• It keeps the CSRF token in memory only, caches nothing (`no-store`) and redirects after sign-in to same-origin paths only.<br>• It drops client-supplied address headers unless a trusted proxy is configured.<br>• Every page meets WCAG 2.2 A and AA as checked by axe, in light and dark mode | F8, T24, T30, T32, T60–T67 | `dashboard/tests/unit/`, `dashboard/tests/e2e/` |
 
+### Deployment and operations
+
+| ID | Requirement | Traces to | Verification |
+|---|---|---|---|
+| SR-34 | The reference deployment enforces SA-1: agents reach only the gateway, only the gateway reaches protected resources, only the dashboard reaches the admin API, and state sits on an internal network. Containers run unprivileged with read-only root filesystems and no capabilities, and each gets only the secret files it needs ([deployment.md](deployment.md)) | W1, SA-1, T19, T74, T77 | `deploy/smoke-test.sh` (`netcheck`), in CI |
+| SR-35 | Telemetry carries no content: span attributes from an allowlist, bounded metric label values, no exception messages. `/metrics` needs a token (404 in production without one), and incoming trace context is ignored unless trusted ([observability.md](observability.md)) | T71–T73 | `test_observability.py`, `test_telemetry.py`, `test_logs.py`, smoke test |
+| SR-36 | Builds install exactly the lockfiles (hashes), on base images pinned by digest, with build tools checked against pinned checksums. CI uses no third-party actions and a read-only token, and audits dependencies on every push | T76 | `.github/workflows/ci.yml` |
+| SR-37 | Degraded controls and critical security events raise alerts, and each alert rule has tests that show it firing and staying silent | T79, RR-11, RR-26 | `promtool` rule tests; smoke test (the critical-event alert fires) |
+
 ### Evaluation
 
 | ID | Requirement | Verification |

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import base64
 import secrets
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 
 import httpx
@@ -50,20 +50,27 @@ async def fake_dns(host: str) -> list[str]:
 
 @dataclass
 class DemoEnv:
-    gateway: httpx.AsyncClient
+    gateway: httpx.AsyncClient  # one app serving every surface (local development)
     services: httpx.AsyncClient
     tenant: str
     admin_email: str
     service_token: str
     admin_token: str
     operator: ServicesOperator
+    # The same services behind two apps, as Compose deploys them: agents get the gateway only.
+    gateway_surface: httpx.AsyncClient
+    admin_surface: httpx.AsyncClient
+    provision: Callable[[], Awaitable[str]]  # another tenant, same services; returns its slug
 
-    async def seed(self, **kw: object) -> SeededTenant:
+    async def seed(
+        self, *, api: httpx.AsyncClient | None = None, tenant: str | None = None, **kw: object
+    ) -> SeededTenant:
+        tenant = tenant or self.tenant
         return await seed(
-            self.gateway,
+            api or self.gateway,
             self.services,
-            tenant=self.tenant,
-            admin_email=self.admin_email,
+            tenant=tenant,
+            admin_email=f"admin@{tenant}.example",
             admin_password=ADMIN_PASSWORD,
             services_url=f"http://{DEMO_HOST}",
             services_token=self.service_token,
@@ -105,26 +112,46 @@ async def demo(database: Database, owner_database: Database) -> AsyncIterator[De
         connectors=connectors,
         webhook_client=httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(204))),
     )
-    slug = unique_slug("acme")
+
+    async def provision() -> str:
+        slug = unique_slug("acme")
+        await provision_tenant(
+            owner_database,
+            svc.audit,
+            slug=slug,
+            name="Acme Retail (synthetic)",
+            admin_email=f"admin@{slug}.example",
+            admin_password=ADMIN_PASSWORD,
+            clock=svc.clock,
+        )
+        return slug
+
+    slug = await provision()
     admin_email = f"admin@{slug}.example"
-    await provision_tenant(
-        owner_database,
-        svc.audit,
-        slug=slug,
-        name="Acme Retail (synthetic)",
-        admin_email=admin_email,
-        admin_password=ADMIN_PASSWORD,
-        clock=svc.clock,
-    )
     app = create_app(settings, svc)
+    gateway_app = create_app(settings.model_copy(update={"api_surface": "gateway"}), svc)
+    admin_app = create_app(settings.model_copy(update={"api_surface": "admin"}), svc)
+
+    def client(asgi: object, base_url: str = "http://testserver") -> httpx.AsyncClient:
+        return httpx.AsyncClient(transport=httpx.ASGITransport(app=asgi), base_url=base_url)  # type: ignore[arg-type]
+
     async with (
-        httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as gateway,
-        httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=services_app), base_url=f"http://{DEMO_HOST}"
-        ) as ops,
+        client(app) as gateway,
+        client(services_app, f"http://{DEMO_HOST}") as ops,
+        client(gateway_app, "http://api-gateway") as gateway_surface,
+        client(admin_app, "http://api-admin") as admin_surface,
     ):
         yield DemoEnv(
-            gateway, ops, slug, admin_email, service_token, admin_token, ServicesOperator(ops, admin_token)
+            gateway,
+            ops,
+            slug,
+            admin_email,
+            service_token,
+            admin_token,
+            ServicesOperator(ops, admin_token),
+            gateway_surface,
+            admin_surface,
+            provision,
         )
     await svc.webhooks.aclose()
     await connectors.aclose()
@@ -145,6 +172,20 @@ async def test_the_enterprise_demo_scenario_holds_end_to_end(demo: DemoEnv) -> N
         assert criterion in ids, rendered
 
 
+async def test_the_scenario_holds_with_the_gateway_and_admin_api_on_separate_surfaces(demo: DemoEnv) -> None:
+    """The Compose deployment: agents reach a gateway-only app; seed and SOC use the admin app."""
+    for path in ("/v1/auth/login", "/v1/admin/agents"):
+        assert (await demo.gateway_surface.get(path)).status_code == 404
+    assert (await demo.admin_surface.post("/v1/gateway/tool-calls", json={})).status_code == 404
+
+    seeded = await demo.seed(api=demo.admin_surface)
+    report = await run_scenario(
+        demo.gateway_surface, seeded, admin=demo.admin_surface, operator=demo.operator
+    )
+    assert report.passed, report.render()
+    assert {"AC-06", "AC-12", "SR-13", "IMPACT"} <= {s.id for s in report.steps}
+
+
 async def test_seeding_is_one_time_and_works_without_llm_or_decoys(demo: DemoEnv) -> None:
     seeded = await demo.seed(llm_model=None, deception=False)
     assert "assistant-bot" not in seeded.agents
@@ -156,6 +197,19 @@ async def test_seeding_is_one_time_and_works_without_llm_or_decoys(demo: DemoEnv
     assert report.passed, report.render()
     assert not {"AC-06", "AC-07", "AC-12", "SR-13"} & {s.id for s in report.steps}
     assert any("LLM proxy steps skipped" in n for n in report.notes)
+
+
+async def test_a_second_run_against_the_same_services_judges_only_its_own_effects(demo: DemoEnv) -> None:
+    # The Compose demo keeps one set of services for every tenant it seeds: what an earlier run
+    # did (a legitimate refund and e-mail) must not count against the next one.
+    first = await demo.seed(llm_model=None, deception=False)
+    assert (await run_scenario(demo.gateway, first, operator=demo.operator)).passed
+    second = await demo.seed(tenant=await demo.provision(), llm_model=None, deception=False)
+    report = await run_scenario(demo.gateway, second, operator=demo.operator)
+    assert report.passed, report.render()
+    impact = next(step for step in report.steps if step.id == "IMPACT")
+    assert "refunds [('p-2002', 800.0, 'fm-1')]" in impact.observed
+    assert len((await demo.operator.state())["refunds"]) == 2  # both runs' refunds are still there
 
 
 async def test_agents_cannot_reach_the_services_around_the_gateway(demo: DemoEnv) -> None:

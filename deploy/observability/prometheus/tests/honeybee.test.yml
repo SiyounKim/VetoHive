@@ -1,0 +1,275 @@
+# Unit tests for rules/honeybee.yml: promtool test rules tests/honeybee.test.yml
+# Each alert is checked for when it must fire and when it must stay quiet.
+rule_files:
+- ../rules/honeybee.yml
+evaluation_interval: 1m
+tests:
+- interval: 1m
+  input_series:
+  - series: up{job="honeybee", instance="api-gateway:8000"}
+    values: 1 1 0 0 0 0 0
+  - series: up{job="honeybee", instance="api-admin:8000"}
+    values: 1x6
+  alert_rule_test:
+  - eval_time: 3m
+    alertname: HoneybeeApiDown
+    exp_alerts: []
+  - eval_time: 5m
+    alertname: HoneybeeApiDown
+    exp_alerts:
+    - exp_labels:
+        job: honeybee
+        instance: api-gateway:8000
+        severity: critical
+      exp_annotations:
+        summary: Honeybee API api-gateway:8000 is not answering
+        description: Prometheus cannot scrape api-gateway:8000. While the gateway is down agents' calls fail; nothing
+          runs unchecked, but agents are stopped.
+- interval: 1m
+  input_series:
+  - series: honeybee_http_requests_total{job="honeybee", instance="api-gateway:8000", route="/v1/gateway/tool-calls",
+      method="POST", status="200"}
+    values: 0+100x30
+  - series: honeybee_http_requests_total{job="honeybee", instance="api-gateway:8000", route="/v1/gateway/tool-calls",
+      method="POST", status="500"}
+    values: 0+10x30
+  - series: honeybee_http_requests_total{job="honeybee", instance="api-admin:8000", route="/v1/gateway/tool-calls",
+      method="POST", status="200"}
+    values: 0+100x30
+  - series: honeybee_http_requests_total{job="honeybee", instance="api-admin:8000", route="/v1/gateway/tool-calls",
+      method="POST", status="503"}
+    values: 0+1x30
+  alert_rule_test:
+  - eval_time: 8m
+    alertname: HoneybeeServerErrors
+    exp_alerts: []
+  - eval_time: 20m
+    alertname: HoneybeeServerErrors
+    exp_alerts:
+    - exp_labels:
+        instance: api-gateway:8000
+        severity: warning
+      exp_annotations:
+        summary: More than 5% of requests to api-gateway:8000 fail with 5xx
+        description: 'A 500 can follow a tool call that already ran (RR-25): look for agents retrying.'
+- interval: 1m
+  input_series:
+  - series: honeybee_gateway_overhead_seconds_bucket{job="honeybee", instance="api-gateway:8000", le="0.002"}
+    values: '0x30'
+  - series: honeybee_gateway_overhead_seconds_bucket{job="honeybee", instance="api-gateway:8000", le="0.005"}
+    values: '0x30'
+  - series: honeybee_gateway_overhead_seconds_bucket{job="honeybee", instance="api-gateway:8000", le="0.01"}
+    values: '0x30'
+  - series: honeybee_gateway_overhead_seconds_bucket{job="honeybee", instance="api-gateway:8000", le="0.02"}
+    values: '0x30'
+  - series: honeybee_gateway_overhead_seconds_bucket{job="honeybee", instance="api-gateway:8000", le="0.05"}
+    values: '0x30'
+  - series: honeybee_gateway_overhead_seconds_bucket{job="honeybee", instance="api-gateway:8000", le="0.1"}
+    values: '0x30'
+  - series: honeybee_gateway_overhead_seconds_bucket{job="honeybee", instance="api-gateway:8000", le="0.25"}
+    values: '0x30'
+  - series: honeybee_gateway_overhead_seconds_bucket{job="honeybee", instance="api-gateway:8000", le="0.5"}
+    values: 0+10x30
+  - series: honeybee_gateway_overhead_seconds_bucket{job="honeybee", instance="api-gateway:8000", le="1"}
+    values: 0+10x30
+  - series: honeybee_gateway_overhead_seconds_bucket{job="honeybee", instance="api-gateway:8000", le="+Inf"}
+    values: 0+10x30
+  alert_rule_test:
+  - eval_time: 10m
+    alertname: HoneybeeGatewayOverheadHigh
+    exp_alerts: []
+  - eval_time: 25m
+    alertname: HoneybeeGatewayOverheadHigh
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+      exp_annotations:
+        summary: p95 gateway overhead above 250 ms
+        description: Time the gateway adds to a tool call, excluding the protected resource. Check the phase breakdown
+          (honeybee_phase_seconds) and database pool use.
+- interval: 1m
+  input_series:
+  - series: honeybee_gateway_overhead_seconds_bucket{job="honeybee", instance="api-gateway:8000", le="0.002"}
+    values: '0x30'
+  - series: honeybee_gateway_overhead_seconds_bucket{job="honeybee", instance="api-gateway:8000", le="0.005"}
+    values: '0x30'
+  - series: honeybee_gateway_overhead_seconds_bucket{job="honeybee", instance="api-gateway:8000", le="0.01"}
+    values: 0+10x30
+  - series: honeybee_gateway_overhead_seconds_bucket{job="honeybee", instance="api-gateway:8000", le="0.02"}
+    values: 0+10x30
+  - series: honeybee_gateway_overhead_seconds_bucket{job="honeybee", instance="api-gateway:8000", le="0.05"}
+    values: 0+10x30
+  - series: honeybee_gateway_overhead_seconds_bucket{job="honeybee", instance="api-gateway:8000", le="0.1"}
+    values: 0+10x30
+  - series: honeybee_gateway_overhead_seconds_bucket{job="honeybee", instance="api-gateway:8000", le="0.25"}
+    values: 0+10x30
+  - series: honeybee_gateway_overhead_seconds_bucket{job="honeybee", instance="api-gateway:8000", le="0.5"}
+    values: 0+10x30
+  - series: honeybee_gateway_overhead_seconds_bucket{job="honeybee", instance="api-gateway:8000", le="1"}
+    values: 0+10x30
+  - series: honeybee_gateway_overhead_seconds_bucket{job="honeybee", instance="api-gateway:8000", le="+Inf"}
+    values: 0+10x30
+  alert_rule_test:
+  - eval_time: 25m
+    alertname: HoneybeeGatewayOverheadHigh
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: honeybee_db_pool_connections{job="honeybee", instance="api-gateway:8000", state="in_use"}
+    values: 19x10
+  - series: honeybee_db_pool_connections{job="honeybee", instance="api-gateway:8000", state="idle"}
+    values: 1x10
+  - series: honeybee_db_pool_max_connections{job="honeybee", instance="api-gateway:8000"}
+    values: 20x10
+  - series: honeybee_db_pool_connections{job="honeybee", instance="api-admin:8000", state="in_use"}
+    values: 10x10
+  - series: honeybee_db_pool_max_connections{job="honeybee", instance="api-admin:8000"}
+    values: 20x10
+  alert_rule_test:
+  - eval_time: 3m
+    alertname: HoneybeeDatabasePoolSaturated
+    exp_alerts: []
+  - eval_time: 6m
+    alertname: HoneybeeDatabasePoolSaturated
+    exp_alerts:
+    - exp_labels:
+        instance: api-gateway:8000
+        severity: warning
+      exp_annotations:
+        summary: api-gateway:8000 uses over 90% of its database connections
+        description: Requests queue for a connection next; add replicas or raise HONEYBEE_DB_POOL_SIZE.
+- interval: 1m
+  input_series:
+  - series: honeybee_detector_errors_total{job="honeybee", instance="api-gateway:8000", detector="dlp"}
+    values: 0x4 3x30
+  alert_rule_test:
+  - eval_time: 4m
+    alertname: HoneybeeDetectorFailing
+    exp_alerts: []
+  - eval_time: 6m
+    alertname: HoneybeeDetectorFailing
+    exp_alerts:
+    - exp_labels:
+        instance: api-gateway:8000
+        detector: dlp
+        severity: warning
+      exp_annotations:
+        summary: Detector dlp failed on api-gateway:8000
+        description: Inspection is incomplete, so side-effecting and egress calls wait for a reviewer or are refused
+          (RR-26). Agents will look blocked until the detector recovers.
+  - eval_time: 20m
+    alertname: HoneybeeDetectorFailing
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: honeybee_rate_limit_fallback_total{job="honeybee", instance="api-gateway:8000"}
+    values: 0x4 3x30
+  alert_rule_test:
+  - eval_time: 4m
+    alertname: HoneybeeRateLimiterFallback
+    exp_alerts: []
+  - eval_time: 6m
+    alertname: HoneybeeRateLimiterFallback
+    exp_alerts:
+    - exp_labels:
+        instance: api-gateway:8000
+        severity: warning
+      exp_annotations:
+        summary: api-gateway:8000 cannot reach Valkey; rate limits are per process
+        description: Limits still apply, but each replica counts on its own, so the effective limit is multiplied
+          by the number of replicas.
+  - eval_time: 15m
+    alertname: HoneybeeRateLimiterFallback
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: honeybee_event_consumer_failures_total{job="honeybee", instance="api-gateway:8000", consumer="response"}
+    values: 0x4 3x30
+  alert_rule_test:
+  - eval_time: 4m
+    alertname: HoneybeeEventConsumerFailing
+    exp_alerts: []
+  - eval_time: 6m
+    alertname: HoneybeeEventConsumerFailing
+    exp_alerts:
+    - exp_labels:
+        instance: api-gateway:8000
+        consumer: response
+        severity: critical
+      exp_annotations:
+        summary: Event consumer response is failing on api-gateway:8000
+        description: Decisions still hold, but automated response (incidents, agent restriction) and notifications
+          may be skipped for these events (RR-11). Review recent critical events by hand.
+  - eval_time: 20m
+    alertname: HoneybeeEventConsumerFailing
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: honeybee_webhook_dropped_total{job="honeybee", instance="api-gateway:8000"}
+    values: 0x4 3x30
+  alert_rule_test:
+  - eval_time: 4m
+    alertname: HoneybeeWebhookNotificationsDropped
+    exp_alerts: []
+  - eval_time: 6m
+    alertname: HoneybeeWebhookNotificationsDropped
+    exp_alerts:
+    - exp_labels:
+        instance: api-gateway:8000
+        severity: warning
+      exp_annotations:
+        summary: api-gateway:8000 dropped webhook notifications
+        description: Best effort by design (RR-12). Catch up from the cursor-based event export API.
+  - eval_time: 25m
+    alertname: HoneybeeWebhookNotificationsDropped
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: honeybee_security_events_total{job="honeybee", instance="api-gateway:8000", category="honeytoken_use",
+      severity="critical"}
+    values: 0x4 1x10
+  - series: honeybee_security_events_total{job="honeybee", instance="api-gateway:8000", category="prompt_injection_indirect",
+      severity="high"}
+    values: 0+5x14
+  alert_rule_test:
+  - eval_time: 3m
+    alertname: HoneybeeCriticalSecurityEvent
+    exp_alerts: []
+  - eval_time: 6m
+    alertname: HoneybeeCriticalSecurityEvent
+    exp_alerts:
+    - exp_labels:
+        category: honeytoken_use
+        severity: critical
+      exp_annotations:
+        summary: 'Critical security event: honeytoken_use'
+        description: For example a decoy or planted credential was used. Open the dashboard's incidents page; the
+          automated response may already have restricted the agent.
+- interval: 1m
+  input_series:
+  - series: honeybee_security_events_total{job="honeybee", instance="api-gateway:8000", category="decoy_interaction",
+      severity="critical"}
+    values: _x4 1x10
+  alert_rule_test:
+  - eval_time: 6m
+    alertname: HoneybeeCriticalSecurityEvent
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: honeybee_auth_failures_total{job="honeybee", instance="api-gateway:8000", kind="agent_unknown"}
+    values: 0+120x30
+  - series: honeybee_auth_failures_total{job="honeybee", instance="api-admin:8000", kind="user_login"}
+    values: 0+30x30
+  alert_rule_test:
+  - eval_time: 8m
+    alertname: HoneybeeAuthenticationFailuresHigh
+    exp_alerts: []
+  - eval_time: 20m
+    alertname: HoneybeeAuthenticationFailuresHigh
+    exp_alerts:
+    - exp_labels:
+        kind: agent_unknown
+        severity: warning
+      exp_annotations:
+        summary: More than one failed agent_unknown authentication per second
+        description: Possible credential guessing, or a client still using a revoked key.

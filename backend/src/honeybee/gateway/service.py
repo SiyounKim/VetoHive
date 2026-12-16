@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
+from opentelemetry.trace import Span
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -70,6 +71,7 @@ from honeybee.gateway.state import (
 )
 from honeybee.gateway.toolschema import render_resource, validate_arguments
 from honeybee.jsonutil import bounded, scrub
+from honeybee.metrics import label
 from honeybee.policy.engine import DecisionResult, evaluate
 from honeybee.policy.facts import (
     AgentFacts,
@@ -83,6 +85,7 @@ from honeybee.policy.facts import (
 from honeybee.security.crypto import DecryptionError
 from honeybee.security.delegation import DelegationError, verify_user_context_token
 from honeybee.services import Services
+from honeybee.telemetry import mark_error, phase, span
 
 log = logging.getLogger("honeybee.gateway")
 
@@ -187,59 +190,111 @@ class GatewayService:
     async def call_tool(
         self, principal: Any, call: ToolCallInput, *, source_ip: str | None, request_id: str
     ) -> GatewayResult:
+        # Span attributes are identifiers and decisions only (honeybee.telemetry): never the
+        # arguments, the output, the user's identity or a tool name the agent made up.
+        attributes = {
+            "honeybee.request_id": request_id,
+            "honeybee.tenant.id": str(principal.tenant_id),
+            "honeybee.agent.id": str(principal.agent_id),
+        }
+        with span(self.s.tracer, "gateway.tool_call", attributes) as current:
+            result = await self._call_tool(principal, call, source_ip, current)
+            current.set_attribute("honeybee.gateway.status", result.http_status)
+            final = result.body.get("status")  # executed or failed, once the resource answered
+            if isinstance(final, str):
+                current.set_attribute("honeybee.tool_call.status", label(final))
+            return result
+
+    async def _call_tool(
+        self, principal: Any, call: ToolCallInput, source_ip: str | None, current: Span
+    ) -> GatewayResult:
+        s = self.s
         started = time.perf_counter()
-        limited = await self.rate_limit(principal)
+        with phase(s.tracer, s.metrics, "tool_call", "rate_limit"):
+            limited = await self.rate_limit(principal)
         if limited is not None:
+            current.set_attribute("honeybee.decision", "rate_limited")
             return limited
 
         tool_call_id = uuid.uuid4()
-        arg_errors: list[str] = []
-        try:
-            args = canonicalize(call.arguments)
-        except CanonicalizationError as exc:
-            args, arg_errors = {}, [f"arguments rejected: {exc.code}"]
-        if not isinstance(args, dict):
-            args, arg_errors = {}, ["$: arguments must be an object"]
+        current.set_attribute("honeybee.tool_call.id", str(tool_call_id))
+        with phase(s.tracer, s.metrics, "tool_call", "load"):  # phase A
+            arg_errors: list[str] = []
+            try:
+                args = canonicalize(call.arguments)
+            except CanonicalizationError as exc:
+                args, arg_errors = {}, [f"arguments rejected: {exc.code}"]
+            if not isinstance(args, dict):
+                args, arg_errors = {}, ["$: arguments must be an object"]
+            loaded = await self._load(principal, call, None if arg_errors else args)
+            if loaded.arg_errors:
+                arg_errors = loaded.arg_errors
+        if loaded.tool_facts is not None:  # registered tools only: an unknown name is agent text
+            current.set_attribute("honeybee.tool.name", loaded.tool_facts.name)
+            current.set_attribute("honeybee.tool.side_effect", loaded.tool_facts.side_effect.value)
 
-        loaded = await self._load(principal, call, None if arg_errors else args)  # phase A
-        if loaded.arg_errors:
-            arg_errors = loaded.arg_errors
+        with phase(s.tracer, s.metrics, "tool_call", "inspect") as inspect_span:  # phase B
+            det_ctx = DetectionContext(
+                surface=Surface.TOOL_ARGS,
+                tool=loaded.tool_facts,
+                session_labels=loaded.labels,
+                agent_id=str(principal.agent_id),
+                tenant_id=str(principal.tenant_id),
+                allowed_domains=loaded.allowed_domains,
+            )
+            risk = await s.detection.scan_full_async(args, det_ctx)
+            for err in risk.detector_errors:
+                s.metrics.detector_errors.labels(label(err.split(":", 1)[0])).inc()
+            inspect_span.set_attribute("honeybee.detector_errors", len(risk.detector_errors))
 
-        det_ctx = DetectionContext(  # phase B
-            surface=Surface.TOOL_ARGS,
-            tool=loaded.tool_facts,
-            session_labels=loaded.labels,
-            agent_id=str(principal.agent_id),
-            tenant_id=str(principal.tenant_id),
-            allowed_domains=loaded.allowed_domains,
-        )
-        risk = await self.s.detection.scan_full_async(args, det_ctx)
-        for err in risk.detector_errors:
-            self.s.metrics.detector_errors.labels(err.split(":", 1)[0]).inc()
-
-        decided = await self._decide(  # phase C
-            principal, call, args, arg_errors, loaded, risk, det_ctx, tool_call_id, source_ip, started
-        )
+        with phase(s.tracer, s.metrics, "tool_call", "decide"):  # phase C
+            decided = await self._decide(
+                principal, call, args, arg_errors, loaded, risk, det_ctx, tool_call_id, source_ip, started
+            )
+        self._observe_decision(current, decided)
         if decided.response is not None:
-            self.s.metrics.gateway_latency.observe(time.perf_counter() - started)
+            s.metrics.gateway_latency.observe(time.perf_counter() - started)
             return decided.response
 
-        # phase D + E
         overhead_before = time.perf_counter() - started
-        upstream_start = time.perf_counter()
-        try:
-            raw = await self._execute(principal, decided, tool_call_id)
-            error: ConnectorError | None = None
-        except ConnectorError as exc:
-            raw, error = None, exc
-        upstream = time.perf_counter() - upstream_start
-        self.s.metrics.upstream_latency.observe(upstream)
-        record_start = time.perf_counter()
-        result = await self._record(
-            principal, decided, tool_call_id, raw, error, upstream, overhead_before, record_start
-        )
-        self.s.metrics.gateway_latency.observe(overhead_before + time.perf_counter() - record_start)
+        with phase(s.tracer, s.metrics, "tool_call", "execute") as execute_span:  # phase D
+            upstream_start = time.perf_counter()
+            try:
+                raw = await self._execute(principal, decided, tool_call_id)
+                error: ConnectorError | None = None
+            except ConnectorError as exc:
+                raw, error = None, exc
+                mark_error(execute_span, f"connector.{label(exc.code)}")
+            upstream = time.perf_counter() - upstream_start
+        s.metrics.upstream_latency.observe(upstream)
+        with phase(s.tracer, s.metrics, "tool_call", "record"):  # phase E
+            record_start = time.perf_counter()
+            result = await self._record(
+                principal, decided, tool_call_id, raw, error, upstream, overhead_before, record_start
+            )
+        s.metrics.gateway_latency.observe(overhead_before + time.perf_counter() - record_start)
         return result
+
+    def _observe_decision(self, current: Span, decided: _Decided) -> None:
+        decision = decided.decision.value
+        codes = sorted({label(code) for code in decided.result.reason_codes})
+        for code in codes:
+            self.s.metrics.decision_reasons.labels(decision, code).inc()
+        if not current.is_recording():
+            return
+        risk = decided.risk
+        current.set_attributes(
+            {
+                "honeybee.decision": decision,
+                "honeybee.decision.reasons": codes,
+                "honeybee.policy.version": decided.result.policy_version or 0,
+                "honeybee.risk.level": risk.level.value,
+                "honeybee.risk.score": float(risk.score),
+                "honeybee.findings.count": len(risk.findings),
+                "honeybee.findings.categories": sorted(label(c) for c in risk.categories),
+                "honeybee.tool_call.status": decided.status,
+            }
+        )
 
     # ------------------------------------------------------------------ phase helpers
     async def rate_limit(self, principal: Any, *, prefix: str = "") -> GatewayResult | None:
@@ -803,7 +858,7 @@ class GatewayService:
             )
             value, out_risk = await scan_output(raw, engine=s.detection, ctx=out_ctx)
             for err in out_risk.detector_errors:
-                s.metrics.detector_errors.labels(err.split(":", 1)[0]).inc()
+                s.metrics.detector_errors.labels(label(err.split(":", 1)[0])).inc()
             processed = process_output(value, obligations=d.result.obligations, risk=out_risk)
 
         async with s.db.tenant_tx(tid) as tx:

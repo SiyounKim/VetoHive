@@ -1,20 +1,97 @@
-"""Prometheus metrics (one registry per application instance)."""
+"""Prometheus metrics (one registry per application instance).
+
+Every label has a bounded set of values: decisions, reason codes and categories from fixed
+vocabularies, route templates (never raw paths), HTTP methods and status codes. No metric
+carries a tenant, agent, user or any request content, so an agent cannot grow the series count
+and the endpoint reveals nothing about one tenant's activity (it is still operator-only: the
+counters aggregate across tenants).
+"""
 
 from __future__ import annotations
 
-from prometheus_client import CollectorRegistry, Counter, Histogram
+import re
+from collections.abc import Iterable, Iterator
+from typing import Any
+
+from prometheus_client import (
+    GC_COLLECTOR,
+    PLATFORM_COLLECTOR,
+    PROCESS_COLLECTOR,
+    CollectorRegistry,
+    Counter,
+    Gauge,
+    Histogram,
+)
+from prometheus_client.core import GaugeMetricFamily, Metric
+
+from honeybee.domain import Severity
+
+# Fast-path phases are sub-millisecond; connector and LLM-classifier phases take seconds.
+_PHASE_BUCKETS = (0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0)
+_HTTP_BUCKETS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 120.0)
+_LABEL_RE = re.compile(r"[a-z][a-z0-9_.:-]{0,63}")
+
+
+def label(value: object, default: str = "other") -> str:
+    """A label value from a fixed vocabulary, or ``default`` for anything that does not look
+    like one: a defect elsewhere must not turn a label into an unbounded string."""
+    text = getattr(value, "value", value)
+    return text if isinstance(text, str) and _LABEL_RE.fullmatch(text) else default
 
 
 class Metrics:
     def __init__(self) -> None:
         self.registry = CollectorRegistry()
+        # Process CPU, memory and file descriptors; Python version and garbage collection.
+        for collector in (PROCESS_COLLECTOR, PLATFORM_COLLECTOR, GC_COLLECTOR):
+            self.registry.register(collector)
+        self.build_info = Gauge(
+            "honeybee_build_info",
+            "Constant 1, labelled with the running version and API surface",
+            ["version", "surface"],
+            registry=self.registry,
+        )
+
+        # --- HTTP (all surfaces) ------------------------------------------------------
+        self.http_requests = Counter(
+            "honeybee_http_requests_total",
+            "HTTP requests by route template, method and status code",
+            ["route", "method", "status"],
+            registry=self.registry,
+        )
+        self.http_latency = Histogram(
+            "honeybee_http_request_duration_seconds",
+            "HTTP request duration by route template",
+            ["route", "method"],
+            buckets=_HTTP_BUCKETS,
+            registry=self.registry,
+        )
+        self.http_in_flight = Gauge(
+            "honeybee_http_requests_in_flight", "HTTP requests being processed", registry=self.registry
+        )
+
+        # --- Gateway decisions --------------------------------------------------------
         self.tool_calls = Counter(
             "honeybee_tool_calls_total", "Tool-call decisions", ["decision"], registry=self.registry
+        )
+        self.decision_reasons = Counter(
+            "honeybee_decision_reasons_total",
+            "Policy reason codes behind tool-call decisions (a decision can carry several)",
+            ["decision", "reason"],
+            registry=self.registry,
         )
         self.gateway_latency = Histogram(
             "honeybee_gateway_overhead_seconds",
             "Gateway decision overhead (excluding upstream execution)",
             buckets=(0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.25, 0.5, 1.0),
+            registry=self.registry,
+        )
+        self.phase_latency = Histogram(
+            "honeybee_phase_seconds",
+            "Duration of each pipeline phase (tool_call: rate_limit, load, inspect, decide, "
+            "execute, record; llm: rate_limit, load, inspect, decide, provider, record)",
+            ["pipeline", "phase"],
+            buckets=_PHASE_BUCKETS,
             registry=self.registry,
         )
         self.upstream_latency = Histogram(
@@ -32,11 +109,30 @@ class Metrics:
             ["scope"],
             registry=self.registry,
         )
+        self.rate_limit_fallback = Counter(
+            "honeybee_rate_limit_fallback_total",
+            "Rate-limit checks answered by per-process buckets because Redis was unavailable",
+            registry=self.registry,
+        )
         self.auth_failures = Counter(
             "honeybee_auth_failures_total", "Failed authentications", ["kind"], registry=self.registry
         )
         self.approvals = Counter(
             "honeybee_approvals_total", "Approval lifecycle events", ["event"], registry=self.registry
+        )
+
+        # --- Security events and their consumers --------------------------------------
+        self.security_events = Counter(
+            "honeybee_security_events_total",
+            "Committed security events by category and severity",
+            ["category", "severity"],
+            registry=self.registry,
+        )
+        self.event_consumer_failures = Counter(
+            "honeybee_event_consumer_failures_total",
+            "Event batches a consumer failed to process (automated response or notification skipped)",
+            ["consumer"],
+            registry=self.registry,
         )
         self.webhook_deliveries = Counter(
             "honeybee_webhook_deliveries_total",
@@ -48,6 +144,14 @@ class Metrics:
             "honeybee_webhook_dropped_total", "Notifications dropped because the queue was full",
             registry=self.registry,
         )  # fmt: skip
+        self.response_actions = Counter(
+            "honeybee_response_actions_total",
+            "Automated response actions",
+            ["action", "status"],
+            registry=self.registry,
+        )
+
+        # --- LLM proxy and MCP --------------------------------------------------------
         self.llm_requests = Counter(
             "honeybee_llm_requests_total",
             "Proxied LLM requests by outcome",
@@ -73,9 +177,58 @@ class Metrics:
             ["method"],
             registry=self.registry,
         )
-        self.response_actions = Counter(
-            "honeybee_response_actions_total",
-            "Automated response actions",
-            ["action", "status"],
-            registry=self.registry,
+
+    def set_build_info(self, version: str, surface: str) -> None:
+        self.build_info.labels(version, surface).set(1)
+
+    def start_at_zero(
+        self,
+        *,
+        event_categories: Iterable[str] = (),
+        detectors: Iterable[str] = (),
+        consumers: Iterable[str] = (),
+    ) -> None:
+        """Export 0 now for the labelled series that alert rules watch with ``increase()``.
+
+        prometheus-client creates a labelled series at its first ``inc()``, so Prometheus would
+        first see it at 1. ``increase()`` has no earlier sample to compare with, and the first
+        critical event, detector failure or consumer failure would never alert. Idempotent.
+        """
+        for category in event_categories:
+            for severity in Severity:
+                self.security_events.labels(label(category), severity.value)
+        for name in detectors:
+            self.detector_errors.labels(label(name))
+        for name in consumers:
+            self.event_consumer_failures.labels(label(name))
+
+    def watch_pool(self, pool: Any, capacity: int) -> None:
+        """Expose a SQLAlchemy connection pool's occupancy, read at scrape time."""
+        self.registry.register(_PoolCollector(pool, capacity))
+
+
+class _PoolCollector:
+    """Database pool gauges computed on scrape (no background sampling)."""
+
+    def __init__(self, pool: Any, capacity: int) -> None:
+        self._pool = pool
+        self._capacity = capacity
+
+    def collect(self) -> Iterator[Metric]:
+        checked_out = getattr(self._pool, "checkedout", None)
+        checked_in = getattr(self._pool, "checkedin", None)
+        if not callable(checked_out) or not callable(checked_in):  # e.g. NullPool
+            return
+        connections = GaugeMetricFamily(
+            "honeybee_db_pool_connections",
+            "Database connections held by this process (in_use: checked out by a transaction)",
+            labels=["state"],
+        )
+        connections.add_metric(["in_use"], float(checked_out()))
+        connections.add_metric(["idle"], float(checked_in()))
+        yield connections
+        yield GaugeMetricFamily(
+            "honeybee_db_pool_max_connections",
+            "Pool size plus allowed overflow: in_use at this value means transactions queue",
+            value=float(self._capacity),
         )

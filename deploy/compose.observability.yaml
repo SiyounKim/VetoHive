@@ -1,0 +1,102 @@
+# Observability overlay: Prometheus (metrics and alert rules), Grafana (dashboard) and Jaeger
+# (traces). docs/observability.md. From deploy/:
+#
+#   export COMPOSE_FILE=compose.yaml:compose.observability.yaml   # add :compose.demo.yaml for the demo
+#   docker compose up -d --build --wait
+#
+#   Grafana     http://127.0.0.1:3001  (user admin, password in secrets/grafana_admin_password)
+#   Prometheus  http://127.0.0.1:9090
+#   Jaeger      http://127.0.0.1:16686
+#
+# Everything here sits on the internal telemetry network; the observability-edge network only
+# publishes the three UIs on 127.0.0.1. Spans carry identifiers, decisions and timings, never
+# prompts, arguments or outputs (docs/observability.md lists the attributes).
+#
+# Image tags are the releases current in December 2026 (Prometheus 3.17.0, Grafana 13.4.0,
+# Jaeger 2.23.0); CI pulls and runs them (deploy/smoke-test.sh). Pin digests for production.
+
+x-hardened: &hardened
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging: { driver: json-file, options: { max-size: "10m", max-file: "3" } }
+  restart: unless-stopped
+
+services:
+  api-gateway:
+    environment:
+      HONEYBEE_OTEL_ENDPOINT: http://jaeger:4318
+  api-admin:
+    environment:
+      HONEYBEE_OTEL_ENDPOINT: http://jaeger:4318
+
+  prometheus:
+    <<: *hardened
+    image: ${HONEYBEE_PROMETHEUS_IMAGE:-prom/prometheus:v3.17.0}
+    user: "65534:65534"  # nobody, as in the image
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+    volumes:
+      - ./observability/prometheus:/etc/prometheus:ro
+      - prometheus-data:/prometheus
+    tmpfs: ["/tmp:size=16m,mode=1777"]  # promtool's rule tests (deploy/smoke-test.sh)
+    secrets: [metrics_token]
+    networks: [telemetry, observability-edge]
+    ports: ["127.0.0.1:${HONEYBEE_PROMETHEUS_PORT:-9090}:9090"]
+    healthcheck:
+      test: ["CMD", "/bin/promtool", "check", "ready", "--url=http://127.0.0.1:9090"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+    deploy: { resources: { limits: { memory: 512m, cpus: "0.5", pids: 128 } } }
+
+  grafana:
+    <<: *hardened
+    image: ${HONEYBEE_GRAFANA_IMAGE:-grafana/grafana:13.4.0}
+    environment:
+      GF_LOG_MODE: console  # the root filesystem is read-only: no log files
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana_admin_password
+      GF_SECURITY_COOKIE_SAMESITE: strict
+      GF_SECURITY_DISABLE_GRAVATAR: "true"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/honeybee-overview.json
+    secrets: [grafana_admin_password]
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/etc/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    tmpfs: ["/tmp:size=16m,mode=1777"]
+    networks: [telemetry, observability-edge]
+    ports: ["127.0.0.1:${HONEYBEE_GRAFANA_PORT:-3001}:3000"]
+    depends_on:
+      prometheus: { condition: service_healthy }
+    deploy: { resources: { limits: { memory: 512m, cpus: "0.5", pids: 256 } } }
+
+  jaeger:  # all-in-one with in-memory storage: traces are lost on restart
+    <<: *hardened
+    image: ${HONEYBEE_JAEGER_IMAGE:-jaegertracing/jaeger:2.23.0}
+    environment:
+      JAEGER_LISTEN_HOST: 0.0.0.0  # receivers listen beyond the container's loopback
+    tmpfs: ["/tmp:size=16m,mode=1777"]
+    networks: [telemetry, observability-edge]
+    ports: ["127.0.0.1:${HONEYBEE_JAEGER_PORT:-16686}:16686"]
+    deploy: { resources: { limits: { memory: 512m, cpus: "0.5", pids: 128 } } }
+
+networks:
+  observability-edge: {}
+
+volumes:
+  prometheus-data: {}
+  grafana-data: {}
+
+secrets:
+  grafana_admin_password: { file: ./secrets/grafana_admin_password }

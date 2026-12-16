@@ -1,0 +1,10 @@
+# Load the dashboards in /etc/grafana/dashboards (deploy/observability/grafana/dashboards).
+apiVersion: 1
+providers:
+  - name: honeybee
+    folder: Honeybee
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    options:
+      path: /etc/grafana/dashboards

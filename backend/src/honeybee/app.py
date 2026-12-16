@@ -14,28 +14,38 @@ import time
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
+from fastapi.telemetry import TelemetryConfig
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from sqlalchemy import text
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from honeybee import __version__
 from honeybee.api import admin, auth, gateway, incidents, llm, mcp, ops, webhooks
 from honeybee.api.errors import INTERNAL_ERROR_MESSAGE, error_body, install_error_handlers, log
 from honeybee.config import Settings, get_settings
 from honeybee.gateway.service import GatewayService
 from honeybee.llm.proxy import LLMProxyService
+from honeybee.logs import request_id_var
 from honeybee.plugins import enabled_modules
 from honeybee.services import Services
+from honeybee.telemetry import TelemetryMiddleware
 
-try:
-    __version__ = version("honeybee-security")
-except PackageNotFoundError:  # pragma: no cover - source checkout without install
-    __version__ = "0.0.0"
+# FastAPI's built-in OpenTelemetry support stays off even if a global provider is configured
+# (for example by an auto-instrumentation agent): it records raw paths, query strings, server
+# addresses and exception messages, and it trusts incoming trace context. Honeybee's own
+# instrumentation (honeybee.telemetry) records route templates and identifiers only.
+_FASTAPI_TELEMETRY_OFF: TelemetryConfig = {
+    "tracing": False,
+    "metrics": False,
+    "logs": False,
+    "operation_spans": False,
+    "auto_configure": False,
+}
 
 _REQUEST_ID_RE = re.compile(r"[A-Za-z0-9_-]{8,64}")
 
@@ -81,6 +91,15 @@ class RequestContextMiddleware:
         inbound = headers.get(b"x-request-id", b"").decode("latin-1")
         request_id = inbound if _REQUEST_ID_RE.fullmatch(inbound) else uuid.uuid4().hex
         scope.setdefault("state", {})["request_id"] = request_id
+        token = request_id_var.set(request_id)  # log records written while handling it carry it
+        try:
+            await self._handle(scope, receive, send, headers, request_id)
+        finally:
+            request_id_var.reset(token)
+
+    async def _handle(
+        self, scope: Scope, receive: Receive, send: Send, headers: dict[bytes, bytes], request_id: str
+    ) -> None:
         started = time.perf_counter()
         max_body = self.path_limits.get(scope.get("path", ""), self.max_body)
 
@@ -194,6 +213,7 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
 
     docs = not production
     app = FastAPI(
+        telemetry=_FASTAPI_TELEMETRY_OFF,
         title="Honeybee Security API",
         version=__version__,
         summary="Zero-trust security gateway and control plane for AI agents",
@@ -284,6 +304,14 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
         hsts=settings.cookie_secure,
         docs_paths=frozenset({"/docs", "/docs/oauth2-redirect"}),
         path_limits={"/v1/llm/chat": settings.llm_max_request_bytes},
+    )
+    # Outermost: its server span and HTTP metrics cover everything below, including the
+    # responses RequestContextMiddleware writes itself (413, 500).
+    app.add_middleware(
+        TelemetryMiddleware,
+        services=lambda: app.state.services,
+        trust_incoming_context=settings.otel_trust_incoming_context,
+        access_log_enabled=settings.access_log,
     )
     return app
 

@@ -283,7 +283,7 @@ async def _agent(
 
 
 async def seed(
-    gateway: httpx.AsyncClient,
+    api: httpx.AsyncClient,
     services: httpx.AsyncClient | None,
     *,
     tenant: str,
@@ -296,12 +296,12 @@ async def seed(
     deception: bool = True,
     assistant_daily_tokens: int = 2_000,
 ) -> SeededTenant:
-    """Configure ``tenant`` for the demo; ``gateway`` must point at the Honeybee API.
+    """Configure ``tenant`` for the demo through Honeybee's admin API (``api``; nothing else).
 
     ``services_url`` is where the *gateway* reaches the demo services. ``services`` (with the
     operator token) is only needed to plant the decoy document.
     """
-    admin = await AdminSession.login(gateway, tenant, admin_email, admin_password)
+    admin = await AdminSession.login(api, tenant, admin_email, admin_password)
     existing = await admin.ok("GET", "/v1/admin/agents")
     if any(a["slug"] == "support-bot" for a in existing["agents"]):
         raise DemoError(f"tenant {tenant!r} is already seeded; provision a new tenant to start over")
