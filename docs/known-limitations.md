@@ -70,10 +70,6 @@ Honeybee bounds what an agent can do; it does not make a manipulated agent safe.
   - Without one, all sign-ins share one per-IP bucket.
   - Anyone who knows a tenant slug and an e-mail address can lock that account for 15 minutes (RR-22).
 - **Agents authenticate with API keys**, not client certificates or workload identity (RR-30).
-- **Production mode does not require a receipt signing key** (RR-37).
-  - Without `HONEYBEE_RECEIPT_SIGNING_KEY`, each gateway process signs with an ephemeral key and logs a warning.
-  - Receipts then stop verifying after a restart and differ between replicas.
-  - The Compose deployment always sets the key.
 
 ## Data protection and compliance
 

@@ -30,16 +30,15 @@ The proposed contents of the next hardening milestone, most important first:
    - Per-tenant retention for decisions, events, incidents, LLM request records and usage rows.
    - An owner-role pruning job.
    - For the audit log, pruning writes a checkpoint entry, so the chain still verifies from the oldest kept entry ([ADR-0005](adr/0005-tamper-evident-audit-chain.md)).
-2. **Refuse to start a production gateway without a receipt signing key** (RR-37). Today it falls back to an ephemeral key per process.
-3. **MFA and single sign-on** for the dashboard: TOTP or WebAuthn, then OIDC and SAML (RR-7).
-4. **A transactional outbox for events**, so automated response survives a crash between commit and publication (RR-11, [ADR-0007](adr/0007-post-commit-event-bus.md)).
-5. **Safe retries and visible refusals** (RR-25, RR-24).
+2. **MFA and single sign-on** for the dashboard: TOTP or WebAuthn, then OIDC and SAML (RR-7).
+3. **A transactional outbox for events**, so automated response survives a crash between commit and publication (RR-11, [ADR-0007](adr/0007-post-commit-event-bus.md)).
+4. **Safe retries and visible refusals** (RR-25, RR-24).
    - An idempotency key from the agent, honoured by the gateway.
    - The execution recorded before any post-processing.
    - The resource's status kept on the tool call, with an event when a resource refuses the gateway's authorisation.
-6. **Memory writes as an information-flow sink** (RR-28). Hold writes from a tainted session, or store them with their provenance and keep them out of later prompts.
-7. **Vulnerability scanning of the pinned images in CI** (RR-29).
-8. **Dashboard image clean-up**: leave out `sharp`, and ship third-party notices ([Dashboard](#dashboard)).
+5. **Memory writes as an information-flow sink** (RR-28). Hold writes from a tainted session, or store them with their provenance and keep them out of later prompts.
+6. **Vulnerability scanning of the pinned images in CI** (RR-29).
+7. **Dashboard image clean-up**: leave out `sharp`, and ship third-party notices ([Dashboard](#dashboard)).
 
 ## Enforcement
 

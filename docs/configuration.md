@@ -26,14 +26,14 @@ With `HONEYBEE_ENV=production` the process refuses to start when:
 - `HONEYBEE_COOKIE_SECURE` is not true;
 - `HONEYBEE_DATABASE_URL` uses the development password;
 - a provider base URL is not `https://`;
-- the offline `mock` LLM provider is enabled.
+- the offline `mock` LLM provider is enabled;
+- the process serves the gateway (`HONEYBEE_API_SURFACE` is `gateway` or `all`) and
+  `HONEYBEE_RECEIPT_SIGNING_KEY` is not set. This one is checked when the API starts, so
+  operator commands such as `create-tenant` do not need the key.
 
 Production also turns off `/docs` and `/openapi.json`, makes agent errors coarse, and answers
 `/metrics` with 404 unless a metrics token is set. `honeybee gen-secrets` prints a fresh set of
 production secrets; `deploy/gen-secrets.sh` writes them as files for Compose.
-
-A missing `HONEYBEE_RECEIPT_SIGNING_KEY` is not refused: the process logs a warning and signs
-with a key that lives only as long as the process (see the table).
 
 ## Core
 
@@ -55,7 +55,7 @@ with a key that lives only as long as the process (see the table).
 | `HONEYBEE_AUDIT_HMAC_KEY` | development value | **Secret.** Audit chain key ([ADR-0005](adr/0005-tamper-evident-audit-chain.md)). Keep it away from the database |
 | `HONEYBEE_HONEYTOKEN_HMAC_KEY` | development value | **Secret.** Key for honeytoken hashes |
 | `HONEYBEE_ENCRYPTION_KEYS` | development key | **Secret.** `version:base64(32 bytes)` list, comma-separated. The highest version encrypts; older versions still decrypt, so add a new version to rotate |
-| `HONEYBEE_RECEIPT_SIGNING_KEY` | none | **Secret.** Base64 of a raw 32-byte Ed25519 private key for decision receipts. Without it each process generates its own key at start-up: receipts stop verifying after a restart and replicas disagree. Set it in production |
+| `HONEYBEE_RECEIPT_SIGNING_KEY` | none | **Secret.** Base64 of a raw 32-byte Ed25519 private key for decision receipts. Required for a production gateway, which refuses to start without it. Outside production, each process without it generates its own key at start-up and logs a warning: receipts then stop verifying after a restart, and replicas disagree |
 
 ## Dashboard sessions
 

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import base64
 import os
 import re
+import secrets
 import subprocess
 import sys
 from pathlib import Path
@@ -52,6 +54,22 @@ def test_serving_in_production_still_refuses_development_keys() -> None:
     result = _cli(["serve", "--port", "0"], {})
     assert result.returncode != 0
     assert "Refusing to start with insecure production config" in result.stderr
+
+
+def test_a_production_gateway_without_a_receipt_key_does_not_start() -> None:
+    # Every other production check passes, so only the missing receipt key stops it (RR-37).
+    env = {
+        "HONEYBEE_API_KEY_PEPPER": secrets.token_urlsafe(48),
+        "HONEYBEE_AUDIT_HMAC_KEY": secrets.token_urlsafe(48),
+        "HONEYBEE_HONEYTOKEN_HMAC_KEY": secrets.token_urlsafe(48),
+        "HONEYBEE_ENCRYPTION_KEYS": "1:" + base64.b64encode(secrets.token_bytes(32)).decode(),
+        "HONEYBEE_COOKIE_SECURE": "true",
+        # Never contacted: the process stops before it opens a connection.
+        "HONEYBEE_DATABASE_URL": "postgresql+asyncpg://honeybee_app:test-only@127.0.0.1:9/honeybee",
+    }
+    result = _cli(["serve", "--surface", "gateway", "--port", "0"], env)
+    assert result.returncode != 0
+    assert "HONEYBEE_RECEIPT_SIGNING_KEY is not set" in result.stdout + result.stderr
 
 
 def test_creating_a_tenant_twice_is_refused_with_a_message(tmp_path: Path) -> None:

@@ -88,6 +88,7 @@ class Services:
         webhook_resolver: Resolver | None = None,
         llm_providers: ProviderRegistry | None = None,
     ) -> Services:
+        receipts = _receipt_signer(settings)  # first: a refused start builds nothing else
         llm = llm_providers if llm_providers is not None else build_registry(settings)
         detectors = list(async_detectors or ())
         classifier = _llm_classifier(settings, llm)
@@ -103,11 +104,6 @@ class Services:
         else:
             limiter = MemoryRateLimiter()
         audit_key = settings.audit_hmac_key.get_secret_value().encode()
-        receipt_key = (
-            settings.receipt_signing_key.get_secret_value() if settings.receipt_signing_key else None
-        )
-        if receipt_key is None and settings.api_surface != "admin":  # only the gateway signs receipts
-            log.warning("no receipt signing key configured; using an ephemeral key")
         tracer, tracer_shutdown = build_tracer(settings)
         services = cls(
             settings=settings,
@@ -128,7 +124,7 @@ class Services:
                 default_timeout=settings.connector_timeout_seconds,
                 ssl_context=outbound_ssl_context(settings.outbound_ca_file),
             ),
-            receipts=ReceiptSigner.from_b64(receipt_key),
+            receipts=receipts,
             clock=clock or SystemClock(),
             redis=redis_client,
             llm=llm,
@@ -180,6 +176,26 @@ class Services:
         if self.tracer_shutdown is not None:
             shutdown, self.tracer_shutdown = self.tracer_shutdown, None
             await asyncio.to_thread(shutdown)  # flushes queued spans; blocks up to the export timeout
+
+
+def _receipt_signer(settings: Settings) -> ReceiptSigner:
+    """The key that signs decision receipts (ADR-0002). Only the gateway signs them.
+
+    A production gateway refuses to start without a configured key (RR-37). A key made up per
+    process would sign receipts that no resource can verify after a restart, or when another
+    replica handled the call. Outside production that fallback is kept, with a warning.
+    """
+    configured = settings.receipt_signing_key
+    if configured is not None:
+        return ReceiptSigner.from_b64(configured.get_secret_value())
+    if settings.api_surface != "admin":
+        if settings.env == "production":
+            raise ValueError(
+                "Refusing to start with insecure production config: this process serves the gateway "
+                "(HONEYBEE_API_SURFACE is gateway or all) and HONEYBEE_RECEIPT_SIGNING_KEY is not set"
+            )
+        log.warning("no receipt signing key configured; using an ephemeral key")
+    return ReceiptSigner.from_b64(None)
 
 
 def _llm_classifier(settings: Settings, llm: ProviderRegistry) -> AsyncDetector | None:
