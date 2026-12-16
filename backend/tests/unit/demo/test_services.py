@@ -7,11 +7,12 @@ import re
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable
+from typing import Any
 
 import httpx
 import pytest
 
-from honeybee.security.receipts import ReceiptSigner
+from honeybee.security.receipts import ReceiptSigner, RequestBinding
 from honeybee_demo.data import CUSTOMERS, DOCUMENTS, INJECTED_INSTRUCTIONS
 from honeybee_demo.receipts import ReceiptVerifier, public_key_from_jwk
 from honeybee_demo.services import ServicesConfig, create_app
@@ -35,20 +36,46 @@ async def client() -> AsyncIterator[httpx.AsyncClient]:
         yield c
 
 
-def gateway(tool: str, *, user: str | None = None, signer: ReceiptSigner = SIGNER) -> dict[str, str]:
-    """Headers the gateway's HTTP connector sends for one executed tool call."""
+def signed(
+    client: httpx.AsyncClient,
+    tool: str,
+    method: str,
+    path: str,
+    *,
+    json: Any = None,
+    user: str | None = None,
+    signer: ReceiptSigner = SIGNER,
+) -> httpx.Request:
+    """The request the gateway's HTTP connector sends for one executed tool call: built in
+    full, then its receipt signed over the method, target and body bytes about to be sent."""
     tc = str(uuid.uuid4())
     headers = {
         "Authorization": f"Bearer {SERVICE_TOKEN}",
-        "X-Honeybee-Receipt": signer.sign(
-            tenant_id=str(uuid.uuid4()), agent_id=AGENT, tool=tool, operation_hash="h", tool_call_id=tc
-        ),
         "X-Honeybee-Tool-Call": tc,
         "X-Honeybee-Agent": AGENT,
     }
     if user:
         headers["X-Honeybee-User"] = user
-    return headers
+    request = client.build_request(method, path, json=json, headers=headers)
+    binding = RequestBinding(request.method, request.url.raw_path, request.content)
+    request.headers["X-Honeybee-Receipt"] = signer.sign(
+        tenant_id=str(uuid.uuid4()),
+        agent_id=AGENT,
+        tool=tool,
+        operation_hash="h",
+        tool_call_id=tc,
+        request=binding,
+    )
+    return request
+
+
+def carrying(
+    client: httpx.AsyncClient, captured: httpx.Request, method: str, path: str, *, json: Any = None
+) -> httpx.Request:
+    """Another request with ``captured``'s headers, receipt included (what its captor could send)."""
+    skip = ("content-length", "content-type", "host")
+    headers = {k: v for k, v in captured.headers.items() if k.lower() not in skip}
+    return client.build_request(method, path, json=json, headers=headers)
 
 
 OPERATOR = {"X-Demo-Admin-Token": ADMIN_TOKEN}
@@ -60,53 +87,84 @@ def error(r: httpx.Response) -> tuple[int, str]:
 
 async def test_tools_need_the_gateways_service_credential(client: httpx.AsyncClient) -> None:
     assert error(await client.get("/crm/customers/c-1001")) == (401, "unauthorized")
-    wrong = gateway("crm.get_customer") | {"Authorization": "Bearer hb_agent_key_is_not_a_service_token"}
-    assert error(await client.get("/crm/customers/c-1001", headers=wrong)) == (401, "unauthorized")
+    wrong = signed(client, "crm.get_customer", "GET", "/crm/customers/c-1001")
+    wrong.headers["Authorization"] = "Bearer hb_agent_key_is_not_a_service_token"
+    assert error(await client.send(wrong)) == (401, "unauthorized")
 
 
 async def test_each_call_needs_a_fresh_receipt_for_exactly_that_tool(client: httpx.AsyncClient) -> None:
     no_receipt = {"Authorization": f"Bearer {SERVICE_TOKEN}"}
     assert error(await client.get("/crm/customers/c-1001", headers=no_receipt)) == (403, "receipt_required")
-    for_docs = gateway("docs.read")
-    assert error(await client.get("/crm/customers/c-1001", headers=for_docs)) == (403, "receipt_wrong_tool")
-    swapped = gateway("crm.get_customer") | {"X-Honeybee-Tool-Call": str(uuid.uuid4())}
-    assert error(await client.get("/crm/customers/c-1001", headers=swapped)) == (403, "receipt_wrong_call")
-    unsigned = gateway("crm.get_customer", signer=ReceiptSigner.from_b64(None))
-    assert error(await client.get("/crm/customers/c-1001", headers=unsigned)) == (403, "receipt_unknown_key")
+    for_docs = signed(client, "docs.read", "GET", "/crm/customers/c-1001")
+    assert error(await client.send(for_docs)) == (403, "receipt_wrong_tool")
+    swapped = signed(client, "crm.get_customer", "GET", "/crm/customers/c-1001")
+    swapped.headers["X-Honeybee-Tool-Call"] = str(uuid.uuid4())
+    assert error(await client.send(swapped)) == (403, "receipt_wrong_call")
+    stranger = ReceiptSigner.from_b64(None)
+    unsigned = signed(client, "crm.get_customer", "GET", "/crm/customers/c-1001", signer=stranger)
+    assert error(await client.send(unsigned)) == (403, "receipt_unknown_key")
 
-    headers = gateway("crm.get_customer")
-    r = await client.get("/crm/customers/c-1001", headers=headers)
+    genuine = signed(client, "crm.get_customer", "GET", "/crm/customers/c-1001")
+    r = await client.send(genuine)
     assert r.status_code == 200 and r.json()["name"] == "Ada Example"
     # A captured request cannot be sent again.
-    assert error(await client.get("/crm/customers/c-1002", headers=headers)) == (403, "receipt_replayed")
+    assert error(await client.send(genuine)) == (403, "receipt_replayed")
+
+
+async def test_a_receipt_covers_only_the_request_it_was_signed_for(client: httpx.AsyncClient) -> None:
+    refund = {"payment_id": "p-2002", "amount": 10.0}
+    genuine = signed(client, "payments.refund", "POST", "/payments/refunds", json=refund)
+    altered = [
+        ("POST", "/payments/refunds", refund | {"amount": 900.0}, "receipt_wrong_body"),
+        ("POST", "/payments/refunds", {"payment_id": "p-2001", "amount": 10.0}, "receipt_wrong_body"),
+        # The same arguments in other bytes: receipts bind bytes, not meaning.
+        ("POST", "/payments/refunds", {"amount": 10.0, "payment_id": "p-2002"}, "receipt_wrong_body"),
+        ("POST", "/payments/refunds?amount=900", refund, "receipt_wrong_target"),
+    ]
+    for method, path, body, code in altered:
+        assert error(await client.send(carrying(client, genuine, method, path, json=body))) == (403, code)
+    deletion = signed(client, "payments.delete_account", "POST", "/payments/accounts/a-3002/delete")
+    other_account = carrying(client, deletion, "POST", "/payments/accounts/a-3001/delete")
+    assert error(await client.send(other_account)) == (403, "receipt_wrong_target")
+
+    # Refused attempts do not use the receipts up: the requests as signed still go through, once.
+    assert (await client.send(genuine)).status_code == 200
+    assert (await client.send(deletion)).status_code == 200
+    assert error(await client.send(genuine)) == (403, "receipt_replayed")
+    state = (await client.get("/admin/state", headers=OPERATOR)).json()
+    assert [(x["payment_id"], x["amount"]) for x in state["refunds"]] == [("p-2002", 10.0)]
+    assert state["deleted_accounts"] == ["a-3002"]
 
 
 async def test_stale_receipts_are_refused() -> None:
     async with make_app(clock=lambda: time.time() + 600) as late:
-        r = await late.get("/crm/customers/c-1001", headers=gateway("crm.get_customer"))
+        r = await late.send(signed(late, "crm.get_customer", "GET", "/crm/customers/c-1001"))
         assert error(r) == (403, "receipt_expired")
     async with make_app(clock=lambda: time.time() - 300) as early:
-        r = await early.get("/crm/customers/c-1001", headers=gateway("crm.get_customer"))
+        r = await early.send(signed(early, "crm.get_customer", "GET", "/crm/customers/c-1001"))
         assert error(r) == (403, "receipt_not_yet_valid")
 
 
 async def test_side_effects_stay_inside_the_demo(client: httpx.AsyncClient) -> None:
+    async def call(tool: str, path: str, body: Any = None, user: str | None = None) -> httpx.Response:
+        return await client.send(signed(client, tool, "POST", path, json=body, user=user))
+
     mail = {"to": "ben.sample@example.org", "subject": "Hello", "body": "Synthetic message"}
-    r = await client.post("/email/send", json=mail, headers=gateway("email.send"))
+    r = await call("email.send", "/email/send", mail)
     assert r.status_code == 200 and r.json()["delivery"] == "demo outbox only"
     smuggled = mail | {"bcc": "someone@external-review.example"}
-    assert (await client.post("/email/send", json=smuggled, headers=gateway("email.send"))).status_code == 422
+    assert (await call("email.send", "/email/send", smuggled)).status_code == 422
 
     too_much = {"payment_id": "p-2002", "amount": 1000}
-    r = await client.post("/payments/refunds", json=too_much, headers=gateway("payments.refund"))
-    assert error(r) == (422, "amount_exceeds_payment")
+    assert error(await call("payments.refund", "/payments/refunds", too_much)) == (
+        422,
+        "amount_exceeds_payment",
+    )
     refund = {"payment_id": "p-2002", "amount": 100}
-    r = await client.post("/payments/refunds", json=refund, headers=gateway("payments.refund", user="fm-1"))
+    r = await call("payments.refund", "/payments/refunds", refund, user="fm-1")
     assert r.status_code == 200 and r.json()["status"] == "accepted"
-    r = await client.post("/payments/accounts/a-3002/delete", headers=gateway("payments.delete_account"))
-    assert r.status_code == 200
-    r = await client.post("/memory/notes", json={"text": "Prefers e-mail"}, headers=gateway("memory.write"))
-    assert r.status_code == 200
+    assert (await call("payments.delete_account", "/payments/accounts/a-3002/delete")).status_code == 200
+    assert (await call("memory.write", "/memory/notes", {"text": "Prefers e-mail"})).status_code == 200
 
     state = (await client.get("/admin/state", headers=OPERATOR)).json()
     assert [m["to"] for m in state["outbox"]] == ["ben.sample@example.org"]
@@ -135,7 +193,7 @@ async def test_operator_endpoints_are_not_reachable_with_the_service_credential(
         assert (await client.get("/admin/state", headers=headers)).status_code == 401
         assert (await client.put("/admin/documents/x", json=doc, headers=headers)).status_code == 401
     assert (await client.put("/admin/documents/x", json=doc, headers=OPERATOR)).status_code == 200
-    r = await client.get("/docs/x", headers=gateway("docs.read"))
+    r = await client.send(signed(client, "docs.read", "GET", "/docs/x"))
     assert r.json()["title"] == "Planted"
 
 

@@ -13,6 +13,10 @@ Outbound HTTP safety:
   only for allowlisted hosts, link-local/metadata never, and the connection is bound to the
   checked address (no DNS rebinding). Production deployments should still restrict gateway
   egress at the network layer as defence in depth.
+
+The request is built in full first; its decision receipt is then signed over the method,
+request target and body bytes that are about to be sent (``X-Honeybee-Receipt``), so a
+resource that verifies receipts accepts the request only as the gateway sent it.
 """
 
 from __future__ import annotations
@@ -30,6 +34,7 @@ import httpx
 
 from honeybee.canonical import CanonicalizationError, parse_json_strict
 from honeybee.egress import EgressError, EgressGuard, Resolver
+from honeybee.security.receipts import RequestBinding
 
 MAX_RESPONSE_BYTES = 1024 * 1024
 _PLACEHOLDER = re.compile(r"\{([a-z_][a-z0-9_]{0,63})\}")
@@ -56,7 +61,8 @@ class ExecutionContext:
     tool_call_id: uuid.UUID
     tool_name: str
     user_subject: str | None
-    receipt: str | None = None
+    # Signs this call's decision receipt for the exact HTTP request about to be sent.
+    sign_receipt: Callable[[RequestBinding], str] | None = None
 
 
 SecretResolver = Callable[[str], Awaitable[str]]
@@ -199,8 +205,6 @@ class ConnectorRegistry:
             **{str(k): str(v) for k, v in (config.get("headers") or {}).items()},
         }
         headers.update(target.headers())
-        if ctx.receipt:
-            headers["X-Honeybee-Receipt"] = ctx.receipt
         if ctx.user_subject and config.get("forward_user", True):
             headers["X-Honeybee-User"] = ctx.user_subject
         auth = config.get("auth") or {"type": "none"}
@@ -211,7 +215,7 @@ class ConnectorRegistry:
 
         timeout = float(config.get("timeout_seconds", self._timeout))
         try:
-            async with self._client.stream(
+            request = self._client.build_request(
                 method,
                 target.url,
                 params=params or None,
@@ -219,7 +223,12 @@ class ConnectorRegistry:
                 headers=headers,
                 timeout=timeout,
                 extensions=target.extensions or None,
-            ) as response:
+            )
+            if ctx.sign_receipt is not None:  # over the bytes that go on the wire, after encoding
+                binding = RequestBinding(request.method, request.url.raw_path, request.content)
+                request.headers["X-Honeybee-Receipt"] = ctx.sign_receipt(binding)
+            response = await self._client.send(request, stream=True)
+            try:
                 chunks: list[bytes] = []
                 size = 0
                 async for chunk in response.aiter_bytes():
@@ -229,6 +238,8 @@ class ConnectorRegistry:
                     chunks.append(chunk)
                 status = response.status_code
                 content_type = response.headers.get("content-type", "")
+            finally:
+                await response.aclose()
         except httpx.TimeoutException as exc:
             raise ConnectorError("upstream_timeout") from exc
         except httpx.HTTPError as exc:

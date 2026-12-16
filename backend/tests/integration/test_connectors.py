@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
+import base64
 import json
 from collections.abc import AsyncIterator
 from typing import Any
 
 import httpx
 import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from honeybee.app import create_app
 from honeybee.clock import FixedClock
 from honeybee.config import Settings
 from honeybee.db.session import Database
 from honeybee.gateway.connectors import ConnectorRegistry
+from honeybee.security.receipts import RequestBinding, verify_receipt
 from honeybee.services import Services
 from tests.integration.conftest import (
     ADMIN_PASSWORD,
@@ -137,6 +140,57 @@ async def test_gateway_injects_credentials_the_agent_never_sees(
     assert len(upstream) == before
     tools = await http_admin.ok("get", "/v1/admin/tools")
     assert "partner-api-token-123" not in json.dumps(tools)
+
+
+async def test_the_receipt_is_signed_for_the_request_exactly_as_sent(
+    http_client: httpx.AsyncClient, http_admin: Session, upstream: list[httpx.Request]
+) -> None:
+    schema = {
+        "type": "object",
+        "properties": {
+            "region": {"type": "string", "maxLength": 16},
+            "mode": {"type": "string", "maxLength": 16},
+            "text": {"type": "string", "maxLength": 64},
+        },
+        "required": ["region", "mode", "text"],
+        "additionalProperties": False,
+    }
+    connector = {
+        "type": "http",
+        "method": "POST",
+        "url": "https://api.partner.example/v1/orders/{region}/search",
+        "query": ["mode"],
+        "auth": {"type": "bearer", "secret": "partner-token"},
+    }
+    await http_admin.ok(
+        "post", "/v1/admin/tools", tool_def("orders.search", input_schema=schema, connector=connector)
+    )
+    await http_admin.ok(
+        "put", "/v1/admin/connector-secrets/partner-token", {"value": "partner-api-token-123"}
+    )
+    await publish_policy(http_admin, {"agent_roles": {"ops": {"capabilities": [{"tools": ["orders.*"]}]}}})
+    agent = await create_agent(http_admin, ["ops"])
+    r = await call(http_client, agent, "orders.search", {"region": "eu 1", "mode": "a b", "text": "zebra é"})
+    assert r.status_code == 200, r.text
+    sent = upstream[-1]
+    assert (sent.method, sent.url.raw_path) == ("POST", b"/v1/orders/eu%201/search?mode=a+b")
+    assert json.loads(sent.content) == {"text": "zebra é"}  # the arguments not used in the URL
+
+    receipt = sent.headers["x-honeybee-receipt"]
+    claims = json.loads(base64.urlsafe_b64decode(receipt.partition(".")[0]))
+    assert (claims["tool"], claims["tc"]) == ("orders.search", sent.headers["x-honeybee-tool-call"])
+    assert "zebra" not in json.dumps(claims) and "eu%201" not in json.dumps(claims)  # digests only
+    jwk = (await http_client.get("/v1/gateway/receipt-keys")).json()["keys"][0]
+    pub = Ed25519PublicKey.from_public_bytes(base64.urlsafe_b64decode(jwk["x"] + "=="))
+    as_sent = RequestBinding(sent.method, sent.url.raw_path, sent.content)
+    verify_receipt(receipt, pub, operation_hash=str(claims["op"]), request=as_sent)
+    for altered in (
+        RequestBinding("PUT", as_sent.target, as_sent.body),
+        RequestBinding("POST", b"/v1/orders/eu%201/search?mode=b", as_sent.body),
+        RequestBinding("POST", as_sent.target, json.dumps({"text": "zebra é"}).encode()),  # other bytes
+    ):
+        with pytest.raises(ValueError, match="different request"):
+            verify_receipt(receipt, pub, operation_hash=str(claims["op"]), request=altered)
 
 
 @pytest.mark.parametrize(

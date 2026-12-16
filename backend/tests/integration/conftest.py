@@ -60,9 +60,7 @@ def build_connectors(recorder: Recorder) -> ConnectorRegistry:
     async def record(args: dict[str, Any], ctx: ExecutionContext) -> Any:
         if recorder.probe is not None:
             await recorder.probe(ctx)
-        recorder.calls.append(
-            {"tool": ctx.tool_name, "args": args, "user": ctx.user_subject, "receipt": ctx.receipt}
-        )
+        recorder.calls.append({"tool": ctx.tool_name, "args": args, "user": ctx.user_subject})
         return recorder.reply if recorder.reply is not None else {"ok": True, "received": args}
 
     async def leaky(args: dict[str, Any], ctx: ExecutionContext) -> Any:

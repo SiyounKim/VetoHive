@@ -2,20 +2,32 @@
 
 The gateway attaches an Ed25519-signed receipt (``X-Honeybee-Receipt``) to every call it
 executes. A service that checks it accepts a call only when Honeybee authorized *this tool*
-for *this tool call* moments ago, and only once. A leaked service credential alone is then
-not enough to call the service, and a captured request cannot be replayed.
+for *this tool call* moments ago, only once, and only *as the gateway sent it*. A leaked
+service credential alone is then not enough to call the service, a captured request cannot
+be replayed, and a captured receipt cannot carry other arguments.
 
-Receipts are bound to the operation hash, which a service that executes calls cannot
-recompute (it covers the tool definition and the canonical arguments); binding to the tool,
-the tool call, the agent and (optionally) the tenant is what this verifier enforces. The
-gateway signs receipts for every tenant with one key, so a service that belongs to one tenant
-should pin that tenant's id.
+What this verifier enforces:
+
+* signature, freshness and single use (by tool call id);
+* the tool, the tool call and the agent, which the gateway also sends as headers, and the
+  tenant when the service pins one (the gateway signs receipts for every tenant with one key,
+  so a service that belongs to one tenant should pin that tenant's id);
+* the request itself: ``mth`` (the method), ``pth`` and ``bdy`` (SHA-256 of the request target
+  and of the body bytes, exactly as they arrived). A receipt without them is refused, which
+  also keeps receipts that the gateway hands to agents for ``authorize_only`` tools away from
+  services that only the gateway may call.
+
+Receipts also name the operation hash, which a service cannot recompute (it covers the tool
+definition and the canonical arguments); the request digests are what binds the arguments.
+They compare bytes, so anything between the gateway and the service that re-encodes the
+request (a proxy that normalises paths or rewrites bodies) makes every call fail, never pass.
 """
 
 from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import json
 import time
 from collections import OrderedDict
@@ -58,8 +70,24 @@ def public_key_from_jwk(jwk: Mapping[str, Any]) -> Ed25519PublicKey:
     return Ed25519PublicKey.from_public_bytes(_b64decode(jwk["x"]))
 
 
+def request_target(scope: Mapping[str, Any]) -> bytes:
+    """The request target as it arrived, from an ASGI scope: raw path, then ``?query`` if any.
+
+    ``raw_path`` is optional in ASGI; without it the decoded path is used, which differs from
+    what the gateway signed whenever the path was percent-encoded, so such calls fail closed.
+    """
+    raw = scope.get("raw_path")
+    path = raw if isinstance(raw, bytes) else str(scope.get("path", "")).encode()
+    query = scope.get("query_string") or b""
+    return path + b"?" + query if query else path
+
+
+def _digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
 class ReceiptVerifier:
-    """Checks signature, freshness, tool, tool call and agent; remembers receipts it accepted.
+    """Checks signature, freshness, tool, tool call, agent and the request; remembers receipts.
 
     Keys come from a static mapping (key id → public key) or from the gateway's
     ``/v1/gateway/receipt-keys`` endpoint, fetched again (at most every 10 seconds) when a
@@ -116,22 +144,37 @@ class ReceiptVerifier:
             if self._http is None:
                 await client.aclose()
 
-    async def verify(self, receipt: str, *, tool: str, tool_call_id: str, agent_id: str) -> VerifiedReceipt:
-        """``tool_call_id`` and ``agent_id`` come from the gateway's headers; both must match."""
+    async def verify(
+        self,
+        receipt: str,
+        *,
+        tool: str,
+        tool_call_id: str,
+        agent_id: str,
+        method: str,
+        target: bytes,
+        body: bytes,
+    ) -> VerifiedReceipt:
+        """Accept ``receipt`` for one incoming request, or raise :class:`ReceiptError`.
+
+        ``tool_call_id`` and ``agent_id`` come from the gateway's headers; both must match.
+        ``method``, ``target`` (see :func:`request_target`) and ``body`` describe the request
+        exactly as it arrived; the receipt must have been signed for exactly that request.
+        """
         if not receipt or len(receipt) > MAX_RECEIPT_BYTES:
             raise ReceiptError("receipt_invalid")
-        body_b64, _, sig_b64 = receipt.partition(".")
+        claims_b64, _, sig_b64 = receipt.partition(".")
         try:
-            body = _b64decode(body_b64)
+            signed = _b64decode(claims_b64)  # the receipt's own bytes; ``body`` is the request's
             signature = _b64decode(sig_b64)
-            claims = json.loads(body)
+            claims = json.loads(signed)
         except (binascii.Error, ValueError):
             raise ReceiptError("receipt_invalid") from None
         if not isinstance(claims, dict) or not isinstance(claims.get("kid"), str):
             raise ReceiptError("receipt_invalid")
         key = await self._key(claims["kid"])
         try:
-            key.verify(signature, body)
+            key.verify(signature, signed)
         except InvalidSignature:
             raise ReceiptError("receipt_bad_signature") from None
 
@@ -157,6 +200,14 @@ class ReceiptVerifier:
             raise ReceiptError("receipt_wrong_call")
         if claims.get("agt") != agent_id:
             raise ReceiptError("receipt_wrong_agent")
+        if not all(isinstance(claims.get(k), str) for k in ("mth", "pth", "bdy")):
+            raise ReceiptError("receipt_unbound")  # not issued for a request the gateway sent
+        if claims["mth"] != method.upper():
+            raise ReceiptError("receipt_wrong_method")
+        if claims["pth"] != _digest(target):
+            raise ReceiptError("receipt_wrong_target")
+        if claims["bdy"] != _digest(body):
+            raise ReceiptError("receipt_wrong_body")
         self._remember(tc, exp, now)
         return VerifiedReceipt(
             tenant_id=str(claims.get("tid")),

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import os
 import time
 import uuid
@@ -17,7 +18,7 @@ from honeybee.security.delegation import (
     verify_user_context_token,
 )
 from honeybee.security.passwords import WeakPasswordError, hash_password, verify_password
-from honeybee.security.receipts import ReceiptSigner, verify_receipt
+from honeybee.security.receipts import ReceiptSigner, RequestBinding, verify_receipt
 from honeybee.security.tokens import generate_api_key, keyed_hash, parse_api_key, verify_keyed_hash
 
 
@@ -143,6 +144,33 @@ def test_decision_receipt_roundtrip() -> None:
     other = ReceiptSigner.from_b64(None).private_key.public_key()
     with pytest.raises(ValueError, match="signature"):
         verify_receipt(receipt, other, operation_hash="op1")
+
+
+def test_receipts_for_sent_requests_name_the_request_by_digest() -> None:
+    signer = ReceiptSigner.from_b64(None)
+    pub = signer.private_key.public_key()
+    sent = RequestBinding("post", b"/orders/o-1?mode=fast", b'{"note":"zebra"}')
+    receipt = signer.sign(
+        tenant_id="t", agent_id="a", tool="orders.note", operation_hash="op1", tool_call_id="tc", request=sent
+    )
+    claims = verify_receipt(receipt, pub, operation_hash="op1", request=sent)
+    assert claims["mth"] == "POST"
+    assert claims["pth"] == hashlib.sha256(b"/orders/o-1?mode=fast").hexdigest()
+    assert claims["bdy"] == hashlib.sha256(b'{"note":"zebra"}').hexdigest()
+    body = base64.urlsafe_b64decode(receipt.partition(".")[0])
+    assert b"zebra" not in body and b"o-1" not in body  # no argument values in the header
+    for altered in (
+        RequestBinding("GET", sent.target, sent.body),
+        RequestBinding("POST", b"/orders/o-1?mode=slow", sent.body),
+        RequestBinding("POST", sent.target, b'{"note":"zebra","x":1}'),
+    ):
+        with pytest.raises(ValueError, match="different request"):
+            verify_receipt(receipt, pub, operation_hash="op1", request=altered)
+    unbound = signer.sign(
+        tenant_id="t", agent_id="a", tool="orders.note", operation_hash="op1", tool_call_id="tc"
+    )
+    with pytest.raises(ValueError, match="different request"):
+        verify_receipt(unbound, pub, operation_hash="op1", request=sent)
 
 
 def test_token_lifetime_is_checked_against_the_callers_clock() -> None:

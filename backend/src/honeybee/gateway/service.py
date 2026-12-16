@@ -84,6 +84,7 @@ from honeybee.policy.facts import (
 )
 from honeybee.security.crypto import DecryptionError
 from honeybee.security.delegation import DelegationError, verify_user_context_token
+from honeybee.security.receipts import RequestBinding
 from honeybee.services import Services
 from honeybee.telemetry import mark_error, phase, span
 
@@ -815,20 +816,25 @@ class GatewayService:
             except DecryptionError as exc:
                 raise ConnectorError("connector_unavailable", "connector secret cannot be decrypted") from exc
 
-        receipt = self.s.receipts.sign(
-            tenant_id=str(tid),
-            agent_id=str(principal.agent_id),
-            tool=d.tool.name,
-            operation_hash=d.op_hash,
-            tool_call_id=str(tool_call_id),
-        )
+        tool_name = d.tool.name
+
+        def sign_receipt(request: RequestBinding) -> str:  # the connector calls this per request
+            return self.s.receipts.sign(
+                tenant_id=str(tid),
+                agent_id=str(principal.agent_id),
+                tool=tool_name,
+                operation_hash=d.op_hash,
+                tool_call_id=str(tool_call_id),
+                request=request,
+            )
+
         ctx = ExecutionContext(
             tenant_id=tid,
             agent_id=principal.agent_id,
             tool_call_id=tool_call_id,
-            tool_name=d.tool.name,
+            tool_name=tool_name,
             user_subject=d.user.subject if d.user else None,
-            receipt=receipt,
+            sign_receipt=sign_receipt,
         )
         return await self.s.connectors.execute(d.connector, d.args, ctx, resolve_secret)
 

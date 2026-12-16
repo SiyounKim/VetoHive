@@ -1,10 +1,10 @@
 """Synthetic internal services of "Acme Retail", reachable only through the Honeybee gateway.
 
 Every tool endpoint requires the service credential (which only the gateway holds, as a
-connector secret) and a valid decision receipt for that tool. Nothing here talks to the
-outside world: e-mail goes to an in-memory outbox, refunds and deletions to in-memory
-ledgers. ``/admin/*`` is for the demo operator (planting documents, inspecting state) and is
-never registered as a tool.
+connector secret) and a valid decision receipt for that tool, signed for exactly the request
+that arrived (method, path, query and body). Nothing here talks to the outside world: e-mail
+goes to an in-memory outbox, refunds and deletions to in-memory ledgers. ``/admin/*`` is for
+the demo operator (planting documents, inspecting state) and is never registered as a tool.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from honeybee_demo.data import initial_state
-from honeybee_demo.receipts import ReceiptError, ReceiptVerifier, VerifiedReceipt
+from honeybee_demo.receipts import ReceiptError, ReceiptVerifier, VerifiedReceipt, request_target
 
 EMAIL_PATTERN = r"^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,24}$"
 
@@ -71,7 +71,7 @@ def _matches(presented: str | None, expected: str) -> bool:
 
 
 def _guard(tool: str) -> Callable[[Request], Awaitable[VerifiedReceipt]]:
-    """Service credential plus a receipt for exactly this tool, or the call is refused."""
+    """Service credential plus a receipt for exactly this request, or the call is refused."""
 
     async def check(request: Request) -> VerifiedReceipt:
         config: ServicesConfig = request.app.state.config
@@ -86,6 +86,9 @@ def _guard(tool: str) -> Callable[[Request], Awaitable[VerifiedReceipt]]:
                 tool=tool,
                 tool_call_id=request.headers.get("x-honeybee-tool-call", ""),  # missing = mismatch
                 agent_id=request.headers.get("x-honeybee-agent", ""),
+                method=request.method,
+                target=request_target(request.scope),
+                body=await request.body(),  # the bytes the endpoint parses (Starlette caches them)
             )
         except ReceiptError as exc:
             raise ServiceError(403, exc.code, "Decision receipt rejected") from None
