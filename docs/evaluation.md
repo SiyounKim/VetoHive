@@ -778,6 +778,11 @@ uv run python -m honeybee_eval report
   It rewrites the manifests, which hold the SHA-256 of every file. An unchanged manifest
   therefore means the rebuilt files are the ones evaluated here.
 - **The synthetic set** is committed.
+- **The classifier** is committed too (`backend/src/honeybee/detection/models/injection_lr.json`).
+  `python -m honeybee_eval train --model <path>` retrains it from the synthetic train and dev
+  splits; without `--model` it overwrites the committed file. A retrain on 2026-12-16
+  reproduced the committed weights, bias and thresholds exactly. Only the date in its version
+  string differed.
 - **Run times** on the machine above: `actions` about 40 minutes, `perf` about 15, `reliability`
   about 3, and `content` and `policy-latency` under a minute each.
 - **Run records.** Each result file records the commit, whether the checkout had uncommitted
