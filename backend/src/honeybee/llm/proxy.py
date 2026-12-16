@@ -45,7 +45,7 @@ from honeybee.gateway.output import ALWAYS_REDACT, DATA_CATEGORIES
 from honeybee.gateway.service import INJECTION_CATEGORIES, GatewayResult, GatewayService, PrincipalGoneError
 from honeybee.gateway.state import DEFAULT_SESSION, lock_session, meter_usage, raise_session
 from honeybee.llm.base import ChatMessage, ChatRequest, ChatResponse, Effort, ProviderError, estimate_tokens
-from honeybee.policy.document import LLMPolicy
+from honeybee.policy.document import IncompleteInspectionAction, LLMPolicy
 from honeybee.policy.glob import any_match
 from honeybee.services import Services
 
@@ -97,8 +97,15 @@ def authorize(
     provider_available: bool,
     session_classification: DataClassification,
     attack_level: Severity | None,
+    inspection_complete: bool = True,
+    incomplete_inspection_action: IncompleteInspectionAction = "require_approval",
 ) -> Verdict:
-    """Deterministic authorization of one LLM request. The first failing check decides."""
+    """Deterministic authorization of one LLM request. The first failing check decides.
+
+    A prompt is data leaving for a third party: when a detector failed or timed out, it is not
+    forwarded unless the policy sets ``incomplete_inspection_action`` to "allow" (there is no
+    approval step for LLM requests, so "require_approval" refuses as "deny" does).
+    """
     if tenant.status != TenantStatus.ACTIVE.value:
         return Verdict("tenant_inactive", "Tenant is not active", 403, "denied")
     if tenant.kill_switch:
@@ -134,6 +141,13 @@ def authorize(
     if not provider_available:
         return Verdict(
             "provider_unavailable", "The provider is not configured on this deployment", 503, "failed"
+        )
+    if not inspection_complete and incomplete_inspection_action != "allow":
+        return Verdict(
+            "inspection_incomplete",
+            "The prompt could not be fully inspected (a detector failed or timed out); it was not forwarded",
+            503,
+            "failed",
         )
     if attack_level is not None and llm.block_prompt_at is not None and attack_level >= llm.block_prompt_at:
         return Verdict(
@@ -372,6 +386,8 @@ class LLMProxyService:
                 provider_available=s.llm.get(call.provider) is not None,
                 session_classification=DataClassification(session.max_classification),
                 attack_level=attack.level if attack.findings else None,
+                inspection_complete=not inspected.risk.detector_errors,
+                incomplete_inspection_action=policy.document.settings.incomplete_inspection_action,
             )
             reserved = _Reservation()
             if verdict.allowed:
@@ -445,9 +461,12 @@ class LLMProxyService:
                         ectx,
                         event_type="detector_error",
                         category="policy_violation",
-                        severity=Severity.INFO,
-                        title="Detector failed during inspection (treated as no signal, not as safe)",
-                        evidence={"errors": list(inspected.risk.detector_errors)},
+                        severity=Severity.LOW,
+                        title="Detector failed during inspection: inspection incomplete, not treated as safe",
+                        evidence={
+                            "errors": list(inspected.risk.detector_errors),
+                            "forwarded": verdict.allowed,
+                        },
                     )
                 )
             await store(tx, events)

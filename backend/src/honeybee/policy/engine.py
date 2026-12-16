@@ -10,8 +10,9 @@ evaluation; escalations to REQUIRE_APPROVAL accumulate:
 2. **capability**: deny by default; agent roles or an unexpired grant must cover (tool, resource)
 3. **delegation**: confused-deputy check; the delegated user must hold the tool's permission
 4. **rules**: ABAC guardrails, deny-overrides, tri-state conditions (fail-closed)
-5. **risk / flow / operation**: monotonic risk escalation, session information-flow rule,
-   irreversible operations, restricted mode
+5. **risk / flow / operation**: monotonic risk escalation, incomplete inspection (a failed
+   detector) for side effects and egress, session information-flow rule, irreversible
+   operations, restricted mode
 6. **approval**: a valid approval bound to this exact operation hash satisfies
    REQUIRE_APPROVAL. It can never override DENY.
 
@@ -381,6 +382,22 @@ def evaluate(inp: PolicyInput, policy: CompiledPolicy) -> DecisionResult:
                 Decision.REQUIRE_APPROVAL,
             )
         )
+
+    if (
+        not inp.risk.inspection_complete
+        and settings.incomplete_inspection_action != "allow"
+        and (tool.side_effect >= SideEffect.WRITE or tool.egress)
+    ):
+        message = "Inspection incomplete (a detector failed or timed out): the call is not treated as safe"
+        if settings.incomplete_inspection_action == "deny":
+            return DecisionResult(
+                decision=Decision.DENY,
+                reasons=(Reason("risk", "inspection_incomplete", message, Decision.DENY),),
+                matched_rules=tuple(matched),
+                capability_source=capability,
+                policy_version=policy.version,
+            )
+        approvals.append(Reason("risk", "inspection_incomplete", message, Decision.REQUIRE_APPROVAL))
 
     if tool.egress and settings.untrusted_egress_action != "allow":
         tainted = bool(inp.session.labels & {"untrusted_content", "injection_observed"})

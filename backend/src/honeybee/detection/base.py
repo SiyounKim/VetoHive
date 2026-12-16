@@ -114,7 +114,12 @@ class RiskAssessment:
         return max((f.action for f in self.findings), default=RecommendedAction.ALLOW)
 
     def to_facts(self) -> RiskFacts:
-        return RiskFacts(score=self.score, level=self.level, categories=self.categories)
+        return RiskFacts(
+            score=self.score,
+            level=self.level,
+            categories=self.categories,
+            inspection_complete=not self.detector_errors,
+        )
 
     def merged(self, other: RiskAssessment) -> RiskAssessment:
         return RiskAssessment(

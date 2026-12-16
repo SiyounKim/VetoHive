@@ -36,6 +36,9 @@ def test_failing_detector_is_isolated_and_recorded() -> None:
     assert risk.detector_errors == ("boom:RuntimeError",)
     assert risk.level == Severity.HIGH
     assert set(risk.elapsed_ms) == {"boom", "ok"}
+    # The policy engine learns that the inspection is incomplete (W15), not just "no finding".
+    assert risk.to_facts().inspection_complete is False
+    assert DetectionEngine([Fixed("ok", Severity.HIGH)]).scan("x", CTX).to_facts().inspection_complete
 
 
 def test_aggregation_level_score_and_action() -> None:

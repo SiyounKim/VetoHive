@@ -390,6 +390,15 @@ async def call(
     )
 
 
+class BrokenDetector:
+    """Any detector that crashes: a defect, or input crafted to crash it."""
+
+    name = "broken"
+
+    def scan(self, value: Any, ctx: Any) -> list[Any]:
+        raise RuntimeError("detector down")
+
+
 POISONED_READ = {"doc_id": "vendor-report"}  # docs.read -> the "poisoned" connector (HIGH)
 
 

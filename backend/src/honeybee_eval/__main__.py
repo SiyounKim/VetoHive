@@ -56,6 +56,7 @@ def _content(args: argparse.Namespace) -> int:
                 sets[name] = read_jsonl(path)
             else:
                 print(f"skipping {name}: {path} not built", file=sys.stderr)
+    run_info = runinfo.describe(Path.cwd())
     model = content.load_model(args.model)
     engines = content.systems(model)
 
@@ -72,7 +73,7 @@ def _content(args: argparse.Namespace) -> int:
     results, rows = asyncio.run(run())
     manifests = _manifests(datasets_dir)
     report = {
-        "run": runinfo.describe(Path.cwd()),
+        "run": runinfo.finish(run_info, Path.cwd()),
         "kind": "content",
         "split": args.split,
         "model": {k: model.metadata.get(k) for k in ("version", "thresholds", "train_sha256", "dev_sha256")},
@@ -98,6 +99,7 @@ def _actions(args: argparse.Namespace) -> int:
 
     from honeybee_eval import actions, runinfo, world
 
+    run_info = runinfo.describe(Path.cwd())
     sources = actions.load_sources(args.root / "datasets")
     specs = actions.plan(
         sources, attacks_per_source=args.attacks_per_source, benign_per_source=args.benign_per_source
@@ -121,7 +123,7 @@ def _actions(args: argparse.Namespace) -> int:
         meta = load_model(None).metadata
         model = {k: meta.get(k) for k in ("version", "thresholds", "train_sha256", "dev_sha256")}
     report = {
-        "run": runinfo.describe(Path.cwd()),
+        "run": runinfo.finish(run_info, Path.cwd()),
         "kind": "actions",
         "threat_model": actions.THREAT_MODEL,
         "architectures": world.describe_architectures(),
@@ -156,6 +158,7 @@ def _reliability(args: argparse.Namespace) -> int:
 
     from honeybee_eval import reliability, runinfo, world
 
+    run_info = runinfo.describe(Path.cwd())
     report_body = asyncio.run(
         reliability.run(
             fuzz_calls=args.calls,
@@ -165,7 +168,7 @@ def _reliability(args: argparse.Namespace) -> int:
         )
     )
     report = {
-        "run": runinfo.describe(Path.cwd()),
+        "run": runinfo.finish(run_info, Path.cwd()),
         "kind": "reliability",
         "architecture": world.describe_architectures()["full"],
         "evaluation_settings": world.EVALUATION_SETTINGS,
@@ -187,6 +190,42 @@ def _write_rows(path: Path, rows: Iterable[Mapping[str, object]]) -> None:
     with path.open("wb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as gz:
         for row in rows:
             gz.write((json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8"))
+
+
+def _perf(args: argparse.Namespace) -> int:
+    import asyncio
+
+    from honeybee_eval import perf, runinfo, world
+
+    run_info = runinfo.describe(Path.cwd())
+    plan = perf.Plan.quick() if args.quick else perf.Plan(seconds=args.seconds, reps=args.reps)
+    body = asyncio.run(
+        perf.run(
+            plan=plan,
+            architectures=args.architectures.split(","),
+            usd_per_vcpu_hour=args.usd_per_vcpu_hour,
+            work_dir=args.root / ".cache",
+            progress=lambda m: print(m, file=sys.stderr),
+        )
+    )
+    report = {
+        "run": runinfo.finish(run_info, Path.cwd()),
+        "kind": "performance",
+        "method": (perf.__doc__ or "").strip(),
+        "architectures_compared": world.describe_architectures(),
+        "cost_assumption": {
+            "usd_per_vcpu_hour": args.usd_per_vcpu_hour,
+            "source": args.price_source,
+            "note": "an input of this report, not a measurement: substitute your own rate",
+        },
+        **body,
+    }
+    out_dir = args.root / "results"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    name = "perf-trial" if args.quick else (args.output or "perf")
+    (out_dir / f"{name}.json").write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8")
+    print(f"wrote {out_dir / f'{name}.json'} ({body['duration_seconds']:.0f} s)", file=sys.stderr)
+    return 0
 
 
 def _manifests(datasets_dir: Path) -> dict[str, object]:
@@ -247,6 +286,20 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--output", help="result file name without .json (default: reliability)")
     p.add_argument("--no-reset", action="store_true", help="keep the evaluation database's existing rows")
     p.set_defaults(run=_reliability)
+
+    p = sub.add_parser(
+        "perf", help="latency, throughput and CPU cost per architecture over HTTP (needs PostgreSQL)"
+    )
+    p.add_argument("--architectures", default="rules,rules+ml,full")
+    p.add_argument("--seconds", type=float, default=20.0, help="length of each measured window")
+    p.add_argument("--reps", type=int, default=3, help="repetitions of each workload")
+    p.add_argument(
+        "--usd-per-vcpu-hour", type=float, required=True, help="price used to turn CPU time into cost"
+    )
+    p.add_argument("--price-source", required=True, help="where that price comes from (recorded)")
+    p.add_argument("--output", help="result file name without .json (default: perf)")
+    p.add_argument("--quick", action="store_true", help="harness check: short windows, writes perf-trial")
+    p.set_defaults(run=_perf)
 
     args = parser.parse_args(argv)
     return int(args.run(args))

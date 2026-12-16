@@ -21,6 +21,7 @@ from honeybee.services import Services
 from tests.integration.conftest import (
     BASE_POLICY,
     AgentInfo,
+    BrokenDetector,
     Session,
     TenantInfo,
     call,
@@ -418,6 +419,33 @@ async def test_llm_request_log_needs_its_permission(
     assert len(listing["llm_requests"]) == 1
     for s in (approver, viewer):
         await s.client.aclose()
+
+
+async def test_prompts_stay_here_when_their_inspection_is_incomplete(
+    admin: Session, client: httpx.AsyncClient, llm: ScriptedLLM, services: Services
+) -> None:
+    """W15: a prompt is data leaving for a third party. With a failed detector it is not
+    forwarded, unless the policy explicitly accepts fail-open detection."""
+    agent = await setup(admin)
+    services.detection.add(BrokenDetector())
+    try:
+        r = await chat(client, agent, "Summarise the Q3 support report.")
+        assert r.status_code == 503 and error_code(r) == "inspection_incomplete", r.text
+        assert llm.requests == []
+        fail_open = {**llm_policy(), "settings": {"incomplete_inspection_action": "allow"}}
+        await publish_policy(admin, fail_open)
+        r = await chat(client, agent, "Summarise the Q3 support report.")
+        assert r.status_code == 200, r.text
+        assert len(llm.requests) == 1
+    finally:
+        services.detection.detectors.pop()
+    log = await llm_log(admin)
+    assert [(e["outcome"], e["reason_codes"]) for e in log] == [
+        ("completed", []),
+        ("failed", ["inspection_incomplete"]),
+    ]
+    errors = (await admin.ok("get", "/v1/admin/events?event_type=detector_error"))["events"]
+    assert [e["evidence"]["forwarded"] for e in errors] == [True, False]
 
 
 async def test_large_prompts_use_the_llm_body_limit(

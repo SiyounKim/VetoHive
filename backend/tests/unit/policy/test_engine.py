@@ -284,6 +284,36 @@ def test_restricted_mode() -> None:
     assert decide(reads).decision == Decision.ALLOW
 
 
+INCOMPLETE = RiskFacts(inspection_complete=False)  # a detector failed or timed out
+
+
+def test_incomplete_inspection_holds_side_effects_and_egress() -> None:
+    """W15: a failed detector is an unknown signal, not a clean one."""
+    r = decide(inp("tickets.update", risk=INCOMPLETE))
+    assert (r.decision, r.reason_codes) == (Decision.REQUIRE_APPROVAL, ["inspection_incomplete"])
+    assert decide(inp("email.send", risk=INCOMPLETE)).reason_codes == ["inspection_incomplete"]
+    # Reads and pure computation proceed: what they return is inspected on its own.
+    assert decide(inp("kb.search", risk=INCOMPLETE)).decision == Decision.ALLOW
+    assert decide(inp("calc.eval", risk=INCOMPLETE)).decision == Decision.ALLOW
+    assert decide(inp("tickets.update")).decision == Decision.ALLOW
+
+
+def test_incomplete_inspection_action_setting() -> None:
+    deny = policy(settings={"incomplete_inspection_action": "deny"})
+    r = decide(inp("tickets.update", risk=INCOMPLETE), deny)
+    assert (r.decision, r.reason_codes) == (Decision.DENY, ["inspection_incomplete"])
+    fail_open = policy(settings={"incomplete_inspection_action": "allow"})
+    assert decide(inp("tickets.update", risk=INCOMPLETE), fail_open).decision == Decision.ALLOW
+    assert P.document.settings.incomplete_inspection_action == "require_approval"
+
+
+def test_incomplete_inspection_needs_an_approval_for_this_exact_operation() -> None:
+    r = decide(inp("tickets.update", risk=INCOMPLETE, approval=_approval()))
+    assert (r.decision, r.approval_used) == (Decision.ALLOW, "appr-1")
+    other = decide(inp("tickets.update", risk=INCOMPLETE, approval=_approval(op="different-op")))
+    assert (other.decision, other.reason_codes) == (Decision.DENY, ["approval_operation_mismatch"])
+
+
 # ---- Layer 6: approvals -----------------------------------------------------------------
 
 

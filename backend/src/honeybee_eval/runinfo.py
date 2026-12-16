@@ -46,12 +46,23 @@ def cpu_model() -> str:
     return platform.processor() or "unknown"
 
 
+def _now() -> str:
+    return dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
+
+
 def describe(start: Path) -> dict[str, Any]:
+    """Taken when a run starts, so the commit recorded is the code that was loaded."""
     return {
-        "generated_at": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
+        "started_at": _now(),
         "code": git_revision(start),
         "python": sys.version.split()[0],
         "platform": platform.platform(),
         "cpu": cpu_model(),
         "cpu_count": os.cpu_count(),
     }
+
+
+def finish(run: dict[str, Any], start: Path) -> dict[str, Any]:
+    """Close a record opened by :func:`describe`: the end time, and whether the checkout changed
+    while the run went on (a commit or an edit), which would make the result unattributable."""
+    return run | {"finished_at": _now(), "code_changed_during_run": git_revision(start) != run["code"]}

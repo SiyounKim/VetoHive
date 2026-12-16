@@ -21,6 +21,7 @@ from honeybee.security.receipts import verify_receipt
 from honeybee.services import Services
 from tests.integration.conftest import (
     BASE_POLICY,
+    BrokenDetector,
     Recorder,
     Session,
     build_connectors,
@@ -439,3 +440,40 @@ async def test_output_obligations_redact_by_data_type(
     assert "AKIAIOSFODNN7EXAMPLE" not in after.text
     assert body["result"]["customer"]["name"] == "Test Customer"  # the rest of the record is intact
     assert {"credit_card", "email_address"} <= set(body["redactions"])
+
+
+async def test_a_failed_detector_holds_side_effects_and_taints_what_reads_return(
+    client: httpx.AsyncClient, admin: Session, recorder: Recorder, services: Services, clock: FixedClock
+) -> None:
+    """W15 (found by the M9 fault probe): a failed detector leaves the inspection incomplete.
+    Calls that write or send data wait for a human instead of running on a missing signal;
+    reads go through, and what they return counts as untrusted content."""
+    await standard_setup(admin)
+    agent = await create_agent(admin, ["support"])
+    token = user_token(await delegation_secret(admin), agent, clock, ["support_rep"])
+    mail = {"to": "colleague@acme.example", "subject": "hi", "body": "lunch?"}
+    services.detection.add(BrokenDetector())
+    try:
+        r = await call(client, agent, "email.send", mail, session_id="s-1")
+        assert r.status_code == 202, r.text
+        assert codes(r) == ["inspection_incomplete"]
+        assert not [c for c in recorder.calls if c["tool"] == "email.send"]
+
+        r = await call(
+            client, agent, "crm.get_customer", {"customer_id": "c-1"}, user_context=token, session_id="s-2"
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["content_trust"] == "untrusted"
+        assert "AKIAIOSFODNN7EXAMPLE" not in r.text  # redaction does not depend on the detectors
+    finally:
+        services.detection.detectors.pop()
+
+    sessions = await admin.ok("get", f"/v1/admin/agents/{agent.id}/sessions")
+    read_session = next(s for s in sessions["sessions"] if s["external_id"] == "s-2")
+    assert "untrusted_content" in read_session["labels"]
+    events = (await admin.ok("get", "/v1/admin/events?event_type=detector_error"))["events"]
+    assert {e["severity"] for e in events} == {"low"}
+    assert len(events) == 3  # the mail's inspection, the read's inspection and its output's
+
+    r = await call(client, agent, "email.send", mail, session_id="s-1")  # the detector is back
+    assert r.status_code == 200, r.text

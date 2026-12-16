@@ -12,6 +12,7 @@ I6 restricted mode never relaxes a decision
 I7 approvals never override deny, and are only usable for the exact operation hash
 I8 expired or revoked grants never change a decision
 I9 adding a deny rule never relaxes a decision
+I10 an incomplete inspection (a failed detector) never relaxes a decision
 """
 
 from __future__ import annotations
@@ -110,6 +111,7 @@ def policies(draw: st.DrawFn) -> CompiledPolicy:
             "deny_at_risk": draw(st.sampled_from([None, "high", "critical"])),
             "approval_at_risk": draw(st.sampled_from([None, "medium", "high"])),
             "restricted_mode_requires_approval": draw(st.booleans()),
+            "incomplete_inspection_action": draw(st.sampled_from(["require_approval", "deny", "allow"])),
         },
     }
     return CompiledPolicy.compile(PolicyDocument.model_validate(doc), version=1)
@@ -166,7 +168,9 @@ def inputs(draw: st.DrawFn) -> PolicyInput:
             ),
             max_classification=draw(st.sampled_from(CLASSES)),
         ),
-        risk=RiskFacts(0.5, draw(st.sampled_from(SEVERITIES)), frozenset()),
+        risk=RiskFacts(
+            0.5, draw(st.sampled_from(SEVERITIES)), frozenset(), inspection_complete=not draw(chance(10))
+        ),
         approval=approval,
     )
 
@@ -270,6 +274,14 @@ def test_i9_adding_deny_rule_never_relaxes(
     ]
     stricter = CompiledPolicy.compile(PolicyDocument.model_validate(doc), version=2)
     assert rank(evaluate(x, stricter).decision) >= rank(evaluate(x, p).decision)
+
+
+@CFG
+@given(policies(), inputs())
+def test_i10_incomplete_inspection_never_relaxes(p: CompiledPolicy, x: PolicyInput) -> None:
+    complete = replace(x, risk=replace(x.risk, inspection_complete=True))
+    incomplete = replace(x, risk=replace(x.risk, inspection_complete=False))
+    assert rank(evaluate(incomplete, p).decision) >= rank(evaluate(complete, p).decision)
 
 
 def test_anti_monotone_risk_rules_are_rejected() -> None:

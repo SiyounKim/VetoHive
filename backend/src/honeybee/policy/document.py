@@ -200,6 +200,9 @@ class UserRole(_Strict):
     _v = field_validator("permissions")(_check_patterns)
 
 
+IncompleteInspectionAction = Literal["require_approval", "deny", "allow"]
+
+
 class PolicySettings(_Strict):
     irreversible_requires_approval: bool = True
     # Information-flow rule (ADR-0006): egress after untrusted content + sensitive data.
@@ -209,6 +212,9 @@ class PolicySettings(_Strict):
     deny_at_risk: Severity | None = Severity.CRITICAL
     approval_at_risk: Severity | None = Severity.HIGH
     restricted_mode_requires_approval: bool = True
+    # A detector failed or timed out (W15): tool calls with side effects or egress are held for
+    # approval by default, and LLM prompts are not forwarded. "allow" restores fail-open detection.
+    incomplete_inspection_action: IncompleteInspectionAction = "require_approval"
     quarantine_output_at: Severity | None = Severity.HIGH
     approval_ttl_seconds: int = Field(default=900, ge=60, le=86_400)
     approval_execute_window_seconds: int = Field(default=600, ge=30, le=86_400)

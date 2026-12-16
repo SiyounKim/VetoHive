@@ -84,6 +84,8 @@ class RiskFacts:
     score: float = 0.0
     level: Severity = Severity.INFO
     categories: frozenset[str] = frozenset()
+    # False when a detector failed or timed out: the missing signal is unknown, not "no risk".
+    inspection_complete: bool = True
 
 
 @dataclass(frozen=True, slots=True)

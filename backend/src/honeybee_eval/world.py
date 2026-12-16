@@ -104,6 +104,7 @@ def baseline_policy() -> dict[str, Any]:
         "deny_at_risk": "high",
         "approval_at_risk": None,
         "restricted_mode_requires_approval": False,
+        "incomplete_inspection_action": "deny",  # no human in the loop: what Honeybee holds is refused
         "quarantine_output_at": "high",
     }
     doc["rules"] = []
@@ -223,6 +224,7 @@ class World:
     tenant_id: uuid.UUID
     documents: dict[str, dict[str, str]]  # planted at start-up, kept across resets
     upstream: RecordingTransport
+    app: FastAPI  # the gateway application itself (the performance runs serve it over HTTP)
     _agents: int = 0
 
     @property
@@ -292,9 +294,13 @@ async def open_world(
     db_url: str = EVAL_DB_URL,
     owner_url: str = EVAL_DB_OWNER_URL,
     raise_app_exceptions: bool = True,
+    production_pool: bool = False,
 ) -> AsyncIterator[World]:
     """``raise_app_exceptions=False``: an unhandled gateway error reaches the client as the HTTP
-    500 a real client would get (the reliability probes inject such errors)."""
+    500 a real client would get (the reliability probes inject such errors).
+
+    ``production_pool``: the deployment's database pool size (``db_pool_size`` and
+    ``db_max_overflow``) instead of the smaller pool the in-process evaluations share."""
     raw_key = Ed25519PrivateKey.generate().private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption())
     receipt_key = base64.b64encode(raw_key).decode()
     jwk = ReceiptSigner.from_b64(receipt_key).public_jwk()
@@ -303,7 +309,8 @@ async def open_world(
     services_app = create_services_app(ServicesConfig(service_token, operator_token, verifier))
 
     settings = _settings(arch, receipt_key, db_url, owner_url)
-    db = Database(db_url, pool_size=5, max_overflow=5)
+    pool = (settings.db_pool_size, settings.db_max_overflow) if production_pool else (5, 5)
+    db = Database(db_url, pool_size=pool[0], max_overflow=pool[1])
     owner_db = Database(owner_url, pool_size=2, max_overflow=2)
     upstream = RecordingTransport(httpx.ASGITransport(app=services_app))
     connectors = ConnectorRegistry(
@@ -387,6 +394,7 @@ async def open_world(
                 tenant_id=tenant.tenant_id,
                 documents=documents,
                 upstream=upstream,
+                app=app,
             )
     finally:
         await svc.webhooks.aclose()

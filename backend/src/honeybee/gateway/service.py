@@ -584,9 +584,10 @@ class GatewayService:
                         ectx,
                         event_type="detector_error",
                         category="policy_violation",
-                        severity=Severity.INFO,
-                        title="Detector failed during inspection (treated as no signal, not as safe)",
-                        evidence={"errors": list(risk.detector_errors)},
+                        severity=Severity.LOW,
+                        title="Detector failed during inspection: inspection incomplete, not treated as safe",
+                        evidence={"errors": list(risk.detector_errors), "decision": decision.value},
+                        action_taken=action,
                     )
                 )
             await store(tx, events)
@@ -801,6 +802,8 @@ class GatewayService:
                 tenant_id=str(tid),
             )
             value, out_risk = await scan_output(raw, engine=s.detection, ctx=out_ctx)
+            for err in out_risk.detector_errors:
+                s.metrics.detector_errors.labels(err.split(":", 1)[0]).inc()
             processed = process_output(value, obligations=d.result.obligations, risk=out_risk)
 
         async with s.db.tenant_tx(tid) as tx:
@@ -847,8 +850,24 @@ class GatewayService:
                     labels: set[str] = set()
                     if _injection_seen(processed.risk):
                         labels.add("injection_observed")
+                    if processed.risk.detector_errors:
+                        labels.add("untrusted_content")  # not fully inspected, so not trusted (W15)
                     raise_session(
                         session, labels=labels, classification=_exposure_from_findings(processed.risk)
+                    )
+                if processed.risk.detector_errors:
+                    events.append(
+                        make_event(
+                            ectx,
+                            event_type="detector_error",
+                            category="policy_violation",
+                            severity=Severity.LOW,
+                            title="Detector failed during output inspection: output treated as untrusted",
+                            evidence={
+                                "errors": list(processed.risk.detector_errors),
+                                "surface": "tool_output",
+                            },
+                        )
                     )
                 events.extend(
                     events_from_findings(
@@ -892,8 +911,10 @@ class GatewayService:
             }
             return GatewayResult(502, body)
         assert processed is not None
-        untrusted = d.tool.ingests_untrusted or any(
-            f.category in INJECTION_CATEGORIES for f in processed.risk.findings
+        untrusted = (
+            d.tool.ingests_untrusted
+            or bool(processed.risk.detector_errors)
+            or any(f.category in INJECTION_CATEGORIES for f in processed.risk.findings)
         )
         body.update(
             {
