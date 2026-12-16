@@ -392,7 +392,8 @@ deploy/smoke-test.sh
 `SMOKE_SKIP="grafana jaeger"` skips those checks. `SMOKE_EXTRA_COMPOSE` adds a Compose file,
 for example one that swaps an image.
 
-CI (`.github/workflows/ci.yml`) runs on every push and pull request:
+CI (`.github/workflows/ci.yml`) runs on every push and pull request. Dependabot's branches
+are tested through their pull requests only, so each commit runs once:
 
 | Job | What it does |
 |---|---|
@@ -419,12 +420,20 @@ multi-platform index, fixes which image is pulled, so a re-pushed tag cannot cha
 Pins must still move, or the images keep their known vulnerabilities:
 
 - **Dependabot** (`.github/dependabot.yml`) checks the Compose files, both Dockerfiles,
-  `uv.lock` and `package-lock.json` every Monday. Minor and patch updates of each ecosystem
-  come as one pull request, majors one by one, and a release is proposed once it is 7 days
-  old. PostgreSQL majors are ignored: a new major version cannot read the old data directory,
-  so it is a planned migration (`pg_upgrade`, or dump and restore). It takes effect once the
-  file is on the default branch. How Dependabot treats the Compose files and tags that are not
-  versions (distroless `nonroot` and `debug`) has not been observed yet (RR-29).
+  `uv.lock` and `package-lock.json` every Monday, and again whenever the file changes on the
+  default branch.
+  - Minor and patch updates of each ecosystem come as one pull request, and majors one by one.
+    A release is proposed once it is 7 days old.
+  - Two kinds of major update are ignored. PostgreSQL majors: a new major version cannot read
+    the old data directory, so it is a planned migration (`pg_upgrade`, or dump and restore).
+    `@types/node` majors: those types follow the Node major that CI and the images run (22).
+  - In its first run (2026-12-16) Dependabot read all five Compose images and both
+    Dockerfiles. For Valkey it proposed 8.1 to 9.2, with the tag and the digest changed
+    together, and CI passed on that pull request.
+  - For the distroless bases, whose `nonroot` and `debug` tags are not versions, it compared
+    each tag's current digest with the pin and found nothing to update.
+  - It skips the cooldown for the gcr.io images, because it finds no publication dates it can
+    verify there. A moved distroless tag is therefore proposed at once (RR-29).
 - **A weekly check** (`.github/workflows/image-pins.yml`) fails when the tag of any pin has
   moved, which is how publishers ship fixes to a release's base packages. Its log names the
   pin and the new digest.
@@ -447,8 +456,8 @@ The build tools are pinned by checksum and updated by hand: uv (in `backend/Dock
 |---|---|---|
 | Both images build (amd64) | Here, Docker 29.9.3 | Passed (M10; again in H1, from the base images pinned by digest in the `FROM` lines) |
 | Smoke test with `SMOKE_E2E=1`, Grafana checks skipped | Here, with local stand-ins for the Docker Hub images | H1: passed. The gateway answered over HTTPS only, refused plain HTTP and exported its certificate's expiry. Also: 22 of 22 scenario steps in each of two runs, 9 of 9 network checks (raw sockets refused), 11 of 11 alert rules, the Jaeger checks against the stand-in, and 22 of 22 browser tests over HTTPS. M10: passed, with 7 of 7 network checks |
-| The distroless base images are pinned to multi-platform indexes (amd64 and arm64), and their tags have not moved | Here (gcr.io) | Passed: 4 of 4 (the registry check of `image_pins.py`) |
-| Smoke test with the real `postgres`, `valkey`, `prom/prometheus`, `grafana/grafana` and `jaegertracing/jaeger` images | CI only (GitHub-hosted ubuntu-24.04) | Passed at `66085f7` on 2026-12-16, every check included. The two runs before it failed ([milestones.md](milestones.md#m10-contents)) |
+| The third-party pins are multi-platform indexes (amd64 and arm64), and their tags have not moved | Here, for the 4 gcr.io pins; in CI, for all 9 (the pins job) | Passed (the registry check of `image_pins.py`; in CI at `20a71e2`) |
+| Smoke test with the real `postgres`, `valkey`, `prom/prometheus`, `grafana/grafana` and `jaegertracing/jaeger` images | CI only (GitHub-hosted ubuntu-24.04) | H1: passed at `20a71e2` on 2026-12-16, every check included: the pinned images, raw sockets refused, Grafana, Jaeger itself and 22 of 22 browser tests over HTTPS ([milestones.md](milestones.md#h1-contents)). M10: passed at `66085f7`, after two failed runs ([milestones.md](milestones.md#m10-contents)) |
 
 Docker Hub refused pulls from this development environment (HTTP 429). The local runs
 therefore used stand-ins:
@@ -483,7 +492,8 @@ the Jaeger checks against Jaeger itself, have run only in CI.
   Jaeger 2.23.0 removed, so read traces in Jaeger's UI
   ([observability.md](observability.md#grafana-dashboard)).
 - **Pinned images age.** A pinned image keeps its known vulnerabilities until the pin is
-  updated; CI does not scan the images yet (RR-29).
+  updated, and an update is only as safe as its review. CI does not scan the images yet
+  (RR-29).
 - **The observability UIs have no Honeybee sign-in.** Prometheus and Jaeger are open to anyone
   who can reach 127.0.0.1 on the host. Grafana has its own admin password (RR-32).
 - **Single-host network isolation only.** On several hosts or in Kubernetes, rebuild the same

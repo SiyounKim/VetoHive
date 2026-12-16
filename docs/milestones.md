@@ -2,8 +2,8 @@
 
 Every number here comes from running the full backend suite (`uv run pytest -q`, unit tests
 plus integration tests against PostgreSQL 16 and Redis) at the named commit. Counts for M1–M3
-were re-run on 2026-12-15 in clean worktrees of those commits; M4 to M10 were run when the
-milestone was completed. From M8 on, the dashboard's own checks are listed in each
+were re-run on 2026-12-15 in clean worktrees of those commits; M4 to M10, and H1, were run
+when the milestone was completed. From M8 on, the dashboard's own checks are listed in each
 milestone's contents. Nothing here is a benchmark: latency and detection-quality numbers
 belong to the evaluation ([evaluation.md](evaluation.md)) and are reported only from real
 runs.
@@ -21,6 +21,7 @@ runs.
 | M8 | `d80b2af` | Operator dashboard (Next.js), detection metrics API, containment and sign-in fixes found through it | 594 passed |
 | M9 | `0f35ff6` | Evaluation of three architectures on held-out data, with intervals; fail-closed fix for incomplete inspection found by it | 686 passed |
 | M10 | `ca6891c` | Container images, Compose deployment with network segmentation, CI, metrics, traces, logs, alert rules and a Grafana dashboard | 741 passed |
+| H1 | `20a71e2` | Hardening: receipts bound to the request (`ef6b606`), TLS on the agent and resource paths, no raw sockets for agents, every image pinned by digest | 768 passed |
 
 ## H1 contents
 
@@ -41,8 +42,7 @@ Static checks:
 - **Dashboard:** only the end-to-end tests' default API address changed, to HTTPS. With Node
   22.24.0: type check and lint clean, Vitest 83 of 83.
 - **Workflows and scripts:** actionlint 1.7.12, with shellcheck 0.9.0, is clean on both
-  workflows, and shellcheck is clean on the deploy scripts. The Dependabot file parses as YAML.
-  GitHub checks it only once it is on the default branch.
+  workflows, and shellcheck is clean on the deploy scripts.
 - **Alert rules:** promtool (the stand-in's 2.45.3) loads the 11 rules, and its 13 test groups
   pass.
 - **Dependencies:** none added or changed.
@@ -70,6 +70,30 @@ Docker Hub images and the Grafana checks skipped
   socket.
 - **Dashboard.** The Playwright suite passed 22 of 22 against the containers, calling the
   gateway over HTTPS. The first run failed 4 of 22 (see the fixes below).
+
+In CI (GitHub-hosted ubuntu-24.04 runners), all five jobs passed at `20a71e2` on 2026-12-16,
+with the real images:
+
+- **Backend:** 768 tests passed, against the pinned PostgreSQL and Valkey images.
+- **Dashboard:** 83 of 83 unit tests passed.
+- **Dependency audit:** no known vulnerabilities.
+- **Image pins:** all 9 pins are multi-platform indexes with amd64 and arm64, and no tag had
+  moved.
+- **Deployment test.** Every check ran: 22 of 22 scenario steps, 9 of 9 network checks (the
+  raw sockets were refused there too), 11 of 11 alert rules, Grafana, Jaeger itself, and 22
+  of 22 browser tests over HTTPS.
+
+Dependabot ran as soon as its file was pushed, because this branch is the repository's
+default branch:
+
+- It ran four update jobs and opened five pull requests: Valkey 8.1 to 9.2, Playwright 1.63.0
+  to 1.65.2 (two packages in one group), and three npm majors (TypeScript 7, ESLint 10 and
+  `@types/node` 26).
+- Nothing is merged automatically; CI tests each pull request. The Valkey pull request
+  passed. TypeScript 7 fails the dashboard's checks.
+- One run on the Playwright group failed before testing anything: the runner's
+  packages.microsoft.com source answered 403 while Playwright installed Chromium's system
+  packages. A second run of the same commit passed.
 
 What was built:
 
@@ -130,16 +154,18 @@ Fixes found while building and testing:
     (`NODE_EXTRA_CA_CERTS`).
 - **The first version of `image_pins.py` missed references made of a variable alone**
   (`FROM ${BASE}`). Its own tests caught this before it was committed.
+- **Dependabot's first run showed two faults in the new configuration.**
+  - It proposed `@types/node` 26 for a dashboard that runs on Node 22. Majors of
+    `@types/node` are now ignored, since they move with Node itself.
+  - CI ran twice on each of its pull requests, once for the push to its branch and once
+    for the pull request. Pushes to `dependabot/**` branches no longer start CI.
 
 Not verified:
 
-- **Dependabot on these files.**
-  - Dependabot reads its configuration from the default branch only, so it has not run yet.
-  - Two things are open: whether it refreshes the digest of a `tag@digest` reference, and how
-    it handles tags that are not versions (distroless `nonroot`, `debug`).
-  - The weekly pins check reports moved tags either way.
-- **The Docker Hub pins as multi-platform indexes.** Docker Hub refused pulls here, so only CI
-  checks them.
+- **Dependabot when a distroless tag moves.** In its first run it compared the `nonroot` and
+  `debug` tags' digests with the pins and found them current. Whether it opens a pull
+  request when one moves has not been seen yet; the weekly pins check reports it either way.
+  It skips the cooldown for gcr.io images (RR-29).
 - **The cost of a handshake per resource call.** M9's performance runs were not repeated.
 - **Renewal with clients outside the stack (RR-34).**
 - **arm64 images.** Only amd64 was built.
