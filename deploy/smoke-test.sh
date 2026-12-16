@@ -13,10 +13,11 @@
 #   * an agent container on the agents network reaches the gateway and nothing else (netcheck);
 #   * the alert rules load and pass their unit tests, and the critical-event alert fires after
 #     the demo's planted credential and decoy tool were used;
-#   * Grafana provisions the dashboard and its Prometheus data source;
+#   * Grafana provisions the dashboard, and every data source it provisions passes Grafana's
+#     health check;
 #   * Jaeger received the APIs' traces, and they carry decisions but no tool arguments (read
 #     through Jaeger's API v3: 2.23.0 no longer serves the older /api/services and /api/traces
-#     search), and Grafana's Jaeger data source can query it;
+#     search);
 #   * with SMOKE_E2E=1, the dashboard's Playwright suite passes against the containers, for a
 #     tenant of its own, seeded and run through the scenario once (this also checks that a
 #     second scenario run against the same demo services holds). Needs dashboard/node_modules
@@ -169,15 +170,13 @@ def datasource_health(uid):
             return {"status": f"HTTP {exc.code}", "message": text[:200]}
 
 
-def grafana_datasource():
-    health = datasource_health("prometheus")
-    return health.get("status") == "OK", f"prometheus data source: {health.get('status')}"
-
-
-def grafana_jaeger():
-    health = datasource_health("jaeger")
-    detail = f"jaeger data source: {health.get('status')} {health.get('message')!r}"
-    return health.get("status") == "OK", detail
+def grafana_datasources():
+    # Every provisioned data source, so one added later is checked too.
+    uids = sorted(s["uid"] for s in get(f"{GRAFANA}/api/datasources", auth=grafana_admin()))
+    health = {uid: datasource_health(uid) for uid in uids}
+    ok = "prometheus" in health and all(h.get("status") == "OK" for h in health.values())
+    detail = {uid: h.get("status") if h.get("status") == "OK" else h for uid, h in health.items()}
+    return ok, f"data sources: {detail}"
 
 
 def rfc3339(seconds):
@@ -293,14 +292,13 @@ step "Grafana"
 if ! skipped grafana; then
   retry 120 check grafana-health
   check grafana-dashboard
-  retry 60 check grafana-datasource
+  retry 60 check grafana-datasources
 fi
 
 step "Jaeger"
 if ! skipped jaeger; then
   retry 60 check jaeger-services
   retry 30 check jaeger-traces
-  skipped grafana || retry 30 check grafana-jaeger
 fi
 
 step "Dashboard end to end (Playwright against the containers)"

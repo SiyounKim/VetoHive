@@ -269,14 +269,13 @@ This publishes Grafana on <http://127.0.0.1:3001> (user `admin`, password in
    - All 10 rules load, and their `promtool` unit tests pass.
    - The critical-event alert fires for the demo's decoy and honeytoken use.
 4. **Grafana and Jaeger.**
-   - Grafana is healthy, its Prometheus data source answers, and the provisioned dashboard has
-     its 20 panels.
+   - Grafana is healthy, the provisioned dashboard has its 20 panels, and every data source
+     Grafana provisions passes Grafana's health check.
    - Jaeger has traces from both APIs, with allow, deny and approval decisions. The test reads
      them through Jaeger's API v3 (`/api/v3/services` and `/api/v3/traces`): Jaeger 2.23.0 no
      longer serves the older `/api/services` and `/api/traces` search.
    - None of the tool arguments the demo sends appears in a gateway trace: the check looks
      for a customer's e-mail address, its domain and a payment id.
-   - Grafana's Jaeger data source passes Grafana's health check.
 5. **Browser tests** (`SMOKE_E2E=1`). Seed a second tenant and run the scenario once, so every
    detail page has data, then run the dashboard's Playwright suite against the stack.
 
@@ -341,6 +340,9 @@ the Jaeger checks against Jaeger itself, have run only in CI.
   unreachable, limits fall back to per-process buckets, and an alert fires.
 - **Jaeger stores traces in memory.** They are lost when it restarts. Prometheus keeps 15 days
   of data.
+- **No Jaeger data source in Grafana.** Grafana 13.4.0's Jaeger plugin calls an API that
+  Jaeger 2.23.0 removed, so read traces in Jaeger's UI
+  ([observability.md](observability.md#grafana-dashboard)).
 - **Third-party images are pinned by tag, not digest.** The two Honeybee images pin their
   bases by digest; PostgreSQL, Valkey, Prometheus, Grafana and Jaeger use tags, so a re-pushed
   tag would change what runs. Pin digests for production (RR-29).

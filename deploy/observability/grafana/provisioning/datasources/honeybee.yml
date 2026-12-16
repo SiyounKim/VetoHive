@@ -1,5 +1,14 @@
 # Grafana data sources for the Compose observability overlay (read-only: edits in the UI are refused).
+#
+# There is no Jaeger data source: the Jaeger plugin of Grafana 13.4.0 (plugin version 13.0.9)
+# still calls Jaeger's older /api/services, which Jaeger 2.23.0 no longer serves, so its health
+# check fails with 404. Read traces in Jaeger's own UI (http://127.0.0.1:16686). Stacks started
+# with the earlier provisioning kept that data source in the grafana-data volume; the entry
+# under deleteDatasources removes it at start-up.
 apiVersion: 1
+deleteDatasources:
+  - name: Jaeger
+    orgId: 1
 datasources:
   - name: Prometheus
     uid: prometheus
@@ -10,9 +19,3 @@ datasources:
     editable: false
     jsonData:
       timeInterval: 15s  # the scrape interval, so $__rate_interval covers at least four samples
-  - name: Jaeger
-    uid: jaeger
-    type: jaeger
-    access: proxy
-    url: http://jaeger:16686
-    editable: false

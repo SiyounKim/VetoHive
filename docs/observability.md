@@ -138,8 +138,8 @@ that the critical-event alert fires on the demo stack.
 
 "Honeybee overview" (`deploy/observability/grafana/dashboards/honeybee-overview.json`, uid
 `honeybee-overview`) is Grafana's home dashboard. It is provisioned read-only into the folder
-"Honeybee", with Prometheus (default) and Jaeger as read-only data sources. It has 20 panels
-in five rows:
+"Honeybee", with Prometheus as its only data source, also read-only. It has 20 panels in five
+rows:
 
 | Row | Panels |
 |---|---|
@@ -161,8 +161,13 @@ and each tile says so. The console's audit log has the exact counts.
   stand-in, 2.45.3) scraping the demo stack.
 - The layout was checked by script: unique panel ids, no overlapping panels, and every panel
   on the provisioned Prometheus data source.
-- Grafana itself was not available here (the Docker Hub pull limit). The CI smoke test checks
-  Grafana 13.4.0's health, the data source and the provisioned panels.
+- Grafana itself was not available here (the Docker Hub pull limit). In CI on 2026-12-16,
+  Grafana 13.4.0 was healthy, the dashboard had its 20 panels, and the Prometheus data source
+  passed Grafana's health check. The smoke test checks every data source Grafana provisions.
+
+Grafana has no Jaeger data source. Its Jaeger plugin (version 13.0.9 in Grafana 13.4.0) still
+calls Jaeger's older `/api/services`, which Jaeger 2.23.0 no longer serves. Its health check
+failed with 404 in CI, so it is not provisioned; read traces in Jaeger's own UI.
 
 ## Traces
 
@@ -229,9 +234,9 @@ was 11 to 19 ms ([demo-scenario.md](demo-scenario.md#recorded-runs)).
   and no access-log line (`test_spans_carry_identifiers_and_decisions_never_content`).
 - On the Compose stack, every span the local OTLP receiver got (1,288 in one run, 270 in a
   later one) had only these attribute keys and no events.
-- The CI smoke test checks Jaeger 2.23.0 through its API v3: traces from both APIs with all
-  three decisions, and none of the demo's tool arguments in them. It also checks that
-  Grafana's Jaeger data source passes Grafana's health check.
+- In CI on 2026-12-16, Jaeger 2.23.0, read through its API v3, had traces from both APIs.
+  There were 208 gateway spans, with all three decisions and none of the demo's tool
+  arguments.
 
 ## Logs
 

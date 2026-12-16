@@ -103,7 +103,10 @@ Fixes found while building and testing:
   `/api/services` and `/api/traces`, which 2.23.0 no longer serves (HTTP 404), so the first
   CI run failed there. Local runs had skipped the Jaeger checks, so only CI could find this.
   The test now uses API v3, whose routes and parameters were read from the 2.23.0 source.
-  It also checks Grafana's Jaeger data source now, which nothing had tested.
+- **Grafana's Jaeger data source could not reach Jaeger.** A health check of every data
+  source Grafana provisions, added with the fix above, failed in CI. Grafana 13.4.0's Jaeger
+  plugin still calls the removed `/api/services` and got 404. The data source is no longer
+  provisioned, and traces are read in Jaeger's UI.
 
 Not verified:
 
