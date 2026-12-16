@@ -23,6 +23,51 @@ runs.
 | M10 | `ca6891c` | Container images, Compose deployment with network segmentation, CI, metrics, traces, logs, alert rules and a Grafana dashboard | 741 passed |
 | H1 | `20a71e2` | Hardening: receipts bound to the request (`ef6b606`), TLS on the agent and resource paths, no raw sockets for agents, every image pinned by digest | 768 passed |
 
+## M11 contents
+
+M11 is the documentation milestone. It adds the reference and overview documents, checks the reference documents against the code in tests, and corrects the documents where the review found them wrong. It changes no runtime behaviour: the only code changes are the new docs tests and a corrected comment in `backend/pyproject.toml`.
+
+New documents:
+
+- **Front door:** the repository [README](../README.md).
+- **How it works:**
+  - [architecture.md](architecture.md), with six Mermaid diagrams (the README has a seventh);
+  - [development.md](development.md).
+- **Reference, checked against the code:**
+  - [api.md](api.md): every route and its permission;
+  - [database.md](database.md): every table and column;
+  - [configuration.md](configuration.md): every setting and default;
+  - [policy-language.md](policy-language.md): every policy field, condition attribute and response action.
+- **Security mappings:** [threat-mappings.md](threat-mappings.md) covers the OWASP Top 10 for LLM Applications (2026, with the crosswalk from 2025), the OWASP Top 10 for Agentic Applications and MITRE ATLAS 2026.11. A script checked all 52 ATLAS rows against the ATLAS data file.
+- **Status and plans:**
+  - [known-limitations.md](known-limitations.md);
+  - [roadmap.md](roadmap.md), with no dates;
+  - [costs.md](costs.md), estimates from the M9 measurements and the AWS Fargate price list;
+  - [dependencies.md](dependencies.md), licences of everything the images contain.
+
+`backend/tests/unit/test_docs.py` (15 tests) fails when the reference documents and the code disagree. It also fails when a cited ID does not exist (threat, residual risk, requirement, weakness, abuse case, assumption, trust boundary or ATLAS ID), or when a relative link or anchor does not resolve.
+
+What the review found, and corrected:
+
+- **Retention controls were documented but never built.** The design review (W18), SR-22 and ADR-0005 described per-tenant retention and audited pruning. None exists. The documents now say so, and RR-36 tracks it.
+- **ADR-0006 described the labels wrongly.** Injection seen in a tool output sets `injection_observed`, not `untrusted_content`, and the egress threshold is `untrusted_egress_min_classification`. The ADR has an amendment.
+- **ADR-0005 named the wrong verification path.** It is `GET /v1/admin/audit/verify`, and the chain head can be exported.
+- **`backend/pyproject.toml` claimed every runtime dependency was MIT, BSD or Apache-2.0.** certifi is MPL-2.0, and typing-extensions and part of greenlet are PSF-2.0. The comment now points to [dependencies.md](dependencies.md), and a test keeps that list complete.
+- **Licensing of the dashboard image.**
+  - It contains `sharp` with prebuilt libvips under LGPL-3.0-or-later, which the dashboard never uses.
+  - It carries no third-party licence texts.
+  - Both are on the [roadmap](roadmap.md#dashboard).
+- **A production gateway starts without a receipt signing key** and falls back to an ephemeral key per process (RR-37).
+- **Unused category.** The `context_poisoning` category has no detector ([threat-mappings.md](threat-mappings.md#not-covered)).
+- **Events record OWASP 2025 IDs.** The current list is 2026, so [threat-mappings.md](threat-mappings.md) gives the crosswalk.
+
+Verification:
+
+- **Backend:** `ruff check` and `ruff format --check` clean (183 files), `mypy --strict` clean (107 source files), `bandit -ll` no findings. The suite ran with `HONEYBEE_REQUIRE_DB_TESTS=1`: 783 passed, none skipped. That is H1's 768 plus the 15 docs tests.
+- **Diagrams:** all 11 Mermaid diagrams in the documentation rendered with Mermaid 11.17.2 in Chromium, without errors.
+- **Dashboard, workflows, scripts and images:** unchanged.
+- **Dependencies:** none added or changed. The docs tests use `packaging` and `tomllib`, which the test environment already has.
+
 ## H1 contents
 
 H1 is a hardening milestone before M11, with four parts:

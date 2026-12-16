@@ -323,7 +323,7 @@ ANTHROPIC_OK = {
     "id": "msg_01",
     "type": "message",
     "role": "assistant",
-    "model": "claude-opus-5-5",
+    "model": "example-model",
     "content": [
         {"type": "thinking", "thinking": "", "signature": "sig"},
         {"type": "text", "text": "Hello"},
@@ -359,7 +359,7 @@ async def test_anthropic_request_shape_and_response() -> None:
     upstream = Upstream(httpx2.Response(200, json=ANTHROPIC_OK))
     r = await claude(upstream).chat(
         req(
-            model="claude-opus-5-5",
+            model="example-model",
             system="be terse",
             messages=(ChatMessage("system", "extra rule"), ChatMessage("user", "hi")),
             temperature=0.7,
@@ -372,7 +372,7 @@ async def test_anthropic_request_shape_and_response() -> None:
     assert sent.headers["authorization"] == "Bearer sk-ant-test"  # how this SDK version sends API keys
     assert "anthropic-version" in sent.headers
     assert upstream.body() == {
-        "model": "claude-opus-5-5",
+        "model": "example-model",
         "max_tokens": 64,
         "messages": [{"role": "user", "content": "hi"}],
         "system": "be terse\n\nextra rule",
@@ -380,7 +380,7 @@ async def test_anthropic_request_shape_and_response() -> None:
     }  # no sampling parameters: current Claude models reject them
     assert r.text == "Hello world"  # text blocks only; the thinking block is not part of the answer
     assert (r.input_tokens, r.output_tokens) == (1110, 7)  # cache writes and reads are input tokens
-    assert (r.finish_reason, r.model, r.response_id) == ("stop", "claude-opus-5-5", "msg_01")
+    assert (r.finish_reason, r.model, r.response_id) == ("stop", "example-model", "msg_01")
 
 
 @pytest.mark.parametrize(

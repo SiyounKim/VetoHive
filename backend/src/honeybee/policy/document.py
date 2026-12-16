@@ -250,7 +250,7 @@ class LLMPolicy(_Strict):
     """Proxied model access (``POST /v1/llm/chat``). Disabled, and deny-by-default, until set."""
 
     enabled: bool = False
-    # "provider:model" patterns, e.g. "anthropic:claude-opus-5-5", "local:*". Empty = none.
+    # "provider:model" patterns, e.g. "anthropic:example-model", "local:*". Empty = none.
     allowed_models: list[str] = Field(default_factory=list, max_length=MAX_PATTERNS)
     # Agent roles that may use the proxy; empty = any agent whose API key holds ``llm:proxy``.
     agent_roles: list[str] = Field(default_factory=list, max_length=MAX_PATTERNS)

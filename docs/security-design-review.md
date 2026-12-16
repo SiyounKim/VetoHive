@@ -252,7 +252,9 @@ proxying, an output-token cap per request, and cost metering per tenant and agen
 
 **Decision.** Raw prompts and tool payloads are not retained by default. Decision logs keep
 **redacted** arguments plus SHA-256 hashes, which is enough to correlate evidence without
-storing secrets. Retention windows are configurable per tenant.
+storing secrets. Retention windows were planned per tenant; they are not implemented yet
+(found in the M11 documentation review): records are kept until an operator deletes them
+(RR-36 in the [threat model](threat-model.md)).
 
 ---
 

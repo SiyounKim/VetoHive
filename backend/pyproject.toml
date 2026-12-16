@@ -4,7 +4,8 @@ version = "0.1.0"
 description = "Honeybee Security: zero-trust security gateway, policy engine and threat detection for enterprise AI agents"
 readme = "README.md"
 requires-python = ">=3.12"
-# All runtime dependencies are permissively licensed (MIT / BSD / Apache-2.0); see docs/dependencies.md.
+# Runtime dependencies are under permissive licences except certifi (MPL-2.0, used unmodified).
+# The full list, with every licence, is docs/dependencies.md; tests/unit/test_docs.py keeps it in step.
 dependencies = [
     "fastapi>=0.168",
     "uvicorn[standard]>=0.57",

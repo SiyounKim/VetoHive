@@ -1,0 +1,141 @@
+# Known limitations
+
+What Honeybee does not do, does only in part, or has not been tested against. Each item links to where it is measured or tracked. The residual risks (RR-…) are in the [threat model](threat-model.md#8-residual-risks). Planned work is in the [roadmap](roadmap.md).
+
+This page summarises; the detail is in the linked sections. When a limitation is fixed, its residual risk is updated, and so is this page.
+
+## Contents
+
+- [Security boundaries](#security-boundaries)
+- [Detection](#detection)
+- [Reliability](#reliability)
+- [Identity and access](#identity-and-access)
+- [Data protection and compliance](#data-protection-and-compliance)
+- [LLM proxy](#llm-proxy)
+- [Deployment and operations](#deployment-and-operations)
+- [Dashboard](#dashboard)
+- [Evaluation](#evaluation)
+- [Licensing](#licensing)
+- [Not yet done at all](#not-yet-done-at-all)
+
+## Security boundaries
+
+Honeybee bounds what an agent can do; it does not make a manipulated agent safe. These limits follow from that.
+
+- **Misuse within an agent's authority.** An agent can still do anything it is allowed to do without approval, whether it was hijacked or runs compromised code. In the M9 action evaluation, a refund within the agent's authority succeeded in 89.7% (86.6–92.1) of hijacked traces under full Honeybee. Keep no-approval limits low (RR-1).
+- **Resources must refuse traffic that does not come through the gateway.**
+  - The gateway signs a receipt bound to each executed request. Checking it is up to the resource, and so is keeping agents off the resource's network.
+  - A resource that skips the check accepts any request that reaches it (RR-21, RR-23).
+  - The reference verifier keeps its replay memory per process (RR-21).
+- **Long-term memory is not an information-flow sink.** A memory write from a session that read untrusted content is held only when the memory detector flags its text. In M9, 46.1% (41.2–51.0) of planted memory texts were written (RR-28).
+- **The egress rule starts at confidential data.**
+  - Untrusted content in a session holds outbound calls only when the session or the tool handles data at or above `untrusted_egress_min_classification` (default `confidential`).
+  - INTERNAL data can still leave after an injection ([evaluation.md](evaluation.md#8-limitations)).
+- **Sessions are what the agent says they are.** An agent that starts a new session sheds its taint labels (RR-5).
+- **LLM completions do not taint the session** (RR-27). An agent in restricted mode can still use the LLM proxy (RR-20).
+- **Approvers can be fooled.** The dashboard shows the evidence and the manipulation signals, but a reviewer who approves a malicious operation lets it run (RR-9). There is no two-person rule.
+- **Tool metadata must be accurate.** Honeybee cannot tell what a tool really does. A tool registered as `read` that deletes data defeats the approval rules (RR-4).
+- **A compromised gateway exposes every connector credential** it holds (RR-2). An attacker with database write access and the audit HMAC key can rewrite the audit chain (RR-6).
+
+## Detection
+
+- **Detection is probabilistic and misses.**
+  - On the external benchmarks, the deterministic detectors marked 41.6% (34.6–48.9) of AgentDojo's injected records and 51.7% (42.8–60.4) of InjecAgent's as untrusted (RR-3).
+  - Detection is defence in depth. Access control does not depend on it.
+- **The local classifier was trained on synthetic data only**, and it helps little on the external sets ([evaluation.md](evaluation.md#8-limitations)).
+- **The optional LLM classifier has not been evaluated.** That needs an API key and authorisation to spend.
+- **`context_poisoning` has no detector.** The category exists in the taxonomy and in the gateway's injection set, but nothing raises it ([threat-mappings.md](threat-mappings.md#not-covered)).
+- **Events record OWASP Top 10 for LLM Applications 2025 IDs.**
+  - The 2026 list renumbered most risks. [threat-mappings.md](threat-mappings.md) has the crosswalk.
+  - Moving events to 2026 IDs changes the export schema.
+- **While any detector fails,** every side-effecting or egress call waits for a reviewer or is refused (RR-26). This is fail-closed by design, but it stops work.
+
+## Reliability
+
+- **Automated response is at most once.**
+  - Events are published after the transaction commits.
+  - If a process crashes in between, the events stay in the database and the console, but no incident is opened and no agent is restricted for them. M9's fault injection showed this (RR-11).
+  - Webhook delivery is best effort (RR-12).
+- **A retry after a late failure can repeat an operation.** If the gateway fails after the tool ran (for example, while inspecting the output), the agent gets HTTP 500 for an operation that happened (RR-25).
+- **Refusals by resources are recorded as executions.** A resource answering 4xx produces no event (RR-24).
+- **Per-tenant serialisation.** Audit appends and tenant-wide token budgets serialise per tenant (RR-10, RR-18).
+- **Per-process caches.**
+  - The honeytoken index can lag by up to 30 seconds on other replicas (RR-13).
+  - LLM scan deduplication is per process (RR-16).
+
+## Identity and access
+
+- **No MFA or SSO** for the dashboard. Sign-in is tenant, e-mail and password, with lockout and throttling (RR-7).
+- **Sign-in throttling needs a trusted proxy.**
+  - Without one, all sign-ins share one per-IP bucket.
+  - Anyone who knows a tenant slug and an e-mail address can lock that account for 15 minutes (RR-22).
+- **Agents authenticate with API keys**, not client certificates or workload identity (RR-30).
+- **Production mode does not require a receipt signing key** (RR-37).
+  - Without `HONEYBEE_RECEIPT_SIGNING_KEY`, each gateway process signs with an ephemeral key and logs a warning.
+  - Receipts then stop verifying after a restart and differ between replicas.
+  - The Compose deployment always sets the key.
+
+## Data protection and compliance
+
+- **No retention controls.**
+  - Decision records, security events, incidents, audit entries, LLM request records and usage rows are kept until an operator deletes them.
+  - The records hold redacted arguments, masked evidence and digests. Prompts and completions are not stored.
+  - Deleting the oldest audit entries by hand breaks chain verification from the start (RR-36, [ADR-0005](adr/0005-tamper-evident-audit-chain.md)).
+- **No backups, replication or disk encryption in the reference deployment.** These are the operator's job ([database.md](database.md)).
+- **No certification.**
+  - Honeybee is not certified against SOC 2 or ISO 27001, and no audit has taken place.
+  - The design supports future readiness: a tamper-evident audit trail, RBAC, encryption of stored secrets and versioned policies.
+  - The gaps above, retention and MFA among them, would be findings in an audit.
+- **No independent security review or penetration test** has been done. The [security design review](security-design-review.md) and the [threat model](threat-model.md) were written by the same team that built the code.
+
+## LLM proxy
+
+- **The provider adapters were tested against mocked transports, not the live APIs** (RR-15). Smoke-test each provider before enabling it.
+- **Budgets can overshoot.** A reservation uses the estimated input tokens, so a request whose real input is larger overshoots by the difference (RR-17).
+- **The completion quarantine also withholds legitimate answers** that embed remote images with query strings (RR-19).
+
+## Deployment and operations
+
+The reference deployment is one Docker Compose host. [deployment.md](deployment.md#limitations) lists its limits in full. The main ones:
+
+- **One host.** There is no database replication or failover. Rate-limit windows restart with Valkey, and traces are lost when Jaeger restarts (RR-33).
+- **Plain TCP inside the stack.** The admin API, PostgreSQL, Valkey and telemetry run on internal networks that no agent or resource joins (RR-35).
+- **A private CA, renewed by hand.** Renewal replaces the CA (RR-34).
+- **Agents share one network with the gateway.** A container run without the agent template can still spoof ARP (RR-30).
+- **No image scanning in CI.** Pinned images keep their known vulnerabilities until a pin is updated (RR-29).
+- **Monitoring gaps.** Prometheus and Jaeger have no sign-in (RR-32). An alert can miss an event in the first scrape after a process starts (RR-31).
+- **No Kubernetes manifests.** Multi-host deployments must rebuild the network segmentation themselves.
+
+## Dashboard
+
+[dashboard.md](dashboard.md#known-limitations) has the full list. The main ones:
+
+- Agent registration, connectors, the tool registry, webhooks, response rules and deception assets have no screens yet. They use the admin API.
+- Policy drafts are edited as raw JSON.
+- English only, times in UTC only, and the UI polls instead of streaming.
+
+## Evaluation
+
+[evaluation.md](evaluation.md#8-limitations) explains what the M9 numbers can and cannot be used for. In short:
+
+- The synthetic set was written by the same team as the rules.
+- The action evaluation assumes that the agent obeys every planted instruction.
+- Held operations count as prevented, although a reviewer could approve them.
+- The performance runs shared one 4-vCPU machine with every other service.
+- The cost figures in [costs.md](costs.md) are estimates built on those runs.
+
+## Licensing
+
+- **The repository has no licence file.** Until the owner chooses a licence, nobody else has permission to use, copy or modify the code. This is the owner's decision.
+- **The dashboard image ships no third-party licence texts.** It also contains `sharp` with libvips under LGPL-3.0-or-later ([dependencies.md](dependencies.md#what-needs-attention)).
+- **Grafana, in the observability overlay, is AGPL-3.0** ([deployment.md](deployment.md#image-licences)).
+
+## Not yet done at all
+
+The scope recorded in [requirements.md](requirements.md) defers these. None of them exists in the code:
+
+- multi-agent orchestration security;
+- large-scale deception;
+- custom model training;
+- SSO and SCIM;
+- connectors for specific SIEM products; generic webhooks and the CEF and JSON export exist.

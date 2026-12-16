@@ -1,0 +1,421 @@
+# Architecture
+
+Honeybee is a security gateway for enterprise AI agents. Agents send it tool calls, LLM
+requests and MCP calls. For each one it:
+
+1. authenticates the agent;
+2. inspects the content;
+3. asks a deterministic policy engine for a decision;
+4. executes allowed operations with credentials the agents never see.
+
+Every decision is recorded in a tamper-evident audit log, and security events drive incident
+response.
+
+This document describes:
+
+- the components;
+- how a request moves through them;
+- how they are deployed.
+
+The reasons for the main decisions are in the [design records](#design-records). The threats
+they answer are in the [threat model](threat-model.md), and the request and response formats
+are in the [API reference](api.md).
+
+## Contents
+
+- [Principles in the code](#principles-in-the-code)
+- [Components](#components)
+- [A tool call, step by step](#a-tool-call-step-by-step)
+- [How a decision is made](#how-a-decision-is-made)
+- [Approvals](#approvals)
+- [Sessions and information flow](#sessions-and-information-flow)
+- [Events, incidents and response](#events-incidents-and-response)
+- [LLM proxy](#llm-proxy)
+- [MCP endpoint](#mcp-endpoint)
+- [Deception module](#deception-module)
+- [Data and tenancy](#data-and-tenancy)
+- [Deployment](#deployment)
+- [Observability](#observability)
+- [Technology](#technology)
+- [Design records](#design-records)
+
+## Principles in the code
+
+| Principle | How it holds | Where |
+|---|---|---|
+| The model never authorizes | The policy engine is a pure function of the request's facts and the active policy, and it calls no model. An LLM classifier, when enabled, contributes findings like any other detector | `honeybee/policy/engine.py`, [ADR-0001](adr/0001-embedded-deterministic-policy-engine.md) |
+| Detection only escalates | A finding can turn an allow into an approval or a denial, never the reverse. A detector that fails or times out leaves the inspection incomplete, and side effects then wait for a person | [ADR-0004](adr/0004-monotonic-risk-escalation.md) |
+| Zero trust | Every request carries a credential, and the tenant comes from that credential, never from the request. Tool outputs and completions are untrusted data, scanned before the agent sees them | `honeybee/auth/`, `honeybee/gateway/output.py` |
+| Least privilege | Capabilities are deny by default. A delegated user's permissions are intersected with the agent's. Each service gets only its own secrets | [policy-language.md](policy-language.md), [deployment.md](deployment.md#secrets) |
+| Fail closed | The decision is committed before anything executes, so an error before that point executes nothing. Missing or malformed attributes make deny and approval rules apply | `honeybee/gateway/service.py`, [policy-language.md](policy-language.md#missing-or-malformed-attributes-fail-closed) |
+| Human in the loop | Irreversible operations need an approval bound to the exact operation. High-impact automated responses are proposals for a person | [Approvals](#approvals), [Events, incidents and response](#events-incidents-and-response) |
+| No retaliation | Responses act only inside the tenant: open incidents, restrict, suspend, revoke grants. The only thing that leaves the platform is a notification to the tenant's own webhooks | `honeybee/response.py` |
+| The gateway is the only way in | Agents hold no resource credentials. In the reference deployment they cannot reach resources at all, and resources can check a signed receipt on every call | [ADR-0002](adr/0002-gateway-executes-tool-calls.md), SA-1 |
+
+## Components
+
+The brief names six components, A to F. Each is a separate package or service with its own
+tests, and each control is enforced where it is implemented, independent of the others.
+
+```mermaid
+flowchart LR
+  AG["AI agents"]
+  OP["Operators<br/>(browser)"]
+  subgraph HB["Honeybee"]
+    subgraph A["A · Gateway"]
+      TC["Tool-call API"]
+      MCP["MCP endpoint"]
+      LP["LLM proxy"]
+    end
+    B["B · Policy engine<br/>pure, deterministic"]
+    C["C · Detection<br/>rules · DLP · classifiers · anomaly"]
+    D["D · Deception<br/>optional module"]
+    E["E · Events and response<br/>incidents · webhooks"]
+    CN["Connectors<br/>credential broker"]
+    ADM["Admin API"]
+    F["F · Dashboard<br/>Next.js"]
+    DB[("PostgreSQL<br/>decisions · audit · events")]
+  end
+  RS["Protected resources"]
+  PV["LLM providers"]
+  WH["SIEM and webhook receivers"]
+
+  AG --> TC
+  AG --> MCP
+  AG --> LP
+  MCP --> TC
+  TC --> C
+  TC --> B
+  TC --> CN --> RS
+  LP --> C
+  LP --> PV
+  D -. "decoys, honeytokens" .-> C
+  TC --> DB
+  LP --> DB
+  DB -- "committed events" --> E
+  E --> WH
+  OP --> F --> ADM --> DB
+```
+
+| | Component | Code | What it does | Design record |
+|---|---|---|---|---|
+| A | Provider-independent gateway | `honeybee/gateway/`, `honeybee/llm/`, `honeybee/api/gateway.py`, `honeybee/api/llm.py`, `honeybee/api/mcp.py` | The tool-call pipeline, the LLM proxy and the MCP endpoint. Connectors execute allowed calls and hold the resource credentials | [ADR-0002](adr/0002-gateway-executes-tool-calls.md), [ADR-0009](adr/0009-llm-proxy-and-mcp-endpoint.md) |
+| B | Deterministic policy engine | `honeybee/policy/` | `evaluate(PolicyInput, policy)` returns allow, require approval or deny, with reason codes and obligations. Versioned JSON policies, simulated before activation | [ADR-0001](adr/0001-embedded-deterministic-policy-engine.md), [policy-language.md](policy-language.md) |
+| C | Hybrid detection | `honeybee/detection/` | Injection rules (English and Korean), DLP, tool-call risk, behavioural anomaly, memory poisoning, a local classifier and an optional LLM classifier. Findings are inputs to the policy, never decisions | [ADR-0004](adr/0004-monotonic-risk-escalation.md), [threat-mappings.md](threat-mappings.md#detection-categories) |
+| D | Isolated deception | `honeybee/deception/`, loaded by `honeybee/plugins.py` | Decoy tools, decoy documents and honeytokens. Off unless enabled; the core never imports it | [ADR-0008](adr/0008-optional-isolated-deception-module.md) |
+| E | Incident response | `honeybee/events.py`, `eventbus.py`, `response.py`, `agent_control.py`, `webhooks.py`, `api/incidents.py` | Structured events, incidents, graduated automated responses, signed webhooks, SIEM export (JSON and CEF) | [ADR-0007](adr/0007-post-commit-event-bus.md) |
+| F | Enterprise dashboard | `dashboard/` | Operator console: approvals, incidents, events, agents, policies, audit. It reaches only the admin API | [dashboard.md](dashboard.md) |
+
+Shared pieces:
+
+| Package | What it holds |
+|---|---|
+| `honeybee/auth/` | Agent API keys, dashboard users and sessions, role-based access control |
+| `honeybee/security/` | AES-256-GCM encryption, keyed hashes, user-context (delegation) tokens, decision receipts, password hashing |
+| `honeybee/db/` | Models and tenant-scoped transactions under row-level security |
+| `honeybee/audit.py` | The per-tenant HMAC chain |
+| `honeybee/ratelimit.py` | Rate limits in Valkey, with an in-process fallback |
+| `honeybee/egress.py` | Outbound HTTP pinned to a checked address, for connectors and webhooks |
+| `honeybee/telemetry.py`, `metrics.py`, `logs.py` | Traces, Prometheus metrics and logs, all without content |
+| `honeybee/cli.py` | `serve`, `migrate`, `create-tenant`, `verify-audit`, `gen-secrets` |
+
+Two packages sit beside the product: `honeybee_demo` (synthetic protected services, the demo
+agent and the network check; [demo-scenario.md](demo-scenario.md)) and `honeybee_eval` (the
+evaluation harness; [evaluation.md](evaluation.md)).
+
+## A tool call, step by step
+
+`POST /v1/gateway/tool-calls` runs five phases (`honeybee/gateway/service.py`). Each
+database phase is a short transaction scoped to the tenant.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant AG as Agent
+  participant GW as Gateway
+  participant DT as Detection
+  participant DB as PostgreSQL
+  participant PE as Policy engine
+  participant CN as Connector
+  participant RS as Protected resource
+  participant EV as Response and webhooks
+
+  AG->>GW: tool, arguments, session id, user token, approval id (API key)
+  GW->>GW: rate limits per agent and tenant
+  GW->>DB: A. canonicalise and validate arguments, load tenant, agent, tool, session labels, verify user token
+  GW->>DT: B. scan the arguments with every detector
+  GW->>DB: C. lock session and approval, read grants and behaviour
+  GW->>PE: evaluate(facts, active policy)
+  PE-->>GW: decision, reason codes, obligations
+  GW->>DB: write decision, approval request, session labels, events, audit entry
+  DB-->>EV: committed events
+  alt deny, approval needed, or authorize-only
+    GW-->>AG: 403, 202 with an approval id, or 200 with a receipt
+  else allow
+    GW->>CN: D. execute with the gateway's credential
+    CN->>RS: HTTPS to the fixed target, receipt bound to this request
+    RS-->>CN: result (untrusted)
+    GW->>DT: E. scan the output
+    GW->>DB: record the result, raise session labels, events, audit entry
+    DB-->>EV: committed events
+    GW-->>AG: 200 with the redacted result, or quarantined
+  end
+```
+
+| Phase | What happens | Fails how |
+|---|---|---|
+| Rate limit | Per-agent and per-tenant windows in Valkey; per-process limits if Valkey is lost | 429 |
+| A. Load | Arguments canonicalised (duplicate keys, depth, size and hidden characters refused) and validated against the tool's schema. Tenant, agent, tool and session labels loaded; the user-context token verified | Invalid input becomes a policy fact that denies |
+| B. Inspect | Every detector runs on the arguments, with full-length scans past the detector window | A failing detector marks the inspection incomplete; it is never "safe" |
+| C. Decide | Session and approval rows locked; grants, behaviour and the operation hash added; the policy evaluated; decision, approval, events and audit entry committed together | Nothing runs unless this commit succeeds |
+| D. Execute | Allowed calls in `execute` mode only. The connector sends the request with the gateway's credential and a receipt bound to the method, target and body | 502 with the resource's error |
+| E. Record | The output is scanned, credentials and policy-listed types redacted, high-risk content quarantined, and session labels raised | — |
+
+In `authorize_only` mode the gateway executes nothing: it returns a signed receipt, and the
+agent's own runtime calls the resource, which verifies the receipt. Receipts are Ed25519
+signatures that expire after 120 seconds; the public key is at `GET /v1/gateway/receipt-keys`.
+
+## How a decision is made
+
+The engine checks seven layers in order. A deny ends the evaluation, and reasons to require
+approval accumulate ([policy-language.md](policy-language.md#how-a-decision-is-made)):
+
+| Layer | Checks |
+|---|---|
+| 0. Identity | Tenant active, kill switch off, agent active |
+| 1. Tool | Registered, not a decoy, enabled, arguments valid against the tool's schema |
+| 2. Capability | An agent role or an unexpired, unrevoked grant covers the tool and the resource. Nothing is allowed by default |
+| 3. Delegation | A user-context token, when present or required, is valid, and the user holds the permission the tool requires |
+| 4. Rules | Every matching tenant rule is evaluated, and any deny wins. A condition that cannot be evaluated makes deny and approval rules apply. Rules attach obligations but never grant access |
+| 5. Risk, flow, operation | Risk thresholds, incomplete inspection, the information-flow rule, irreversible operations, restricted mode |
+| 6. Approval | When approval is required, a valid approval for this exact operation allows the call once. Any other approval is a deny |
+
+The operation hash is a SHA-256 over the canonical tenant, agent, user, tool, tool definition
+hash and arguments. An approval for one operation can never authorize another.
+
+## Approvals
+
+```mermaid
+stateDiagram-v2
+  [*] --> pending: policy returns require_approval
+  pending --> approved: a person with approvals:decide approves
+  pending --> denied: a person denies
+  pending --> expired: approval_ttl_seconds pass (default 900)
+  pending --> cancelled: cancelled, agent suspended or kill switch engaged
+  approved --> consumed: the identical operation is resubmitted, re-evaluated and allowed
+  approved --> cancelled: cancelled by a person
+  approved --> [*]: execution window passes (default 600 s)
+  consumed --> [*]
+  denied --> [*]
+  expired --> [*]
+  cancelled --> [*]
+```
+
+- Approving executes nothing. The agent resubmits the same operation with the approval id,
+  and the policy engine evaluates it again with current facts. A deny at that point still
+  wins.
+- Consumption is atomic and single use. A changed argument, user or tool definition changes
+  the operation hash and is refused.
+- The user on whose behalf the agent acts cannot approve the request, unless the policy
+  explicitly allows self-approval. Each agent has a cap on pending approvals.
+- The dashboard shows the operation (tool, arguments, operation hash) apart from the agent's
+  justification, which is framed as untrusted ([dashboard.md](dashboard.md)).
+
+## Sessions and information flow
+
+Every call belongs to an agent session, and the session's labels only ever rise
+([ADR-0006](adr/0006-session-information-flow-labels.md)):
+
+- `untrusted_content` is set when a call to a tool marked `ingests_untrusted` is allowed, and
+  when an output could not be fully inspected;
+- `injection_observed` is set when an injection finding of medium severity or above is seen,
+  in a call's arguments or in an output;
+- `max_classification` is the highest data classification the session has read.
+
+Either label taints the session. A tainted session that has read data at or above
+`untrusted_egress_min_classification` (default `confidential`, counting the egress tool's own
+classification) cannot call an egress tool without approval; with `untrusted_egress_action`
+set to `deny`, the call is refused. This stops the usual indirect-injection exfiltration chain
+without relying on detection. Labels live in PostgreSQL, so losing Valkey does not reset them.
+They rely on agents passing session ids honestly (SA-4).
+
+## Events, incidents and response
+
+Security events are written in the same transaction as the decision that raised them, and
+published only after it commits ([ADR-0007](adr/0007-post-commit-event-bus.md)).
+
+```mermaid
+flowchart LR
+  SRC["Gateway · LLM proxy · sign-in ·<br/>admin API · response engine"]
+  DB[("security_events<br/>(same transaction)")]
+  BUS["Event bus<br/>after commit"]
+  RE["Response engine<br/>tenant response rules"]
+  WH["Webhook dispatcher<br/>signed, background queue"]
+  DC["Deception module<br/>(when enabled)"]
+  ACT["Incident · restrict · revoke grants ·<br/>suspension proposal · suspend (circuit breaker)"]
+  EXP["Export API<br/>JSON lines, CEF"]
+  SIEM["SIEM, SOC"]
+
+  SRC --> DB --> BUS
+  BUS --> RE --> ACT
+  BUS --> WH --> SIEM
+  BUS --> DC
+  DB --> EXP --> SIEM
+```
+
+- Rules match on severity, category, event type and detector, and their actions are graduated:
+  `create_incident`, `notify`, `restrict_agent`, `revoke_grants`, `propose_suspension`,
+  `suspend_agent` ([policy-language.md](policy-language.md#response-rules)).
+- By default, high and critical events open incidents, and deception triggers restrict the
+  agent and notify. Nothing suspends automatically by default.
+- Automatic suspension has a circuit breaker: beyond 3 in 60 minutes, suspensions become
+  proposals and a high alert is raised, so planted content cannot switch off every agent.
+- Events of type `response_action` never trigger rules.
+- Delivery to consumers is at most once per process (RR-11). The events themselves are always
+  in the database, and the cursor-based export API is the reliable integration.
+
+## LLM proxy
+
+`POST /v1/llm/chat` forwards chat requests to OpenAI, Anthropic, Gemini, an OpenAI-compatible
+local server or a mock ([ADR-0009](adr/0009-llm-proxy-and-mcp-endpoint.md)). It is off
+until the tenant policy enables it.
+
+```mermaid
+flowchart TB
+  R["Request (key scope llm:proxy)"] --> RL["Rate limit (llm- buckets)"]
+  RL --> L["A. Load tenant, agent, policy, session"]
+  L --> I["B. Redact credentials and policy types; scan every message"]
+  I --> D["C. Deterministic checks (policy llm section),<br/>budget reservation, request row, events, audit: committed"]
+  D -->|refused| X["403 / 413 / 422 / 429 / 503"]
+  D -->|allowed| P["D. Provider call under a deadline"]
+  P --> S["E. Scan the completion: quarantine or redact;<br/>settle tokens and cost; taint the session if injection was seen"]
+  S --> OK["200"]
+```
+
+The checks run in a fixed order, and the first that fails decides: tenant and agent status,
+kill switch, proxy enabled, agent role, model allowlist, caps, the provider's classification
+ceiling, provider configured, complete inspection, prompt risk. The proxy stores only SHA-256
+digests of the forwarded prompt and of the completion, never their text.
+
+## MCP endpoint
+
+`POST /v1/mcp` speaks the Model Context Protocol over Streamable HTTP with JSON responses
+(`initialize`, `ping`, `tools/list`, `tools/call`; versions 2025-11-25, 2025-06-18 and
+2025-03-26). It adds no tools and no shortcut:
+
+- `tools/list` returns exactly the gateway's tools for that agent;
+- `tools/call` runs the tool-call pipeline above, with approvals passed as
+  `_meta["honeybee/approval_id"]`;
+- session ids are HMAC-bound to the agent they were issued to, and one MCP session is one
+  information-flow session;
+- requests with an `Origin` header are refused unless the operator allowlisted it.
+
+## Deception module
+
+The module is optional and off by default ([ADR-0008](adr/0008-optional-isolated-deception-module.md)):
+
+- the core loads it by name through `honeybee/plugins.py` and never imports it, and a test
+  fails if any other core module does;
+- it imports no network, connector, egress, webhook or key-management code, and a static test
+  checks this;
+- decoy values come from a CSPRNG inside the module, and administrators cannot supply them, so
+  no real credential or customer data can end up in a decoy;
+- honeytokens are stored as keyed hashes under their own key, with a six-character hint, and
+  never appear in events, audit entries or notifications;
+- decoy tools never execute. A call is refused as an ordinary `no_capability` and raises a
+  critical event, so the agent cannot tell bait from a forbidden tool.
+
+Nothing in the module reaches outside the platform. Its only effects are events, and through
+them the tenant's own response rules.
+
+## Data and tenancy
+
+All state lives in PostgreSQL ([database.md](database.md)):
+
+- every tenant-owned table has row-level security, enabled and forced;
+- the application role cannot bypass it, and the tenant is set per transaction from the
+  authenticated credential ([ADR-0003](adr/0003-postgres-row-level-security.md));
+- sign-in lookups run as a separate role through `SECURITY DEFINER` functions;
+- the audit log is an HMAC chain per tenant, with its key outside the database, and the
+  application role can only insert and read it
+  ([ADR-0005](adr/0005-tamper-evident-audit-chain.md)).
+
+Valkey holds only rate-limit counters. Losing it loses no security state.
+
+## Deployment
+
+The reference deployment is one Docker host with Compose ([deployment.md](deployment.md)).
+The networks enforce SA-1: agents reach only the gateway, and only the gateway reaches the
+protected resources.
+
+```mermaid
+flowchart LR
+  subgraph host["One host"]
+    AG["Your agents"]
+    GW["api-gateway<br/>HTTPS 8000"]
+    ADM["api-admin"]
+    DSH["dashboard<br/>3000"]
+    PG[("postgres")]
+    VK[("valkey")]
+    RS["Protected resources"]
+    OBS["prometheus · grafana · jaeger<br/>(overlay)"]
+  end
+  OP["Operator browser"] -- "127.0.0.1" --> DSH
+  AG -- "agents · TLS" --> GW
+  GW -- "resources · TLS + receipt" --> RS
+  DSH -- "admin" --> ADM
+  GW -- "data" --> PG
+  GW -- "data" --> VK
+  ADM -- "data" --> PG
+  OBS -- "telemetry" --> GW
+  OBS -- "telemetry" --> ADM
+  GW -- "egress" --> EXT["LLM providers ·<br/>webhook receivers"]
+  ADM -- "egress" --> EXT
+```
+
+- `api-gateway` and `api-admin` run the same image with different API surfaces
+  (`HONEYBEE_API_SURFACE`). The admin API has no published port: only the dashboard reaches
+  it.
+- Every network except `egress` and the two edge networks is internal. Each container runs
+  unprivileged, without capabilities, with a read-only root file system and resource limits,
+  and gets only the secret files it lists.
+- One host means no failover (RR-33). Production needs replicated PostgreSQL and network
+  policies across hosts; Kubernetes manifests are on the [roadmap](roadmap.md).
+
+## Observability
+
+Metrics, traces and logs carry identifiers, decisions, reason codes and counts, never prompts,
+arguments or outputs. The details are in [observability.md](observability.md):
+
+- `/metrics` needs a token;
+- incoming trace context is ignored unless trusted;
+- 11 alert rules have `promtool` tests, both firing and silent.
+
+## Technology
+
+| Layer | Choice | Why |
+|---|---|---|
+| API | Python 3.12+, FastAPI, Pydantic, SQLAlchemy (async), asyncpg | Typed request models; one process serves the gateway or the admin surface |
+| Policy engine | Embedded, pure Python | Deterministic, testable with property tests, no sidecar hop; an OPA sidecar was considered ([ADR-0001](adr/0001-embedded-deterministic-policy-engine.md)) |
+| State | PostgreSQL 16 | Row-level security, transactions for write-ahead decisions |
+| Counters | Valkey 8.1 (Redis protocol, BSD-3-Clause) | Rate limits only; the client is `redis-py` |
+| Dashboard | Next.js, TypeScript, Tailwind | Server-side proxy to the admin API, nonce CSP |
+| Deployment | Docker, Compose, GitHub Actions | Images pinned by digest, CI without third-party actions |
+| Telemetry | OpenTelemetry, Prometheus, Grafana, Jaeger | Optional overlay |
+
+Licences of the runtime dependencies and images are listed in
+[dependencies.md](dependencies.md) and [deployment.md](deployment.md#image-licences).
+
+## Design records
+
+| ADR | Decision | Status |
+|---|---|---|
+| [ADR-0001](adr/0001-embedded-deterministic-policy-engine.md) | Embedded deterministic policy engine instead of an OPA sidecar | Accepted |
+| [ADR-0002](adr/0002-gateway-executes-tool-calls.md) | The gateway executes tool calls (credential brokering) | Accepted, amended in H1 |
+| [ADR-0003](adr/0003-postgres-row-level-security.md) | PostgreSQL row-level security for tenant isolation | Accepted |
+| [ADR-0004](adr/0004-monotonic-risk-escalation.md) | Detection may only escalate authorization decisions | Accepted, amended in M9 |
+| [ADR-0005](adr/0005-tamper-evident-audit-chain.md) | Tamper-evident audit log via a per-tenant HMAC chain | Accepted, amended in M11 |
+| [ADR-0006](adr/0006-session-information-flow-labels.md) | Session information-flow labels | Accepted, amended in M11 |
+| [ADR-0007](adr/0007-post-commit-event-bus.md) | Post-commit event bus and synchronous automated response | Accepted |
+| [ADR-0008](adr/0008-optional-isolated-deception-module.md) | Deception as an optional, isolated module | Accepted |
+| [ADR-0009](adr/0009-llm-proxy-and-mcp-endpoint.md) | Provider-independent LLM proxy and MCP endpoint | Accepted |

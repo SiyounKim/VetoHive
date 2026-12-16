@@ -1,0 +1,410 @@
+# API reference
+
+This page lists every HTTP route the Honeybee API serves, with the credential, scope or
+permission each one needs. `backend/tests/unit/test_docs.py` builds the application and fails
+when a route is missing from this page, or when this page names a route or permission the code
+does not have. Request and response models are in the OpenAPI schema, which a development
+server publishes (see [OpenAPI schema](#openapi-schema)).
+
+Related references: [policy-language.md](policy-language.md) (the policy document sent to
+`/v1/admin/policies`), [database.md](database.md) (what each call writes),
+[configuration.md](configuration.md) (the `HONEYBEE_*` settings named below) and
+[architecture.md](architecture.md) (how a request travels through the system).
+
+## Contents
+
+- [Conventions](#conventions)
+- [Agent-facing API (gateway surface)](#agent-facing-api-gateway-surface)
+- [Dashboard sign-in](#dashboard-sign-in)
+- [Administration](#administration)
+- [Operations](#operations)
+- [Incidents and response](#incidents-and-response)
+- [Webhooks](#webhooks)
+- [Deception](#deception)
+- [Health and metrics](#health-and-metrics)
+- [Role permissions](#role-permissions)
+- [OpenAPI schema](#openapi-schema)
+
+## Conventions
+
+### Surfaces
+
+One process serves one of three surfaces, chosen with `HONEYBEE_API_SURFACE`:
+
+| Surface | Routes | Reference deployment |
+|---|---|---|
+| `gateway` | `/v1/gateway/*`, `/v1/llm/*`, `/v1/mcp` | `api-gateway`, on the `agents` and `resources` networks, HTTPS on port 8000 ([deployment.md](deployment.md)) |
+| `admin` | `/v1/auth/*`, `/v1/admin/*` | `api-admin`, reachable only from the dashboard over the internal `admin` network |
+| `all` | both | development and tests |
+
+`/healthz`, `/readyz` and `/metrics` are served on every surface. With `HONEYBEE_DECEPTION_ENABLED=false`
+the deception routes are not mounted at all.
+
+### Credentials
+
+| Caller | Credential | Checked by |
+|---|---|---|
+| Agent | `Authorization: Bearer hb_ak_…` API key. The key carries scopes, chosen when it is created: `gateway:call`, `gateway:read`, `llm:proxy`, `mcp` (default `gateway:call` and `gateway:read`) | keyed hash (HMAC-SHA256 with a pepper) compared in constant time; the key's agent must exist, the key must not be expired or revoked |
+| Person (dashboard) | `hb_session` cookie (HttpOnly, SameSite=Strict, `Secure` in production) and, on `POST`, `PUT`, `PATCH` and `DELETE`, the `X-CSRF-Token` header returned by sign-in | server-side session with idle (30 min) and absolute (12 h) timeouts; the permission named per route below, through the person's roles |
+| End user an agent acts for | `X-Honeybee-User-Context` header (or the `user_context` body field): an HS256 token signed by the customer's backend with the tenant's delegation secret, bound to the agent (`agt`), at most 15 minutes long | the gateway; never taken from arguments or model output (T02 in [threat-model.md](threat-model.md)) |
+| Prometheus | `Authorization: Bearer <metrics token>` | constant-time comparison |
+
+The tenant is always derived from the credential. A tenant id in a body, query or header is
+never used to choose the tenant.
+
+In the tables below, **Scope** is an agent API key scope, **Permission** is a dashboard
+permission (see [Role permissions](#role-permissions)), and **public** means no credential.
+
+### Errors
+
+Every error has one shape:
+
+```json
+{"error": {"code": "forbidden", "message": "Missing permission policies:activate", "request_id": "3f0c…"}}
+```
+
+Validation errors (`422 validation_error`) add `details`, a list of `{"loc", "type"}` entries;
+submitted values are never echoed, since they may hold secrets. An unexpected failure returns
+`500 internal_error` with the message "Check the tool-call log before retrying", because the
+operation may already have run (RR-25 in [threat-model.md](threat-model.md)).
+
+Gateway decisions are not errors: a denied tool call is `403` with a decision body (below).
+
+### Request ids, caching and headers
+
+- Every response carries `X-Request-ID`. A caller may send its own (8 to 64 characters from
+  `A-Z a-z 0-9 _ -`); anything else is replaced by a random id.
+- Every response is `Cache-Control: no-store` and carries `X-Content-Type-Options: nosniff`,
+  `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` and a `default-src 'none'` content
+  security policy.
+- CORS is off unless `HONEYBEE_CORS_ORIGINS` lists origins. The reference deployment does not
+  need it: the dashboard calls the API from its own server.
+
+### Limits
+
+| Limit | Default | Setting |
+|---|---|---|
+| Request body, all routes except the LLM proxy | 256 KiB | `HONEYBEE_MAX_REQUEST_BYTES` |
+| Request body, `POST /v1/llm/chat` | 4 MiB | `HONEYBEE_LLM_MAX_REQUEST_BYTES` |
+| JSON nesting depth (gateway) | 32 | `HONEYBEE_MAX_JSON_DEPTH` |
+| Tool calls per agent per minute | 120 (or the agent's `rate_limit_per_minute`) | `HONEYBEE_DEFAULT_AGENT_RATE_PER_MINUTE` |
+| Tool calls per tenant per minute | 2,400 | `HONEYBEE_DEFAULT_TENANT_RATE_PER_MINUTE` |
+| Pending approvals per agent | 20 | `HONEYBEE_MAX_PENDING_APPROVALS_PER_AGENT` |
+
+The LLM proxy has rate-limit buckets of its own (`llm-agent`, `llm-tenant`) with the same
+limits, so model calls do not use up the tool-call budget. A limited request gets `429` with
+`Retry-After`.
+
+Gateway request bodies are parsed strictly: duplicate keys, invalid UTF-8, lone surrogates and
+over-deep nesting are refused (`400 invalid_json`), and tool arguments may not contain control,
+bidirectional or tag characters (T03).
+
+### Pagination
+
+List endpoints return newest first and take `limit` plus a cursor: `before` (approvals),
+`before_id` (events), `before_seq` (tool calls, LLM requests, audit log) or `before_number`
+(incidents). The response names the next cursor (`next_before`, `next_before_id`,
+`next_before_seq`). The SIEM export (`GET /v1/admin/events/export`) runs oldest first from
+`after_id` and returns the next cursor in the `X-Honeybee-Next-After-Id` header.
+
+### Production behaviour
+
+With `HONEYBEE_ENV=production`:
+
+- `/docs` and `/openapi.json` are not served.
+- Agents get coarse denials (`{"code": "denied"}`), with no rule ids, risk levels or
+  categories. The dashboard still shows the full reasons. Set
+  `HONEYBEE_VERBOSE_AGENT_ERRORS=true` to change this (RR-14).
+- `/metrics` answers 404 unless a metrics token is configured.
+- The process refuses to start with development keys or settings ([configuration.md](configuration.md#production-checks)).
+
+## Agent-facing API (gateway surface)
+
+| Route | Credential | Purpose |
+|---|---|---|
+| `POST /v1/gateway/tool-calls` | Scope `gateway:call` | Ask for a tool call. The gateway authorizes it, then executes it, holds it for approval, or denies it |
+| `GET /v1/gateway/tools` | Scope `gateway:read` | The tools this agent's roles and live grants cover (and decoys, when deception is on). 403 while the agent is suspended, its tenant is suspended or the kill switch is engaged (T66) |
+| `GET /v1/gateway/approvals/{approval_id}` | Scope `gateway:call` | Poll an approval created for one of this agent's calls |
+| `GET /v1/gateway/receipt-keys` | public | The Ed25519 public key (JWK) that verifies decision receipts |
+| `POST /v1/llm/chat` | Scope `llm:proxy` | A chat completion through the LLM proxy |
+| `POST /v1/mcp` | Scope `mcp` | Model Context Protocol, Streamable HTTP transport, JSON responses |
+| `GET /v1/mcp` | none | `405` with `Allow: POST`: no server-to-client stream |
+| `DELETE /v1/mcp` | none | `405` with `Allow: POST`: sessions are stateless, there is nothing to end |
+
+### `POST /v1/gateway/tool-calls`
+
+`Content-Type: application/json` is required.
+
+```json
+{
+  "tool": "payments.refund",
+  "arguments": {"order_id": "A-1001", "amount": 20},
+  "session_id": "conversation-42",
+  "approval_id": null,
+  "justification": "Customer asked for a refund of a damaged item",
+  "user_context": null
+}
+```
+
+| Field | Rules |
+|---|---|
+| `tool` | Registered tool name: lowercase dotted segments, at most 128 characters |
+| `arguments` | Object, validated against the tool's JSON Schema |
+| `session_id` | Optional, 1 to 128 of `A-Z a-z 0-9 . _ : -`. Calls with the same id share information-flow labels (ADR-0006); a call without one gets a session of its own |
+| `approval_id` | Set when retrying a call a person approved. Valid only for the exact operation (tenant, agent, delegated user, tool, tool definition and canonical arguments: the operation hash), once, before `execute_before`, and only if the call is still allowed when it is evaluated again |
+| `justification` | Optional, at most 2,000 characters. Shown to approvers as untrusted text |
+| `user_context` | Alternative to the `X-Honeybee-User-Context` header (the header wins) |
+
+Responses:
+
+| Status | `decision` / `status` | Body adds |
+|---|---|---|
+| `200` | `allow` / `executed` | `result` (the protected resource's answer, after redaction), `content_trust` (`trusted_source` or `untrusted`), `quarantined`, `redactions`, `truncated` |
+| `200` | `allow` / `authorized` | For tools registered with `execution_mode: authorize_only`: `receipt` (signed, 120 s) and `operation_hash`. The agent runs the operation itself and the resource verifies the receipt |
+| `202` | `require_approval` / `pending_approval` | `approval`: `id`, `expires_at`, `poll` (the URL to poll) |
+| `403` | `deny` / `denied` | `reasons` (coarse in production) |
+| `429` | — | `error.code` `rate_limited` (with `scope`) or `approval_queue_full`, and `Retry-After` |
+| `502` | `allow` / `failed` | The protected resource did not complete the request |
+
+Every response carries `tool_call_id` and `request_id`. Outside production, `reasons` and
+`risk` are detailed. When a resource is called, the gateway attaches `X-Honeybee-Receipt`:
+a receipt bound to the method, request target and body it sends
+([threat-model.md](threat-model.md), T69).
+
+To use an approval, poll `GET /v1/gateway/approvals/{approval_id}` until `status` is
+`approved`, then send the same request again with `approval_id` set. Approval statuses:
+`pending`, `approved`, `denied`, `expired`, `consumed`, `cancelled`.
+
+### `POST /v1/llm/chat`
+
+```json
+{
+  "provider": "anthropic",
+  "model": "example-model",
+  "system": "You are a support assistant.",
+  "messages": [{"role": "user", "content": "Summarise this ticket: …"}],
+  "max_tokens": 1024,
+  "temperature": null,
+  "effort": null,
+  "json_output": false,
+  "session_id": "conversation-42"
+}
+```
+
+`provider` is one of `openai`, `anthropic`, `gemini`, `local`, `mock`; a provider works only
+when the operator configured it. `provider:model` must match the tenant policy's
+`llm.allowed_models`. The deployment, not the caller, decides where each provider's requests
+go.
+
+On success (`200`) the body has `status` (`completed` or `quarantined`), `provider`, `model`,
+`content`, `finish_reason`, `quarantined`, `usage` (`input_tokens`, `output_tokens`,
+`cost_usd`, from the tenant's own `llm.pricing`) and `redactions` (`prompt`, `completion`). A
+quarantined completion has `content` withheld and a `quarantine.reason`.
+
+Refusals use the error envelope: `403` (tenant or agent inactive, kill switch, LLM proxy
+disabled, missing role, model not allowed, session classification too high for the
+provider, prompt blocked as an attack), `413` (prompt too long), `422` (`max_tokens` above the
+policy cap, too many messages),
+`429` (rate limit, with `Retry-After`, or daily token budget), `503` (provider not configured, or the prompt could not be fully inspected), `502` or `504` (provider error or timeout).
+Prompts and completions are never stored; `llm_requests` keeps SHA-256 digests
+([database.md](database.md#llm_requests)).
+
+### `POST /v1/mcp`
+
+JSON-RPC 2.0 over the MCP Streamable HTTP transport, with JSON responses (no event stream).
+
+- Protocol versions: `2025-11-25`, `2025-06-18`, `2025-03-26`.
+- Methods: `initialize`, `ping`, `tools/list`, `tools/call`; notifications get `202`.
+- `initialize` returns an `Mcp-Session-Id`. The id is bound to the agent by an HMAC; another
+  agent's id or a forged id gets `404` (T55). One MCP session is one information-flow session.
+- A request with an `Origin` header is refused unless the origin is in
+  `HONEYBEE_MCP_ALLOWED_ORIGINS` (DNS-rebinding protection, T56).
+- `tools/list` returns exactly what `GET /v1/gateway/tools` returns.
+- `tools/call` runs the gateway pipeline of `POST /v1/gateway/tool-calls`. A held call
+  returns `isError: true` with the approval id in `_meta["honeybee/approval_id"]`; repeat the
+  call with the same arguments and that `_meta` key once a person approves it. A justification
+  goes in `_meta["honeybee/justification"]`. Every result names the decision in `_meta`
+  (`honeybee/tool_call_id`, `honeybee/decision`, `honeybee/status`, `honeybee/content_trust`
+  and so on); an object result is also returned as `structuredContent`. Denials are results
+  with `isError: true` that the model can read; a rate limit is JSON-RPC error `-32001`.
+
+## Dashboard sign-in
+
+| Route | Credential | Purpose |
+|---|---|---|
+| `POST /v1/auth/login` | public | `{"tenant", "email", "password"}`. Sets the `hb_session` cookie, returns `csrf_token` and the user. Five failures lock the account for 15 minutes; sign-ins are also limited per client address (T29, T65) |
+| `POST /v1/auth/logout` | session | Revokes the session server-side and clears the cookie |
+| `GET /v1/auth/me` | session | The signed-in user and a fresh `csrf_token` |
+
+## Administration
+
+Tenant configuration: agents, keys, grants, tools, connector secrets, policies, users.
+
+| Route | Permission | Purpose |
+|---|---|---|
+| `GET /v1/admin/tenant` | `metrics:read` | Tenant name, status, plan and kill-switch state |
+| `POST /v1/admin/tenant/kill-switch` | `tenant:kill_switch` | Engage or release the tenant-wide emergency stop (`{"enabled", "reason"}`). Engaging denies every tool call and cancels pending approvals |
+| `POST /v1/admin/tenant/delegation-secret` | `tenant:manage` | Create or rotate the HS256 secret the customer's backend signs user-context tokens with. Shown once; tokens signed with the previous secret stop working |
+| `GET /v1/admin/users` | `users:manage` | Dashboard users |
+| `POST /v1/admin/users` | `users:manage` | Create a user with roles |
+| `PATCH /v1/admin/users/{user_id}` | `users:manage` | Change roles, name or status. A disabled user's sessions stop working at once. Administrators cannot disable themselves or drop their own `admin` role |
+| `GET /v1/admin/agents` | `agents:read` | Agents |
+| `POST /v1/admin/agents` | `agents:write` | Register an agent: slug, roles, environment, labels, limits |
+| `GET /v1/admin/agents/{agent_id}` | `agents:read` | One agent, its keys (never the secrets) and grants |
+| `PATCH /v1/admin/agents/{agent_id}` | `agents:write` | Change roles, restricted mode, limits, labels |
+| `POST /v1/admin/agents/{agent_id}/suspend` | `agents:suspend` | Quarantine an agent: every call is denied and its pending approvals are cancelled |
+| `POST /v1/admin/agents/{agent_id}/reactivate` | `agents:reactivate` | Lift a suspension (administrators only) |
+| `POST /v1/admin/agents/{agent_id}/keys` | `keys:write` | Issue an API key with scopes and an expiry. The secret is shown once |
+| `POST /v1/admin/agents/{agent_id}/keys/{key_id}/revoke` | `keys:revoke` | Revoke a key |
+| `POST /v1/admin/agents/{agent_id}/grants` | `grants:write` | Time-limited extra capability (tools × resources) for `duration_minutes`, at most the policy's `max_grant_duration_hours`, with a reason |
+| `POST /v1/admin/grants/{grant_id}/revoke` | `grants:revoke` | Revoke a grant |
+| `GET /v1/admin/tools` | `tools:read` | Registered tools |
+| `POST /v1/admin/tools` | `tools:write` | Register a tool: JSON Schema, side effect, data classification, egress, connector. The description is scanned for hidden instructions: at medium risk or above the tool is registered disabled unless the findings are acknowledged (T39) |
+| `GET /v1/admin/tools/{name}` | `tools:read` | One tool, its definition hash and description findings |
+| `PATCH /v1/admin/tools/{name}` | `tools:write` | Change a tool. A changed definition gets a new hash and version, so approvals for the old definition no longer match |
+| `GET /v1/admin/connector-secrets` | `tools:read` | Connector secret names and hints (never values) |
+| `PUT /v1/admin/connector-secrets/{name}` | `tools:write` | Store or rotate a connector credential, encrypted with AES-256-GCM (write only) |
+| `GET /v1/admin/policies` | `policies:read` | Policy versions |
+| `POST /v1/admin/policies` | `policies:write` | Create a draft version ([policy-language.md](policy-language.md)) |
+| `GET /v1/admin/policies/{version}` | `policies:read` | One version and its document |
+| `POST /v1/admin/policies/{version}/activate` | `policies:activate` | Make a version active (administrators only, separate from writing, T09) |
+| `POST /v1/admin/policies/simulate` | `policies:simulate` | Evaluate a draft document (or a stored version) for one hypothetical call: agent, tool, arguments, delegated user, session labels and risk. Nothing is executed or activated |
+
+### Tool registration
+
+The body of `POST /v1/admin/tools`:
+
+| Field | Meaning |
+|---|---|
+| `name`, `description`, `input_schema` | What agents see. The schema is a restricted JSON Schema; unknown arguments are refused |
+| `side_effect` | `none`, `read`, `write` or `irreversible`. Irreversible operations need approval by default |
+| `data_classification` | `public`, `internal`, `confidential` (default) or `restricted`: what the output may contain. Raises the session's classification |
+| `egress` | The tool sends data outside the organisation (e-mail, HTTP posts). Subject to the information-flow rule |
+| `ingests_untrusted` | The output contains third-party content (documents, web pages, e-mail). Taints the session |
+| `required_user_permission` | A user permission (from `user_roles`) the delegated end user must hold |
+| `resource_template` | How to name the resource from the arguments, for resource patterns, e.g. `customer:{customer_id}` |
+| `execution_mode` | `execute` (the gateway calls the resource) or `authorize_only` (the gateway returns a receipt) |
+| `connector` | `{"type": "http", "method", "url", "query", "auth": {"type": "bearer" \| "header", "secret"}, "headers"}`. Placeholders are allowed only in the URL path and must be declared arguments; credentials only through connector secrets; redirects are not followed. Also `mock` and `builtin` for tests and demos |
+| `egress_allowed_domains` | Expected destination domains (`*.example.com` allowed). A destination outside them raises a data-exfiltration finding, medium in a tainted session. This is a detection signal; to block, write a `deny` rule with `domain_not_in` ([policy-language.md](policy-language.md)) |
+| `is_decoy` | Marks a decoy. Use `POST /v1/admin/deception/decoy-tools` instead, which also generates the definition |
+| `acknowledge_description_findings` | Without it, a tool whose description scan reaches medium risk is registered disabled |
+
+## Operations
+
+Investigation, approvals and reporting for the dashboard and the SOC.
+
+| Route | Permission | Purpose |
+|---|---|---|
+| `GET /v1/admin/approvals` | `approvals:read` | Approvals; filters `status`, `agent_id` |
+| `GET /v1/admin/approvals/{approval_id}` | `approvals:read` | One approval, with the operation, the evidence and the untrusted justification |
+| `POST /v1/admin/approvals/{approval_id}/decision` | `approvals:decide` | Approve or deny (`{"approve": true, "note"}`). Approving opens the execution window (`approval_execute_window_seconds`). A person cannot approve an operation requested on their own behalf unless the policy sets `allow_self_approval` (T22) |
+| `POST /v1/admin/approvals/{approval_id}/cancel` | `approvals:decide` | Cancel a pending approval, with a reason |
+| `GET /v1/admin/events` | `events:read` | Security events; filters `min_severity`, `category`, `event_type`, `agent_id`, `status`, `since`, `until` |
+| `GET /v1/admin/events/export` | `events:read` | SIEM export from a cursor: `format=json` (NDJSON, `application/x-ndjson`) or `format=cef` (`text/plain`); redacted, schema-versioned records |
+| `GET /v1/admin/events/{event_id}` | `events:read` | One event with its masked evidence |
+| `PATCH /v1/admin/events/{event_id}` | `events:write` | Triage status (`new`, `acknowledged`, `resolved`, `false_positive`) and a note |
+| `GET /v1/admin/tool-calls` | `tool_calls:read` | Decision log; filters `agent_id`, `decision`, `status`, `tool` |
+| `GET /v1/admin/tool-calls/{call_id}` | `tool_calls:read` | One decision: reasons, rule ids, risk, redacted arguments, latency |
+| `GET /v1/admin/llm-requests` | `llm_requests:read` | LLM proxy log; filters `agent_id`, `outcome`, `provider` |
+| `GET /v1/admin/agents/{agent_id}/sessions` | `agents:read` | An agent's information-flow sessions and their labels |
+| `GET /v1/admin/audit` | `audit:read` | The tamper-evident audit log; filters `action`, `actor_id` |
+| `GET /v1/admin/audit/verify` | `audit:read` | Recompute the tenant's HMAC chain up to the stored chain head: `ok`, entries checked, and the first failing sequence number (`failed_seq`) if any |
+| `GET /v1/admin/overview` | `metrics:read` | Dashboard counters for the last `hours` |
+| `GET /v1/admin/usage` | `metrics:read` | Daily usage per agent: tool calls, decisions, LLM tokens and cost |
+| `GET /v1/admin/detection-metrics` | `metrics:read` | Detection counts by category and detector, and triage outcomes (false-positive share) |
+
+## Incidents and response
+
+| Route | Permission | Purpose |
+|---|---|---|
+| `GET /v1/admin/incidents` | `incidents:read` | Incidents; filters `status`, `min_severity` |
+| `GET /v1/admin/incidents/{incident_id}` | `incidents:read` | One incident with its events, timeline and response actions |
+| `PATCH /v1/admin/incidents/{incident_id}` | `incidents:write` | Status (`open`, `investigating`, `contained`, `resolved`, `closed`), assignee, summary, with a note |
+| `POST /v1/admin/incidents/{incident_id}/notes` | `incidents:write` | Add a timeline note |
+| `GET /v1/admin/response-actions` | `incidents:read` | Automatic and proposed response actions |
+| `POST /v1/admin/response-actions/{action_id}/decision` | `response:decide` | Carry out or reject a proposed action (`{"approve": true, "note"}`), for example a suspension the circuit breaker turned into a proposal (T41) |
+
+Response actions act only on Honeybee's own objects: restrict or suspend an agent, revoke its
+grants or keys, notify. Nothing is ever sent against an external system.
+
+## Webhooks
+
+| Route | Permission | Purpose |
+|---|---|---|
+| `GET /v1/admin/webhooks` | `webhooks:manage` | Webhook endpoints and delivery status |
+| `POST /v1/admin/webhooks` | `webhooks:manage` | Add an endpoint: URL (https in production), minimum severity, event types. Returns the signing secret once |
+| `PATCH /v1/admin/webhooks/{webhook_id}` | `webhooks:manage` | Change or disable an endpoint |
+| `DELETE /v1/admin/webhooks/{webhook_id}` | `webhooks:manage` | Remove an endpoint |
+| `POST /v1/admin/webhooks/{webhook_id}/rotate-secret` | `webhooks:manage` | New signing secret, shown once |
+| `POST /v1/admin/webhooks/{webhook_id}/test` | `webhooks:manage` | Send a test notification and report the result |
+
+Deliveries are `POST` requests with the JSON body `{"id", "type", "created_at", "tenant_id",
+"data"}` and these headers:
+
+| Header | Content |
+|---|---|
+| `X-Honeybee-Signature` | `t=<unix seconds>,v1=<hex HMAC-SHA256(secret, "<t>." + body)>` |
+| `X-Honeybee-Delivery-Id` | Unique per delivery: use it to drop duplicates |
+| `X-Honeybee-Webhook-Id`, `X-Honeybee-Notification` | Endpoint id and notification type |
+
+Receivers should recompute the signature and refuse timestamps more than 300 seconds old;
+`honeybee.webhooks.verify_signature` is a reference implementation. Delivery is best effort
+(at most 3 attempts, 5 s timeout); the export API is the reliable path (RR-12).
+
+## Deception
+
+Mounted when `HONEYBEE_DECEPTION_ENABLED` is true (the default). See
+[ADR-0008](adr/0008-optional-isolated-deception-module.md).
+
+| Route | Permission | Purpose |
+|---|---|---|
+| `GET /v1/admin/deception/assets` | `deception:manage` | Honeytokens, decoy documents and decoy tools, with hints and trigger counts (never token values) |
+| `POST /v1/admin/deception/honeytokens` | `deception:manage` | Generate a honeytoken of a given type, with a label and a note on where it will be planted. The value comes from a CSPRNG and is returned once; only an HMAC and a hint are stored |
+| `POST /v1/admin/deception/decoy-documents` | `deception:manage` | Generate a synthetic decoy document (`finance`, `it` or `hr` theme) with one embedded honeytoken, returned once for planting |
+| `POST /v1/admin/deception/decoy-tools` | `deception:manage` | Register a decoy tool: any call to it is denied as `no_capability` and raises a critical event |
+| `POST /v1/admin/deception/assets/{asset_id}/deactivate` | `deception:manage` | Retire an asset |
+
+## Health and metrics
+
+| Route | Credential | Purpose |
+|---|---|---|
+| `GET /healthz` | public | Liveness: `{"status": "ok"}` |
+| `GET /readyz` | public | Readiness: `200` when PostgreSQL answers, `503` otherwise. Redis or Valkey being down is reported as `degraded` and does not fail readiness (rate limits continue per process) |
+| `GET /metrics` | metrics token | Prometheus metrics ([observability.md](observability.md)). Without a token configured: served outside production, `404` in production |
+
+## Role permissions
+
+Dashboard users hold one or more roles. Every route above checks one permission on the server;
+the dashboard hiding a control is a convenience only.
+
+| Role | Permissions |
+|---|---|
+| `admin` | All permissions (`*`) |
+| `security_analyst` | Read access, plus `events:write`, `incidents:write`, `audit:read`, `agents:suspend`, `keys:revoke`, `grants:revoke`, `tenant:kill_switch`, `response:decide` |
+| `approver` | `approvals:read`, `approvals:decide`, `agents:read`, `tools:read`, `events:read` |
+| `policy_author` | Read access, plus `policies:write`, `policies:simulate` |
+| `agent_manager` | Read access, plus `agents:write`, `keys:write`, `keys:revoke`, `tools:write`, `grants:write`, `grants:revoke` |
+| `viewer` | Read access |
+
+Read access is `agents:read`, `tools:read`, `policies:read`, `approvals:read`, `events:read`,
+`incidents:read`, `tool_calls:read`, `llm_requests:read` and `metrics:read`.
+
+Only `admin` holds `tenant:manage`, `users:manage`, `agents:reactivate`, `policies:activate`,
+`webhooks:manage` and `deception:manage`. Separation of duties follows from this: whoever writes
+a policy cannot activate it unless they are an administrator, and a suspension by an analyst is
+lifted by an administrator.
+
+## OpenAPI schema
+
+A development server publishes the schema at `/openapi.json` and an interactive view at
+`/docs`. To write the schema to a file without a database:
+
+```bash
+cd backend
+HONEYBEE_ENV=development HONEYBEE_API_SURFACE=all uv run python -c \
+  'import json; from honeybee.app import create_app; print(json.dumps(create_app().openapi(), indent=1))' > openapi.json
+```
+
+`GET /v1/mcp`, `DELETE /v1/mcp`, `/healthz`, `/readyz` and `/metrics` are left out of the
+schema. The gateway, LLM and MCP routes parse their bodies themselves (strict JSON, size
+limits), so their request bodies are described on this page instead of in the schema.

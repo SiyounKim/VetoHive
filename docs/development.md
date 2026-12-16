@@ -1,0 +1,197 @@
+# Development
+
+How to set up a working copy, run the checks CI runs, and change Honeybee without breaking its guarantees. To run a deployment, see [deployment.md](deployment.md). To run the demo, see [demo-scenario.md](demo-scenario.md).
+
+## Contents
+
+- [Repository layout](#repository-layout)
+- [Requirements](#requirements)
+- [Backend](#backend)
+- [Dashboard](#dashboard)
+- [Images and the Compose stack](#images-and-the-compose-stack)
+- [Evaluation](#evaluation)
+- [Documentation](#documentation)
+- [Dependencies](#dependencies)
+- [Rules for changes](#rules-for-changes)
+
+## Repository layout
+
+| Path | What it holds |
+|---|---|
+| `backend/src/honeybee/` | The platform. `api/` (HTTP routes), `gateway/`, `policy/`, `detection/`, `response.py`, `llm/`, `deception/`, `auth/`, `security/`, `db/` and the `honeybee` command (`cli.py`) |
+| `backend/src/honeybee_demo/` | The synthetic Acme Retail services, the demo agent and the seeding command |
+| `backend/src/honeybee_eval/` | The M9 evaluation harness |
+| `backend/migrations/` | Alembic migrations, applied by `honeybee migrate` as the schema owner |
+| `backend/tests/` | `unit/` needs nothing running. `integration/` needs PostgreSQL |
+| `dashboard/` | The Next.js console. `tests/unit/` uses Vitest, `tests/e2e/` uses Playwright |
+| `deploy/` | Compose files, `gen-secrets.sh`, `smoke-test.sh`, the PostgreSQL role script and the Prometheus and Grafana configuration |
+| `evaluation/` | The evaluation datasets and committed results |
+| `docs/` | This documentation and the design records in `docs/adr/` |
+| `.github/` | CI workflows, the Dependabot configuration and the CI helper scripts |
+
+[architecture.md](architecture.md) explains how the parts fit together.
+
+## Requirements
+
+- Python 3.12 or later (CI uses 3.13) and [uv](https://docs.astral.sh/uv/).
+- PostgreSQL 16 for the integration tests. Row-level security cannot be emulated, so there is no SQLite fallback.
+- Valkey or Redis is optional. Without it, the rate limits fall back to per-process buckets, and the one test that needs a real server skips itself.
+- Node.js 22.12 or later for the dashboard (CI uses 22.24.0).
+- Docker Engine with the Compose plugin, for the images, the stack and the easiest database setup.
+
+## Backend
+
+Run these commands from `backend/` unless a step says otherwise.
+
+### Install
+
+`--all-extras` adds the OpenTelemetry SDK and exporter, as in CI:
+
+```bash
+uv sync --all-extras
+```
+
+### A database for the tests
+
+The simplest route is the pinned images that Compose deploys, started as CI starts them. Run these two commands from the repository root. They use the test suite's default passwords and listen on 127.0.0.1 only:
+
+```bash
+docker run -d --name honeybee-test-db -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD="$(openssl rand -hex 16)" -e HONEYBEE_DB_NAME=honeybee_test -e HONEYBEE_OWNER_PASSWORD=honeybee_owner -e HONEYBEE_APP_PASSWORD=honeybee_app -v "$PWD/deploy/postgres/init:/docker-entrypoint-initdb.d:ro" "$(python3 .github/ci/image_pins.py --print postgres)"
+```
+
+```bash
+docker run -d --name honeybee-test-valkey -p 127.0.0.1:6379:6379 "$(python3 .github/ci/image_pins.py --print valkey/valkey)"
+```
+
+With your own PostgreSQL instead, run `deploy/postgres/init/01-roles.sh` once as a superuser. Set `HONEYBEE_DB_NAME`, `HONEYBEE_OWNER_PASSWORD` and `HONEYBEE_APP_PASSWORD` for it, and `POSTGRES_USER` to the superuser's name. It creates the three roles and the database.
+
+The tests read these variables:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `HONEYBEE_TEST_DATABASE_URL` | `postgresql+asyncpg://honeybee_app:honeybee_app@localhost:5432/honeybee_test` | The application role, as the API uses it |
+| `HONEYBEE_TEST_DATABASE_OWNER_URL` | `postgresql+asyncpg://honeybee_owner:honeybee_owner@localhost:5432/honeybee_test` | The owner role, for migrations |
+| `HONEYBEE_TEST_REDIS_URL` | `redis://localhost:6379/15` | Used by the Valkey token-bucket test |
+| `HONEYBEE_REQUIRE_DB_TESTS` | unset | `1` makes the integration tests fail, instead of skip, when the database is unreachable |
+
+The suite sets `HONEYBEE_ENV=test` unless the variable is already set. Unset it if your shell exports another value.
+
+### Tests
+
+Unit and integration tests. Integration tests skip when the database is unreachable:
+
+```bash
+uv run pytest -q
+```
+
+As CI runs them, where a missing database is an error:
+
+```bash
+HONEYBEE_REQUIRE_DB_TESTS=1 HONEYBEE_BACKGROUND_TASKS_ENABLED=false uv run pytest -q -p no:cacheprovider
+```
+
+### Static checks
+
+CI runs each of these, and each must pass:
+
+```bash
+uv run ruff check src tests
+```
+
+```bash
+uv run ruff format --check src tests
+```
+
+```bash
+uv run mypy src
+```
+
+```bash
+uv run bandit -q -c pyproject.toml -ll -r src
+```
+
+mypy runs in strict mode on `src/`. Ruff's rule set is in `backend/pyproject.toml`.
+
+### Running the API
+
+[demo-scenario.md](demo-scenario.md#running-it-locally) gives every step: the environment variables, `honeybee migrate`, `honeybee create-tenant`, `honeybee serve`, and the demo services and seed. `uv run honeybee --help` lists the other operator commands. The settings are in [configuration.md](configuration.md).
+
+## Dashboard
+
+Run these from `dashboard/`. Install the exact locked versions, with install scripts disabled as in CI:
+
+```bash
+npm ci --ignore-scripts
+```
+
+```bash
+npm run typecheck
+```
+
+```bash
+npm run lint
+```
+
+```bash
+npm test
+```
+
+`HONEYBEE_API_URL=http://127.0.0.1:8000 npm run dev` starts the console against a local API. The end-to-end suite (`npm run e2e`) needs a running, seeded stack. [dashboard.md](dashboard.md#tests) explains how to provide one; `deploy/smoke-test.sh` does it all.
+
+## Images and the Compose stack
+
+- Build the images from the repository root with `docker build -t honeybee-api:local backend` and `docker build -t honeybee-dashboard:local dashboard`.
+- [deployment.md](deployment.md#quick-start) starts the stack.
+- `deploy/smoke-test.sh` builds, starts and checks the whole stack, including the dashboard's browser tests. CI runs it on every push ([deployment.md](deployment.md#smoke-test-and-ci)).
+- `python3 .github/ci/image_pins.py` checks that every third-party image is pinned by digest. CI runs it too.
+
+## Evaluation
+
+The M9 harness (`python -m honeybee_eval`) rebuilds the datasets, trains the local classifier and runs the content, action, reliability and performance evaluations. It needs its own database. [evaluation.md](evaluation.md) has the commands and the method.
+
+Results are committed under `evaluation/results/`, with the commit they ran on. Report only numbers from such runs.
+
+## Documentation
+
+`backend/tests/unit/test_docs.py` checks the reference documents against the code. A change that adds or removes any of the following fails the tests until the matching document is updated:
+
+- a route or permission ([api.md](api.md));
+- a table or column ([database.md](database.md));
+- a setting ([configuration.md](configuration.md));
+- a policy field or condition attribute ([policy-language.md](policy-language.md));
+- a detection category ([threat-mappings.md](threat-mappings.md));
+- a runtime Python package ([dependencies.md](dependencies.md)).
+
+The same tests check that every cited threat, risk, requirement and ID exists, and that every relative link and anchor resolves. To run only them:
+
+```bash
+uv run pytest -q tests/unit/test_docs.py
+```
+
+- Diagrams are Mermaid blocks in the Markdown files, which GitHub renders. No generated images are committed.
+- Design decisions get an ADR in `docs/adr/`. A decision that changes later gets an amendment section, not a rewrite.
+- A milestone's entry in [milestones.md](milestones.md) records what it delivered and the test results.
+
+## Dependencies
+
+- Add a dependency only when it is needed, maintained and under a licence the project can ship.
+  - Record its licence in [dependencies.md](dependencies.md). For a runtime Python package, the docs tests require it.
+  - Copyleft licences need a decision recorded there.
+- Lock files are committed: `backend/uv.lock` and `dashboard/package-lock.json`.
+- Dependabot proposes weekly updates for both, and for the images ([deployment.md](deployment.md#image-updates)).
+- CI audits the API image's Python packages (`pip-audit`), and the dashboard's production npm packages at high and critical severity (`npm audit`).
+
+## Rules for changes
+
+These follow from the [requirements](requirements.md) and the [threat model](threat-model.md). A change that breaks one of them needs a design record first.
+
+- **The policy engine decides.**
+  - Detectors and models can raise risk, never lower it ([ADR-0004](adr/0004-monotonic-risk-escalation.md)).
+  - No model output authorises a privileged or irreversible operation.
+- **Protected operations fail closed.** An error in inspection, the policy or an approval check must end in a refusal or a hold, never in an allow.
+- **Approvals stay bound.** An approval covers one exact operation, expires and is checked again before execution.
+- **Every new table carries `tenant_id` and a row-level security policy.** Write an integration test that shows another tenant cannot read it ([ADR-0003](adr/0003-postgres-row-level-security.md)).
+- **No raw secrets or prompts at rest.** Store digests, redacted text or encrypted values, and keep secrets out of logs, events and errors.
+- **No retaliation.** Response actions act only on Honeybee's own agents, sessions and credentials. Deception assets hold no real credentials or customer data and stay isolated ([ADR-0008](adr/0008-optional-isolated-deception-module.md)).
+- **Synthetic data only.** Tests, demos and evaluations use synthetic or published research data. Security testing runs only against isolated environments you are authorised to test.
+- **Update the threat model.** A change that adds an entry point, a trust boundary or a stored secret updates the [threat model](threat-model.md). A risk the change leaves open becomes a residual risk (RR-…).

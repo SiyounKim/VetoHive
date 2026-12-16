@@ -1,0 +1,383 @@
+# Policy language
+
+Each tenant's authorization policy is one JSON document, stored in immutable, numbered
+versions. This page describes every field. The model is `honeybee.policy.document` and the
+evaluator is `honeybee.policy.engine` ([ADR-0001](adr/0001-embedded-deterministic-policy-engine.md)).
+`backend/tests/unit/test_docs.py` fails when a field, operator, attribute or response action
+exists in the code but not on this page.
+
+The policy decides. Detectors and the optional AI classifier only add risk facts that can make a
+decision stricter, never looser ([ADR-0004](adr/0004-monotonic-risk-escalation.md)).
+
+## Contents
+
+- [Workflow](#workflow)
+- [Document structure](#document-structure)
+- [How a decision is made](#how-a-decision-is-made)
+- [Patterns](#patterns)
+- [Agent roles and capabilities](#agent-roles-and-capabilities)
+- [User roles and delegation](#user-roles-and-delegation)
+- [Rules](#rules)
+- [Settings](#settings)
+- [LLM proxy](#llm-proxy)
+- [Response rules](#response-rules)
+- [Limits](#limits)
+
+## Workflow
+
+1. A policy author creates a draft: `POST /v1/admin/policies` with `{"document": {…},
+   "comment": "…"}` (permission `policies:write`). The document is validated on the way in; an
+   invalid document is refused with the reason.
+2. They try it: `POST /v1/admin/policies/simulate` evaluates a draft or stored version for a
+   hypothetical call (`policies:simulate`).
+3. An administrator activates it: `POST /v1/admin/policies/{version}/activate`
+   (`policies:activate`). Activation is a separate permission from writing (T09). The previous
+   active version is archived; every step is in the audit log.
+
+The dashboard's policy page does the same through the same API ([dashboard.md](dashboard.md)).
+A tenant without an active version gets the built-in default policy, which allows nothing.
+
+## Document structure
+
+```json
+{
+  "schema_version": "1.0",
+  "description": "Acme Retail policy",
+  "settings": {"approval_ttl_seconds": 900},
+  "agent_roles": {
+    "support": {
+      "description": "Customer support assistant",
+      "capabilities": [{"tools": ["crm.get_customer", "docs.read", "email.send"]}]
+    },
+    "finance": {
+      "capabilities": [{"tools": ["payments.refund"], "resources": ["order:*"]}]
+    }
+  },
+  "user_roles": {
+    "finance_manager": {"permissions": ["payments:refund"]}
+  },
+  "rules": [
+    {
+      "id": "mail-only-to-customer-domains",
+      "effect": "deny",
+      "match": {"tools": ["email.send"]},
+      "conditions": [{"attr": "args.to", "op": "domain_not_in", "value": ["example.com", "*.example.org"]}]
+    },
+    {
+      "id": "large-refunds-need-approval",
+      "effect": "require_approval",
+      "match": {"tools": ["payments.refund"]},
+      "conditions": [{"attr": "args.amount", "op": "gt", "value": 500}]
+    },
+    {
+      "id": "mask-cards-in-crm",
+      "effect": "allow",
+      "match": {"tools": ["crm.get_customer"]},
+      "obligations": {"redact_output": ["credit_card"]}
+    }
+  ],
+  "llm": {"enabled": true, "allowed_models": ["anthropic:example-model"]}
+}
+```
+
+| Field | Type | Default | Meaning |
+|---|---|---|---|
+| `schema_version` | `"1.0"` | `"1.0"` | Document format version |
+| `description` | string, ≤ 2,000 characters | `""` | Free text |
+| `settings` | object | all defaults | Built-in safety settings ([Settings](#settings)) |
+| `agent_roles` | object of role name → role | `{}` | What agents may call ([Agent roles](#agent-roles-and-capabilities)) |
+| `user_roles` | object of role name → role | `{}` | What delegated end users may do ([User roles](#user-roles-and-delegation)) |
+| `rules` | list | `[]` | Guardrails ([Rules](#rules)) |
+| `response_rules` | list or `null` | `null` | Automated response. `null` uses the built-in defaults, `[]` turns automated response off ([Response rules](#response-rules)) |
+| `llm` | object | disabled | LLM proxy access ([LLM proxy](#llm-proxy)) |
+
+Every object rejects unknown fields, so a misspelled field is an error, not a silently ignored
+setting. Role names match `^[a-z0-9][a-z0-9_.:-]{0,63}$`; rule ids match
+`^[a-z0-9][a-z0-9_.-]{0,63}$` and must be unique.
+
+## How a decision is made
+
+The engine is a pure function of the facts and the document: no I/O, no clock (the time is a
+fact), no model. It checks seven layers in order. A `deny` ends evaluation; reasons to require
+approval accumulate.
+
+| Layer | Checks | Deny reason codes |
+|---|---|---|
+| 0. Identity | Tenant active, kill switch off, agent active | `tenant_inactive`, `tenant_kill_switch`, `agent_suspended`, `agent_decommissioned` |
+| 1. Tool | Registered, not a decoy, enabled, arguments valid against the schema | `unknown_tool`, `decoy_tool`, `tool_disabled`, `invalid_arguments` |
+| 2. Capability | An agent role or an unexpired, unrevoked grant covers the tool **and** the resource. **Nothing is allowed by default** | `no_capability` |
+| 3. Delegation | A user-context token, when present, is valid; a tool with `required_user_permission` (or an agent with `requires_user_context`) has a verified user who holds the permission through `user_roles` | `user_context_invalid`, `user_context_required`, `user_not_permitted` |
+| 4. Rules | Every matching rule is evaluated; any `deny` wins (deny-overrides), `require_approval` adds a reason, obligations are collected | `policy_rule_deny` |
+| 5. Risk, flow, operation | `deny_at_risk`, `approval_at_risk`, `incomplete_inspection_action`, the information-flow rule, irreversible operations, restricted mode ([Settings](#settings)) | `risk_threshold_deny`, `inspection_incomplete`, `untrusted_egress` |
+| 6. Approval | If approval is required, a valid approval for this exact operation hash allows the call once. An approval that does not fit (another operation, already used, denied, expired, cancelled) is a `deny` | `approval_operation_mismatch`, `approval_already_used`, `approval_denied`, `approval_expired`, `approval_cancelled` |
+
+Consequences worth stating plainly:
+
+- A rule cannot grant access. `allow` rules only attach obligations; capability comes only from
+  roles and grants.
+- An approval can never override a `deny`, and a person cannot approve their own delegated
+  request unless `allow_self_approval` is set.
+- The decision that executes is recomputed when the approved call is retried. If the agent was
+  suspended, the policy changed or the risk rose in the meantime, the retry is evaluated against
+  that.
+
+## Patterns
+
+Tool names, agent slugs, resources and permissions are matched with patterns:
+
+- `*` matches any run of characters, including none and including dots: `crm.*` matches
+  `crm.get_customer` and `crm.notes.add`. `*` alone matches everything.
+- Everything else matches literally and case-sensitively.
+- Allowed characters: letters, digits and `_ . : / @ - *`, at most 256 per pattern and 64
+  patterns per list.
+
+There are no regular expressions anywhere in a policy: matching runs in linear time and cannot
+be used for a denial of service (T11).
+
+A resource is the string the tool's `resource_template` builds from the arguments (for example
+`customer:{customer_id}` gives `customer:C-1001`). A tool without a template has no resource,
+which only `*` matches.
+
+## Agent roles and capabilities
+
+```json
+"agent_roles": {
+  "finance": {
+    "description": "Refunds on behalf of finance staff",
+    "capabilities": [
+      {"tools": ["payments.refund"], "resources": ["order:*"]},
+      {"tools": ["crm.get_customer"]}
+    ]
+  }
+}
+```
+
+| Field | Default | Meaning |
+|---|---|---|
+| `description` | `""` | Free text, ≤ 500 characters |
+| `capabilities` | `[]` | List of capabilities, at most 64 |
+| `capabilities[].tools` | required | Tool name patterns |
+| `capabilities[].resources` | `["*"]` | Resource patterns |
+
+Agents get roles when they are registered (`POST /v1/admin/agents`). An agent can also hold
+time-limited grants with the same tools × resources shape (`POST
+/v1/admin/agents/{agent_id}/grants`), capped by `max_grant_duration_hours`.
+
+## User roles and delegation
+
+When an agent acts for a person, the customer's backend signs a user-context token naming the
+person (`sub`) and their roles. The gateway checks that the person may do what the tool needs,
+so an agent cannot be used as a confused deputy (AC-03 in [threat-model.md](threat-model.md)).
+
+```json
+"user_roles": {
+  "support_rep": {"permissions": ["crm:read", "email:send"]},
+  "finance_manager": {"permissions": ["payments:*"]}
+}
+```
+
+| Field | Default | Meaning |
+|---|---|---|
+| `description` | `""` | Free text, ≤ 500 characters |
+| `permissions` | `[]` | Permission patterns. A tool's `required_user_permission` must match one of the user's |
+
+## Rules
+
+```json
+{
+  "id": "no-refunds-over-10k",
+  "description": "Refunds above 10,000 are never automated",
+  "effect": "deny",
+  "match": {"tools": ["payments.refund"], "environments": ["production"]},
+  "conditions": [{"attr": "args.amount", "op": "gt", "value": 10000}]
+}
+```
+
+| Field | Default | Meaning |
+|---|---|---|
+| `id` | required | Unique id, shown in decisions and the audit log |
+| `description` | `""` | Shown as the reason, ≤ 500 characters |
+| `effect` | required | `deny`, `require_approval` or `allow` |
+| `match` | required | Which calls the rule considers (below) |
+| `conditions` | `[]` | All must hold (logical AND), at most 16 |
+| `obligations` | none | What to do with the output when the rule applies (below) |
+
+### `match`
+
+| Field | Default | A call matches when |
+|---|---|---|
+| `tools` | required | The tool name matches one of these patterns |
+| `agents` | `["*"]` | The agent's slug matches one of these patterns |
+| `agent_roles` | `[]` (any) | The agent holds at least one of these roles |
+| `user_roles` | `[]` (any) | There is a delegated user holding at least one of these roles |
+| `environments` | `[]` (any) | The agent's environment (`production`, `staging`, `development`) is listed |
+
+### Conditions
+
+A condition is `{"attr": "<path>", "op": "<operator>", "value": <value>}`. The path names an
+attribute in one of these namespaces:
+
+| Attribute | Value |
+|---|---|
+| `agent.id`, `agent.slug`, `agent.environment` | Strings |
+| `agent.roles` | List of role names |
+| `agent.restricted_mode` | Boolean |
+| `agent.labels.<key>` | The agent's labels, set at registration |
+| `user.subject`, `user.roles`, `user.attributes.<key>` | From the verified user-context token; missing when there is no user |
+| `tool.name`, `tool.category` | Strings |
+| `tool.side_effect` | `none` < `read` < `write` < `irreversible` |
+| `tool.data_classification` | `public` < `internal` < `confidential` < `restricted` |
+| `tool.egress`, `tool.ingests_untrusted` | Booleans |
+| `resource.id` | The resource string, or missing |
+| `args.<name>` | The call's arguments, after canonicalization; nested objects with dots |
+| `session.labels` | For example `untrusted_content`, `injection_observed` |
+| `session.max_classification` | Highest classification the session has read |
+| `session.tool_call_count`, `session.denied_count` | Integers |
+| `risk.score` | Number from 0 to 1 |
+| `risk.level` | `info` < `low` < `medium` < `high` < `critical` |
+| `risk.categories` | Detection categories found in this call |
+| `request.hour_utc`, `request.weekday` | Integers (weekday 1 = Monday) |
+| `request.source_ip` | The client address |
+
+Operators:
+
+| Operator | `value` | True when the attribute |
+|---|---|---|
+| `eq`, `neq` | Any scalar of the same type | Equals / does not equal it (numbers compare across int and float) |
+| `in`, `not_in` | Non-empty list | Is / is not one of the values |
+| `contains`, `not_contains` | Scalar | (A list or string) contains / does not contain it |
+| `contains_any` | Non-empty list | (A list) contains at least one of the values |
+| `gt`, `gte`, `lt`, `lte` | Number, or a level name | Compares greater or smaller. Level names (`medium`, `confidential`, `write`) compare by their order above |
+| `between`, `not_between` | `[low, high]` numbers | Lies inside / outside the inclusive range |
+| `glob`, `not_glob` | Pattern or list of patterns | (A string) matches / matches none of them |
+| `exists`, `not_exists` | none | Is present and not null / is missing or null |
+| `domain_in` | Non-empty list of domains | Names only allowed domains. Works on e-mail addresses, URLs, host names, or a list of them. `*.example.com` matches subdomains |
+| `domain_not_in` | Non-empty list of domains | Names at least one domain outside the list |
+
+### Missing or malformed attributes fail closed
+
+Each condition is true, false or **indeterminate**: the attribute is missing, has the wrong
+type, or does not parse (an address such as `x@corp.com@evil.com`). The rule's effect decides
+what indeterminate means:
+
+- `deny` and `require_approval` rules **apply** when their conditions are indeterminate. A
+  rule such as `args.amount gt 1000` cannot be skipped by leaving `amount` out.
+- `allow` rules (obligations) do **not** apply when indeterminate.
+
+### Risk and session conditions only tighten
+
+In `deny` and `require_approval` rules, conditions on `risk.*` and `session.*` may use only
+`gt`, `gte`, `contains`, `contains_any` and `exists`. So more risk or more session taint can
+make a decision stricter but never looser: a rule such as "deny if `risk.level` < `high`" is
+refused when the document is validated.
+
+### Obligations
+
+Obligations come from every applying rule, `allow` rules included, and are merged (the strictest
+value wins).
+
+| Field | Default | Meaning |
+|---|---|---|
+| `redact_output` | `[]` | Data types to mask in the tool's output before the agent sees it; `"*"` means all. Types: `anthropic_api_key`, `aws_access_key_id`, `aws_secret_access_key`, `connection_string`, `credit_card`, `email_address`, `github_token`, `google_api_key`, `iban`, `jwt`, `kr_phone`, `kr_rrn`, `openai_api_key`, `password_assignment`, `phone_number`, `private_key`, `slack_token`, `stripe_secret_key`, `us_ssn`. An unknown type is an error |
+| `max_output_items` | none | Truncate lists in the output to this many items (1 to 10,000) |
+| `quarantine_output_at` | none | Withhold the output from the agent when its detected risk reaches this level (lowers the tenant-wide `settings.quarantine_output_at` for these calls) |
+
+## Settings
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `irreversible_requires_approval` | `true` | Tools with `side_effect: irreversible` need approval |
+| `untrusted_egress_action` | `require_approval` | Information-flow rule ([ADR-0006](adr/0006-session-information-flow-labels.md)): an egress tool, in a session that read untrusted content, after data at or above `untrusted_egress_min_classification`. `require_approval`, `deny` or `allow` |
+| `untrusted_egress_min_classification` | `confidential` | The classification that triggers the information-flow rule |
+| `deny_at_risk` | `critical` | Deny any call whose detected risk reaches this level; `null` turns it off |
+| `approval_at_risk` | `high` | At this detected risk, calls to any tool whose `side_effect` is not `none` (reads included) need approval; `null` turns it off |
+| `restricted_mode_requires_approval` | `true` | Agents in restricted mode need approval for `write` and `irreversible` calls |
+| `incomplete_inspection_action` | `require_approval` | When a detector failed or timed out, `write`, `irreversible` and egress calls are held (`require_approval`), refused (`deny`) or, knowingly, allowed (`allow`). Also stops the LLM proxy from forwarding an uninspected prompt (RR-26) |
+| `quarantine_output_at` | `high` | Withhold tool output from the agent at this detected risk; `null` turns it off |
+| `approval_ttl_seconds` | `900` | How long an approval request waits for a person (60 to 86,400) |
+| `approval_execute_window_seconds` | `600` | How long after approval the call may run (30 to 86,400) |
+| `max_grant_duration_hours` | `168` | Longest grant an agent manager can issue (1 to 2,160) |
+| `allow_self_approval` | `false` | Let a person approve a request made on their own behalf |
+| `auto_suspension_limit` | `3` | Circuit breaker: automatic suspensions allowed per window before further ones become proposals for a person (0 to 1,000) |
+| `auto_suspension_window_minutes` | `60` | The circuit breaker's window (1 to 1,440) |
+
+## LLM proxy
+
+Controls `POST /v1/llm/chat` ([ADR-0009](adr/0009-llm-proxy-and-mcp-endpoint.md)). The proxy
+is off until `enabled` is true, and then only the listed models are reachable.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `enabled` | `false` | Turn the proxy on for this tenant |
+| `allowed_models` | `[]` | `provider:model` patterns, for example `anthropic:example-model`, `local:*`. Empty allows nothing |
+| `agent_roles` | `[]` | Agent roles that may use the proxy; empty means any agent whose key holds `llm:proxy` |
+| `max_tokens_cap` | `4096` | Highest `max_tokens` a request may ask for (1 to 128,000) |
+| `max_prompt_chars` | `100000` | Longest prompt, system text included (1,000 to 2,000,000) |
+| `max_messages` | `100` | Most messages per request (1 to 1,000) |
+| `agent_daily_token_budget` | `200000` | Daily tokens per agent, unless the agent has its own `daily_token_budget`; `null` = unlimited |
+| `tenant_daily_token_budget` | `null` | Daily tokens for the whole tenant; `null` = unlimited |
+| `redact_prompt` | `[]` | Data types masked in prompts before they leave the gateway, in addition to credentials, which are always masked |
+| `redact_completion` | `[]` | Data types masked in completions |
+| `block_prompt_at` | `critical` | Do not send a prompt whose attack risk (injection, jailbreak, exfiltration lures) reaches this level; `null` = never block |
+| `quarantine_completion_at` | `high` | Withhold a completion whose attack risk reaches this level; `null` = never |
+| `provider_max_classification` | `{}` | Per provider, the highest session classification whose context may be sent, for example `{"openai": "internal"}` |
+| `pricing` | `[]` | Your own prices for cost reporting: `{"model": "provider:model pattern", "input_usd_per_mtok", "output_usd_per_mtok"}`, first match wins. No vendor prices are built in |
+
+Budgets are reserved before the call (estimated input plus `max_tokens`) and settled with the
+usage the provider reports (T37, RR-17).
+
+## Response rules
+
+Response rules turn security events into actions on Honeybee's own objects. They never act on
+external systems.
+
+```json
+"response_rules": [
+  {
+    "id": "contain-exfiltration",
+    "description": "High-severity exfiltration attempts: incident, alert, restrict",
+    "when": {"min_severity": "high", "categories": ["data_exfiltration"]},
+    "actions": ["create_incident", "notify", "restrict_agent"]
+  }
+]
+```
+
+| Field | Default | Meaning |
+|---|---|---|
+| `id` | required | Unique id |
+| `description` | `""` | Free text, ≤ 500 characters |
+| `when.min_severity` | `high` | Lowest event severity that triggers the rule |
+| `when.categories` | `[]` (any) | Event categories (the taxonomy in [threat-mappings.md](threat-mappings.md#detection-categories)); an unknown category is an error |
+| `when.event_types` | `[]` (any) | Event types, for example `detection`, `policy_decision`, `authentication` |
+| `when.detectors` | `[]` (any) | Detector names |
+| `actions` | required | One or more of the actions below |
+
+All conditions in `when` must hold. Events of type `response_action` never trigger rules, so
+responses cannot feed back into more responses (T47).
+
+| Action | Effect |
+|---|---|
+| `create_incident` | Open an incident, or attach the event to the agent's open incident |
+| `notify` | Send the event to the tenant's webhooks, whatever their severity filter |
+| `restrict_agent` | Restricted mode: the agent's side-effecting calls need approval |
+| `revoke_grants` | Revoke the agent's live grants |
+| `propose_suspension` | Ask a person with `response:decide` to suspend the agent |
+| `suspend_agent` | Suspend the agent at once. Behind the circuit breaker: beyond `auto_suspension_limit` in the window, suspensions become proposals and a high-severity alert is raised (T41) |
+
+When `response_rules` is `null`, two built-in rules apply: `incident-on-high` (an incident for
+every high or critical event) and `deception-contain` (honeytoken use or decoy interaction at
+medium or above: incident, notification and restricted mode). Nothing suspends automatically
+by default.
+
+## Limits
+
+| Limit | Value |
+|---|---|
+| Rules | 500 |
+| Agent roles, user roles | 200 each |
+| Patterns per list, capabilities per role | 64 |
+| Pattern length | 256 characters |
+| Conditions per rule | 16 |
+| Values in an `in`, `contains_any` or domain list | 256 |
+| Response rules | 100 |
+| Document size | Bounded by the request body limit (256 KiB by default) |

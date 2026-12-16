@@ -1,0 +1,666 @@
+# Database
+
+Honeybee keeps all durable state in PostgreSQL 16. Valkey (or Redis) holds only rate-limit
+counters, so losing it never loses security state (T35 in [threat-model.md](threat-model.md)).
+The schema is created by the Alembic migrations in `backend/migrations/versions/` and described
+by the SQLAlchemy models in `backend/src/honeybee/db/models.py`.
+
+The table sections below are generated from those models. `backend/tests/unit/test_docs.py`
+fails when a table or column is added, renamed or removed without updating this page.
+
+## Contents
+
+- [Roles and privileges](#roles-and-privileges)
+- [Tenant isolation](#tenant-isolation)
+- [Sign-in lookups](#sign-in-lookups)
+- [What is stored, and how](#what-is-stored-and-how)
+- [Relationships](#relationships)
+- [Migrations](#migrations)
+- [Not provided](#not-provided)
+- Tables: [tenants and people](#tenants-and-people), [agents and credentials](#agents-and-credentials),
+  [tools and policy](#tools-and-policy), [gateway records](#gateway-records),
+  [events and response](#events-and-response), [audit](#audit),
+  [integrations and deception](#integrations-and-deception)
+
+## Roles and privileges
+
+`deploy/postgres/init/01-roles.sh` creates three roles the first time the database starts. The
+application never connects as a superuser or as the schema owner.
+
+| Role | Login | Used by | Can |
+|---|---|---|---|
+| `honeybee_owner` | yes | `migrate` and the `ops` commands (`create-tenant`) | Owns the schema and runs migrations. Creates and deletes tenants |
+| `honeybee_app` | yes | the API processes | `SELECT`, `INSERT`, `UPDATE`, `DELETE` on tenant data, **except** `audit_log` (`INSERT` and `SELECT` only: the database enforces the append-only log). `SELECT` and `UPDATE` on `tenants`, never `INSERT` or `DELETE`. `NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS`, owns nothing, so row-level security always applies to it |
+| `honeybee_auth` | no | owner of the sign-in lookup functions | Column-level `SELECT` on `tenants (id, slug, status)`, `agent_api_keys (key_id, tenant_id)` and `user_sessions (token_hash, tenant_id)`, nothing else |
+
+The migrations read the role names from `HONEYBEE_DB_APP_ROLE` and `HONEYBEE_DB_AUTH_ROLE`
+(defaults above) and accept plain identifiers only. Migration `0002` refuses to run until both
+roles exist.
+
+## Tenant isolation
+
+Design: [ADR-0003](adr/0003-postgres-row-level-security.md).
+
+- Every table that holds tenant data, `tenants` included, has `ENABLE` and `FORCE ROW LEVEL
+  SECURITY` and a `tenant_isolation` policy:
+
+  ```sql
+  USING      (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+  WITH CHECK (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+  ```
+
+  (`id = …` on `tenants`). `WITH CHECK` means a row cannot be written into another tenant either.
+- Each unit of work runs in one transaction that starts with
+  `set_config('app.tenant_id', '<uuid>', true)`. The setting is transaction-local and discarded
+  at commit or rollback, so a pooled connection never carries one tenant's context into the
+  next request (`honeybee.db.session.Database.tenant_tx`).
+- The tenant id comes from the verified credential (API key or session), never from the request.
+- A transaction without a tenant sees no rows at all. `NULLIF` matters: once a session has used
+  the setting, `current_setting` returns `''` rather than NULL outside the transaction that set it.
+
+`backend/tests/integration/test_tenant_isolation.py` runs as the application role against a real
+PostgreSQL and checks that another tenant's rows can be neither read nor written (T04, T33).
+
+## Sign-in lookups
+
+Before authentication the API does not know the tenant, and row-level security hides every row.
+Three `SECURITY DEFINER` functions in the `hb_auth` schema bridge that gap. They are owned by
+`honeybee_auth`, run with `search_path = pg_catalog, pg_temp`, may be executed only by
+`honeybee_app`, and return a tenant id and nothing else:
+
+| Function | Maps |
+|---|---|
+| `hb_auth.resolve_api_key(p_key_id)` | API key id → tenant id |
+| `hb_auth.resolve_session(p_token_hash)` | Session token hash → tenant id |
+| `hb_auth.resolve_tenant(p_slug)` | Tenant slug → tenant id, active tenants only |
+
+Everything after the lookup (comparing the key's hash, loading the session or user) runs under
+row-level security in that tenant's context.
+
+## What is stored, and how
+
+| Data | Stored as |
+|---|---|
+| Connector credentials, webhook signing secrets, tenant delegation secrets | AES-256-GCM, with the key version in the ciphertext and the tenant and object bound in as associated data. Keys come from `HONEYBEE_ENCRYPTION_KEYS`; the highest version encrypts, older ones still decrypt |
+| Agent API key secrets | HMAC-SHA256 under `HONEYBEE_API_KEY_PEPPER`; the secret is shown once |
+| Honeytoken values | HMAC-SHA256 under `HONEYBEE_HONEYTOKEN_HMAC_KEY`, plus a six-character hint; the value is shown once |
+| Dashboard session and CSRF tokens | SHA-256 |
+| User passwords | Argon2id |
+| Tool-call arguments | A redacted copy, with every data type the DLP detectors recognise masked (credentials, card numbers, national ids, e-mail addresses, phone numbers, IBANs), and the SHA-256 of the canonical original. Personal data the detectors do not recognise, such as names, stays readable |
+| Tool outputs | SHA-256 only. The output goes to the agent and is not kept |
+| LLM prompts and completions | SHA-256 only (prompt after redaction, completion before) |
+| Event evidence and audit details | Masked snippets and identifiers |
+| Audit entries | HMAC chain under `HONEYBEE_AUDIT_HMAC_KEY`, held outside the database (ADR-0005) |
+
+The keys never enter the database. Whoever holds both a database dump and the keys can read the
+encrypted secrets and forge audit entries; that is attacker A6 in the threat model.
+
+## Relationships
+
+The main foreign keys. Every table also references `tenants`.
+
+```mermaid
+erDiagram
+    tenants ||--o{ users : has
+    tenants ||--o{ agents : has
+    tenants ||--o{ tools : registers
+    tenants ||--o{ policy_versions : versions
+    users ||--o{ user_sessions : "signs in"
+    agents ||--o{ agent_api_keys : holds
+    agents ||--o{ agent_grants : receives
+    agents ||--o{ agent_sessions : runs
+    agents ||--o{ tool_calls : requests
+    agent_sessions ||--o{ tool_calls : groups
+    tools ||--o{ tool_calls : "is called in"
+    tool_calls ||--o| approvals : "may need"
+    agents ||--o{ llm_requests : sends
+    agents ||--o{ security_events : "is subject of"
+    incidents ||--o{ incident_timeline : records
+    incidents ||--o{ response_actions : proposes
+    tenants ||--|| audit_chain_heads : "chain head"
+    tenants ||--o{ audit_log : "audit trail"
+```
+
+Some links are plain columns rather than foreign keys, so that records survive the deletion of
+what they point to and so writes stay cheap: `security_events.tool_call_id`,
+`security_events.session_id`, `security_events.incident_id`, `approvals.session_id`,
+`response_actions.target_agent_id` and `llm_requests.session_id`.
+
+## Migrations
+
+| Revision | Adds |
+|---|---|
+| `0001_initial_schema` | All tables except `connector_secrets` |
+| `0002_security_controls` | Row-level security and policies, the application role's grants, the append-only audit log, the `hb_auth` lookup functions |
+| `0003_connector_secrets` | `connector_secrets` (with its row-level security) and the `ix_tool_calls_agent_tool` index |
+| `0004_response_integrity` | One open incident per correlation key, one pending proposal per agent and action, webhook secret fingerprints |
+| `0005_llm_proxy` | LLM proxy bookkeeping on `llm_requests`: budget reservation, outcome, digests, a stable sequence |
+
+Apply them with `honeybee migrate` (the Compose `migrate` service runs it as `honeybee_owner`
+before the API starts). Each migration has a downgrade; downgrading `0002` removes the
+row-level security, so do not run it against a database in use.
+
+## Not provided
+
+- **Retention.** Nothing is deleted automatically and tenants cannot set retention windows
+  (RR-36). The records hold redacted or hashed data, but they grow without bound.
+- **Backups and point-in-time recovery.** The reference deployment keeps PostgreSQL on one
+  Docker volume (RR-33). Production needs the operator's own backups, replication and disk
+  encryption.
+- **Partitioning.** `tool_calls`, `security_events`, `audit_log` and `llm_requests` grow with
+  traffic; none is partitioned yet.
+
+## Tenants and people
+
+### `tenants`
+
+One row per customer organisation. Every other table hangs off it. Created by the `create-tenant` command as the schema owner; the application role can read and update its own tenant row but cannot create or delete tenants.
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `id` | uuid | no | PK |
+| `slug` | varchar(63) | no | unique; Sign-in name (`^[a-z0-9][a-z0-9-]{1,62}$`) |
+| `name` | varchar(200) | no |  |
+| `status` | varchar(16) | no | `active` or `suspended`; a suspended tenant's agents are denied |
+| `kill_switch` | boolean | no | Tenant-wide emergency stop: every tool call is denied while set |
+| `kill_switch_reason` | text | yes |  |
+| `kill_switch_changed_at` | timestamptz | yes |  |
+| `plan` | varchar(32) | no |  |
+| `settings` | jsonb | no | Not used by the current code (reserved) |
+| `delegation_secret_enc` | text | yes | AES-256-GCM ciphertext of the HS256 secret that verifies user-context tokens |
+| `created_at` | timestamptz | no |  |
+| `updated_at` | timestamptz | no |  |
+
+### `users`
+
+Dashboard users: the tenant's security team, not the end users agents act for.
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `id` | uuid | no | PK |
+| `tenant_id` | uuid | no | → `tenants.id` |
+| `email` | varchar(320) | no |  |
+| `display_name` | varchar(200) | no |  |
+| `password_hash` | text | no | Argon2id |
+| `roles` | text[] | no | Dashboard roles ([api.md](api.md#role-permissions)) |
+| `status` | varchar(16) | no |  |
+| `external_subject` | varchar(256) | yes | The person's subject in delegation tokens, used to refuse self-approval |
+| `failed_login_count` | integer | no | Consecutive failures; the account locks at `login_max_failures` |
+| `locked_until` | timestamptz | yes | Lockout expiry |
+| `last_login_at` | timestamptz | yes |  |
+| `created_at` | timestamptz | no |  |
+| `updated_at` | timestamptz | no |  |
+
+Constraints: unique (tenant_id, email).
+
+### `user_sessions`
+
+Server-side dashboard sessions. The cookie holds a random token; only its hash is stored.
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `id` | uuid | no | PK |
+| `tenant_id` | uuid | no | → `tenants.id` |
+| `user_id` | uuid | no | → `users.id` |
+| `token_hash` | varchar(64) | no | unique; SHA-256 of the session token |
+| `csrf_token_hash` | varchar(64) | no | SHA-256 of the CSRF token |
+| `created_at` | timestamptz | no |  |
+| `last_seen_at` | timestamptz | no | For the idle timeout |
+| `expires_at` | timestamptz | no | Absolute timeout |
+| `revoked_at` | timestamptz | yes | Set at sign-out |
+| `ip` | varchar(64) | yes |  |
+| `user_agent` | varchar(256) | yes |  |
+
+## Agents and credentials
+
+### `agents`
+
+Registered AI agents: the principals the gateway authorizes.
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `id` | uuid | no | PK |
+| `tenant_id` | uuid | no | → `tenants.id` |
+| `slug` | varchar(63) | no | Unique per tenant |
+| `name` | varchar(200) | no |  |
+| `description` | text | no |  |
+| `owner_user_id` | uuid | yes | → `users.id` |
+| `environment` | varchar(16) | no | `production`, `staging` or `development`; rules can match on it |
+| `status` | varchar(16) | no | `active`, `suspended` (quarantine) or `decommissioned` |
+| `status_reason` | text | yes |  |
+| `status_changed_at` | timestamptz | yes |  |
+| `status_changed_by` | varchar(128) | yes |  |
+| `roles` | text[] | no | Agent roles from the policy document; they grant capabilities |
+| `restricted_mode` | boolean | no | Graduated response: side-effecting calls need approval |
+| `requires_user_context` | boolean | no | Every call must carry a user-context token |
+| `labels` | jsonb | no | Free-form attributes, visible to rules as `agent.labels.*` |
+| `rate_limit_per_minute` | integer | yes | Overrides the default per-agent limit |
+| `daily_token_budget` | integer | yes | Overrides the policy's per-agent LLM token budget |
+| `created_at` | timestamptz | no |  |
+| `updated_at` | timestamptz | no |  |
+
+Constraints: unique (tenant_id, slug).
+
+### `agent_api_keys`
+
+Agent API keys. The key id is public; the secret is shown once and stored as a keyed hash.
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `id` | uuid | no | PK |
+| `tenant_id` | uuid | no | → `tenants.id` |
+| `agent_id` | uuid | no | → `agents.id` |
+| `key_id` | varchar(32) | no | unique; Public part of the key (`hb_ak_<key_id>_<secret>`) |
+| `secret_hash` | varchar(64) | no | HMAC-SHA256 of the secret under the API-key pepper |
+| `name` | varchar(200) | no |  |
+| `scopes` | text[] | no | `gateway:call`, `gateway:read`, `llm:proxy`, `mcp` |
+| `created_at` | timestamptz | no |  |
+| `created_by` | varchar(128) | yes |  |
+| `expires_at` | timestamptz | yes |  |
+| `revoked_at` | timestamptz | yes |  |
+| `revoked_by` | varchar(128) | yes |  |
+| `last_used_at` | timestamptz | yes | Updated at most once a minute |
+
+### `agent_grants`
+
+Time-limited extra capabilities for one agent (just-in-time access).
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `id` | uuid | no | PK |
+| `tenant_id` | uuid | no | → `tenants.id` |
+| `agent_id` | uuid | no | → `agents.id` |
+| `tools` | text[] | no | Tool name patterns |
+| `resources` | text[] | no | Resource patterns |
+| `reason` | text | no | Why the grant was issued (required) |
+| `granted_by` | varchar(128) | no |  |
+| `created_at` | timestamptz | no |  |
+| `expires_at` | timestamptz | no | Grants always expire |
+| `revoked_at` | timestamptz | yes |  |
+| `revoked_by` | varchar(128) | yes |  |
+| `revoke_reason` | text | yes |  |
+
+## Tools and policy
+
+### `tools`
+
+The tool registry. Agents can call only registered, enabled tools; the definition hash is part of every operation hash, so changing a tool invalidates approvals for the old one.
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `id` | uuid | no | PK |
+| `tenant_id` | uuid | no | → `tenants.id` |
+| `name` | varchar(128) | no |  |
+| `description` | text | no |  |
+| `input_schema` | jsonb | no | Restricted JSON Schema for the arguments |
+| `side_effect` | varchar(16) | no | `none`, `read`, `write`, `irreversible` |
+| `data_classification` | varchar(16) | no | `public`, `internal`, `confidential`, `restricted` |
+| `egress` | boolean | no | Sends data outside the organisation |
+| `ingests_untrusted` | boolean | no | Output contains third-party content; taints the session |
+| `category` | varchar(32) | no |  |
+| `required_user_permission` | varchar(128) | yes | Permission the delegated user must hold |
+| `resource_template` | varchar(256) | yes | Builds the resource name from the arguments |
+| `execution_mode` | varchar(16) | no | `execute` or `authorize_only` |
+| `connector` | jsonb | no | How the gateway calls the resource; names a connector secret, never holds one |
+| `egress_allowed_domains` | text[] | no | Expected destination domains (detection signal) |
+| `enabled` | boolean | no |  |
+| `is_decoy` | boolean | no | Deception: calls are denied and raise a critical event |
+| `definition_hash` | varchar(64) | no | SHA-256 of the canonical definition |
+| `version` | integer | no |  |
+| `description_findings` | jsonb | no | Result of the description scan (tool poisoning) |
+| `created_at` | timestamptz | no |  |
+| `updated_at` | timestamptz | no |  |
+
+Constraints: unique (tenant_id, name).
+
+### `connector_secrets`
+
+Credentials the gateway uses to call protected resources (credential brokering). Agents never see them; the admin API never returns them.
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `id` | uuid | no | PK |
+| `tenant_id` | uuid | no | → `tenants.id` |
+| `name` | varchar(63) | no |  |
+| `secret_enc` | text | no | AES-256-GCM ciphertext, bound to tenant and secret name |
+| `hint` | varchar(16) | no | First 12 hex characters of the secret's SHA-256: tells secrets apart without revealing them |
+| `created_by` | varchar(128) | no |  |
+| `created_at` | timestamptz | no |  |
+| `rotated_at` | timestamptz | yes |  |
+
+Constraints: unique (tenant_id, name).
+
+### `policy_versions`
+
+Immutable, versioned policy documents ([policy-language.md](policy-language.md)). At most one version per tenant is `active` (partial unique index `uq_policy_versions_one_active`).
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `id` | uuid | no | PK |
+| `tenant_id` | uuid | no | → `tenants.id` |
+| `version` | integer | no |  |
+| `document` | jsonb | no | The validated policy document |
+| `document_hash` | varchar(64) | no | SHA-256 of the canonical document |
+| `status` | varchar(16) | no | `draft`, `active` or `archived` |
+| `comment` | text | no |  |
+| `created_by` | varchar(128) | no |  |
+| `created_at` | timestamptz | no |  |
+| `activated_by` | varchar(128) | yes | Separate permission from `created_by` (`policies:activate`) |
+| `activated_at` | timestamptz | yes |  |
+
+Constraints: unique (tenant_id, version); `uq_policy_versions_one_active`: unique (tenant_id) where status = 'active'.
+
+## Gateway records
+
+### `agent_sessions`
+
+Information-flow state per agent session (ADR-0006). Labels only ever grow.
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `id` | uuid | no | PK |
+| `tenant_id` | uuid | no | → `tenants.id` |
+| `agent_id` | uuid | no | → `agents.id` |
+| `external_id` | varchar(128) | no | The `session_id` the agent sent (or the MCP session) |
+| `labels` | text[] | no | For example `untrusted_content`, `injection_observed` |
+| `max_classification` | varchar(16) | no | Highest data classification the session has read |
+| `tool_call_count` | integer | no |  |
+| `denied_count` | integer | no |  |
+| `created_at` | timestamptz | no |  |
+| `last_seen_at` | timestamptz | no |  |
+
+Constraints: unique (tenant_id, agent_id, external_id).
+
+### `tool_calls`
+
+The decision log: one row per gateway request, written before anything executes. Arguments are stored redacted, with a SHA-256 of the canonical original.
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `id` | uuid | no | PK |
+| `seq` | bigint | no | unique; Stable order for pagination |
+| `tenant_id` | uuid | no | → `tenants.id` |
+| `agent_id` | uuid | no | → `agents.id` |
+| `session_id` | uuid | yes | → `agent_sessions.id` |
+| `api_key_id` | varchar(32) | yes |  |
+| `user_subject` | varchar(256) | yes | Delegated end user, from a verified token |
+| `user_roles` | text[] | no |  |
+| `tool_name` | varchar(128) | no |  |
+| `tool_id` | uuid | yes | → `tools.id` |
+| `operation_hash` | varchar(64) | no | Binds approvals to this exact operation |
+| `args_redacted` | jsonb | no | Arguments with detected secrets and personal data masked |
+| `args_sha256` | varchar(64) | no |  |
+| `resource` | varchar(512) | yes |  |
+| `decision` | varchar(20) | no | `allow`, `deny`, `require_approval` |
+| `reason_codes` | text[] | no | Why, per policy layer |
+| `decision_detail` | jsonb | no | Reasons, matched rules, obligations |
+| `policy_version` | integer | yes | The version that decided |
+| `risk_score` | float | no |  |
+| `risk_level` | varchar(16) | no |  |
+| `findings_count` | integer | no |  |
+| `approval_id` | uuid | yes |  |
+| `status` | varchar(20) | no | `denied`, `pending_approval`, `executing`, `executed`, `failed`, `authorized` |
+| `error_code` | varchar(64) | yes |  |
+| `output_sha256` | varchar(64) | yes | Digest of the resource's answer; the answer itself is not stored |
+| `output_findings_count` | integer | no |  |
+| `output_quarantined` | boolean | no | Output withheld from the agent |
+| `gateway_latency_ms` | float | yes |  |
+| `upstream_latency_ms` | float | yes |  |
+| `created_at` | timestamptz | no |  |
+| `completed_at` | timestamptz | yes |  |
+
+### `approvals`
+
+Human approvals, bound to one operation hash, single use, with expiry.
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `id` | uuid | no | PK |
+| `tenant_id` | uuid | no | → `tenants.id` |
+| `agent_id` | uuid | no | → `agents.id` |
+| `tool_call_id` | uuid | yes | → `tool_calls.id` |
+| `session_id` | uuid | yes |  |
+| `operation_hash` | varchar(64) | no | Must match the retried call exactly |
+| `tool_name` | varchar(128) | no |  |
+| `args_redacted` | jsonb | no |  |
+| `resource` | varchar(512) | yes |  |
+| `user_subject` | varchar(256) | yes |  |
+| `reasons` | jsonb | no | Why approval is required |
+| `risk` | jsonb | no | Risk summary and manipulation signals shown to the approver |
+| `justification` | text | yes | Written by the agent: untrusted, shown framed as such |
+| `status` | varchar(16) | no | `pending`, `approved`, `denied`, `expired`, `consumed`, `cancelled` |
+| `requested_at` | timestamptz | no |  |
+| `expires_at` | timestamptz | no | Unanswered approvals expire |
+| `decided_by` | uuid | yes | → `users.id` |
+| `decided_by_email` | varchar(320) | yes |  |
+| `decided_at` | timestamptz | yes |  |
+| `decision_note` | text | yes |  |
+| `execute_before` | timestamptz | yes | End of the execution window after approval |
+| `consumed_at` | timestamptz | yes | Set atomically when the approved call runs (no replay) |
+| `consumed_by_tool_call_id` | uuid | yes |  |
+
+### `llm_requests`
+
+One row per LLM proxy call, written before the provider is called and completed after. Neither prompt nor completion is stored.
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `id` | uuid | no | PK |
+| `seq` | bigint | no | unique; Stable order for pagination |
+| `tenant_id` | uuid | no | → `tenants.id` |
+| `agent_id` | uuid | no | → `agents.id` |
+| `session_id` | uuid | yes |  |
+| `api_key_id` | varchar(32) | yes |  |
+| `provider` | varchar(32) | no |  |
+| `model` | varchar(128) | no |  |
+| `max_tokens` | integer | no |  |
+| `reserved_tokens` | integer | no | Budget held at decision time (estimated input plus `max_tokens`) |
+| `input_tokens` | integer | no |  |
+| `output_tokens` | integer | no |  |
+| `cost_micros` | bigint | no | Cost in millionths of a dollar, from the tenant's own prices |
+| `latency_ms` | float | yes |  |
+| `outcome` | varchar(32) | no | `pending`, `completed`, `quarantined`, `failed`, `denied`, `blocked`, `budget_exceeded` |
+| `reason_codes` | text[] | no |  |
+| `risk_level` | varchar(16) | no |  |
+| `finish_reason` | varchar(32) | yes |  |
+| `error_code` | varchar(64) | yes |  |
+| `findings_count` | integer | no |  |
+| `redactions_count` | integer | no |  |
+| `prompt_sha256` | varchar(64) | no | Digest of the prompt as forwarded (after redaction) |
+| `completion_sha256` | varchar(64) | yes | Digest of the completion before redaction |
+| `created_at` | timestamptz | no |  |
+| `completed_at` | timestamptz | yes |  |
+
+### `usage_daily`
+
+Daily counters per agent: decisions, LLM tokens and cost. Token budgets are checked against this table under row and advisory locks.
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `tenant_id` | uuid | no | PK; → `tenants.id` |
+| `agent_id` | uuid | no | PK; → `agents.id` |
+| `day` | date | no | PK |
+| `tool_calls` | bigint | no |  |
+| `allowed` | bigint | no |  |
+| `denied` | bigint | no |  |
+| `approvals_requested` | bigint | no |  |
+| `llm_requests` | bigint | no |  |
+| `llm_input_tokens` | bigint | no |  |
+| `llm_output_tokens` | bigint | no |  |
+| `llm_cost_micros` | bigint | no | Millionths of a dollar |
+| `classifier_tokens` | bigint | no | Tokens spent by the optional AI classifier |
+
+## Events and response
+
+### `security_events`
+
+Detection findings and security-relevant decisions. Evidence is masked before storage.
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `id` | bigint | no | PK |
+| `event_uid` | uuid | no | unique; Stable id for export and deduplication |
+| `tenant_id` | uuid | no | → `tenants.id` |
+| `occurred_at` | timestamptz | no |  |
+| `event_type` | varchar(32) | no | `detection`, `policy_decision`, `authentication`, `rate_limit`, `token_budget`, `detector_error`, `connector` or `response_action` |
+| `category` | varchar(48) | no | Taxonomy category ([threat-mappings.md](threat-mappings.md)) |
+| `severity` | varchar(16) | no |  |
+| `confidence` | float | yes |  |
+| `title` | varchar(300) | no |  |
+| `description` | text | no |  |
+| `agent_id` | uuid | yes | → `agents.id` |
+| `session_id` | uuid | yes |  |
+| `tool_call_id` | uuid | yes |  |
+| `user_subject` | varchar(256) | yes |  |
+| `detector` | varchar(64) | yes |  |
+| `evidence` | jsonb | no | Masked snippets and context; never raw secrets |
+| `recommended_action` | varchar(32) | yes |  |
+| `action_taken` | varchar(32) | yes |  |
+| `atlas_techniques` | text[] | no | MITRE ATLAS 2026.11 technique ids for the category ([threat-mappings.md](threat-mappings.md#detection-categories)) |
+| `owasp_categories` | text[] | no | OWASP Top 10 for LLM Applications **2025** ids for the category (exported as `owasp_llm_top10_2025`) |
+| `incident_id` | uuid | yes |  |
+| `status` | varchar(20) | no | `new`, `acknowledged`, `resolved`, `false_positive` |
+
+### `incidents`
+
+Incidents grouping related events. At most one open incident per correlation key (partial unique index `uq_incidents_open_dedupe`).
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `id` | uuid | no | PK |
+| `tenant_id` | uuid | no | → `tenants.id` |
+| `number` | integer | no | Per-tenant incident number |
+| `title` | varchar(300) | no |  |
+| `severity` | varchar(16) | no |  |
+| `status` | varchar(20) | no | `open`, `investigating`, `contained`, `resolved`, `closed` |
+| `summary` | text | no |  |
+| `agent_id` | uuid | yes | → `agents.id` |
+| `assignee_user_id` | uuid | yes | → `users.id` |
+| `dedupe_key` | varchar(200) | yes | Correlation key: `agent:<id>`, or `category:<name>` for events without an agent |
+| `evidence` | jsonb | no |  |
+| `event_count` | integer | no |  |
+| `created_at` | timestamptz | no |  |
+| `updated_at` | timestamptz | no |  |
+| `resolved_at` | timestamptz | yes |  |
+
+Constraints: unique (tenant_id, number); `uq_incidents_open_dedupe`: unique (tenant_id, dedupe_key) where status IN ('open', 'investigating', 'contained') AND dedupe_key IS NOT NULL.
+
+### `incident_timeline`
+
+What happened to an incident, in order: events attached, actions, notes, status changes.
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `id` | bigint | no | PK |
+| `tenant_id` | uuid | no | → `tenants.id` |
+| `incident_id` | uuid | no | → `incidents.id` |
+| `occurred_at` | timestamptz | no |  |
+| `actor_type` | varchar(16) | no | `user`, `agent` or `system` |
+| `actor_id` | varchar(128) | yes |  |
+| `kind` | varchar(32) | no |  |
+| `message` | text | no |  |
+| `data` | jsonb | no |  |
+
+### `response_actions`
+
+Automatic and proposed response actions. They act only on Honeybee objects. At most one pending proposal per agent and action (partial unique index `uq_response_actions_pending`).
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `id` | uuid | no | PK |
+| `tenant_id` | uuid | no | → `tenants.id` |
+| `incident_id` | uuid | yes | → `incidents.id` |
+| `action_type` | varchar(32) | no | `suspend_agent`, `restrict_agent`, `revoke_grants`, `revoke_keys`, `notify` |
+| `target_agent_id` | uuid | yes |  |
+| `status` | varchar(16) | no | `proposed`, `executed`, `rejected`, `failed`, `skipped` |
+| `reason` | text | no |  |
+| `automatic` | boolean | no | Run by a response rule rather than a person |
+| `triggered_by_event_id` | bigint | yes |  |
+| `proposed_at` | timestamptz | no |  |
+| `decided_by` | varchar(128) | yes |  |
+| `decided_at` | timestamptz | yes |  |
+| `executed_at` | timestamptz | yes |  |
+| `result` | jsonb | no |  |
+
+Constraints: `uq_response_actions_pending`: unique (tenant_id, target_agent_id, action_type) where status = 'proposed'.
+
+## Audit
+
+### `audit_log`
+
+Tamper-evident, append-only audit trail (ADR-0005). Each entry's MAC covers the previous entry's MAC; the key is held outside the database. The application role has `INSERT` and `SELECT` only.
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `id` | bigint | no | PK |
+| `tenant_id` | uuid | no | → `tenants.id` |
+| `seq` | bigint | no | Gap-free per tenant |
+| `occurred_at` | timestamptz | no |  |
+| `actor_type` | varchar(16) | no |  |
+| `actor_id` | varchar(128) | no |  |
+| `action` | varchar(64) | no |  |
+| `target_type` | varchar(32) | yes |  |
+| `target_id` | varchar(128) | yes |  |
+| `outcome` | varchar(16) | no |  |
+| `details` | jsonb | no | Redacted details of the action |
+| `key_version` | integer | no | Which audit key computed `mac` |
+| `prev_mac` | varchar(64) | no | Previous entry's MAC (genesis value for the first) |
+| `mac` | varchar(64) | no | HMAC-SHA256 over the canonical entry and `prev_mac` |
+
+Constraints: unique (tenant_id, seq).
+
+### `audit_chain_heads`
+
+The newest sequence number and MAC per tenant. Locked `FOR UPDATE` while appending, which serializes appends per tenant (RR-10).
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `tenant_id` | uuid | no | PK; → `tenants.id` |
+| `last_seq` | bigint | no |  |
+| `last_mac` | varchar(64) | no |  |
+| `updated_at` | timestamptz | no |  |
+
+## Integrations and deception
+
+### `webhooks`
+
+Tenant notification endpoints (SOC, SIEM, chat).
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `id` | uuid | no | PK |
+| `tenant_id` | uuid | no | → `tenants.id` |
+| `name` | varchar(200) | no |  |
+| `url` | varchar(2048) | no |  |
+| `secret_enc` | text | no | AES-256-GCM ciphertext of the signing secret, bound to tenant and webhook |
+| `secret_fingerprint` | varchar(16) | yes | Identifies the secret without revealing it |
+| `min_severity` | varchar(16) | no | Lowest severity delivered |
+| `event_types` | text[] | no |  |
+| `enabled` | boolean | no |  |
+| `created_by` | varchar(128) | no |  |
+| `created_at` | timestamptz | no |  |
+| `last_delivery_at` | timestamptz | yes |  |
+| `last_status` | varchar(64) | yes |  |
+| `failure_count` | integer | no |  |
+
+### `deception_assets`
+
+Honeytokens, decoy documents and decoy tools (ADR-0008). Token values are never stored.
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `id` | uuid | no | PK |
+| `tenant_id` | uuid | no | → `tenants.id` |
+| `kind` | varchar(32) | no | `honeytoken`, `decoy_document`, `decoy_tool` |
+| `label` | varchar(200) | no |  |
+| `token_type` | varchar(32) | yes |  |
+| `token_mac` | varchar(64) | yes | HMAC of the token value under the honeytoken key |
+| `token_hint` | varchar(32) | yes | First four and last two characters of the token |
+| `placement` | text | no | Where the administrator planted it |
+| `active` | boolean | no |  |
+| `created_by` | varchar(128) | no |  |
+| `created_at` | timestamptz | no |  |
+| `trigger_count` | integer | no |  |
+| `last_triggered_at` | timestamptz | yes |  |
+
+Constraints: unique (tenant_id, token_mac).

@@ -60,7 +60,7 @@ and names how it is verified. Status values come from actual test runs recorded 
 | SR-19 | Per-agent behavioural anomaly detection (rate, novelty, breadth, denial bursts) | — | `test_anomaly.py` |
 | SR-20 | Memory-write poisoning detection | — | `test_memory_poisoning.py` |
 | SR-21 | Optional AI classifier: structured output, budgets, timeouts, monotonic influence, fail-safe | W4 | `test_llm_classifier.py` |
-| SR-22 | Stored secrets encrypted with AES-256-GCM (versioned key); no secrets or raw prompts in logs; redacted + hashed decision records; retention controls | W18, T27, T34 | `test_crypto.py`, `test_gateway_flows.py` |
+| SR-22 | Stored secrets encrypted with AES-256-GCM (versioned key); no secrets or raw prompts in logs; redacted + hashed decision records. Retention controls are not implemented (RR-36) | W18, T27, T34 | `test_crypto.py`, `test_gateway_flows.py` |
 
 ### Audit, events and response
 
