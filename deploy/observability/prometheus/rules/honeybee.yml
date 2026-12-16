@@ -53,6 +53,16 @@ groups:
           summary: "{{ $labels.instance }} uses over 90% of its database connections"
           description: Requests queue for a connection next; add replicas or raise HONEYBEE_DB_POOL_SIZE.
 
+      - alert: HoneybeeTLSCertificateExpiresSoon
+        expr: min by (instance, surface) (honeybee_tls_certificate_expiry_timestamp_seconds) - time() < 30 * 86400
+        labels:
+          severity: warning
+        annotations:
+          summary: "The TLS certificate of {{ $labels.instance }} expires within 30 days"
+          description: >-
+            Once it expires, agents, protected resources and Prometheus refuse to connect. In the
+            Compose deployment, rerun deploy/gen-secrets.sh, then recreate the containers.
+
   - name: honeybee-degraded-controls
     rules:
       - alert: HoneybeeDetectorFailing

@@ -11,6 +11,12 @@ local users can read in the process list. Each variable can instead name a file 
 * ``DEMO_RECEIPT_KEYS_URL``: the gateway's ``/v1/gateway/receipt-keys`` (``services`` only).
 * ``DEMO_TENANT_ID`` (optional): accept receipts issued for this tenant only.
 
+TLS (all optional; certificates are always verified):
+
+* ``DEMO_TLS_CERT_FILE`` and ``DEMO_TLS_KEY_FILE``: ``services`` serves HTTPS with these PEM files.
+* ``DEMO_CA_FILE``: verify the gateway's and the services' certificates against these CA
+  certificates (the Compose deployment's private CA) instead of the public roots.
+
 ``seed`` writes the agents' keys and the SOC analyst's password to a credentials file created
 with mode 0600 (default ``.demo/<tenant>.json``, which git ignores).
 
@@ -25,6 +31,7 @@ import asyncio
 import getpass
 import json
 import os
+import ssl
 import sys
 from contextlib import AsyncExitStack
 from pathlib import Path
@@ -46,8 +53,20 @@ def _env(name: str, *, required: bool = True) -> str | None:
     return value
 
 
+# TLS 1.2 cipher suites the services accept (forward-secret AEAD only); TLS 1.3 is preferred.
+TLS12_CIPHERS = "ECDHE+AESGCM:ECDHE+CHACHA20"
+
+
+def _verify() -> ssl.SSLContext | bool:
+    """Certificate verification: against DEMO_CA_FILE when set, else the public roots."""
+    ca_file = os.environ.get("DEMO_CA_FILE")
+    return ssl.create_default_context(cafile=ca_file) if ca_file else True
+
+
 def _client(base_url: str) -> httpx.AsyncClient:
-    return httpx.AsyncClient(base_url=base_url, timeout=30.0, follow_redirects=False, trust_env=False)
+    return httpx.AsyncClient(
+        base_url=base_url, timeout=30.0, follow_redirects=False, trust_env=False, verify=_verify()
+    )
 
 
 def write_private_json(path: Path, data: dict[str, Any]) -> None:
@@ -67,23 +86,44 @@ def cmd_services(args: argparse.Namespace) -> None:
     from honeybee_demo.services import ServicesConfig, create_app
 
     keys_url = _env("DEMO_RECEIPT_KEYS_URL")
+    cert_file, key_file = os.environ.get("DEMO_TLS_CERT_FILE"), os.environ.get("DEMO_TLS_KEY_FILE")
+    if bool(cert_file) != bool(key_file):
+        raise SystemExit("DEMO_TLS_CERT_FILE and DEMO_TLS_KEY_FILE must be set together")
+    # The receipt keys are fetched over this client, so the gateway's certificate is verified.
+    keys_client = httpx.AsyncClient(follow_redirects=False, trust_env=False, verify=_verify())
+    verifier = ReceiptVerifier(
+        keys_url=keys_url, http=keys_client, tenant_id=_env("DEMO_TENANT_ID", required=False)
+    )
     config = ServicesConfig(
         service_token=str(_env("DEMO_SERVICE_TOKEN")),
         admin_token=str(_env("DEMO_ADMIN_TOKEN")),
-        verifier=ReceiptVerifier(keys_url=keys_url, tenant_id=_env("DEMO_TENANT_ID", required=False)),
+        verifier=verifier,
     )
-    uvicorn.run(create_app(config), host=args.host, port=args.port, log_level="info", access_log=True)
+    uvicorn.run(
+        create_app(config),
+        host=args.host,
+        port=args.port,
+        log_level="info",
+        access_log=True,
+        ssl_certfile=cert_file or None,
+        ssl_keyfile=key_file or None,
+        ssl_ciphers=TLS12_CIPHERS,
+    )
 
 
 def cmd_netcheck(args: argparse.Namespace) -> int:
-    from honeybee_demo.netcheck import run_checks
+    from honeybee_demo.netcheck import Probe, RawSocketProbe, raw_socket_checks, run_checks
 
-    if not args.reachable and not args.unreachable:
-        raise SystemExit("give at least one --reachable or --unreachable target")
+    if not args.reachable and not args.unreachable and not args.no_raw_sockets:
+        raise SystemExit("give at least one --reachable or --unreachable target, or --no-raw-sockets")
     try:
-        probes = run_checks(args.reachable, args.unreachable, timeout=args.timeout)
+        probes: list[Probe | RawSocketProbe] = [
+            *run_checks(args.reachable, args.unreachable, timeout=args.timeout)
+        ]
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
+    if args.no_raw_sockets:
+        probes += raw_socket_checks()
     for result in probes:
         print(result.render())
     failed = sum(not result.passed for result in probes)
@@ -157,6 +197,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--reachable", nargs="*", default=[], metavar="HOST:PORT", help="must accept TCP")
     p.add_argument("--unreachable", nargs="*", default=[], metavar="HOST:PORT", help="must not")
     p.add_argument("--timeout", type=float, default=2.0, help="seconds per connection attempt")
+    p.add_argument(
+        "--no-raw-sockets", action="store_true", help="opening raw sockets must be refused (no CAP_NET_RAW)"
+    )
 
     args = parser.parse_args(argv)
     if args.command == "netcheck":

@@ -15,7 +15,10 @@
 #
 # The scenario plays the agents, the SOC analyst and the demo operator at once, so demo-run is
 # attached to all three of their networks. A real agent container joins `agents` only: netcheck
-# runs there and shows that the gateway is all it can reach.
+# runs there and shows that the gateway is all it can reach, and that it cannot open raw sockets.
+#
+# The gateway and the demo services serve HTTPS with certificates from gen-secrets.sh's private
+# CA; every client here verifies them against secrets/tls_ca.crt (DEMO_CA_FILE).
 
 x-hardened: &hardened
   read_only: true
@@ -36,6 +39,7 @@ services:
     environment:
       HONEYBEE_ENV: development
       HONEYBEE_CONNECTOR_PRIVATE_HOSTS: '["demo-services"]'  # the one private host the gateway may call
+      HONEYBEE_OUTBOUND_CA_FILE: /run/secrets/tls_ca.crt  # the demo services' certificates
 
   api-admin:
     environment:
@@ -51,15 +55,18 @@ services:
     environment:
       DEMO_SERVICE_TOKEN_FILE: /run/secrets/demo_service_token
       DEMO_ADMIN_TOKEN_FILE: /run/secrets/demo_operator_token
-      DEMO_RECEIPT_KEYS_URL: http://api-gateway:8000/v1/gateway/receipt-keys
-    secrets: [demo_service_token, demo_operator_token]
+      DEMO_RECEIPT_KEYS_URL: https://api-gateway:8000/v1/gateway/receipt-keys
+      DEMO_TLS_CERT_FILE: /run/secrets/demo_services_tls.crt
+      DEMO_TLS_KEY_FILE: /run/secrets/demo_services_tls.key
+      DEMO_CA_FILE: /run/secrets/tls_ca.crt
+    secrets: [demo_service_token, demo_operator_token, demo_services_tls.crt, demo_services_tls.key, tls_ca.crt]
     networks: [resources, operator]
     healthcheck:
       test:
         - CMD
         - /app/venv/bin/python
         - -c
-        - "import urllib.request as u; u.build_opener(u.ProxyHandler({})).open('http://127.0.0.1:8100/health', timeout=3)"
+        - "import ssl, urllib.request as u; c = ssl.create_default_context(cafile='/run/secrets/tls_ca.crt'); u.build_opener(u.ProxyHandler({}), u.HTTPSHandler(context=c)).open('https://127.0.0.1:8100/health', timeout=3)"
       interval: 10s
       timeout: 5s
       retries: 6
@@ -78,14 +85,15 @@ services:
       - --admin-email
       - ${DEMO_ADMIN_EMAIL:-admin@acme-retail.example}
       - --services-url
-      - http://demo-services:8100
+      - https://demo-services:8100
       - --out
       - /home/nonroot/demo/${DEMO_TENANT:-acme-demo}.json
     environment:
       HONEYBEE_DEMO_ADMIN_PASSWORD_FILE: /run/secrets/tenant_admin_password
       DEMO_SERVICE_TOKEN_FILE: /run/secrets/demo_service_token
       DEMO_ADMIN_TOKEN_FILE: /run/secrets/demo_operator_token
-    secrets: [tenant_admin_password, demo_service_token, demo_operator_token]
+      DEMO_CA_FILE: /run/secrets/tls_ca.crt
+    secrets: [tenant_admin_password, demo_service_token, demo_operator_token, tls_ca.crt]
     volumes: ["demo-state:/home/nonroot"]
     networks: [admin, operator]
     depends_on:
@@ -98,16 +106,17 @@ services:
     command:
       - run
       - --gateway
-      - http://api-gateway:8000
+      - https://api-gateway:8000
       - --admin-url
       - http://api-admin:8000
       - --credentials
       - /home/nonroot/demo/${DEMO_TENANT:-acme-demo}.json
       - --services-admin-url
-      - http://demo-services:8100
+      - https://demo-services:8100
     environment:
       DEMO_ADMIN_TOKEN_FILE: /run/secrets/demo_operator_token
-    secrets: [demo_operator_token]
+      DEMO_CA_FILE: /run/secrets/tls_ca.crt
+    secrets: [demo_operator_token, tls_ca.crt]
     volumes: ["demo-state:/home/nonroot"]
     networks: [agents, admin, operator]
     depends_on:
@@ -115,11 +124,12 @@ services:
       api-admin: { condition: service_healthy }
       demo-services: { condition: service_healthy }
 
-  netcheck:  # from the agents network: the gateway answers, nothing behind it does
+  netcheck:  # from the agents network: the gateway answers, nothing behind it does, no raw sockets
     <<: *demo
     profiles: [demo]
     command:
       - netcheck
+      - --no-raw-sockets
       - --reachable
       - api-gateway:8000
       - --unreachable
@@ -142,3 +152,5 @@ volumes:
 secrets:
   demo_service_token: { file: ./secrets/demo_service_token }
   demo_operator_token: { file: ./secrets/demo_operator_token }
+  demo_services_tls.crt: { file: ./secrets/demo_services_tls.crt }
+  demo_services_tls.key: { file: ./secrets/demo_services_tls.key }

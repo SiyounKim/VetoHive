@@ -27,7 +27,8 @@ function load() {
     tenant,
     email,
     password: readFileSync(passwordFile, "utf8").trim(),
-    apiUrl: process.env.E2E_API_URL ?? "http://127.0.0.1:8000",
+    // The gateway serves HTTPS only; Node must trust its CA (NODE_EXTRA_CA_CERTS, docs/dashboard.md).
+    apiUrl: process.env.E2E_API_URL ?? "https://127.0.0.1:8000",
     delegationSecret: credentials.delegation_secret,
     agents: credentials.agents,
   };

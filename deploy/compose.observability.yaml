@@ -12,8 +12,10 @@
 # publishes the three UIs on 127.0.0.1. Spans carry identifiers, decisions and timings, never
 # prompts, arguments or outputs (docs/observability.md lists the attributes).
 #
-# Image tags are the releases current in December 2026 (Prometheus 3.17.0, Grafana 13.4.0,
-# Jaeger 2.23.0); CI pulls and runs them (deploy/smoke-test.sh). Pin digests for production.
+# Images are the releases current in December 2026 (Prometheus 3.17.0, Grafana 13.4.0, Jaeger
+# 2.23.0), pinned by digest like every third-party image here: the tag says which release is
+# meant, the digest which image is pulled. .github/ci/image_pins.py checks the pins and
+# Dependabot proposes updates (docs/deployment.md, "Image updates"). CI pulls and runs them.
 
 x-hardened: &hardened
   read_only: true
@@ -32,7 +34,7 @@ services:
 
   prometheus:
     <<: *hardened
-    image: ${HONEYBEE_PROMETHEUS_IMAGE:-prom/prometheus:v3.17.0}
+    image: prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
     user: "65534:65534"  # nobody, as in the image
     command:
       - --config.file=/etc/prometheus/prometheus.yml
@@ -42,7 +44,7 @@ services:
       - ./observability/prometheus:/etc/prometheus:ro
       - prometheus-data:/prometheus
     tmpfs: ["/tmp:size=16m,mode=1777"]  # promtool's rule tests (deploy/smoke-test.sh)
-    secrets: [metrics_token]
+    secrets: [metrics_token, tls_ca.crt]  # the CA: the gateway is scraped over HTTPS
     networks: [telemetry, observability-edge]
     ports: ["127.0.0.1:${HONEYBEE_PROMETHEUS_PORT:-9090}:9090"]
     healthcheck:
@@ -55,7 +57,7 @@ services:
 
   grafana:
     <<: *hardened
-    image: ${HONEYBEE_GRAFANA_IMAGE:-grafana/grafana:13.4.0}
+    image: grafana/grafana:13.4.0@sha256:0dcf4655bb133fe9f477dadc16c89b28d3da234b4598221ea693c391ac0d68b2
     environment:
       GF_LOG_MODE: console  # the root filesystem is read-only: no log files
       GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana_admin_password
@@ -83,7 +85,7 @@ services:
 
   jaeger:  # all-in-one with in-memory storage: traces are lost on restart
     <<: *hardened
-    image: ${HONEYBEE_JAEGER_IMAGE:-jaegertracing/jaeger:2.23.0}
+    image: jaegertracing/jaeger:2.23.0@sha256:3823829974ccfc2485d2e48b165579091f32295022ae80ca49704e2f4834116e
     environment:
       JAEGER_LISTEN_HOST: 0.0.0.0  # receivers listen beyond the container's loopback
     tmpfs: ["/tmp:size=16m,mode=1777"]

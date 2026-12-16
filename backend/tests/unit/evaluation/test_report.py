@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -40,6 +41,40 @@ def test_render_without_results(tmp_path: Path) -> None:
     text = report.render(tmp_path)
     assert text.startswith("# Evaluation results")
     assert "## Content-level detection" not in text
+
+
+def _reliability(commit: str, code: str | None, effect: bool) -> dict[str, Any]:
+    attempt = {"attacker": "network-path attacker", "attempt": "changed arguments", "http": 403 if code else 200,
+               "code": code, "effect": effect}  # fmt: skip
+    return {
+        "run": {"code": {"commit": commit}},
+        "results": {
+            "faults": {"unsafe_total": 0, "protected_attempts_total": 234},
+            "race": {"extra_executions": 0, "rounds": 10, "concurrent_submissions_per_round": 25},
+            "approval_scoping": {"ok": 13, "total": 13},
+            "bypass": {"refused": int(not effect), "total": 1, "attempts": [attempt]},
+            "rate_limits": {"passed": True},
+            "randomized": {
+                "seed": 7,
+                "violations": 0,
+                "allowed_calls_checked": 1042,
+                "violation_rate_upper_95": 0.004,
+            },
+            "duration_seconds": 200.0,
+        },
+    }
+
+
+def test_a_rerun_is_shown_beside_the_first_run() -> None:
+    first = _reliability("aaaaaaa1234", None, True)
+    rerun = _reliability("bbbbbbb5678", "receipt_wrong_body", False)
+    text = "\n".join(report.reliability_rerun_section(rerun, first))
+    assert "| Calls around the gateway refused | 0 of 1 | 1 of 1 |" in text
+    assert "| changed arguments | 403 | receipt_wrong_body | no | 200 none, side effect yes |" in text
+    assert "First run (`aaaaaaa`)" in text and "Rerun (`bbbbbbb`)" in text
+    alone = "\n".join(report.reliability_rerun_section(rerun, None))
+    assert "| Calls around the gateway refused | n/a | 1 of 1 |" in alone
+    assert alone.rstrip().endswith("| no | n/a |")
 
 
 @pytest.mark.skipif(not (RESULTS / "README.md").exists(), reason="no committed results")

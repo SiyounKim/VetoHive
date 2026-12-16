@@ -150,6 +150,15 @@ class Settings(BaseSettings):
     webhook_private_hosts: list[str] = Field(default_factory=list)
     background_tasks_enabled: bool = True
 
+    # --- TLS (honeybee.tls) -----------------------------------------------------------
+    # PEM files. With both set the API serves HTTPS itself; leave them unset behind a
+    # TLS-terminating proxy or ingress.
+    tls_cert_file: Path | None = None
+    tls_key_file: Path | None = None
+    # Extra CA certificates (PEM) trusted for connector and webhook HTTPS alongside the public
+    # roots: for protected resources whose certificates come from a private CA.
+    outbound_ca_file: Path | None = None
+
     @field_validator(
         "cors_origins",
         "connector_private_hosts",
@@ -176,6 +185,16 @@ class Settings(BaseSettings):
         if not v.startswith(("http://", "https://")):
             raise ValueError("otel_endpoint must be an http(s) URL")
         return v
+
+    @model_validator(mode="after")
+    def _tls_files(self) -> Settings:
+        if (self.tls_cert_file is None) != (self.tls_key_file is None):
+            raise ValueError("tls_cert_file and tls_key_file must be set together")
+        for name in ("tls_cert_file", "tls_key_file", "outbound_ca_file"):
+            path = getattr(self, name)
+            if path is not None and not path.is_file():
+                raise ValueError(f"{name}: no such file: {path}")
+        return self
 
     @model_validator(mode="after")
     def _production_guard(self) -> Settings:

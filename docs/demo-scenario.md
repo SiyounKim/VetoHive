@@ -26,7 +26,11 @@ Code: `backend/src/honeybee_demo/`. Tests: `tests/integration/test_demo_scenario
 The protected services (`python -m honeybee_demo services`) are a CRM, a document store, an
 e-mail outbox, payments and an agent-memory store. They accept a call only with the gateway's
 service credential (stored in Honeybee as a connector secret; agents never see it) and a
-fresh, single-use decision receipt for exactly that tool, tool call and agent.
+fresh, single-use decision receipt for exactly that request. The receipt names the tool, the
+tool call and the agent. It also carries the method and the digests of the target and the
+body that the gateway sent, so a changed request is refused. In the Compose demo the agents
+reach the gateway over HTTPS, and the gateway reaches the services over HTTPS too. Both check
+each certificate against the deployment's own CA ([deployment.md](deployment.md#tls)).
 
 ```mermaid
 flowchart LR
@@ -44,10 +48,10 @@ flowchart LR
     RS["CRM · docs · e-mail outbox<br/>payments · memory"]
   end
   SOC["SOC analyst"] --> ADM["Admin API"] --> PE
-  A1 -->|"agent key"| GW
+  A1 -->|"HTTPS · agent key"| GW
   BE -.->|"token via agent"| GW
   GW --> PE
-  GW -->|"service credential +<br/>signed receipt"| RS
+  GW -->|"HTTPS · service credential +<br/>receipt bound to the request"| RS
   A1 -. "no credential, refused" .-x RS
 ```
 
@@ -201,6 +205,12 @@ uv run honeybee serve --port 8000
 DEMO_RECEIPT_KEYS_URL=http://127.0.0.1:8000/v1/gateway/receipt-keys uv run python -m honeybee_demo services --port 8100
 ```
 
+These local commands use plain HTTP on 127.0.0.1. For HTTPS, give the gateway
+`HONEYBEE_TLS_CERT_FILE` and `HONEYBEE_TLS_KEY_FILE`, and give the services
+`DEMO_TLS_CERT_FILE` and `DEMO_TLS_KEY_FILE`. A private CA goes in `HONEYBEE_OUTBOUND_CA_FILE`
+for the gateway and in `DEMO_CA_FILE` for the demo commands. The Compose demo does all of this
+([deployment.md](deployment.md#tls)).
+
 Seed the tenant. This writes the agents' keys and the SOC analyst's password to
 `.demo/acme-demo.json` with mode 0600; git ignores `.demo/`:
 
@@ -226,11 +236,16 @@ run is judged only by what happened during it.
 
 ## Recorded runs
 
-On 2026-12-16, in the Compose stack, every scenario run came out 22 of 22. That includes two
-tenants run one after the other against the same `demo-services` container, and the runs of
-the deployment smoke test (`deploy/smoke-test.sh`). These local runs used stand-ins for the
-Docker Hub images ([deployment.md](deployment.md#what-was-verified-where)); CI runs the smoke
-test with the real images.
+On 2026-12-16, after the hardening milestone H1, a local run of the deployment smoke test
+(`deploy/smoke-test.sh`) ran the scenario twice: once for the demo tenant and once for the
+dashboard tests' tenant. Both runs came out 22 of 22, with receipts bound to the request and
+HTTPS on the agent and resource paths.
+
+Earlier the same day (M10), in the Compose stack, every scenario run came out 22 of 22. That
+includes two tenants run one after the other against the same `demo-services` container, and
+the runs of the smoke test. All these local runs used stand-ins for the Docker Hub images
+([deployment.md](deployment.md#what-was-verified-where)); CI runs the smoke test with the
+real images.
 
 On 2026-12-15, 22 of 22 steps came out as expected in both of these runs:
 

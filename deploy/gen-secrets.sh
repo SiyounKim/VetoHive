@@ -79,4 +79,81 @@ secret grafana_admin_password hex 16 >/dev/null
 secret demo_service_token hex 24 >/dev/null
 secret demo_operator_token hex 24 >/dev/null
 
+# TLS for the agents and resources paths (docs/deployment.md, "TLS"). A private CA signs one
+# certificate per server and is then thrown away: its key exists only in a temporary directory
+# while this script runs, so nothing can issue further certificates under it, and its name
+# constraints limit what it vouches for to these Compose service names and loopback. Everything
+# is issued again, together, when a file is missing or a certificate expires within 30 days:
+# rerun this script, then recreate the containers (docker compose up -d --force-recreate).
+TLS_FILES="tls_ca.crt gateway_tls.crt gateway_tls.key demo_services_tls.crt demo_services_tls.key"
+TLS_DAYS=397
+
+tls_present() {
+  for f in $TLS_FILES; do [ -s "$dir/$f" ] || return 1; done
+}
+
+tls_current() {
+  tls_present || return 1
+  for f in tls_ca.crt gateway_tls.crt demo_services_tls.crt; do
+    openssl x509 -checkend 2592000 -noout -in "$dir/$f" >/dev/null 2>&1 || return 1
+  done
+}
+
+# tls_leaf NAME HOST: a server certificate for HOST (and localhost, 127.0.0.1 for health checks).
+tls_leaf() {
+  cat > "$tmp/$1.cnf" <<EOF
+[req]
+distinguished_name = dn
+prompt = no
+[dn]
+CN = $2
+[ext]
+basicConstraints = critical, CA:FALSE
+keyUsage = critical, digitalSignature
+extendedKeyUsage = serverAuth
+subjectAltName = DNS:$2, DNS:localhost, IP:127.0.0.1
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid
+EOF
+  openssl ecparam -name prime256v1 -genkey -noout -out "$tmp/$1.key"
+  openssl req -new -sha256 -key "$tmp/$1.key" -config "$tmp/$1.cnf" -out "$tmp/$1.csr"
+  openssl x509 -req -sha256 -days "$TLS_DAYS" -in "$tmp/$1.csr" -CA "$tmp/tls_ca.crt" -CAkey "$tmp/ca.key" \
+    -set_serial "0x$(hex 16)" -extfile "$tmp/$1.cnf" -extensions ext -out "$tmp/$1.crt" 2>/dev/null
+}
+
+tls_issue() {
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' EXIT
+  cat > "$tmp/ca.cnf" <<'EOF'
+[req]
+distinguished_name = dn
+prompt = no
+[dn]
+CN = Honeybee Compose deployment CA
+[ext]
+basicConstraints = critical, CA:TRUE, pathlen:0
+keyUsage = critical, keyCertSign, cRLSign
+subjectKeyIdentifier = hash
+nameConstraints = critical, permitted;DNS:api-gateway, permitted;DNS:demo-services, permitted;DNS:localhost, permitted;IP:127.0.0.1/255.255.255.255
+EOF
+  openssl ecparam -name prime256v1 -genkey -noout -out "$tmp/ca.key"
+  openssl req -x509 -new -sha256 -days $((TLS_DAYS + 1)) -key "$tmp/ca.key" -config "$tmp/ca.cnf" \
+    -extensions ext -set_serial "0x$(hex 16)" -out "$tmp/tls_ca.crt"
+  tls_leaf gateway_tls api-gateway
+  tls_leaf demo_services_tls demo-services
+  for f in $TLS_FILES; do
+    chmod 644 "$tmp/$f"  # readable by the containers' own users, as the other files here
+    mv "$tmp/$f" "$dir/$f"
+  done
+  rm -rf "$tmp"
+  echo "created TLS certificates in $dir, valid for $TLS_DAYS days" >&2
+}
+
+if ! command -v openssl >/dev/null 2>&1; then
+  tls_present || { echo "openssl is needed to create the TLS certificates" >&2; exit 1; }
+  echo "openssl not found: not checking when the TLS certificates expire" >&2
+elif ! tls_current; then
+  tls_issue
+fi
+
 echo "secrets ready in $(pwd)/$dir"

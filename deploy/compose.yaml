@@ -6,15 +6,22 @@
 #     --admin-email admin@acme.example --admin-password-file /run/secrets/tenant_admin_password
 #
 # Production settings, published on 127.0.0.1 only:
-#   dashboard  http://127.0.0.1:3000  forwards /v1/auth and /v1/admin to the admin API
-#   gateway    http://127.0.0.1:8000  agents: tool calls, LLM proxy, MCP
+#   dashboard  http://127.0.0.1:3000   forwards /v1/auth and /v1/admin to the admin API
+#   gateway    https://127.0.0.1:8000  agents: tool calls, LLM proxy, MCP
+#
+# The gateway serves HTTPS with a certificate from gen-secrets.sh's private CA: clients trust
+# secrets/tls_ca.crt, e.g. curl --cacert secrets/tls_ca.crt https://127.0.0.1:8000/healthz
 #
 # Overlays add to this file: compose.observability.yaml (Prometheus, Grafana, Jaeger) and
 # compose.demo.yaml (the synthetic Acme Retail demo).
 #
+# Third-party images are pinned by digest (name:tag@sha256:...), so a moved tag cannot change
+# what runs; to pull them from a mirror, override `image:` in a compose.override.yaml. The API
+# and dashboard images are built here (HONEYBEE_API_IMAGE, HONEYBEE_DASHBOARD_IMAGE).
+#
 # Networks. Every one is internal (no route out) except egress and dashboard-edge.
-#   agents          agent workloads -> api-gateway, and nothing else
-#   resources       api-gateway -> protected resources (only the gateway holds their credentials)
+#   agents          agent workloads -> api-gateway (HTTPS), and nothing else
+#   resources       api-gateway -> protected resources over HTTPS (only the gateway holds their credentials)
 #   admin           dashboard -> api-admin
 #   data            api-gateway, api-admin, migrate, ops -> postgres, valkey
 #   telemetry       prometheus -> /metrics of both APIs; both APIs -> the trace backend
@@ -69,10 +76,19 @@ x-api-healthcheck: &api-healthcheck
   retries: 6
   start_period: 20s
 
+# The gateway's: over HTTPS, verifying its certificate against the deployment CA.
+x-gateway-healthcheck: &gateway-healthcheck
+  <<: *api-healthcheck
+  test:
+    - CMD
+    - /app/venv/bin/python
+    - -c
+    - "import ssl, urllib.request as u; c = ssl.create_default_context(cafile='/run/secrets/tls_ca.crt'); u.build_opener(u.ProxyHandler({}), u.HTTPSHandler(context=c)).open('https://127.0.0.1:8000/readyz', timeout=3)"
+
 services:
   postgres:
     <<: *hardened
-    image: ${HONEYBEE_POSTGRES_IMAGE:-postgres:16-trixie}
+    image: postgres:16-trixie@sha256:a58e0deb74f7f4e9241cabc21dc18b9ba9d1e6d311fe099edbfd52fc8692c811
     user: "999:999"  # the image's postgres user; the data volume starts out owned by it
     environment:
       POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
@@ -97,7 +113,7 @@ services:
 
   valkey:  # rate limiting (BSD-licensed, Redis protocol)
     <<: *hardened
-    image: ${HONEYBEE_VALKEY_IMAGE:-valkey/valkey:8.1}
+    image: valkey/valkey:8.1@sha256:d7fbb828d41b0d6859be1f33d53f65b5f7c3f07a4052e6b83b3b3664d2f147cd
     user: "999:999"
     # Nothing is persisted: rate-limit state is short-lived and rebuilt after a restart.
     command:
@@ -142,6 +158,8 @@ services:
       <<: *honeybee-env
       HONEYBEE_RECEIPT_SIGNING_KEY_FILE: /run/secrets/receipt_signing_key
       HONEYBEE_CONNECTOR_PRIVATE_HOSTS: ${HONEYBEE_CONNECTOR_PRIVATE_HOSTS:-}
+      HONEYBEE_TLS_CERT_FILE: /run/secrets/gateway_tls.crt  # HTTPS for agents, resources, Prometheus
+      HONEYBEE_TLS_KEY_FILE: /run/secrets/gateway_tls.key
     secrets:
       - database_url
       - redis_url
@@ -151,9 +169,12 @@ services:
       - encryption_keys
       - receipt_signing_key
       - metrics_token
+      - gateway_tls.crt
+      - gateway_tls.key
+      - tls_ca.crt  # for the health check
     networks: [agents, resources, data, telemetry, egress]
     ports: ["127.0.0.1:${HONEYBEE_GATEWAY_PORT:-8000}:8000"]
-    healthcheck: *api-healthcheck
+    healthcheck: *gateway-healthcheck
     depends_on:
       migrate: { condition: service_completed_successfully }
       valkey: { condition: service_healthy }
@@ -250,3 +271,6 @@ secrets:
   receipt_signing_key: { file: ./secrets/receipt_signing_key }
   metrics_token: { file: ./secrets/metrics_token }
   tenant_admin_password: { file: ./secrets/tenant_admin_password }
+  tls_ca.crt: { file: ./secrets/tls_ca.crt }
+  gateway_tls.crt: { file: ./secrets/gateway_tls.crt }
+  gateway_tls.key: { file: ./secrets/gateway_tls.key }

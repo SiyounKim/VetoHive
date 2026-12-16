@@ -22,6 +22,128 @@ runs.
 | M9 | `0f35ff6` | Evaluation of three architectures on held-out data, with intervals; fail-closed fix for incomplete inspection found by it | 686 passed |
 | M10 | `ca6891c` | Container images, Compose deployment with network segmentation, CI, metrics, traces, logs, alert rules and a Grafana dashboard | 741 passed |
 
+## H1 contents
+
+H1 is a hardening milestone before M11, with four parts:
+
+- it closes the bypass the evaluation found (RR-23);
+- it puts the agent and resource paths on TLS (RR-30, T69);
+- it stops agents sending raw packets (RR-30);
+- it pins every third-party image by digest, with automated updates (RR-29).
+
+Receipts bound to the request were committed first (`ef6b606`), and the rest after it.
+
+Static checks:
+
+- **Backend:** `ruff check` and `ruff format --check` clean (182 files), `mypy --strict` clean
+  (107 source files), `bandit -ll` no findings. The suite ran with
+  `HONEYBEE_REQUIRE_DB_TESTS=1`: 768 passed, none skipped.
+- **Dashboard:** only the end-to-end tests' default API address changed, to HTTPS. With Node
+  22.24.0: type check and lint clean, Vitest 83 of 83.
+- **Workflows and scripts:** actionlint 1.7.12, with shellcheck 0.9.0, is clean on both
+  workflows, and shellcheck is clean on the deploy scripts. The Dependabot file parses as YAML.
+  GitHub checks it only once it is on the default branch.
+- **Alert rules:** promtool (the stand-in's 2.45.3) loads the 11 rules, and its 13 test groups
+  pass.
+- **Dependencies:** none added or changed.
+
+Evaluation rerun ([evaluation.md](evaluation.md#63-enforcement-reliability)). The reliability
+suite ran on a clean checkout of `ef6b606`:
+
+- 11 of 11 calls around the gateway were refused, against 10 of 11 in M9;
+- the other results did not change: 0 of 234 unsafe executions under faults, no extra
+  executions in the race, 13 of 13 approval scoping cases, and 0 violations in 1,042 allowed
+  randomized calls.
+
+That suite reaches the services in-process, so it does not exercise TLS. The tests and the
+deployment test below do.
+
+Deployment test (`SMOKE_E2E=1 deploy/smoke-test.sh`), run here with the stand-ins for the
+Docker Hub images and the Grafana checks skipped
+([deployment.md](deployment.md#what-was-verified-where)):
+
+- **Production stack.** The gateway answers over HTTPS only and refuses plain HTTP. Its API
+  docs are hidden. `/metrics` needs the token and exports the certificate's expiry. Prometheus
+  scrapes both APIs, the gateway over HTTPS.
+- **Demo stack.** 22 of 22 scenario steps, and the critical-event alert fires. 9 of 9 network
+  checks held, two of them new: an agent container cannot open a packet socket or a raw IP
+  socket.
+- **Dashboard.** The Playwright suite passed 22 of 22 against the containers, calling the
+  gateway over HTTPS. The first run failed 4 of 22 (see the fixes below).
+
+What was built:
+
+- **Receipts bound to the request (RR-23, T69)**
+  ([ADR-0002](adr/0002-gateway-executes-tool-calls.md), amendment).
+  - A receipt for an executed call carries the method, and SHA-256 digests of the request
+    target (path and query, as sent) and of the body.
+  - The gateway builds the request first, then signs its exact bytes.
+  - The reference verifier recomputes the digests from the bytes it received. It refuses a
+    receipt that lacks them (`receipt_unbound`) or does not match (`receipt_wrong_method`,
+    `receipt_wrong_target`, `receipt_wrong_body`).
+- **TLS on the agent and resource paths (RR-30, T69, T75)** ([deployment.md](deployment.md#tls)).
+  - Given a certificate (`HONEYBEE_TLS_CERT_FILE`, `HONEYBEE_TLS_KEY_FILE`), the API serves
+    HTTPS only: TLS 1.3, or TLS 1.2 with ECDHE and AEAD ciphers. The demo services do the same.
+  - Connectors and webhooks verify certificates by name. They trust the public roots plus an
+    operator's CA (`HONEYBEE_OUTBOUND_CA_FILE`).
+  - `gen-secrets.sh` creates a private CA, which name constraints limit to the stack's names.
+    The CA issues ECDSA P-256 certificates valid for 397 days, and then its key is deleted.
+    The script reissues the certificates within 30 days of expiry.
+  - The certificate's expiry is a metric, and an alert fires 30 days ahead (T81). Prometheus
+    scrapes the gateway over HTTPS.
+- **No raw sockets for agents (RR-30, T75).**
+  - The agent container template drops every capability, `NET_RAW` included
+    ([deployment.md](deployment.md#agent-containers)).
+  - `netcheck --no-raw-sockets` tries a packet socket and a raw IP socket. It passes only if
+    both are refused.
+- **Every third-party image pinned by digest (RR-29, T76)**
+  ([deployment.md](deployment.md#image-updates)).
+  - This covers the five Compose images and the four distroless bases. The Dockerfiles now
+    name their bases literally, not through build arguments, so that tools can read them.
+  - A new CI job (`.github/ci/image_pins.py`) fails on an unpinned reference. It also fails on
+    a pin that is not a multi-platform index with amd64 and arm64.
+  - A weekly workflow fails when a pinned tag has moved.
+  - Dependabot proposes weekly updates for the Compose images, the base images, and the Python
+    and npm lockfiles, once a release is 7 days old.
+  - CI's backend tests now run against the pinned PostgreSQL and Valkey images.
+- **Threat model.**
+  - New threats T80 and T81. T69, T75 and T76 now cite the H1 controls.
+  - RR-23, RR-29 and RR-30 are reduced. RR-34 and RR-35 are new.
+- **Requirements.** SR-32, SR-34 and SR-36 are extended, and SR-38 (TLS) is new.
+- **Evaluation.** The results tables add the rerun (`reliability-h1.json`). M9's results did not
+  change.
+
+Fixes found while building and testing:
+
+- **A connection checked for one name carried requests for another (T80).**
+  - Connectors and webhooks send each request to the address they checked. The connection
+    pool keys connections by that address.
+  - A request for a second name with the same address therefore reused the first name's
+    connection, so the second name's certificate was never checked. That happens behind a
+    shared load balancer or CDN, or after a forged DNS answer.
+  - The flaw dates from the egress pinning of M4 and M5, and an H1 TLS test found it. Pinned
+    requests no longer reuse connections, at the cost of a handshake per call.
+- **The dashboard's end-to-end tests called the gateway over plain HTTP.**
+  - In the first local deployment test, 4 of the 22 browser tests failed. Three could not
+    connect, and the fourth failed because of them.
+  - The tests now use HTTPS. Node trusts the deployment's CA in addition to the public roots
+    (`NODE_EXTRA_CA_CERTS`).
+- **The first version of `image_pins.py` missed references made of a variable alone**
+  (`FROM ${BASE}`). Its own tests caught this before it was committed.
+
+Not verified:
+
+- **Dependabot on these files.**
+  - Dependabot reads its configuration from the default branch only, so it has not run yet.
+  - Two things are open: whether it refreshes the digest of a `tag@digest` reference, and how
+    it handles tags that are not versions (distroless `nonroot`, `debug`).
+  - The weekly pins check reports moved tags either way.
+- **The Docker Hub pins as multi-platform indexes.** Docker Hub refused pulls here, so only CI
+  checks them.
+- **The cost of a handshake per resource call.** M9's performance runs were not repeated.
+- **Renewal with clients outside the stack (RR-34).**
+- **arm64 images.** Only amd64 was built.
+
 ## M10 contents
 
 Static checks:

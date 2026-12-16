@@ -149,7 +149,7 @@ on every push ([deployment.md](deployment.md#smoke-test-and-ci)). The suite read
 | Variable | Meaning |
 |---|---|
 | `E2E_BASE_URL` | Dashboard URL (default `http://127.0.0.1:3000`) |
-| `E2E_API_URL` | API URL, used to act as an agent (default `http://127.0.0.1:8000`) |
+| `E2E_API_URL` | Gateway URL, used to act as an agent (default `https://127.0.0.1:8000`). Node must trust the gateway's CA: set `NODE_EXTRA_CA_CERTS=deploy/secrets/tls_ca.crt` |
 | `E2E_TENANT`, `E2E_ADMIN_EMAIL` | Tenant slug and the tenant admin's e-mail |
 | `E2E_ADMIN_PASSWORD_FILE` | File holding the admin password |
 | `E2E_CREDENTIALS_FILE` | The seed's credentials file (agent keys, delegation secret) |

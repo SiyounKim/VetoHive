@@ -7,8 +7,9 @@
 # and Node (from nodejs.org) are pinned versions checked against pinned SHA-256 digests; uv
 # installs Python from its checksummed builds and every package from uv.lock or
 # package-lock.json, with npm install scripts disabled. Playwright downloads the Chromium build
-# its locked version names. Container base images: digests in the Dockerfiles, tags in the
-# Compose files. The workflow token is read-only and is never written to the checkout.
+# its locked version names. Every third-party container image is pinned by digest, in the
+# Dockerfiles and the Compose files alike (the pins job checks this; image-pins.yml re-checks the
+# pins weekly). The workflow token is read-only and is never written to the checkout.
 name: CI
 
 on:
@@ -58,13 +59,15 @@ jobs:
             -r .github/ci/uv-requirements.txt
           echo "$RUNNER_TEMP/uv/bin" >> "$GITHUB_PATH"
 
-      - name: Start PostgreSQL and Valkey (the images Compose deploys)
+      - name: Start PostgreSQL and Valkey (the pinned images Compose deploys)
         run: |
+          postgres=$(python3 .github/ci/image_pins.py --print postgres)
+          valkey=$(python3 .github/ci/image_pins.py --print valkey/valkey)
           docker run -d --name ci-postgres -p 127.0.0.1:5432:5432 \
             -e POSTGRES_PASSWORD="$(openssl rand -hex 16)" -e HONEYBEE_DB_NAME=honeybee_test \
             -e HONEYBEE_OWNER_PASSWORD=honeybee_owner -e HONEYBEE_APP_PASSWORD=honeybee_app \
-            -v "$PWD/deploy/postgres/init:/docker-entrypoint-initdb.d:ro" postgres:16-trixie
-          docker run -d --name ci-valkey -p 127.0.0.1:6379:6379 valkey/valkey:8.1
+            -v "$PWD/deploy/postgres/init:/docker-entrypoint-initdb.d:ro" "$postgres"
+          docker run -d --name ci-valkey -p 127.0.0.1:6379:6379 "$valkey"
 
       - name: Install Python and the locked dependencies
         working-directory: backend
@@ -185,6 +188,28 @@ jobs:
       - name: npm packages in the dashboard image (npm audit, high and critical)
         working-directory: dashboard
         run: npm audit --omit=dev --audit-level=high
+
+  pins:
+    name: Image pins (digests, platforms)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out the commit
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraheader GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"
+          git init -q .
+          git fetch -q --depth=1 --no-tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+
+      - name: Every third-party image is pinned by digest
+        run: python3 .github/ci/image_pins.py
+
+      - name: Each pin is a multi-platform index (a tag that has moved since is a warning)
+        run: python3 .github/ci/image_pins.py --registry
 
   compose:
     name: Images and Compose deployment (end to end)

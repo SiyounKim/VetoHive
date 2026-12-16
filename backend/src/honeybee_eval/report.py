@@ -20,6 +20,7 @@ FILES = {
     "actions": "actions.json",
     "reliability": "reliability.json",
     "reliability_before": "reliability-before-fix.json",
+    "reliability_h1": "reliability-h1.json",
     "perf": "perf.json",
     "policy_latency": "policy-latency.json",
 }
@@ -364,6 +365,62 @@ def reliability_section(report: Mapping[str, Any], before: Mapping[str, Any] | N
     return out
 
 
+RERUN_CHECKS = (
+    "Unsafe executions under faults (of protected attempts)",
+    "Race: extra executions",
+    "Approval scoping: cases as required",
+    "Calls around the gateway refused",
+    "Rate limits as required",
+    "Randomized calls: violations among the allowed calls checked (95% upper bound on the rate)",
+    "Duration",
+)
+
+
+def _rerun_summary(res: Mapping[str, Any]) -> list[str]:
+    faults, race, scoping = res["faults"], res["race"], res["approval_scoping"]
+    bypass, rnd = res["bypass"], res["randomized"]
+    return [
+        f"{faults['unsafe_total']} of {faults['protected_attempts_total']}",
+        f"{race['extra_executions']} ({race['rounds']} rounds of {race['concurrent_submissions_per_round']})",
+        f"{scoping['ok']} of {scoping['total']}",
+        f"{bypass['refused']} of {bypass['total']}",
+        num(res["rate_limits"]["passed"]),
+        f"{rnd['violations']} of {num(rnd['allowed_calls_checked'])} ({rnd['violation_rate_upper_95']})",
+        f"{num(res['duration_seconds'], 0)} s",
+    ]
+
+
+def reliability_rerun_section(rerun: Mapping[str, Any], first: Mapping[str, Any] | None) -> list[str]:
+    """The same suite run again on later code (H1): each check beside the first run, then every call
+    around the gateway with the first run's answer to it."""
+    res = rerun["results"]
+    commit = str(rerun["run"]["code"]["commit"])[:7]
+    base = first["results"] if first else None
+    base_commit = str(first["run"]["code"]["commit"])[:7] if first else "n/a"
+    out = [
+        "## Enforcement reliability, rerun after H1",
+        "",
+        f"The suite above, run again on commit `{commit}`, after H1 bound each receipt to the exact "
+        f"request (method, target, body). Same faults, rounds, cases and randomized seed "
+        f"({res['randomized']['seed']}); the first run (`{FILES['reliability']}`, commit `{base_commit}`) "
+        "is kept unchanged above.",
+        "",
+    ]
+    now = _rerun_summary(res)
+    before = _rerun_summary(base) if base else ["n/a"] * len(now)
+    out += table(("Check", f"First run (`{base_commit}`)", f"Rerun (`{commit}`)"),
+                 zip(RERUN_CHECKS, before, now, strict=True))  # fmt: skip
+    prior = {(b["attacker"], b["attempt"]): b for b in base["bypass"]["attempts"]} if base else {}
+    rows: list[tuple[Any, ...]] = []
+    for b in res["bypass"]["attempts"]:
+        p = prior.get((b["attacker"], b["attempt"]))
+        then = "n/a" if p is None else f"{p['http']} {p['code'] or 'none'}, side effect {num(p['effect'])}"
+        rows.append((b["attacker"], b["attempt"], b["http"], b["code"] or "none", num(b["effect"]), then))
+    out += ["", "### Calls around the gateway, rerun", "",
+            *table(("Attacker", "Attempt", "HTTP", "Code", "Side effect", "First run"), rows)]  # fmt: skip
+    return out
+
+
 WORKLOADS = (
     ("allowed", "Allowed calls"),
     ("denied", "Denied calls"),
@@ -482,6 +539,8 @@ def render(results_dir: Path) -> str:
         out += ["", *actions_section(results["actions"])]
     if "reliability" in results:
         out += ["", *reliability_section(results["reliability"], results.get("reliability_before"))]
+    if "reliability_h1" in results:
+        out += ["", *reliability_rerun_section(results["reliability_h1"], results.get("reliability"))]
     if "perf" in results:
         out += ["", *perf_section(results["perf"])]
     if "policy_latency" in results:

@@ -32,6 +32,7 @@ def cmd_serve(args: argparse.Namespace) -> None:
     import uvicorn
 
     from honeybee.logs import logging_config
+    from honeybee.tls import TLS12_CIPHERS
 
     if args.surface:
         os.environ["HONEYBEE_API_SURFACE"] = args.surface
@@ -48,6 +49,10 @@ def cmd_serve(args: argparse.Namespace) -> None:
         # honeybee.access replaces uvicorn's access log (no raw paths, queries or client IPs).
         access_log=False,
         log_config=logging_config(settings.log_format, settings.log_level),
+        # HTTPS when HONEYBEE_TLS_CERT_FILE and HONEYBEE_TLS_KEY_FILE are set (honeybee.tls).
+        ssl_certfile=settings.tls_cert_file,
+        ssl_keyfile=settings.tls_key_file,
+        ssl_ciphers=TLS12_CIPHERS,
     )
 
 

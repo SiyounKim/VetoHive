@@ -42,6 +42,10 @@ only:
 - The gateway's port is reachable from the agents network, so agents can reach `/metrics`
   too. The token is what keeps them out.
 
+Prometheus scrapes the gateway over HTTPS, verifying its certificate against the deployment's
+CA (`tls_config` in `prometheus.yml`), and the admin API over plain HTTP on the internal
+`telemetry` network (RR-35).
+
 **Labels.** Every label value comes from a fixed vocabulary: decisions, reason codes, finding
 categories, severities, detector and consumer names, route templates, HTTP methods and status
 codes. Anything else becomes `other` (`honeybee.metrics.label`). Unknown paths are counted under
@@ -77,6 +81,7 @@ reveals nothing about a single tenant.
 | `honeybee_mcp_requests_total` | `method` | MCP JSON-RPC requests |
 | `honeybee_db_pool_connections` | `state` (`in_use`, `idle`) | Database connections held, read at scrape time |
 | `honeybee_db_pool_max_connections` | | Pool size plus allowed overflow |
+| `honeybee_tls_certificate_expiry_timestamp_seconds` | `surface` | When the served TLS certificate expires (Unix time). Exported only by a process that serves HTTPS, so no alert can fire for one that does not |
 | `process_*`, `python_*` | | CPU, memory, file descriptors, garbage collection |
 
 **Series that start at zero.** prometheus-client creates a labelled series at its first
@@ -99,7 +104,7 @@ they fail.
 
 ## Alerts
 
-`deploy/observability/prometheus/rules/honeybee.yml` holds 10 rules. Severity `critical`
+`deploy/observability/prometheus/rules/honeybee.yml` holds 11 rules. Severity `critical`
 means act now; `warning` means a control is degraded or a limit is close. The RR references
 point to the residual risks in the [threat model](threat-model.md) that an alert watches.
 
@@ -109,6 +114,7 @@ point to the residual risks in the [threat model](threat-model.md) that an alert
 | `HoneybeeServerErrors` | warning | More than 5% of an API's requests fail with 5xx, for 10 minutes | RR-25 |
 | `HoneybeeGatewayOverheadHigh` | warning | p95 gateway overhead is above 250 ms, for 15 minutes | Latency |
 | `HoneybeeDatabasePoolSaturated` | warning | More than 90% of an API's database connections are in use, for 5 minutes | Capacity |
+| `HoneybeeTLSCertificateExpiresSoon` | warning | The gateway's TLS certificate expires within 30 days | Availability (T81) |
 | `HoneybeeDetectorFailing` | warning | Any detector failed in the last 10 minutes | RR-26 |
 | `HoneybeeRateLimiterFallback` | warning | Valkey was unreachable in the last 5 minutes | Rate limits |
 | `HoneybeeEventConsumerFailing` | critical | Any event consumer failed in the last 10 minutes | RR-11 |
@@ -122,8 +128,8 @@ The Compose stack has no Alertmanager. Firing alerts show in Prometheus and in G
 "Firing alerts" tile, which counts the firing `Honeybee*` alerts. To send notifications, add Alertmanager and an `alerting` section to
 `prometheus.yml`.
 
-**Rule tests.** `deploy/observability/prometheus/tests/honeybee.test.yml` holds 12 `promtool`
-test groups that cover all 10 alerts. Each alert is tested both firing and staying silent.
+**Rule tests.** `deploy/observability/prometheus/tests/honeybee.test.yml` holds 13 `promtool`
+test groups that cover all 11 alerts. Each alert is tested both firing and staying silent.
 One group shows the zero-start problem: a counter first scraped at 1 raises no alert. Run the
 tests from `deploy/`, with the observability overlay in `COMPOSE_FILE`:
 

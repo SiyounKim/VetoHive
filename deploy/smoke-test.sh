@@ -4,13 +4,16 @@
 #
 # Production (compose.yaml with the observability overlay):
 #   * every service starts and passes its health check, the APIs in production mode;
-#   * the published gateway is ready, hides its API docs and serves metrics only with the token;
-#   * Prometheus scrapes both API surfaces with that token.
+#   * the published gateway answers over HTTPS only, with a certificate that verifies against
+#     secrets/tls_ca.crt; it is ready, hides its API docs and serves metrics only with the token;
+#   * Prometheus scrapes both API surfaces with that token (the gateway over HTTPS).
 # Demo (the same plus compose.demo.yaml, which runs the APIs in development mode for the mock
 # LLM provider):
 #   * a tenant can be created, the demo seeded over the admin API, and the enterprise demo
-#     scenario holds (demo-run exits non-zero if any step's outcome differs);
-#   * an agent container on the agents network reaches the gateway and nothing else (netcheck);
+#     scenario holds (demo-run exits non-zero if any step's outcome differs), with the gateway
+#     and the demo services on HTTPS and every receipt checked against the request it came with;
+#   * an agent container on the agents network reaches the gateway and nothing else, and cannot
+#     open raw sockets (netcheck);
 #   * the alert rules load and pass their unit tests, and the critical-event alert fires after
 #     the demo's planted credential and decoy tool were used;
 #   * Grafana provisions the dashboard, and every data source it provisions passes Grafana's
@@ -29,7 +32,8 @@
 #   deploy/smoke-test.sh
 #
 # It runs as its own Compose project (honeybee-smoke) and removes it, volumes included, on exit.
-# Secrets come from deploy/secrets/ (created by gen-secrets.sh if missing; kept afterwards).
+# Secrets come from deploy/secrets/ (gen-secrets.sh creates what is missing, reissues TLS
+# certificates close to expiry, and keeps everything else).
 # SMOKE_SKIP="grafana jaeger" skips those checks where their images are unavailable, and
 # SMOKE_EXTRA_COMPOSE names one more Compose file to apply in both phases.
 set -euo pipefail
@@ -64,19 +68,25 @@ retry() {
 check() {
   python3 -I - "$1" <<'PY'
 import base64
+import http.client
 import json
 import os
+import ssl
 import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
-GATEWAY = f"http://127.0.0.1:{os.environ.get('HONEYBEE_GATEWAY_PORT', '8000')}"
+GATEWAY = f"https://127.0.0.1:{os.environ.get('HONEYBEE_GATEWAY_PORT', '8000')}"
 PROMETHEUS = f"http://127.0.0.1:{os.environ.get('HONEYBEE_PROMETHEUS_PORT', '9090')}"
 GRAFANA = f"http://127.0.0.1:{os.environ.get('HONEYBEE_GRAFANA_PORT', '3001')}"
 JAEGER = f"http://127.0.0.1:{os.environ.get('HONEYBEE_JAEGER_PORT', '16686')}"
-OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+# HTTPS is verified against the deployment's own CA, never with verification switched off.
+OPENER = urllib.request.build_opener(
+    urllib.request.ProxyHandler({}),
+    urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile="secrets/tls_ca.crt")),
+)
 # Values the demo passes as tool arguments: they must never appear in a trace.
 CONTENT = ("ben.sample", "example.org", "p-2002")
 
@@ -109,16 +119,32 @@ def grafana_admin():
     return "admin:" + secret("grafana_admin_password")
 
 
+def answers_plain_http(url):
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(url, timeout=5):
+            return True
+    except urllib.error.HTTPError:
+        return True  # an HTTP answer, even an error, means plain HTTP was served
+    except (OSError, http.client.HTTPException):
+        return False
+
+
 def gateway_production():
     ready = get(f"{GATEWAY}/readyz")
     codes = {path: status(f"{GATEWAY}{path}") for path in ("/docs", "/openapi.json", "/metrics")}
     metrics = get(f"{GATEWAY}/metrics", raw=True, bearer=secret("metrics_token")).decode()
+    plain = answers_plain_http(f"{GATEWAY.replace('https://', 'http://', 1)}/readyz")
     ok = (
         ready.get("status") == "ready"
         and codes == {"/docs": 404, "/openapi.json": 404, "/metrics": 401}
         and 'honeybee_build_info{surface="gateway"' in metrics
+        and 'honeybee_tls_certificate_expiry_timestamp_seconds{surface="gateway"}' in metrics
+        and not plain
     )
-    return ok, f"readyz {ready.get('status')}; without a token {codes}; metrics with the token"
+    return ok, (
+        f"readyz {ready.get('status')} over HTTPS; plain HTTP {'answered' if plain else 'refused'}; "
+        f"without a token {codes}; metrics with the token"
+    )
 
 
 def prometheus_targets():
@@ -134,7 +160,7 @@ def prometheus_targets():
 def prometheus_rules():
     rules = [r for g in get(f"{PROMETHEUS}/api/v1/rules")["data"]["groups"] for r in g["rules"]]
     healthy = [r for r in rules if r.get("health") == "ok"]
-    return len(rules) == len(healthy) == 10, f"{len(healthy)}/{len(rules)} rules loaded and healthy"
+    return len(rules) == len(healthy) == 11, f"{len(healthy)}/{len(rules)} rules loaded and healthy"
 
 
 def critical_alert():
@@ -256,7 +282,7 @@ start() {
 }
 
 step "Secrets"
-[ -s secrets/redis_url ] || ./gen-secrets.sh
+./gen-secrets.sh
 
 step "Production: start the stack"
 export COMPOSE_FILE="$PRODUCTION"
@@ -319,9 +345,13 @@ else
   secrets_dir="$PWD/secrets"
   (
     cd ../dashboard
+    # The tests act as agents against the gateway, over HTTPS: Node trusts the deployment's CA
+    # in addition to the public roots (NODE_EXTRA_CA_CERTS); verification stays on.
     E2E_TENANT=$e2e_tenant E2E_ADMIN_EMAIL="admin@$e2e_tenant.example" \
       E2E_ADMIN_PASSWORD_FILE="$secrets_dir/tenant_admin_password" \
       E2E_CREDENTIALS_FILE="$e2e_dir/credentials.json" \
+      E2E_API_URL="https://127.0.0.1:${HONEYBEE_GATEWAY_PORT:-8000}" \
+      NODE_EXTRA_CA_CERTS="$secrets_dir/tls_ca.crt" \
       npx playwright test --trace off
   )
 fi

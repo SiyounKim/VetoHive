@@ -22,6 +22,7 @@ import hashlib
 import hmac
 import json
 import logging
+import ssl
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
@@ -33,7 +34,7 @@ from sqlalchemy import select
 
 from honeybee.db.models import SecurityEvent, Webhook
 from honeybee.domain import Severity
-from honeybee.egress import EgressError, EgressGuard, Resolver
+from honeybee.egress import EgressError, EgressGuard, Resolver, pinned_http_client
 from honeybee.events import EventRef, export_event
 from honeybee.security.crypto import DecryptionError
 from honeybee.services import Services
@@ -141,9 +142,10 @@ class WebhookDispatcher:
         timeout_seconds: float = 5.0,
         queue_size: int = 1000,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        ssl_context: ssl.SSLContext | None = None,  # default: httpx's (public roots); see honeybee.tls
     ):
         self.s = services
-        self._client = http_client or httpx.AsyncClient(follow_redirects=False, trust_env=False)
+        self._client = http_client or pinned_http_client(ssl_context)  # no connection reuse: egress.py
         self._egress = EgressGuard(private_host_allowlist=private_hosts, resolver=resolver)
         self._attempts = max(1, attempts)
         self._backoff = tuple(backoff_seconds) or (0.0,)

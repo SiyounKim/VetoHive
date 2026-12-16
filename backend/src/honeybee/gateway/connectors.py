@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import ssl
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -33,7 +34,7 @@ from urllib.parse import quote, urlsplit
 import httpx
 
 from honeybee.canonical import CanonicalizationError, parse_json_strict
-from honeybee.egress import EgressError, EgressGuard, Resolver
+from honeybee.egress import EgressError, EgressGuard, Resolver, pinned_http_client
 from honeybee.security.receipts import RequestBinding
 
 MAX_RESPONSE_BYTES = 1024 * 1024
@@ -137,8 +138,10 @@ class ConnectorRegistry:
         default_timeout: float = 10.0,
         builtins: dict[str, BuiltinHandler] | None = None,
         resolver: Resolver | None = None,
+        ssl_context: ssl.SSLContext | None = None,  # default: httpx's (public roots); see honeybee.tls
     ):
-        self._client = http_client or httpx.AsyncClient(follow_redirects=False, trust_env=False)
+        # A client passed in (tests, the evaluation's in-process transport) is used as given.
+        self._client = http_client or pinned_http_client(ssl_context)
         self._egress = EgressGuard(private_host_allowlist=private_host_allowlist, resolver=resolver)
         self._timeout = default_timeout
         self.builtins: dict[str, BuiltinHandler] = dict(builtins or {})

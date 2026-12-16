@@ -2,7 +2,7 @@
 
 Honeybee ships as two container images and a Docker Compose stack for one machine. The stack
 starts in production mode and publishes its ports on 127.0.0.1 only. Agents sit on a network
-where the gateway is the only thing they can reach.
+where the gateway is the only thing they can reach, and talk to it over HTTPS.
 
 Two overlays extend it:
 
@@ -30,7 +30,8 @@ Both images:
   - `npm ci --ignore-scripts` installs `package-lock.json` with install scripts disabled;
 - fetch their one build tool at a fixed version with a pinned checksum: uv 0.11.32 from PyPI,
   npm 10.9.9 from the npm registry;
-- compile nothing: a Python dependency without a wheel fails the build.
+- compile nothing: a Python dependency without a wheel fails the build;
+- name their base images by digest in the `FROM` lines ([Image updates](#image-updates)).
 
 The API image includes the `otel` extra (the OpenTelemetry SDK and its OTLP/HTTP exporter).
 Tracing stays off until an endpoint is configured. In the dashboard image, the server's code
@@ -51,10 +52,10 @@ docker build --secret id=ca_bundle,src=/path/to/ca-bundle.crt -t honeybee-api:lo
 
 | Service | Image | Role | Published on |
 |---|---|---|---|
-| `postgres` | `postgres:16-trixie` | All state. On first start, `postgres/init/01-roles.sh` creates the schema owner, the runtime role (bound by row-level security) and the auth-lookup role | none |
-| `valkey` | `valkey/valkey:8.1` | Rate-limit counters, nothing persisted | none |
+| `postgres` | `postgres:16-trixie` (by digest) | All state. On first start, `postgres/init/01-roles.sh` creates the schema owner, the runtime role (bound by row-level security) and the auth-lookup role | none |
+| `valkey` | `valkey/valkey:8.1` (by digest) | Rate-limit counters, nothing persisted | none |
 | `migrate` | `honeybee-api` | Applies migrations as the schema owner, then exits. It holds the owner's database URL and nothing else | none |
-| `api-gateway` | `honeybee-api` | Agent surface: tool calls, LLM proxy, MCP, receipt keys | `127.0.0.1:8000` |
+| `api-gateway` | `honeybee-api` | Agent surface: tool calls, LLM proxy, MCP, receipt keys. HTTPS only | `127.0.0.1:8000` |
 | `api-admin` | `honeybee-api` | Admin surface: sign-in and the admin API. Reached only through the dashboard | none |
 | `dashboard` | `honeybee-dashboard` | Operator console. Forwards `/v1/auth/*` and `/v1/admin/*` to `api-admin` | `127.0.0.1:3000` |
 | `ops` | `honeybee-api` | Operator commands, run on demand (profile `ops`) | none |
@@ -63,8 +64,9 @@ Each API container runs one worker process, so one Prometheus scrape sees all of
 Variables override the defaults:
 
 - ports: `HONEYBEE_GATEWAY_PORT`, `HONEYBEE_DASHBOARD_PORT`;
-- images: `HONEYBEE_API_IMAGE`, `HONEYBEE_DASHBOARD_IMAGE`, `HONEYBEE_POSTGRES_IMAGE`,
-  `HONEYBEE_VALKEY_IMAGE` (and one for each observability image);
+- the two images built here: `HONEYBEE_API_IMAGE`, `HONEYBEE_DASHBOARD_IMAGE`. Third-party
+  images are pinned by digest in the Compose files; to pull them from a mirror, set `image:`
+  in a `compose.override.yaml`;
 - `HONEYBEE_LOG_LEVEL` and `HONEYBEE_CONNECTOR_PRIVATE_HOSTS` (below).
 
 ## Quick start
@@ -99,6 +101,13 @@ The API runs in production mode, so its session cookie is `Secure`. Chromium acc
 were not tested). To reach the dashboard from another address, put a TLS-terminating proxy in
 front and set `DASHBOARD_TLS=true` ([dashboard.md](dashboard.md#deployment-notes)).
 
+The gateway answers HTTPS only, with a certificate from the deployment's own CA
+([TLS](#tls)):
+
+```bash
+curl --cacert secrets/tls_ca.crt https://127.0.0.1:8000/healthz
+```
+
 Other operator commands run the same way. For example, `verify-audit` recomputes a tenant's
 audit chain, given the id that `create-tenant` printed:
 
@@ -116,25 +125,62 @@ is a worked example that sets up a complete tenant that way. The admin API is no
 call it through the dashboard's origin while signed in, or from a container on the `admin`
 network, as `demo-seed` does.
 
-Agents then use the gateway at `http://api-gateway:8000` from the `agents` network, or at
-<http://127.0.0.1:8000> from the host. To put an agent container on that network, declare it in
-your own Compose file:
+Agents then use the gateway at `https://api-gateway:8000` from the `agents` network, or at
+<https://127.0.0.1:8000> from the host, and verify its certificate against
+`secrets/tls_ca.crt`.
+
+### Agent containers
+
+An agent container joins the `agents` network and nothing else, trusts the deployment's CA,
+and gives up what it does not need. In your own Compose file:
 
 ```yaml
+services:
+  my-agent:
+    image: my-agent@sha256:...          # pinned, like every image here
+    read_only: true
+    cap_drop: [ALL]                     # above all NET_RAW, which Docker grants by default
+    security_opt: ["no-new-privileges:true"]
+    user: "10001:10001"
+    environment:                        # your agent's own settings; the gateway is
+      SSL_CERT_FILE: /run/secrets/tls_ca.crt   # https://api-gateway:8000
+    secrets: [tls_ca.crt]
+    networks: [agents]
+
 networks:
   agents:
     name: honeybee_agents
     external: true
+
+secrets:
+  tls_ca.crt:
+    file: ./secrets/tls_ca.crt
 ```
 
-Run agent containers with `cap_drop: [ALL]`, or at least without `NET_RAW`, which Docker grants
-by default. Agents share this network and talk to the gateway over plain HTTP, so an agent
-that can send raw packets could spoof ARP and read another agent's requests, API key included.
-Give agents that do not trust each other separate networks (T75, RR-30).
+`SSL_CERT_FILE` replaces the default roots for OpenSSL-based clients and Go; Node adds a CA
+with `NODE_EXTRA_CA_CERTS`, and other HTTP clients have their own setting. An agent that also
+calls public services needs a bundle with both.
+
+Agents share the `agents` network. Without `NET_RAW` an agent cannot open raw sockets, so it
+cannot spoof ARP to sit between another agent and the gateway; and since the gateway serves
+only HTTPS, an agent that could would still not read or alter the traffic. Give agents that do
+not trust each other separate networks anyway (T75, RR-30). The demo's `netcheck` service
+shows what the `agents` network and these settings allow ([Network
+segmentation](#network-segmentation)); for your own agent, check that
+`docker inspect --format '{{.HostConfig.CapDrop}}' <container>` lists `ALL`.
+
+### Protected resources
 
 Protected resources join the `resources` network. The gateway refuses to call private
 addresses unless their host names are listed, so name them:
 `HONEYBEE_CONNECTOR_PRIVATE_HOSTS='["crm", "payments"]'`.
+
+Serve them over HTTPS. The gateway verifies their certificates by name, against the public
+roots plus `HONEYBEE_OUTBOUND_CA_FILE` (the demo overlay sets it to `tls_ca.crt`, because the
+demo services' certificate comes from the deployment's CA). Each resource should verify the
+decision receipt on every call, including its request binding: the method, and the digests of
+the request target and body, computed from the bytes it received. `honeybee_demo.receipts` is
+a reference verifier; [demo-scenario.md](demo-scenario.md) shows it at work.
 
 ## Network segmentation
 
@@ -156,7 +202,8 @@ The demo overlay adds `operator` (internal), through which the demo's operator p
 documents and checks what the services did.
 
 The demo's `netcheck` service tests this from the `agents` network, with a bare TCP handshake
-to each target:
+to each target, and then tries to open a packet socket and a raw IP socket (both need
+`NET_RAW`):
 
 ```bash
 docker compose run --rm netcheck
@@ -165,14 +212,63 @@ docker compose run --rm netcheck
 In every recorded run the gateway answered, and the other six targets (`api-admin`,
 `dashboard`, `demo-services`, `postgres`, `valkey` and `pypi.org:443`) failed at name lookup.
 On the `agents` network, Docker's DNS resolved only containers on that network, and no outside
-names. This is the deployment half of SA-1 and threat T19 in the
+names. Since H1 the two raw sockets must be refused as well, so a passing run reports 9 of 9
+expectations. This is the deployment half of SA-1 and threats T19 and T75 in the
 [threat model](threat-model.md).
+
+## TLS
+
+Two paths carry TLS: agents to the gateway, and the gateway to protected resources. Both
+carry credentials (agent API keys, the resources' credentials) and decision receipts.
+
+- **The gateway serves HTTPS only**, with `HONEYBEE_TLS_CERT_FILE` and
+  `HONEYBEE_TLS_KEY_FILE` (PEM; both or neither). It accepts TLS 1.3, and TLS 1.2 with
+  forward-secret AEAD suites only (`ECDHE+AESGCM:ECDHE+CHACHA20`). Its health check, the
+  smoke test and Prometheus all verify its certificate. The admin API, the database, Valkey
+  and the telemetry links stay plain TCP on internal networks (RR-35).
+- **Outbound, the gateway verifies every certificate by name**: connectors and webhooks trust
+  the public roots plus `HONEYBEE_OUTBOUND_CA_FILE`, if set. A request is pinned to the address
+  that passed the egress check, and its name still drives SNI and verification. Pinned
+  requests never reuse a connection: a pool keyed by address would carry a request for one
+  name on a connection verified for another name at the same address (T80, found in H1).
+  Each call therefore pays for a TCP and TLS handshake to the resource.
+- **The certificates.** `gen-secrets.sh` creates a private CA and two ECDSA P-256 server
+  certificates, valid for 397 days: `gateway_tls.crt` for `api-gateway` and
+  `demo_services_tls.crt` for `demo-services`, each also valid for `localhost` and
+  `127.0.0.1`. The CA's name constraints limit it to those names, so even a leaked CA could
+  not vouch for anyone else's, and its key is deleted once the certificates are issued.
+
+| File | Used by | Holds |
+|---|---|---|
+| `tls_ca.crt` | everything that connects to the gateway or the demo services | The deployment's CA certificate (public) |
+| `gateway_tls.crt`, `gateway_tls.key` | `api-gateway` | Its certificate and key |
+| `demo_services_tls.crt`, `demo_services_tls.key` | `demo-services` | Its certificate and key |
+
+**Renewal.** `gen-secrets.sh` reissues the CA and both certificates once they are within 30
+days of expiry, and the API exports the expiry date, so the `HoneybeeTLSCertificateExpiresSoon`
+alert fires 30 days ahead ([observability.md](observability.md#alerts)). Then run:
+
+```bash
+./gen-secrets.sh
+```
+
+```bash
+docker compose up -d --force-recreate
+```
+
+Every client in the stack mounts `tls_ca.crt` and picks up the new CA when it is recreated.
+Agents and resources outside the stack need the new `tls_ca.crt` before the switch (RR-34).
+
+**Your own certificates.** Point `HONEYBEE_TLS_CERT_FILE` and `HONEYBEE_TLS_KEY_FILE` at
+certificates from your PKI or ACME, and give clients your CA. With a certificate from a public
+CA, clients need no CA file at all.
 
 ## Secrets
 
 `gen-secrets.sh` writes one random value per file into `deploy/secrets/`, which git ignores.
 Running it again keeps existing files, so it never rotates a password the database was
-initialised with. To start over, delete `deploy/secrets/` together with the database volume
+initialised with. The TLS files ([TLS](#tls)) are the exception: it reissues them when they
+are close to expiry. To start over, delete `deploy/secrets/` together with the database volume
 (`docker compose down --volumes`).
 
 | File | Used by | Holds |
@@ -190,6 +286,7 @@ initialised with. To start over, delete `deploy/secrets/` together with the data
 | `tenant_admin_password` | `ops`, `demo-seed` | First tenant administrator's password |
 | `grafana_admin_password` | `grafana` | Grafana `admin` password |
 | `demo_service_token`, `demo_operator_token` | the demo only | The demo services' credential, which only the gateway holds, and the demo operator's token |
+| `tls_ca.crt`, `*_tls.crt`, `*_tls.key` | see [TLS](#tls) | The deployment's CA and server certificates |
 
 How they are handled:
 
@@ -258,15 +355,18 @@ This publishes Grafana on <http://127.0.0.1:3001> (user `admin`, password in
 `honeybee-smoke`, and removes its containers, volumes and networks when it finishes:
 
 1. **Production stack.** Start it and check that:
+   - the gateway answers HTTPS only, with a certificate that verifies against `tls_ca.crt`;
    - the gateway is ready, and its `/docs` and `/openapi.json` return 404;
-   - `/metrics` refuses requests without the token, and serves `honeybee_build_info` with it;
-   - Prometheus scrapes both APIs.
+   - `/metrics` refuses requests without the token, and serves `honeybee_build_info` and the
+     certificate's expiry with it;
+   - Prometheus scrapes both APIs, the gateway over HTTPS.
 2. **Demo stack.**
    - Create a tenant, then seed it and run the scenario: all 22 steps must come out as
-     expected.
-   - Run `netcheck`.
+     expected. The gateway and the demo services talk HTTPS, and the services check every
+     receipt against the request it came with.
+   - Run `netcheck`: the gateway only, and no raw sockets.
 3. **Alert rules.**
-   - All 10 rules load, and their `promtool` unit tests pass.
+   - All 11 rules load, and their `promtool` unit tests pass.
    - The critical-event alert fires for the demo's decoy and honeytoken use.
 4. **Grafana and Jaeger.**
    - Grafana is healthy, the provisioned dashboard has its 20 panels, and every data source
@@ -296,9 +396,10 @@ CI (`.github/workflows/ci.yml`) runs on every push and pull request:
 
 | Job | What it does |
 |---|---|
-| Backend | ruff, mypy (strict), bandit, then the full test suite against `postgres:16-trixie` (initialised by `deploy/postgres/init`) and `valkey/valkey:8.1`, with database tests required |
+| Backend | ruff, mypy (strict), bandit, then the full test suite against the pinned `postgres` (initialised by `deploy/postgres/init`) and `valkey` images that Compose deploys, with database tests required |
 | Dashboard | Type check, lint (zero warnings), unit tests |
 | Dependency audit | `pip-audit --strict` on the packages in the API image; `npm audit --omit=dev --audit-level=high` on the dashboard's |
+| Image pins | Every third-party image is pinned by digest; each pin is a multi-platform index with linux/amd64 and linux/arm64; a pin whose tag has moved since is reported as a warning ([Image updates](#image-updates)) |
 | Images and Compose | Builds both images, then runs `SMOKE_E2E=1 deploy/smoke-test.sh` with the real third-party images, and lists the image digests it used |
 
 The workflow uses no third-party actions:
@@ -308,12 +409,45 @@ The workflow uses no third-party actions:
 - every package comes from the lockfiles;
 - its token can only read the repository, and is never written into the checkout.
 
+## Image updates
+
+Every third-party image is written as `name:tag@sha256:<digest>`, in the Dockerfiles' `FROM`
+lines and the Compose files alike. The tag says which release is meant; the digest, of the
+multi-platform index, fixes which image is pulled, so a re-pushed tag cannot change what runs.
+`.github/ci/image_pins.py` enforces this (the pins job in CI).
+
+Pins must still move, or the images keep their known vulnerabilities:
+
+- **Dependabot** (`.github/dependabot.yml`) checks the Compose files, both Dockerfiles,
+  `uv.lock` and `package-lock.json` every Monday. Minor and patch updates of each ecosystem
+  come as one pull request, majors one by one, and a release is proposed once it is 7 days
+  old. PostgreSQL majors are ignored: a new major version cannot read the old data directory,
+  so it is a planned migration (`pg_upgrade`, or dump and restore). It takes effect once the
+  file is on the default branch. How Dependabot treats the Compose files and tags that are not
+  versions (distroless `nonroot` and `debug`) has not been observed yet (RR-29).
+- **A weekly check** (`.github/workflows/image-pins.yml`) fails when the tag of any pin has
+  moved, which is how publishers ship fixes to a release's base packages. Its log names the
+  pin and the new digest.
+
+To update a pin by hand, look up the digest of the index the tag names now, review what
+changed (release notes, `docker scout` or another scanner), replace the digest, and let CI
+run:
+
+```bash
+docker buildx imagetools inspect postgres:16-trixie --format '{{json .Manifest}}'
+```
+
+The build tools are pinned by checksum and updated by hand: uv (in `backend/Dockerfile` and
+`.github/ci/uv-requirements.txt`, the same release), npm (in `dashboard/Dockerfile`) and Node
+(`NODE_VERSION` and `NODE_SHA256` in the CI workflow).
+
 ## What was verified where
 
 | Check | Where it ran | Result |
 |---|---|---|
-| Both images build (amd64) | Here, Docker 29.9.3 | Passed |
-| Smoke test with `SMOKE_E2E=1`, Grafana checks skipped | Here, with local stand-ins for the Docker Hub images | Passed: 22 of 22 scenario steps, 7 of 7 network checks, the Jaeger checks against the stand-in, 22 of 22 browser tests |
+| Both images build (amd64) | Here, Docker 29.9.3 | Passed (M10; again in H1, from the base images pinned by digest in the `FROM` lines) |
+| Smoke test with `SMOKE_E2E=1`, Grafana checks skipped | Here, with local stand-ins for the Docker Hub images | H1: passed. The gateway answered over HTTPS only, refused plain HTTP and exported its certificate's expiry. Also: 22 of 22 scenario steps in each of two runs, 9 of 9 network checks (raw sockets refused), 11 of 11 alert rules, the Jaeger checks against the stand-in, and 22 of 22 browser tests over HTTPS. M10: passed, with 7 of 7 network checks |
+| The distroless base images are pinned to multi-platform indexes (amd64 and arm64), and their tags have not moved | Here (gcr.io) | Passed: 4 of 4 (the registry check of `image_pins.py`) |
 | Smoke test with the real `postgres`, `valkey`, `prom/prometheus`, `grafana/grafana` and `jaegertracing/jaeger` images | CI only (GitHub-hosted ubuntu-24.04) | Passed at `66085f7` on 2026-12-16, every check included. The two runs before it failed ([milestones.md](milestones.md#m10-contents)) |
 
 Docker Hub refused pulls from this development environment (HTTP 429). The local runs
@@ -332,10 +466,15 @@ the Jaeger checks against Jaeger itself, have run only in CI.
 - **One host.** No replication, failover or rolling upgrade. PostgreSQL is a single instance
   on a local volume, and backups are up to you (`pg_dump` from a container on the `data`
   network).
-- **No TLS inside the stack.** Traffic between containers is plain HTTP on internal bridge
-  networks. Put TLS in front of the published ports, and between the gateway and resources on
-  other hosts (RR-23). Agents that share the `agents` network must not be able to send raw
-  packets (RR-30).
+- **TLS on two paths only.** Agents to the gateway and the gateway to resources use TLS. The
+  admin API, the database, Valkey and telemetry are plain TCP on internal networks that no
+  agent or resource joins (RR-35). The dashboard is published over plain HTTP on 127.0.0.1;
+  put a TLS-terminating proxy in front to reach it from elsewhere.
+- **A private CA, renewed by hand.** Renewal replaces the CA, so clients outside the stack
+  need the new `tls_ca.crt` (RR-34). Agents authenticate with API keys, not client
+  certificates.
+- **No keep-alive to resources.** Each tool call opens its own TCP and TLS connection to the
+  resource (T80).
 - **Valkey keeps nothing.** After a restart, rate-limit windows start again. While Valkey is
   unreachable, limits fall back to per-process buckets, and an alert fires.
 - **Jaeger stores traces in memory.** They are lost when it restarts. Prometheus keeps 15 days
@@ -343,9 +482,8 @@ the Jaeger checks against Jaeger itself, have run only in CI.
 - **No Jaeger data source in Grafana.** Grafana 13.4.0's Jaeger plugin calls an API that
   Jaeger 2.23.0 removed, so read traces in Jaeger's UI
   ([observability.md](observability.md#grafana-dashboard)).
-- **Third-party images are pinned by tag, not digest.** The two Honeybee images pin their
-  bases by digest; PostgreSQL, Valkey, Prometheus, Grafana and Jaeger use tags, so a re-pushed
-  tag would change what runs. Pin digests for production (RR-29).
+- **Pinned images age.** A pinned image keeps its known vulnerabilities until the pin is
+  updated; CI does not scan the images yet (RR-29).
 - **The observability UIs have no Honeybee sign-in.** Prometheus and Jaeger are open to anyone
   who can reach 127.0.0.1 on the host. Grafana has its own admin password (RR-32).
 - **Single-host network isolation only.** On several hosts or in Kubernetes, rebuild the same

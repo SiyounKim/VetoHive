@@ -1,0 +1,43 @@
+# Dependabot version updates (H1, RR-29). GitHub reads this file from the default branch only.
+#
+# Every Monday, each ecosystem's minor and patch updates arrive as one grouped pull request, and
+# each major update as its own; CI tests them like any other change and nothing is merged
+# automatically. A release is proposed once it is a week old (cooldown), so one that is
+# withdrawn or found to be malicious within days is never proposed. Security updates are not
+# delayed. Container images are pinned by tag and digest; .github/workflows/image-pins.yml
+# reports any pin whose tag has moved, whether or not Dependabot follows that image
+# (docs/deployment.md, "Image updates").
+version: 2
+updates:
+  - package-ecosystem: docker-compose
+    directory: /deploy
+    schedule: { interval: weekly, day: monday }
+    cooldown: { default-days: 7 }
+    groups:
+      compose-images: { patterns: ["*"], update-types: [minor, patch] }
+    ignore:
+      # A new PostgreSQL major version cannot read the old one's data directory: upgrading is a
+      # planned migration (pg_upgrade, or dump and restore), not a dependency bump.
+      - dependency-name: postgres
+        update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: docker
+    directories: [/backend, /dashboard]
+    schedule: { interval: weekly, day: monday }
+    cooldown: { default-days: 7 }
+    groups:
+      base-images: { patterns: ["*"], update-types: [minor, patch] }
+
+  - package-ecosystem: uv
+    directory: /backend
+    schedule: { interval: weekly, day: monday }
+    cooldown: { default-days: 7 }
+    groups:
+      python: { patterns: ["*"], update-types: [minor, patch] }
+
+  - package-ecosystem: npm
+    directory: /dashboard
+    schedule: { interval: weekly, day: monday }
+    cooldown: { default-days: 7 }
+    groups:
+      npm: { patterns: ["*"], update-types: [minor, patch] }

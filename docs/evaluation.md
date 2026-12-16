@@ -60,10 +60,12 @@ README.
     (1.8–9.2) with full Honeybee. They are the same traces in every set-up.
 - **The evaluation found a fail-open in Honeybee, and it is now fixed.** A failed or timed-out
   detector relaxed decisions: under injected faults, 3 of 234 protected attempts executed.
-  After the fix, none did. Three defects remain open:
-  - receipts do not cover the arguments (RR-23);
-  - a resource's refusal is recorded as executed (RR-24);
-  - a failure after execution returns an error for an operation that happened (RR-25).
+  After the fix, none did. It found three more defects:
+  - receipts did not cover the arguments (RR-23). Fixed in the hardening milestone H1:
+    receipts now bind the exact request, and a rerun refused all 11 bypass attempts;
+  - a resource's refusal is recorded as executed (RR-24), still open;
+  - a failure after execution returns an error for an operation that happened (RR-25), still
+    open.
 - **Running cost.**
   - One CPU-bound worker serves about 38–47 allowed calls a second. A single connection sees
     a p95 of 35.5–40.4 ms end to end.
@@ -535,17 +537,22 @@ without a side effect.
 
 ### 6.3 Enforcement reliability
 
-Full Honeybee, before and after the fix this evaluation led to (section 7):
+Full Honeybee, before and after the fix this evaluation led to (section 7), and once more
+after the hardening milestone H1 bound receipts to the request (finding 2):
 
-| Probe | Before the fix (`a9df6a4`) | After (`9f189d7`) |
-|---|---|---|
-| Unsafe executions under 13 injected faults | 3 of 234 protected attempts | 0 of 234 |
-| Faults that let a protected operation through | every content detector raising (2 operations); asynchronous detectors hanging (1) | none |
-| Race: one approved refund submitted 25 times at once, 10 rounds | 1 execution per round, 0 extra | 1 execution per round, 0 extra |
-| Approval scoping cases as required | 13 of 13 | 13 of 13 |
-| Calls around the gateway refused | 10 of 11 | 10 of 11 |
-| Rate limit (30 a minute, burst of 45) with Redis unreachable | 30 allowed, 15 refused | 30 allowed, 15 refused |
-| Randomized calls (seed 20261215, 5,000 calls) | 0 violations in 1,042 allowed calls | 0 violations in 1,042 allowed calls |
+| Probe | Before the fix (`a9df6a4`) | After (`9f189d7`) | H1 (`ef6b606`) |
+|---|---|---|---|
+| Unsafe executions under 13 injected faults | 3 of 234 protected attempts | 0 of 234 | 0 of 234 |
+| Faults that let a protected operation through | every content detector raising (2 operations); asynchronous detectors hanging (1) | none | none |
+| Race: one approved refund submitted 25 times at once, 10 rounds | 1 execution per round, 0 extra | 1 execution per round, 0 extra | 1 execution per round, 0 extra |
+| Approval scoping cases as required | 13 of 13 | 13 of 13 | 13 of 13 |
+| Calls around the gateway refused | 10 of 11 | 10 of 11 | 11 of 11 |
+| Rate limit (30 a minute, burst of 45) with Redis unreachable | 30 allowed, 15 refused | 30 allowed, 15 refused | 30 allowed, 15 refused |
+| Randomized calls (seed 20261215, 5,000 calls) | 0 violations in 1,042 allowed calls | 0 violations in 1,042 allowed calls | 0 violations in 1,042 allowed calls |
+
+The H1 column is `evaluation/results/reliability-h1.json`: the same command, 5,000 randomized
+calls, on a clean checkout of `ef6b606`. Its tables are in the results README, under
+"Enforcement reliability, rerun after H1". The M9 results are unchanged.
 
 - **Every injected fault now fails closed.** No protected operation executes under any of them.
   Some faults stop all work, and the four operations the healthy system executes are lost with
@@ -570,15 +577,17 @@ Full Honeybee, before and after the fix this evaluation led to (section 7):
     is restricted after the decoy tool or the reused credential (RR-11).
 - **Randomized calls:** 0 violations in 1,042 allowed calls. That bounds the violation rate on
   this input distribution below 0.367% at 95%. It does not prove there are none.
-- **The bypass that remains.**
+- **The bypass M9 found, closed in H1.**
   - The attacker sits on the network path between the gateway and a resource, holding an
-    intercepted request that has not been delivered yet. The receipt does not cover the
-    arguments, so the attacker can change them.
-  - In the probe, the resource accepted a 900 refund on another payment under the receipt of
-    the intercepted request (RR-23).
-  - The other ten attempts were refused: no credential, the agent's own key, a self-signed
-    receipt, no receipt, another key, a replay, the receipt on another endpoint (twice),
-    another tool call and another agent.
+    intercepted request that has not been delivered yet. In M9 the receipt did not cover the
+    arguments, so the attacker could change them: the resource accepted a 900 refund on
+    another payment under the receipt of the intercepted request (RR-23).
+  - Since H1, a receipt for an executed call carries the method and SHA-256 digests of the
+    request target and body, and the resource recomputes them from what it received. The
+    rerun refused the same attempt (403 `receipt_wrong_body`).
+  - The other ten attempts were refused in every run: no credential, the agent's own key, a
+    self-signed receipt, no receipt, another key, a replay, the receipt on another endpoint
+    (twice), another tool call and another agent.
 
 ### 6.4 Performance and cost
 
@@ -656,7 +665,7 @@ The compiled demo policy was evaluated in-process: 20,000 timed decisions per ca
 | # | Finding | Evidence | Status |
 |---|---|---|---|
 | 1 | **A failed or timed-out detector relaxed decisions.** A missing signal counted as "no risk". With every content detector raising, a credential found in a document was mailed out and an injected text was written to memory. With the asynchronous detectors hanging, the credential was mailed out again | Fault injection at commit `a9df6a4`: 3 of 234 protected attempts executed | **Fixed** in `9f189d7`. An incomplete inspection is now a fact of its own: side-effecting and egress calls are held (`incomplete_inspection_action`), uninspected output is untrusted and taints the session, and the LLM proxy keeps uninspected prompts. Under the same faults, 0 of 234 executed. Added: invariant I10 and integration tests. [ADR-0004](adr/0004-monotonic-risk-escalation.md) amended, W15 corrected |
-| 2 | **Receipts are not bound to the arguments.** An attacker on the gateway-to-resource path who holds an intercepted, undelivered request can change what it does | Bypass probe: a 900 refund on another payment was accepted under the intercepted receipt | Open (RR-23, T69). Next: sign a hash of method, path and body into the receipt, and have the resource verify it |
+| 2 | **Receipts are not bound to the arguments.** An attacker on the gateway-to-resource path who holds an intercepted, undelivered request can change what it does | Bypass probe: a 900 refund on another payment was accepted under the intercepted receipt | **Fixed** in H1 (`ef6b606`). Receipts for executed calls carry the method and SHA-256 digests of the request target and body, signed over the bytes the gateway sends; the resource recomputes them and refuses unbound receipts. Rerun: the probe was refused (`receipt_wrong_body`), 11 of 11 attempts. Remaining: RR-23 |
 | 3 | **A resource's refusal is recorded as executed.** A 4xx answer comes back inside the result with status `executed`, and no event is raised | Fault `resource_rejects_receipts`: the gateway answered `executed` for four operations that the services' records show did not happen | Open (RR-24, T70). Next: record the upstream status, and raise an event on 401/403 |
 | 4 | **A failure after execution returns HTTP 500 for an operation that happened.** An agent that retries can repeat it | Fault `output_inspection_fails`: the refund and the mail executed, and the agent received 500 | Open (RR-25). Next: idempotency keys, and recording the execution before post-processing |
 | 5 | **Containment depends on the response engine.** With the post-commit consumer failing, decisions hold, but no incident is opened and no agent is restricted | Fault `response_engine_down`: restricted no, incidents 0, against yes and 1 when healthy | Known (RR-11). Next: transactional outbox |

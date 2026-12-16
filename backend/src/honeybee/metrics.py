@@ -51,6 +51,14 @@ class Metrics:
             ["version", "surface"],
             registry=self.registry,
         )
+        # Labelled so that no series exists (and no expiry alert can fire) in a process that
+        # does not serve HTTPS itself (honeybee.tls).
+        self.tls_certificate_expiry = Gauge(
+            "honeybee_tls_certificate_expiry_timestamp_seconds",
+            "When the certificate this API surface serves expires (Unix time)",
+            ["surface"],
+            registry=self.registry,
+        )
 
         # --- HTTP (all surfaces) ------------------------------------------------------
         self.http_requests = Counter(

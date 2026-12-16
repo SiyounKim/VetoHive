@@ -113,6 +113,28 @@ tests:
   - eval_time: 25m
     alertname: HoneybeeGatewayOverheadHigh
     exp_alerts: []
+- interval: 10m
+  input_series:
+  # Expiry timestamps: the test clock starts at 0, so 2595600 is 30 days and one hour away.
+  - series: honeybee_tls_certificate_expiry_timestamp_seconds{job="honeybee", instance="api-gateway:8000", surface="gateway"}
+    values: 2595600x12
+  - series: honeybee_tls_certificate_expiry_timestamp_seconds{job="honeybee", instance="other:8000", surface="gateway"}
+    values: 31536000x12
+  alert_rule_test:
+  - eval_time: 30m
+    alertname: HoneybeeTLSCertificateExpiresSoon
+    exp_alerts: []
+  - eval_time: 2h
+    alertname: HoneybeeTLSCertificateExpiresSoon
+    exp_alerts:
+    - exp_labels:
+        instance: api-gateway:8000
+        surface: gateway
+        severity: warning
+      exp_annotations:
+        summary: The TLS certificate of api-gateway:8000 expires within 30 days
+        description: Once it expires, agents, protected resources and Prometheus refuse to connect. In the Compose
+          deployment, rerun deploy/gen-secrets.sh, then recreate the containers.
 - interval: 1m
   input_series:
   - series: honeybee_db_pool_connections{job="honeybee", instance="api-gateway:8000", state="in_use"}

@@ -29,6 +29,7 @@ from honeybee.ratelimit import MemoryRateLimiter, RateLimiter, RedisRateLimiter
 from honeybee.security.crypto import KeyRing
 from honeybee.security.receipts import ReceiptSigner
 from honeybee.telemetry import build_tracer
+from honeybee.tls import certificate_expiry, outbound_ssl_context
 
 log = logging.getLogger("honeybee")
 
@@ -60,6 +61,9 @@ class Services:
         # Operational counters for components that are built before the container (or
         # injected by tests): event delivery, the Redis limiter's fallback, the DB pool.
         self.metrics.set_build_info(__version__, self.settings.api_surface)
+        if self.settings.tls_cert_file is not None:  # served over HTTPS: alert before it expires
+            expiry = certificate_expiry(self.settings.tls_cert_file)
+            self.metrics.tls_certificate_expiry.labels(self.settings.api_surface).set(expiry)
         if self.bus.metrics is None:
             self.bus.metrics = self.metrics
         self.metrics.start_at_zero(
@@ -122,6 +126,7 @@ class Services:
             or ConnectorRegistry(
                 private_host_allowlist=frozenset(settings.connector_private_hosts),
                 default_timeout=settings.connector_timeout_seconds,
+                ssl_context=outbound_ssl_context(settings.outbound_ca_file),
             ),
             receipts=ReceiptSigner.from_b64(receipt_key),
             clock=clock or SystemClock(),
@@ -148,6 +153,7 @@ class Services:
             http_client=webhook_client,
             resolver=webhook_resolver,
             private_hosts=frozenset(self.settings.webhook_private_hosts),
+            ssl_context=None if webhook_client else outbound_ssl_context(self.settings.outbound_ca_file),
         )
         self.response = ResponseEngine(self, notify=self.webhooks.notify)
         self.bus.subscribe("response", self.response.on_events)

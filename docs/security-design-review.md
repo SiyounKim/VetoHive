@@ -37,6 +37,14 @@ the gateway. For tools that must run inside the agent (e.g. local code interpret
 `authorize_only` mode returns a signed decision receipt. That mode is explicitly documented as
 advisory unless the resource verifies the receipt.
 
+In `execute` mode the gateway also sends a receipt with each call, so that a resource can
+refuse calls that did not come through the gateway. Since H1 that receipt binds the exact
+request: the method, and digests of the target and the body. It travels over TLS, and the
+gateway checks the resource's certificate by name. A request changed on the way is refused
+([ADR-0002](adr/0002-gateway-executes-tool-calls.md), amendment of 2026-12-16). Agents reach
+the gateway over HTTPS as well, and their containers drop `NET_RAW`. An agent therefore cannot
+read or change another agent's traffic to the gateway (T75).
+
 ## W2. Conflating "AI request interception" with "authorization"
 
 **Weakness.** Intercepting prompts and completions (an LLM proxy) and authorizing actions

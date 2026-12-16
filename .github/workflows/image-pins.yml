@@ -1,0 +1,39 @@
+# Weekly re-check of the container image pins (RR-29): does each pin's tag still name the pinned
+# image? Publishers rebuild a release under the same tag for fixes to its base packages. When
+# that has happened, this run fails and its log names the pin and the tag's new digest: review
+# the change, then update the pin (docs/deployment.md, "Image updates"). It covers every pinned
+# image, whether or not Dependabot follows it. GitHub runs scheduled workflows from the default
+# branch only, and pauses them in a repository with no activity for 60 days.
+name: Image pins
+
+on:
+  schedule:
+    - cron: "17 5 * * 1"  # Mondays, 05:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  pins:
+    name: Pinned images are current
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out the commit
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraheader GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"
+          git init -q .
+          git fetch -q --depth=1 --no-tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+
+      - name: Each pin is a multi-platform index that its tag still names
+        run: python3 .github/ci/image_pins.py --registry --fail-stale

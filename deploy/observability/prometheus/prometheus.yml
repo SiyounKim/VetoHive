@@ -1,6 +1,8 @@
 # Prometheus for the Compose observability overlay. Both API surfaces are scraped over the
 # internal telemetry network; /metrics needs the bearer token in the metrics_token secret.
 # Each API container runs one worker process, so one scrape sees all of its counters.
+# The gateway serves HTTPS only (its certificate is checked against the deployment CA); the
+# admin API, which agents cannot reach, serves plain HTTP on internal networks.
 global:
   scrape_interval: 15s
   evaluation_interval: 15s
@@ -13,8 +15,15 @@ scrape_configs:
     authorization:
       type: Bearer
       credentials_file: /run/secrets/metrics_token
+    tls_config:
+      ca_file: /run/secrets/tls_ca.crt
     static_configs:
       - targets: ["api-gateway:8000", "api-admin:8000"]
+    relabel_configs:
+      - source_labels: [__address__]
+        regex: api-gateway:8000
+        target_label: __scheme__
+        replacement: https
 
   - job_name: prometheus
     static_configs:

@@ -7,6 +7,15 @@ address that was checked: the URL is rewritten to the IP literal, the original n
 the ``Host`` header and the TLS SNI/certificate check, so a second DNS answer cannot move the
 request elsewhere (DNS rebinding).
 
+Because a pinned URL names an address, a connection pool would key its connections by address
+alone and reuse a connection whose certificate was checked for one name for any other name
+that resolves to the same address (two services behind one load balancer or CDN, or a forged
+DNS answer pointing at a server the gateway is already connected to): the second name's
+certificate would never be checked. ``pinned_http_client`` therefore never reuses a connection:
+every request is sent on a connection of its own, after a TLS handshake for its own name. That
+costs a TCP and TLS handshake per call, and also keeps one call's connection state (a
+response left over by a confused upstream, say) out of the next caller's call.
+
 The allowlists are operator configuration (environment), never tenant configuration, so a
 tenant administrator cannot point the platform at the operator's internal network.
 """
@@ -16,13 +25,29 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import socket
+import ssl
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
+import httpx
+
 IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
 Resolver = Callable[[str], Awaitable[list[str]]]
+
+# No keep-alive (see the module docstring); HTTP/1.1 only, so no connection is shared either.
+PINNED_LIMITS = httpx.Limits(max_connections=100, max_keepalive_connections=0)
+
+
+def pinned_http_client(ssl_context: ssl.SSLContext | None = None) -> httpx.AsyncClient:
+    """The client for pinned requests: no redirects, no proxy from the environment, no reuse.
+
+    ``ssl_context`` defaults to httpx's (the public roots); see ``honeybee.tls``.
+    """
+    return httpx.AsyncClient(
+        follow_redirects=False, trust_env=False, verify=ssl_context or True, limits=PINNED_LIMITS
+    )
 
 
 class EgressError(Exception):

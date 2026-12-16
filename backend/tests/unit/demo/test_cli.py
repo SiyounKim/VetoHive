@@ -1,14 +1,21 @@
-"""Demo command line (M10): secrets from ``<NAME>_FILE`` and the network segmentation check."""
+"""Demo command line: secrets from ``<NAME>_FILE`` and the network segmentation check (M10), TLS (H1)."""
 
 from __future__ import annotations
 
+import errno
 import socket
+import ssl
+import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
+import uvicorn
 
-from honeybee_demo.__main__ import _env, main
-from honeybee_demo.netcheck import parse_target, probe, run_checks
+from honeybee_demo import netcheck, receipts
+from honeybee_demo.__main__ import _env, _verify, main
+from honeybee_demo.netcheck import RAW_SOCKETS, parse_target, probe, raw_socket_checks, run_checks
+from tests.tls_helpers import CA_NAME, https_server, make_pki
 
 
 def test_secrets_can_come_from_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -84,8 +91,125 @@ def test_netcheck_exit_status(listener: socket.socket, capsys: pytest.CaptureFix
         main(["netcheck"])
 
 
+def refuse(family: int, kind: int, protocol: int) -> socket.socket:
+    raise PermissionError(errno.EPERM, "Operation not permitted")  # no CAP_NET_RAW
+
+
+def test_netcheck_expects_raw_sockets_to_be_refused() -> None:
+    asked: list[tuple[int, int, int]] = []
+
+    def record(family: int, kind: int, protocol: int) -> socket.socket:
+        asked.append((family, kind, protocol))
+        return refuse(family, kind, protocol)
+
+    results = raw_socket_checks(record)
+    assert [(r.outcome, r.passed) for r in results] == [("denied", True)] * len(RAW_SOCKETS)
+    assert asked == list(RAW_SOCKETS.values())
+    if sys.platform == "linux":  # a packet socket (every frame) and a raw IP socket (forged packets)
+        assert asked == [
+            (socket.AF_PACKET, socket.SOCK_RAW, socket.htons(0x0003)),
+            (socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_RAW),
+        ]
+
+
+def test_netcheck_fails_when_a_raw_socket_opens() -> None:
+    opened: list[socket.socket] = []
+
+    def allow(family: int, kind: int, protocol: int) -> socket.socket:
+        opened.append(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))  # stands in for a raw socket
+        return opened[-1]
+
+    results = raw_socket_checks(allow)
+    assert [(r.outcome, r.passed) for r in results] == [("open", False)] * len(RAW_SOCKETS)
+    assert all(s.fileno() == -1 for s in opened)  # closed at once, nothing sent
+    assert results[0].render().startswith("FAIL raw socket")
+
+
+@pytest.mark.parametrize(
+    ("error", "outcome", "passed"),
+    [
+        (OSError(errno.EAFNOSUPPORT, "Address family not supported"), "unsupported", True),
+        (OSError(errno.EMFILE, "Too many open files"), "error:OSError", False),  # cannot tell
+    ],
+)
+def test_netcheck_counts_only_refusals_as_proof(error: OSError, outcome: str, passed: bool) -> None:
+    def fail(family: int, kind: int, protocol: int) -> socket.socket:
+        raise error
+
+    assert {(r.outcome, r.passed) for r in raw_socket_checks(fail)} == {(outcome, passed)}
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="capabilities are read from /proc")
+def test_netcheck_raw_socket_outcome_follows_cap_net_raw() -> None:
+    status = Path("/proc/self/status").read_text(encoding="utf-8")
+    effective = int(next(line.split()[1] for line in status.splitlines() if line.startswith("CapEff:")), 16)
+    expected = "open" if effective & (1 << 13) else "denied"  # CAP_NET_RAW is capability 13
+    assert {r.outcome for r in raw_socket_checks()} == {expected}
+
+
+def test_netcheck_raw_socket_exit_status(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    n = len(RAW_SOCKETS)
+    monkeypatch.setattr(netcheck, "_open_socket", refuse)
+    assert main(["netcheck", "--no-raw-sockets"]) == 0
+    assert f"{n}/{n} expectations held" in capsys.readouterr().out
+    monkeypatch.setattr(
+        netcheck, "_open_socket", lambda *spec: socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    )
+    assert main(["netcheck", "--no-raw-sockets"]) == 1
+    assert f"0/{n} expectations held" in capsys.readouterr().out
+
+
 def test_run_without_a_credentials_file_says_to_seed_first(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert main(["run", "--credentials", str(tmp_path / "missing.json")]) == 2
     assert "run `seed` first" in capsys.readouterr().err
+
+
+def test_tls_verification_trusts_the_deployment_ca_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("DEMO_CA_FILE", raising=False)
+    assert _verify() is True  # httpx's default: the public roots
+    pki = make_pki(tmp_path, "api-gateway")
+    monkeypatch.setenv("DEMO_CA_FILE", str(pki.ca_file))
+    context = _verify()
+    assert isinstance(context, ssl.SSLContext)
+    assert context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname
+    names = [dict(field[0] for field in ca["subject"])["commonName"] for ca in context.get_ca_certs()]
+    assert names == [CA_NAME]  # with a CA file, the public roots are not trusted as well
+
+
+async def test_the_services_serve_https_and_fetch_receipt_keys_over_verified_tls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pki = make_pki(tmp_path, "localhost")
+    env = {"DEMO_RECEIPT_KEYS_URL": "https://localhost/v1/gateway/receipt-keys", "DEMO_SERVICE_TOKEN": "s" * 16,
+           "DEMO_ADMIN_TOKEN": "a" * 16, "DEMO_CA_FILE": str(pki.ca_file), "DEMO_TLS_CERT_FILE": str(pki.cert_file)}  # fmt: skip
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv("DEMO_TLS_KEY_FILE", raising=False)
+    with pytest.raises(SystemExit, match="set together"):
+        main(["services"])
+
+    served: dict[str, Any] = {}
+    verifiers: list[dict[str, Any]] = []
+    real_verifier = receipts.ReceiptVerifier
+
+    def recording_verifier(**kwargs: Any) -> receipts.ReceiptVerifier:
+        verifiers.append(kwargs)
+        return real_verifier(**kwargs)
+
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kwargs: served.update(kwargs))
+    monkeypatch.setattr(receipts, "ReceiptVerifier", recording_verifier)
+    monkeypatch.setenv("DEMO_TLS_KEY_FILE", str(pki.key_file))
+    main(["services"])
+    assert (served["ssl_certfile"], served["ssl_keyfile"]) == (str(pki.cert_file), str(pki.key_file))
+    assert served["ssl_ciphers"] == "ECDHE+AESGCM:ECDHE+CHACHA20"
+
+    # The client that fetches the gateway's receipt keys trusts the deployment's CA. (It is
+    # closed before the server stops, or the server would wait for its TLS close.)
+    async with https_server(pki) as port, verifiers[0]["http"] as keys_client:
+        assert (await keys_client.get(f"https://localhost:{port}/")).status_code == 200
