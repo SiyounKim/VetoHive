@@ -198,10 +198,31 @@ Definition changes are audited and raise events.
 
 ## W15. Fail-open behaviour under component failure
 
-**Decision.** For protected operations every failure path denies: database or audit write
-unavailable, policy load failure, schema compilation failure, connector misconfiguration.
-Detector failures never relax decisions (W3). If Redis is unavailable the rate limiter falls
-back to a per-process limiter and an event is raised. Availability degrades; security does not.
+**Decision.** For protected operations, every failure path denies: database or audit write
+unavailable, policy load failure, schema compilation failure, connector misconfiguration. If
+Redis is unavailable, the rate limiter falls back to a per-process limiter and an event is
+raised.
+
+A detector that fails or times out leaves the inspection *incomplete*, which is not the same as
+finding nothing:
+
+- Calls with side effects or egress are held for approval, or refused, as the policy's
+  `incomplete_inspection_action` says.
+- Output that could not be inspected is treated as untrusted.
+- The LLM proxy does not forward prompts that could not be inspected.
+
+See [ADR-0004](adr/0004-monotonic-risk-escalation.md), amendment of 2026-12-16.
+
+This paragraph replaces an earlier claim that detector failures never relax decisions. The
+claim was wrong: the M9 fault injection found that the earlier version let 3 of 234 protected
+attempts through when detectors failed. Under the same faults, the current version lets none
+through ([evaluation.md](evaluation.md)).
+
+For the faults the evaluation injects, availability degrades and security does not. Residual
+risks remain:
+
+- Containment needs the response engine (RR-11).
+- A failure after execution returns an error for an operation that happened (RR-25).
 
 ## W16. The gateway is the new crown jewel
 

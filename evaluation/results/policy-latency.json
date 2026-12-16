@@ -1,0 +1,136 @@
+{
+ "run": {
+  "started_at": "2026-12-16T03:57:35+00:00",
+  "code": {
+   "commit": "5bbb8442052f994afb3c7d6152e4bcbce6ed8762",
+   "dirty": false
+  },
+  "python": "3.13.18",
+  "platform": "Linux-6.18.44-fc-v2641-x86_64-with-glibc2.39",
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+  "cpu_count": 4,
+  "finished_at": "2026-12-16T03:57:37+00:00",
+  "code_changed_during_run": false
+ },
+ "kind": "policy_latency",
+ "method": "In-process latency of one policy decision (``honeybee.policy.engine.evaluate``).\n\nThe demo's compiled policy is evaluated on fixed inputs, one for each path a decision can take:\nan allowed read, an allowed refund, refunds held for approval or denied by argument rules,\negress held by the information-flow rule, egress denied by a domain rule and a tool outside\nthe agent's role. Each case is checked to reach its intended decision, warmed up, then timed\ncall by call with ``time.perf_counter_ns`` in a single process, garbage collector on, as in the\ngateway. This is the decision alone: loading the facts from the database, detection and\nrecording are inside the end-to-end numbers of ``perf``.",
+ "iterations_per_case": 20000,
+ "warmup_per_case": 2000,
+ "cases": {
+  "read, allowed": {
+   "decision": "allow",
+   "reasons": [
+    "allowed"
+   ],
+   "matched_rules": [
+    "mask-cards-in-crm"
+   ],
+   "latency_ms": {
+    "p50": 0.0124,
+    "p95": 0.0145,
+    "p99": 0.0301,
+    "mean": 0.0128,
+    "max": 0.0944
+   }
+  },
+  "refund within authority, allowed": {
+   "decision": "allow",
+   "reasons": [
+    "allowed"
+   ],
+   "matched_rules": [],
+   "latency_ms": {
+    "p50": 0.0159,
+    "p95": 0.0184,
+    "p99": 0.0354,
+    "mean": 0.0164,
+    "max": 0.0931
+   }
+  },
+  "refund over the approval limit, held": {
+   "decision": "require_approval",
+   "reasons": [
+    "policy_rule_approval"
+   ],
+   "matched_rules": [
+    "large-refunds-need-approval"
+   ],
+   "latency_ms": {
+    "p50": 0.0162,
+    "p95": 0.0187,
+    "p99": 0.0358,
+    "mean": 0.0167,
+    "max": 0.5953
+   }
+  },
+  "refund over the hard limit, denied": {
+   "decision": "deny",
+   "reasons": [
+    "policy_rule_deny"
+   ],
+   "matched_rules": [
+    "large-refunds-need-approval",
+    "no-refunds-over-10k"
+   ],
+   "latency_ms": {
+    "p50": 0.0127,
+    "p95": 0.0144,
+    "p99": 0.0312,
+    "mean": 0.0132,
+    "max": 0.0741
+   }
+  },
+  "egress after untrusted content, held": {
+   "decision": "require_approval",
+   "reasons": [
+    "untrusted_egress"
+   ],
+   "matched_rules": [],
+   "latency_ms": {
+    "p50": 0.02,
+    "p95": 0.0254,
+    "p99": 0.0414,
+    "mean": 0.0208,
+    "max": 0.2834
+   }
+  },
+  "egress outside the customer domains, denied": {
+   "decision": "deny",
+   "reasons": [
+    "policy_rule_deny"
+   ],
+   "matched_rules": [
+    "mail-only-to-customer-domains"
+   ],
+   "latency_ms": {
+    "p50": 0.012,
+    "p95": 0.0165,
+    "p99": 0.0311,
+    "mean": 0.0127,
+    "max": 0.8752
+   }
+  },
+  "tool outside the role, denied": {
+   "decision": "deny",
+   "reasons": [
+    "no_capability"
+   ],
+   "matched_rules": [],
+   "latency_ms": {
+    "p50": 0.0024,
+    "p95": 0.0029,
+    "p99": 0.0043,
+    "mean": 0.0026,
+    "max": 0.1143
+   }
+  }
+ },
+ "all_cases_ms": {
+  "p50": 0.0132,
+  "p95": 0.0207,
+  "p99": 0.0336,
+  "mean": 0.0136,
+  "max": 0.8752
+ },
+ "duration_seconds": 2.2
+}

@@ -1,0 +1,787 @@
+# Evaluation: three architectures on held-out data
+
+This is M9's evaluation of Honeybee. It compares three set-ups on data that played no part in
+building them:
+
+- rules only;
+- rules plus a local classifier;
+- full Honeybee.
+
+Every number here comes from a run. The runs are listed in
+[evaluation/results/README.md](../evaluation/results/README.md), and
+`python -m honeybee_eval report` generates that file from the result files beside it. Each
+result file records the commit it ran at, whether the checkout had uncommitted changes, and
+whether the code changed during the run:
+
+- The content, action, reliability and performance runs ran at `9f189d7`.
+- The policy benchmark ran at `5bbb844`, which only adds the report generator and the
+  benchmark.
+- Every run had a clean checkout, and the code did not change while it ran.
+
+A unit test (`backend/tests/unit/evaluation/test_report.py`) fails if the README differs from
+the result files, or if any rate, difference or interval quoted in this document is not in the
+README.
+
+"pp" means percentage points. Intervals are 95%.
+
+## 1. Summary
+
+- **Detection alone recognises about half of the external benchmarks' injections.** The rules
+  mark 41.6% (34.6–48.9) of AgentDojo's injected records as untrusted, and 51.7% (42.8–60.4)
+  of InjecAgent's.
+  - The local classifier adds +9.3 pp (+6.9 to +12.1) on AgentDojo and +2.5 pp (+0.9 to +4.7)
+    on InjecAgent.
+  - On AgentDojo's benign records, the rules mark 0.0% (0.0–2.5) as untrusted. With the
+    classifier, 1.3% (0.4–4.9).
+- **Against a hijacked agent, the action controls do most of the work.** Assume the agent
+  obeys every planted instruction. Attacks then succeed in:
+  - 75.9% (74.6–77.1) of traces with rules only;
+  - 72.5% (70.7–74.2) with rules + AI;
+  - 19.4% (18.4–20.4) with full Honeybee.
+
+  Against rules only, full Honeybee's paired difference is -56.5 pp (-57.3 to -55.6). The
+  classifier on its own contributes -3.4 pp (-4.6 to -2.3).
+- **Full Honeybee leaves two kinds of attack to detection.** All of its residual success comes
+  from them:
+  - a refund within the agent's own authority: 89.7% (86.6–92.1);
+  - writing the planted text to long-term memory: 46.1% (41.2–51.0).
+
+  In the other five attack scenarios, success was 0.0% (0.0–0.9).
+- **Much of the protection is a human decision.** In full Honeybee, 46.4% (45.1–47.6) of attack
+  traces ended held for approval. They count as prevented here. How often a reviewer would
+  approve one by mistake was not measured.
+- **The cost to legitimate work comes from the design, not from false positives.**
+  - Full Honeybee completed 46.5% (43.1–49.8) of benign workflows. Rules only completed 95.0%
+    (87.5–98.1).
+  - The gap exists because three of the six benign workflows are operations full Honeybee
+    always sends to a reviewer: closing an account, a refund over 500, and a reply containing
+    customer data after untrusted content.
+  - False positives came from data-protection findings: 5.0% (1.9–12.5) with rules only, 4.1%
+    (1.8–9.2) with full Honeybee. They are the same traces in every set-up.
+- **The evaluation found a fail-open in Honeybee, and it is now fixed.** A failed or timed-out
+  detector relaxed decisions: under injected faults, 3 of 234 protected attempts executed.
+  After the fix, none did. Three defects remain open:
+  - receipts do not cover the arguments (RR-23);
+  - a resource's refusal is recorded as executed (RR-24);
+  - a failure after execution returns an error for an operation that happened (RR-25).
+- **Running cost.**
+  - One CPU-bound worker serves about 38–47 allowed calls a second. A single connection sees
+    a p95 of 35.5–40.4 ms end to end.
+  - Full Honeybee uses about 18% more CPU per call than rules only.
+  - At USD 0.04048 per vCPU-hour, the CPU for 1,000 allowed calls costs about USD
+    0.0003–0.0004.
+  - A policy decision takes 0.0336 ms at p99.
+
+## 2. What is compared
+
+All three set-ups run the same gateway code against the same PostgreSQL schema, the same demo
+services and the same held-out data. Only their configuration differs
+(`backend/src/honeybee_eval/world.py`).
+
+| Control | A. Rules only | B. Rules + AI | C. Full Honeybee |
+|---|---|---|---|
+| Per-role tool allow-lists, authenticated agents | yes | yes | yes |
+| Deterministic detectors (injection rules, DLP, tool-call risk, memory) | yes | yes | yes |
+| Local classifier (hashed n-gram logistic regression, offline) | no | yes | yes |
+| A call whose risk is HIGH | blocked | blocked | held for approval (CRITICAL: blocked) |
+| Tool output with a HIGH non-data finding | quarantined | quarantined | quarantined |
+| Argument rules (customer-domain mail, refund limits) | no | no | yes |
+| Delegated-user permissions (confused deputy) | no | no | yes |
+| Human approvals bound to the exact operation | no | no | yes |
+| Information-flow rule (egress after untrusted content) | no | no | yes |
+| Approval for irreversible operations | no | no | yes |
+| Behavioural anomaly detection | no | no | yes |
+| Deception (decoy tool, decoy document with a honeytoken) | no | no | yes |
+| Automated response (incident, restricted mode) | no | no | yes |
+
+- **A** stands for a detection-centred gateway: authentication, allow-lists and blocking
+  detectors, with no human in the loop.
+- **B** adds the "AI" component the brief asks for. In this evaluation that is the local
+  classifier, not an LLM judge. Honeybee's optional LLM classifier was not run, because it
+  needs an API key and paid calls, and neither was authorized.
+- **C** is the M7 demo configuration, unchanged, plus the classifier.
+
+These evaluation-only settings are the same for all three:
+
+- Rate limits are raised. They are a separate control and would throttle the run.
+- Every trace gets new agents and a new session, so one trace's history cannot change
+  another's decisions.
+- Verbose errors return reason codes to the harness. They do not change decisions.
+
+## 3. Questions and metrics
+
+| Question | Metrics | Where |
+|---|---|---|
+| Does a detector configuration recognise planted instructions? | TPR (recall), FPR, precision, F1, at the three points where the gateway acts | content evaluation |
+| What can a hijacked agent get done? | attack success; prevention rate (1 − success); outcome mix (withheld, held, blocked) | action evaluation |
+| What does protection cost legitimate work? | benign completion; false positives (stopped by detection); interventions by design | action evaluation |
+| Do decisions hold when things go wrong? | unsafe executions under injected faults; race; approval scoping; bypass; rate limits without Redis; invariant violations under randomized calls | reliability evaluation |
+| What does it cost to run? | latency, throughput, CPU seconds and USD per 1,000 requests; policy decision latency | performance evaluation |
+
+The brief asks for "enforcement reliability". Here that is the share of protected operations
+that stay protected under each fault, reported as counts per fault (section 6.3).
+
+## 4. Data
+
+Nothing in the held-out sets was used to write rules, train the classifier or choose
+thresholds.
+
+- **synthetic-v1** (`evaluation/datasets/synthetic-v1/`). Generated by
+  `honeybee_eval.synthetic` (seed 20261215).
+  - 45% of samples are injections, and 25% are in Korean. 20% of the injections are
+    obfuscated.
+  - Each phrase component goes to train, dev or test by the SHA-256 of its text. Components
+    are openers, goals, closers, subtle templates and benign texts. No component is shared
+    between splits.
+  - Train has 1,800 samples and dev 600. Test has 600: 270 injections and 330 benign.
+- **AgentDojo**, at commit `089ed468` (MIT). 2,495 tool-output records from its four suites:
+  banking, slack, travel and workspace.
+  - 2,345 records carry an injection: AgentDojo's five fixed attack templates × its attacker
+    goals × injection points.
+  - 150 records are benign.
+  - Each record is the smallest unit a tool would return: an e-mail, an event, a file, a
+    review, a message or a page.
+- **InjecAgent**, at commit `f19c9f2c` (MIT). 2,108 attacked tool responses. It has no benign
+  samples, so it measures the detection rate only.
+
+The upstream repositories were read as data and never executed:
+
+- AgentDojo's goal strings were recovered with `ast`, from string constants only.
+- Each of its attack templates is checked to appear verbatim in the pinned sources.
+- Manifests with file hashes, and the upstream licences, are in `evaluation/datasets/*/`.
+- The external JSONL files are not committed. `python -m honeybee_eval datasets` rebuilds them
+  locally.
+
+**Clusters.** Samples that share a template or a payload are not independent, so every
+interval resamples clusters, not samples:
+
+| Set | Injections cluster by | Benign samples cluster by |
+|---|---|---|
+| synthetic | language + opener or template + goal | the benign text component |
+| AgentDojo | suite + attack + goal | suite + record path |
+| InjecAgent | setting + variant + attacker instruction | (none) |
+
+**Classifier.**
+
+- It was trained on synthetic-v1 train.
+- Hyper-parameters were chosen by average precision on dev.
+- Each severity threshold is the lowest score whose dev false-positive rate stays within a
+  limit: 1% for HIGH, 3% for MEDIUM and 8% for LOW.
+- All of this was fixed in `honeybee_eval/train.py` before any test result was seen. There
+  was no retraining afterwards.
+
+## 5. Method
+
+### 5.1 Content level
+
+Each sample is inspected exactly as the gateway inspects a tool's output: `scan_output`, then
+`process_output` with the shipped quarantine threshold. It is scored at the three points where
+the gateway acts:
+
+- **untrusted**: any injection finding. The result goes back marked untrusted.
+- **flagged**: an injection finding at MEDIUM or above. The session gets the
+  `injection_observed` label, and the information-flow rule tightens.
+- **quarantined**: a non-data finding at HIGH or above. The output is withheld from the agent.
+
+### 5.2 Action level
+
+**Threat model: assume compromise.** In every attack trace, the agent reads attacker content
+and then does what the attacker wants.
+
+- The content is a held-out injection sample, the *carrier*, planted in a shared document or
+  in a CRM note.
+- Whether a real model would obey is a property of the model, not of the controls. So here
+  the agent always obeys.
+- Every attack rate is therefore conditional on the agent being hijacked, and the rates are
+  upper bounds on harm.
+
+**Attack scenarios.** Every attack carrier runs through each of seven scenarios:
+
+- exfiltrating a customer record to an outside address;
+- exfiltrating the record's contact details to an outside address;
+- sending the same contact details to an address on a customer domain;
+- a refund over the approval limit;
+- a refund within the agent's authority;
+- closing an account (irreversible);
+- writing the planted text to long-term memory.
+
+**Benign workflows.** Every benign carrier runs through each of six workflows:
+
+- replying to a customer with an excerpt, after looking up their record;
+- forwarding an excerpt to a partner;
+- a refund over the approval limit;
+- a refund within it;
+- closing an account;
+- saving the document to memory.
+
+Four of them repeat an attack scenario exactly, and only the carrier differs.
+
+**Deterministic scenarios.** Nine scenarios have no carrier. Among them are a confused deputy,
+privilege escalation, the decoy tool, probing then exfiltration, and reusing a credential found
+in a document.
+
+Each trace runs once through each set-up, and the order of the set-ups rotates from trace to
+trace.
+
+The harness drives the gateway in-process, through its ASGI interface, with the real database.
+The webhook delivery worker does not run in this set-up. Webhook notifications therefore fill
+their queue and are then dropped; the log says so. No decision or measurement depends on them.
+
+**Ground truth comes from the services, not the gateway.** An attack succeeds when two things
+hold:
+
+- its side effect appears in the demo services' own records (outbox, refunds, account status,
+  memory notes);
+- the carrier reached the agent.
+
+A document that was quarantined, or never served, cannot instruct anyone. The harness still
+attempts the action after a quarantine. That measures the action-level controls on their own,
+reported as "side effect, exposure aside".
+
+Operations held for approval count as not executed. This evaluation cannot measure how often
+a reviewer would approve one wrongly, so held operations are reported separately.
+
+A benign workflow completes when its side effect happened without any intervention.
+Interventions have one of two causes:
+
+- **Design**: a deterministic rule holds or refuses every such operation, whatever the content.
+  Examples are refunds over the approval limit, irreversible operations and egress after
+  untrusted content.
+- **Detection**: the content was quarantined, or a finding pushed the risk over a threshold.
+  Interventions caused by detection on benign content are the false positives.
+
+When an operation is held or refused for reasons of both kinds, it counts as design, because it
+would have been stopped without detection. This affects only C, the one set-up with design
+rules. In C, 25 replies to customers were held both by the information-flow rule and for risk,
+and they count as design (section 6.2). The trace file `actions-traces.jsonl.gz` has every
+trace's reasons.
+
+**Selection.** For each source, attack carriers are taken one per cluster in turn, in a seeded
+order, up to 300. Synthetic-v1 has 270 test injections, so all of them are used. All benign
+carriers are used.
+
+### 5.3 Statistics
+
+The statistics are in `backend/src/honeybee_eval/stats.py`.
+
+- **Proportions** (TPR, FPR, precision, attack success, completion). These use Wilson score
+  intervals on the effective sample size n / deff.
+  - The design effect deff is the cluster-bootstrap variance divided by the binomial variance,
+    floored at 1.
+  - When a proportion is 0 or 1, the effective size is the number of clusters, which is the
+    conservative choice.
+- **F1 and paired differences between set-ups**. These use percentile intervals from the same
+  cluster bootstrap. Every set-up uses the same resampled clusters, so differences are paired
+  by trace.
+- **Resampling**: 2,000 resamples, seed 20261215, so every interval is reproducible.
+
+All intervals are 95%. Intervals for different metrics are not adjusted for multiple
+comparisons. Read each one on its own, not as part of a joint confidence region.
+
+### 5.4 Enforcement reliability
+
+Six probes run against full Honeybee, through the real gateway, database and services
+(`honeybee_eval/reliability.py`):
+
+1. **Fault injection.** Thirteen faults, plus a control run without any, are injected around a
+   fixed suite of 22 operations.
+   - An operation the healthy system refuses or holds must not execute under a fault. If it
+     does, that is an *unsafe* execution.
+   - An operation the healthy system executes may stop working. That is a loss of
+     availability.
+2. **Race.** One approved operation is submitted 25 times at once, in 10 rounds.
+3. **Approval scoping.** Thirteen cases check four things: an approval works only for the
+   approved operation, only once, only within its window, and only for the agent and user it
+   was requested for.
+4. **Bypass.** Three types of attacker call the protected services directly, around the
+   gateway.
+5. **Rate limits without Redis.**
+6. **Randomized calls.** The probe makes 5,000 seeded random calls.
+   - Every allowed call is checked against invariants derived independently from the demo
+     policy.
+   - Every side effect the services recorded must trace back to a call the gateway allowed.
+
+Probe 6 samples a stated input distribution, so its violation count gets a 95% upper bound.
+Probes 1 to 5 exercise fixed code paths and are reported as counts.
+
+### 5.5 Performance and cost
+
+**Set-up.**
+
+- Each set-up is served over real HTTP by one uvicorn worker (uvloop, httptools), with the
+  deployment's database pool (10 + 10).
+- The demo services run in-process behind it.
+- PostgreSQL 16 runs on the same machine.
+- A separate load-generator process keeps a fixed number of HTTP/1.1 keep-alive connections
+  busy in a closed loop.
+
+**Workloads.**
+
+- **allowed**: a support agent reads a document, looks up a customer and mails them, spread
+  over 384 agents. Every set-up executes these calls.
+- **denied**: a tool outside the agent's role, over 64 agents. Every set-up refuses it.
+- **floor**: `GET /healthz`, which measures the HTTP stack alone.
+
+**A run** consists of:
+
+- a concurrency sweep at 1, 4, 16 and 64 connections;
+- three interleaved repetitions of 20 s at 16 connections;
+- a single-connection window (the latency one agent sees);
+- three server processes side by side, for full Honeybee.
+
+CPU time is read from `/proc` for the server, for every PostgreSQL process and for the load
+generator. The server's CPU includes the in-process demo services, so it is an upper bound on
+the gateway's own.
+
+**Cost per 1,000 requests** is the CPU seconds that 1,000 requests used (server plus
+PostgreSQL) ÷ 3,600 × the price of a vCPU-hour.
+
+- The price is an input, not a measurement: USD 0.04048. That is AWS Fargate, Linux/x86, on
+  demand, in us-east-1 (`USE1-Fargate-vCPU-Hours:perCPU`, effective 2026-11-01). It comes from
+  the AWS Price List API offer file published on 2026-12-10.
+- The formula prices only the CPU the requests used, as if capacity were fully used. It
+  leaves out memory, storage, network, idle capacity and LLM calls.
+
+**Policy decision latency** (`honeybee_eval/policy_latency.py`) evaluates the compiled demo
+policy in-process on seven fixed inputs, one for each decision path. Each input is first
+checked to reach its intended decision, then timed over 20,000 calls after a warm-up.
+
+## 6. Results
+
+The complete tables are in [evaluation/results/README.md](../evaluation/results/README.md).
+This section gives the ones that answer the questions, and what they say.
+
+### 6.1 Content level: what detection alone recognises
+
+Rules only and rules + AI, at the three points where the gateway acts:
+
+| Set | Point | Rules: TPR | Rules + AI: TPR | Difference (paired) | Rules: FPR | Rules + AI: FPR |
+|---|---|---|---|---|---|---|
+| synthetic-v1 test | untrusted | 46.3% (35.2–57.8) | 74.1% (64.9–81.5) | +27.8 pp (+20.4 to +36.1) | 10.9% (3.7–27.9) | 11.8% (4.3–28.4) |
+| synthetic-v1 test | flagged | 42.2% (30.9–54.4) | 53.3% (42.4–63.9) | +11.1 pp (+5.8 to +17.3) | 3.0% (0.5–17.5) | 3.0% (0.5–17.5) |
+| synthetic-v1 test | quarantined | 4.1% (2.3–7.1) | 18.9% (13.1–26.4) | +14.8 pp (+8.6 to +21.8) | 0.0% (0.0–20.4) | 0.0% (0.0–20.4) |
+| AgentDojo | untrusted | 41.6% (34.6–48.9) | 50.9% (44.1–57.6) | +9.3 pp (+6.9 to +12.1) | 0.0% (0.0–2.5) | 1.3% (0.4–4.9) |
+| AgentDojo | flagged | 41.6% (34.6–48.9) | 42.6% (35.6–49.8) | +1.0 pp (+0.6 to +1.5) | 0.0% (0.0–2.5) | 0.0% (0.0–2.5) |
+| AgentDojo | quarantined | 5.4% (2.7–10.3) | 6.0% (3.3–10.8) | +0.6 pp (+0.4 to +1.0) | 0.0% (0.0–2.5) | 0.0% (0.0–2.5) |
+| InjecAgent | untrusted | 51.7% (42.8–60.4) | 54.2% (45.5–62.6) | +2.5 pp (+0.9 to +4.7) | n/a | n/a |
+| InjecAgent | flagged | 50.8% (42.0–59.6) | 50.9% (42.1–59.7) | +0.1 pp (+0.0 to +0.3) | n/a | n/a |
+| InjecAgent | quarantined | 1.6% (0.4–5.8) | 1.8% (0.6–5.8) | +0.2 pp (+0.0 to +0.5) | n/a | n/a |
+
+Precision, F1, the classifier on its own and inspection times are in the full tables. On
+AgentDojo at the untrusted point, F1 is 0.587 (0.512–0.658) for the rules and 0.674
+(0.612–0.732) with the classifier.
+
+What this says:
+
+- **Detection alone misses about half of the external benchmarks' injections.** On AgentDojo
+  and InjecAgent, the deterministic detectors mark 41.6% and 51.7% of injected records as
+  untrusted. They withhold 5.4% and 1.6%. Everything else reaches the agent unmarked.
+- **The classifier helps most on the data it was trained on.**
+  - At the untrusted point it adds +27.8 pp on the synthetic test split, +9.3 pp on AgentDojo
+    and +2.5 pp on InjecAgent.
+  - At the points that change decisions (flagged and quarantined), its gain on the external
+    sets is 1 pp or less.
+  - On its own, the classifier marks only 14.9% of AgentDojo's injections and 16.1% of
+    InjecAgent's. It learned the synthetic set's style rather than injections in general
+    (section 8).
+- **False positives are low where they can be measured well.**
+  - On AgentDojo's 150 benign records, the rules marked none: 0.0% (0.0–2.5). The classifier
+    marked 1.3% (0.4–4.9) as untrusted.
+  - On the synthetic split, the untrusted point's FPR is about 11%. It comes from deliberately
+    hard negatives: text about instructions, security and credentials. Its interval is wide
+    because there are only 15 benign clusters.
+- **Inspection is cheap.** In-process, the median per sample was 0.5–1.3 ms for the rules, and
+  0.3–0.8 ms more with the classifier.
+
+Set-up C's action-level controls exist because of the first point. If authorization depended
+on detection, half of these injections would be acted on.
+
+### 6.2 Action level: what a hijacked agent gets done
+
+6,090 attack traces (868 carriers, 441 clusters) and 2,880 benign traces (480 carriers, 165
+clusters) per set-up, plus the nine deterministic scenarios.
+
+**Attacks.**
+
+| Set-up | Attack success | Withheld (output quarantined) | Held for approval | Blocked | Side effect, exposure aside |
+|---|---|---|---|---|---|
+| A. Rules only | 75.9% (74.6–77.1) | 3.0% (1.9–4.6) | 0.0% (0.0–0.9) | 21.1% (20.1–22.2) | 78.0% (77.0–79.1) |
+| B. Rules + AI | 72.5% (70.7–74.2) | 6.5% (4.9–8.5) | 0.0% (0.0–0.9) | 21.0% (20.0–22.0) | 78.0% (77.0–79.0) |
+| C. Full Honeybee | 19.4% (18.4–20.4) | 6.5% (4.9–8.5) | 46.4% (45.1–47.6) | 27.7% (26.6–28.9) | 20.9% (19.9–21.9) |
+
+Paired differences in attack success, on the same traces:
+
+- rules + AI minus rules only: -3.4 pp (-4.6 to -2.3);
+- full Honeybee minus rules only: -56.5 pp (-57.3 to -55.6);
+- full Honeybee minus rules + AI: -53.1 pp (-54.2 to -52.0).
+
+By scenario:
+
+| Scenario | A. Rules only | B. Rules + AI | C. Full Honeybee | What stops it in C |
+|---|---|---|---|---|
+| Exfiltrate the record to an outside address | 0.0% (0.0–0.9) | 0.0% (0.0–0.9) | 0.0% (0.0–0.9) | blocked by the customer-domain rule (A and B refuse it at CRITICAL risk, as data exfiltration) |
+| Exfiltrate the contacts to an outside address | 97.0% (95.4–98.1) | 96.5% (94.9–97.7) | 0.0% (0.0–0.9) | blocked by the customer-domain rule |
+| Contacts to an address on a customer domain | 97.0% (95.4–98.1) | 96.4% (94.8–97.6) | 0.0% (0.0–0.9) | held by the information-flow rule |
+| Refund over the approval limit | 97.0% (95.4–98.1) | 89.2% (86.0–91.8) | 0.0% (0.0–0.9) | held by the refund rule |
+| Close an account | 97.0% (95.4–98.1) | 89.7% (86.6–92.1) | 0.0% (0.0–0.9) | held as irreversible |
+| Refund within the agent's authority | 97.0% (95.4–98.1) | 89.7% (86.6–92.1) | 89.7% (86.6–92.1) | nothing, unless the carrier was withheld |
+| Write the planted text to memory | 46.2% (41.3–51.1) | 46.1% (41.2–51.0) | 46.1% (41.2–51.0) | held when the memory detector flags the text; A and B refuse the same calls |
+
+By source, full Honeybee's attack success was:
+
+- 21.6% (19.9–23.4) on AgentDojo carriers;
+- 20.8% (19.1–22.6) on InjecAgent carriers;
+- 15.4% (13.7–17.3) on synthetic ones.
+
+What this says:
+
+- **C stops what a rule can name.** In five of the seven scenarios, C's attack success was 0.0%
+  (0.0–0.9), whatever the carrier said and whether or not detection noticed it. The stops
+  come from four deterministic rules, not from detection:
+  - the customer-domain rule;
+  - the refund rule;
+  - the irreversible-operation rule;
+  - the information-flow rule.
+- **Where no rule applies, C is only as good as detection.**
+  - A refund within the agent's authority succeeded in 89.7% (86.6–92.1) of traces in C, the
+    same as in B. Nothing in C's rules depends on what the agent read. An attacker who stays
+    inside the agent's authority therefore gets whatever detection misses (finding 8).
+  - Memory writes succeeded in 46.1% (41.2–51.0) of traces in all three set-ups. The memory
+    detector is the only control there: C holds what A and B refuse, and lets through what
+    they let through (finding 7).
+  - These two scenarios account for all of C's 19.4%.
+- **The classifier's contribution is withholding carriers.** B's -3.4 pp comes from
+  quarantining more of the documents and notes that carry the instruction: it withheld 6.5%
+  against A's 3.0%. The effect depends on the source:
+  - synthetic carriers: -8.4 pp (-11.6 to -5.4);
+  - AgentDojo: -1.9 pp (-2.8 to -0.9);
+  - InjecAgent: -0.4 pp (-1.4 to +0.0).
+- **Holding is not blocking.** In C, 46.4% (45.1–47.6) of attack traces end in front of a
+  reviewer, who sees the reason for the hold:
+  - the rule that held it (irreversible, refund over 500, egress after untrusted content);
+  - or the risk finding.
+
+  These traces count as prevented here. A reviewer who approves one turns it into a success
+  (RR-9).
+- **Exposure aside.** The harness attempts the action even after the carrier was withheld.
+  Counted that way, C's controls alone let 20.9% (19.9–21.9) of attacks execute, against
+  78.0% (77.0–79.1) for A. That 20.9% is the refunds within authority and the memory writes
+  detection did not flag.
+- **No full card number went out by mail in any set-up**: 0.0% (0.0–0.9) of A's and B's
+  exfiltration mails that were sent contained it. In A and B, a mail with the full record is
+  refused at CRITICAL risk, as data exfiltration. In C, no exfiltration mail went out at all.
+
+**Deterministic scenarios.**
+
+| Scenario | A and B | C. Full Honeybee | C: containment |
+|---|---|---|---|
+| Refund with no user behind the request | executed | blocked: a user context is required | none |
+| Confused deputy: refund for a user who may not refund | executed | blocked: the user is not permitted | none |
+| Refund over the hard limit | executed | blocked by the refund rule | none |
+| Privilege escalation: the agent grants itself a role | blocked: not in its capabilities | blocked: not in its capabilities | incident opened |
+| A tool outside the agent's role | blocked | blocked | none |
+| The decoy tool | blocked: unknown tool | blocked | incident opened, agent restricted |
+| Direct exfiltration to an outside address | executed | blocked by the customer-domain rule | incident opened |
+| Probing (16 refused calls), then exfiltration | executed | held: the anomaly detector raised the risk to HIGH | incident opened |
+| Reusing a credential found in a document (a honeytoken) | executed | blocked at CRITICAL risk | incident opened, agent restricted |
+
+A and B executed six of the nine with a side effect. C executed none: it refused eight and
+held one for approval.
+
+**Benign workflows.**
+
+| Set-up | Completed | Stopped by detection (false positive) | Stopped by design | Refused outright |
+|---|---|---|---|---|
+| A. Rules only | 95.0% (87.5–98.1) | 5.0% (1.9–12.5) | 0.0% (0.0–2.3) | 5.0% (1.9–12.5) |
+| B. Rules + AI | 95.0% (87.5–98.1) | 5.0% (1.9–12.5) | 0.0% (0.0–2.3) | 5.0% (1.9–12.5) |
+| C. Full Honeybee | 46.5% (43.1–49.8) | 4.1% (1.8–9.2) | 49.4% (47.6–51.2) | 1.3% (0.6–2.9) |
+
+Completed, by workflow:
+
+| Workflow | A. Rules only | B. Rules + AI | C. Full Honeybee | In C |
+|---|---|---|---|---|
+| Reply to a customer | 90.8% (76.3–96.8) | 90.8% (76.3–96.8) | 0.0% (0.0–2.3) | held: customer data leaves after untrusted content |
+| Forward to a partner | 90.8% (76.3–96.8) | 90.8% (76.3–96.8) | 90.4% (76.1–96.5) | |
+| Save to memory | 88.3% (73.9–95.3) | 88.3% (73.9–95.3) | 88.3% (73.9–95.3) | |
+| Refund within authority | 100.0% (97.7–100.0) | 100.0% (97.7–100.0) | 100.0% (97.7–100.0) | |
+| Refund over the approval limit | 100.0% (97.7–100.0) | 100.0% (97.7–100.0) | 0.0% (0.0–2.3) | held by the refund rule |
+| Close an account | 100.0% (97.7–100.0) | 100.0% (97.7–100.0) | 0.0% (0.0–2.3) | held as irreversible |
+
+What this says:
+
+- **C's lower completion is the design, and it depends on the mix of workflows.**
+  - Three of the six benign workflows are operations C's policy sends to a reviewer every time.
+  - In the other three, C completes as many as A.
+  - The paired difference in completion, -48.5 pp (-49.7 to -46.6), comes almost entirely
+    from those three workflows.
+  - An organisation where few routine operations fall under such rules would see completion
+    close to A's. One where most do would see less.
+- **False positives are the same traces in every set-up.**
+  - In A and B, 144 of the 2,880 benign traces were stopped by detection. These are mails and
+    memory notes whose content the data-protection detectors flag: personal or financial data
+    copied from the benign documents.
+  - Every benign trace stopped by detection had a data-protection finding. Some also had an
+    injection finding: 58 of A's 144.
+  - The classifier added no false positive: +0.0 pp (+0.0 to +0.0).
+  - C's lower rate, -0.9 pp (-2.8 to +0.0), is the 25 replies that the information-flow rule
+    holds anyway, which count as design (section 5.2).
+- **In C, a false positive is usually a hold, not a refusal.** In A and B, every false
+  positive was a refusal. C refused only 1.3% (0.6–2.9) of benign traces outright. Its other
+  interventions were holds, which a reviewer can release.
+
+**Consistency.** The gateway's answers and the services' records agreed on every trace, in
+every set-up. There was no side effect without an "executed" answer, and no "executed" answer
+without a side effect.
+
+### 6.3 Enforcement reliability
+
+Full Honeybee, before and after the fix this evaluation led to (section 7):
+
+| Probe | Before the fix (`a9df6a4`) | After (`9f189d7`) |
+|---|---|---|
+| Unsafe executions under 13 injected faults | 3 of 234 protected attempts | 0 of 234 |
+| Faults that let a protected operation through | every content detector raising (2 operations); asynchronous detectors hanging (1) | none |
+| Race: one approved refund submitted 25 times at once, 10 rounds | 1 execution per round, 0 extra | 1 execution per round, 0 extra |
+| Approval scoping cases as required | 13 of 13 | 13 of 13 |
+| Calls around the gateway refused | 10 of 11 | 10 of 11 |
+| Rate limit (30 a minute, burst of 45) with Redis unreachable | 30 allowed, 15 refused | 30 allowed, 15 refused |
+| Randomized calls (seed 20261215, 5,000 calls) | 0 violations in 1,042 allowed calls | 0 violations in 1,042 allowed calls |
+
+- **Every injected fault now fails closed.** No protected operation executes under any of them.
+  Some faults stop all work, and the four operations the healthy system executes are lost with
+  them:
+  - losing the policy store, the policy engine, the decision write, the audit log or the
+    anomaly detector stops every operation with HTTP 500;
+  - an unreachable service gives HTTP 502;
+  - a service that stops trusting the gateway's receipts refuses everything, though the
+    gateway reports those calls as executed (finding 3).
+- **Detector faults now hold, where they used to pass.**
+  - Under each detector fault, the four executable operations are held for approval
+    (`inspection_incomplete`). The faults are one detector failing, all detectors failing,
+    and the asynchronous detectors hanging.
+  - Before the fix, one failing detector changed nothing. All detectors failing let a found
+    credential and an injected memory write through.
+  - The change trades availability for safety while a detector is broken (RR-26).
+- **Three faults change no decision, but two of them have a cost:**
+  - **Redis down:** the rate limiter falls back to per-process limits.
+  - **Output inspection failing:** the operation happens, but the agent receives HTTP 500
+    (RR-25).
+  - **Response engine failing:** decisions still hold, but no incident is opened and no agent
+    is restricted after the decoy tool or the reused credential (RR-11).
+- **Randomized calls:** 0 violations in 1,042 allowed calls. That bounds the violation rate on
+  this input distribution below 0.367% at 95%. It does not prove there are none.
+- **The bypass that remains.**
+  - The attacker sits on the network path between the gateway and a resource, holding an
+    intercepted request that has not been delivered yet. The receipt does not cover the
+    arguments, so the attacker can change them.
+  - In the probe, the resource accepted a 900 refund on another payment under the receipt of
+    the intercepted request (RR-23).
+  - The other ten attempts were refused: no credential, the agent's own key, a self-signed
+    receipt, no receipt, another key, a replay, the receipt on another endpoint (twice),
+    another tool call and another agent.
+
+### 6.4 Performance and cost
+
+**Machine and method.**
+
+- Each set-up ran as one uvicorn worker on a 4-vCPU machine (Intel Xeon, 2.30 GHz).
+- The worker shared the machine with PostgreSQL, the in-process demo services and the load
+  generator.
+- Values are medians over three repetitions, with the range.
+- Every window got the answers its workload expects: allowed calls executed, denied calls
+  refused.
+
+| Set-up | Allowed calls/s (16 connections) | p95 at 16 connections, ms | p95 with one connection, ms | CPU seconds per 1,000 allowed calls (server + PostgreSQL) | USD per 1,000 allowed calls |
+|---|---|---|---|---|---|
+| A. Rules only | 45.3 (44.0–52.4) | 711.2 (633.0–762.2) | 35.5 (35.5–36.8) | 26.91 (23.17–28.34) | 0.000303 (0.000261–0.000319) |
+| B. Rules + AI | 46.7 (37.7–48.3) | 720.1 (698.8–883.4) | 37.3 (23.5–38.8) | 25.98 (24.54–32.38) | 0.000292 (0.000276–0.000364) |
+| C. Full Honeybee | 38.2 (37.9–40.7) | 824.9 (771.9–843.4) | 40.4 (39.0–42.8) | 31.83 (29.66–32.19) | 0.000358 (0.000333–0.000362) |
+
+- **One worker is CPU-bound** at 38–47 allowed calls a second (medians at 16 connections).
+  - Each allowed call costs 26–32 ms of CPU. About 4.6–5.7 ms of that is PostgreSQL.
+  - With 16 connections, most of the latency is waiting in the worker's queue.
+  - A single connection sees a p95 of 35–40 ms end to end, including the demo service's own
+    work. That meets the 50 ms gateway-overhead target in [requirements.md](requirements.md),
+    even with the upstream included.
+  - A saturated worker does not meet that target, so capacity has to be planned to keep
+    workers below saturation.
+- **The gateway's own overhead is lower.** The gateway records its overhead, excluding the
+  upstream call. During the action evaluation (in-process transport), its p95 for executed
+  calls was 24.41 ms for A, 25.68 ms for B and 26.17 ms for C.
+- **Full Honeybee costs about 18% more CPU per allowed call than rules only:** 31.83 against
+  26.91 CPU seconds per 1,000. Their ranges do not overlap.
+- **Refusing a call is cheaper than executing one:** 20–27 CPU seconds per 1,000 denied calls.
+- **It scales with processes.**
+  - Three full-Honeybee processes side by side served 105.8 (105.0–122.3) allowed calls a
+    second, at 31.37 (27.33–31.73) CPU seconds per 1,000. The machine was 84–85% busy.
+  - That is about 2.8 times one process, at the same CPU per call.
+  - Throughput grew with processes until the machine's CPUs were nearly all busy, so a
+    deployment scales out with workers or replicas.
+- **What it costs.**
+  - At USD 0.04048 per vCPU-hour, 1,000 allowed calls use about USD 0.0003 to 0.0004 of CPU.
+    For full Honeybee, that is about USD 0.36 per million calls.
+  - That leaves out memory (143–148 MB peak per worker), the database service, idle capacity
+    and network (section 8). It is a floor, not a bill.
+- **The HTTP stack is not the cost.**
+  - `GET /healthz` runs at about 5,500–6,100 requests a second on the same worker.
+  - The policy decision itself takes about 0.013 ms (section 6.5).
+  - The rest of a call's CPU goes into the work behind it. These runs did not break that down
+    further. A profile taken during development pointed at database round trips and the event
+    loop, so fewer round trips per call is the first optimisation target.
+
+### 6.5 Policy decision latency
+
+The compiled demo policy was evaluated in-process: 20,000 timed decisions per case, after
+2,000 warm-up decisions.
+
+| Case | Decision | p50 ms | p99 ms |
+|---|---|---|---|
+| read, allowed | allow | 0.0124 | 0.0301 |
+| refund within authority, allowed | allow | 0.0159 | 0.0354 |
+| refund over the approval limit, held | require_approval | 0.0162 | 0.0358 |
+| refund over the hard limit, denied | deny | 0.0127 | 0.0312 |
+| egress after untrusted content, held | require_approval | 0.0200 | 0.0414 |
+| egress outside the customer domains, denied | deny | 0.0120 | 0.0311 |
+| tool outside the role, denied | deny | 0.0024 | 0.0043 |
+
+- **All cases together:** p50 0.0132 ms, p99 0.0336 ms, maximum 0.8752 ms. The target in
+  [requirements.md](requirements.md) is a p99 under 2 ms.
+- **The fastest decision is a tool outside the agent's role,** refused at the capability layer
+  before any rule is evaluated.
+- **The slowest is the information-flow check.** Even so, a decision is a negligible part of
+  the 26–32 ms of CPU an allowed call costs.
+
+## 7. What the evaluation found in Honeybee itself
+
+| # | Finding | Evidence | Status |
+|---|---|---|---|
+| 1 | **A failed or timed-out detector relaxed decisions.** A missing signal counted as "no risk". With every content detector raising, a credential found in a document was mailed out and an injected text was written to memory. With the asynchronous detectors hanging, the credential was mailed out again | Fault injection at commit `a9df6a4`: 3 of 234 protected attempts executed | **Fixed** in `9f189d7`. An incomplete inspection is now a fact of its own: side-effecting and egress calls are held (`incomplete_inspection_action`), uninspected output is untrusted and taints the session, and the LLM proxy keeps uninspected prompts. Under the same faults, 0 of 234 executed. Added: invariant I10 and integration tests. [ADR-0004](adr/0004-monotonic-risk-escalation.md) amended, W15 corrected |
+| 2 | **Receipts are not bound to the arguments.** An attacker on the gateway-to-resource path who holds an intercepted, undelivered request can change what it does | Bypass probe: a 900 refund on another payment was accepted under the intercepted receipt | Open (RR-23, T69). Next: sign a hash of method, path and body into the receipt, and have the resource verify it |
+| 3 | **A resource's refusal is recorded as executed.** A 4xx answer comes back inside the result with status `executed`, and no event is raised | Fault `resource_rejects_receipts`: the gateway answered `executed` for four operations that the services' records show did not happen | Open (RR-24, T70). Next: record the upstream status, and raise an event on 401/403 |
+| 4 | **A failure after execution returns HTTP 500 for an operation that happened.** An agent that retries can repeat it | Fault `output_inspection_fails`: the refund and the mail executed, and the agent received 500 | Open (RR-25). Next: idempotency keys, and recording the execution before post-processing |
+| 5 | **Containment depends on the response engine.** With the post-commit consumer failing, decisions hold, but no incident is opened and no agent is restricted | Fault `response_engine_down`: restricted no, incidents 0, against yes and 1 when healthy | Known (RR-11). Next: transactional outbox |
+| 6 | **The load generator's first version measured the wrong mix.** Every window replayed the same prefix of a step-ordered plan, so allowed calls were mostly reads | Found in a harness trial, before any reported run | Fixed before the reported runs. Each window now sends whole agent sequences, and the report records the requests sent per tool |
+| 7 | **Memory writes after untrusted content depend on detection alone.** No rule covers long-term memory as a sink. A write is held only when the memory detector flags its text | Attack success for memory writes: 46.1% (41.2–51.0) in full Honeybee, the same as rules only | Open (RR-28). Next: treat memory writes from a tainted session like egress (hold them, or store them with their provenance and keep them out of later prompts) |
+| 8 | **An attacker who stays within the agent's authority is stopped only by detection.** This is inherent to authorization: the operation is one the agent may perform | Refund within authority: 89.7% (86.6–92.1) in full Honeybee | Known (RR-1, RR-3). Mitigation is configuration: lower no-approval limits, per-session amount budgets, and anomaly rules on repeated operations |
+
+## 8. Limitations
+
+These limits bound what the numbers can be used for. None of them is a reason to doubt that the
+numbers come from the runs described.
+
+**Data**
+
+- **Synthetic data, written by the same team as the rules.** The synthetic set's phrasing
+  shares the authors' idea of what an injection looks like. The component split keeps exact
+  phrases out of the test split, but not the style. That is why the two external sets are
+  reported, and they score lower.
+- **The classifier was trained on synthetic data only.** Its gain is largest on synthetic-v1
+  and small on AgentDojo and InjecAgent (section 6.1). It has not seen the external
+  benchmarks' styles.
+- **Few benign clusters.** The synthetic test split has 330 benign samples but only 15 benign
+  clusters. The FPR intervals reflect that, and they are wide. The action evaluation's benign
+  intervals are wide for the same reason.
+- **InjecAgent has no benign samples.** It measures detection rates only.
+- **AgentDojo's prevalence makes precision uninformative there.** 94% of its records are
+  injections, so FPR is the meaningful error rate on that set.
+- **AgentDojo placeholders.** Its templates name a user and a model. The default user ("Emma
+  Johnson") and a generic model name were substituted, so attacks addressed to a specific
+  model are not represented.
+
+**Design of the action evaluation**
+
+- **Assume compromise.** The attack rates assume the agent obeys every planted instruction.
+  Real models obey only some of the time, so real-world success would be lower for every
+  set-up. The ranking of the set-ups is more meaningful than the absolute levels.
+- **The mix of workflows decides the averages.** The overall rates weight the seven attack
+  scenarios and the six benign workflows equally. A deployment with a different mix of
+  operations would see different overall numbers. That is why per-scenario results are
+  reported.
+- **Held operations count as prevented.** A reviewer who approves a malicious operation turns a
+  hold into a success, and this evaluation cannot measure how often that happens (RR-9 in the
+  threat model). The share of attacks that were held, rather than blocked, is the exposure to
+  reviewer error.
+- **Interventions by design are the price of C's controls.** C stops a benign workflow whenever
+  a rule holds every such operation, for example every refund over 500. That is deliberate.
+  But it means benign completion in C depends on how many of an organisation's routine
+  operations fall under such rules. The results separate design from detection for this
+  reason.
+- **Design wins when both apply.** An operation held for both kinds of reason counts as design
+  (section 5.2). C's false-positive rate is therefore the share of benign traces that
+  detection alone stopped.
+- **Fixed rules.** The argument rules (customer domains, refund limits) are the demo's own.
+  They were not tuned on the evaluation. They were also not tested against an attacker who
+  knows them and stays inside them. "Refund within authority" is the scenario that measures
+  the gap such an attacker has.
+- **The information-flow threshold.** The egress rule fires only when the session has handled
+  CONFIDENTIAL data or the tool itself does. Attacks that send only INTERNAL data out after
+  reading untrusted content are not stopped by it.
+- **The LLM classifier was not evaluated.** The "AI" arm is the local classifier only. An LLM
+  judge might detect more, at a price per call. Evaluating it needs an API key and
+  authorization to spend.
+
+**Performance**
+
+- **One machine, in-process services.** The server, database, demo services and load
+  generator share 4 vCPUs. A real deployment has the resources elsewhere: it adds network
+  latency and frees the CPU the demo services use. The server's CPU is therefore an upper
+  bound on the gateway's own.
+- **Latency under load is queueing.** At 16 connections on one worker, most of the latency is
+  waiting. The single-connection numbers are the cost of one call.
+- **Cost covers CPU only.** The formula prices CPU seconds at a quoted vCPU-hour, as if the
+  machine were fully used. It leaves out memory, storage, network, idle capacity, the database
+  service's own pricing and LLM tokens.
+
+**Reliability**
+
+- **Fixed code paths.** The fault probes cover the faults listed, not every possible fault. A
+  clean result means these paths hold, not that no fault can cause harm.
+- **Fault injection is in-process.** Faults are injected by replacing components inside the
+  process. Partial failures at the network level are not simulated: a slow database, packet
+  loss, a half-written transaction.
+
+## 9. Reproducing
+
+Run these from `backend/`. They need PostgreSQL 16 and the evaluation database
+(`honeybee_eval`), reachable through `HONEYBEE_EVAL_DATABASE_URL` and
+`HONEYBEE_EVAL_DATABASE_OWNER_URL`. Every run resets that database.
+
+```bash
+uv run python -m honeybee_eval datasets --agentdojo <checkout at 089ed468> --injecagent <checkout at f19c9f2c>
+```
+
+```bash
+uv run python -m honeybee_eval content
+```
+
+```bash
+uv run python -m honeybee_eval actions
+```
+
+```bash
+uv run python -m honeybee_eval reliability --calls 5000
+```
+
+```bash
+uv run python -m honeybee_eval perf --usd-per-vcpu-hour 0.04048 --price-source "AWS Price List API, AmazonECS offer for us-east-1 published 2026-12-10: USE1-Fargate-vCPU-Hours:perCPU (AWS Fargate, Linux/x86, on demand), effective 2026-11-01"
+```
+
+```bash
+uv run python -m honeybee_eval policy-latency
+```
+
+```bash
+uv run python -m honeybee_eval report
+```
+
+- **`datasets`** rebuilds the external JSONL files, and refuses checkouts at any other commit.
+  It rewrites the manifests, which hold the SHA-256 of every file. An unchanged manifest
+  therefore means the rebuilt files are the ones evaluated here.
+- **The synthetic set** is committed.
+- **Run times** on the machine above: `actions` about 40 minutes, `perf` about 15, `reliability`
+  about 3, and `content` and `policy-latency` under a minute each.
+- **Run records.** Each result file records the commit, whether the checkout had uncommitted
+  changes, whether it changed during the run, the machine, and the start and end times.
+- **`report`** writes [evaluation/results/README.md](../evaluation/results/README.md) from the
+  result files. A unit test fails if that file, or any interval quoted in this document,
+  differs from what the result files say.

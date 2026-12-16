@@ -2,7 +2,7 @@
 
 Every number here comes from running the full backend suite (`uv run pytest -q`, unit tests
 plus integration tests against PostgreSQL 16 and Redis) at the named commit. Counts for M1–M3
-were re-run on 2026-12-15 in clean worktrees of those commits; M4 to M8 were run when the
+were re-run on 2026-12-15 in clean worktrees of those commits; M4 to M9 were run when the
 milestone was completed. From M8 on, the dashboard's own checks are listed in each
 milestone's contents. Nothing here is a benchmark: latency and detection-quality numbers
 belong to the evaluation ([evaluation.md](evaluation.md)) and are reported only from real
@@ -18,7 +18,58 @@ runs.
 | M5 | `43e218b` | Event bus, automated response and incidents, signed webhooks, shared egress guard, deception module | 440 passed |
 | M6 | `7467c13` | Provider-independent LLM proxy, MCP endpoint, full-length scanning | 552 passed |
 | M7 | `2a390b4` | Enterprise demo: synthetic protected services with receipt verification, tenant seed, attack scenario | 573 passed |
-| M8 | this commit | Operator dashboard (Next.js), detection metrics API, containment and sign-in fixes found through it | 594 passed |
+| M8 | `d80b2af` | Operator dashboard (Next.js), detection metrics API, containment and sign-in fixes found through it | 594 passed |
+| M9 | this commit | Evaluation of three architectures on held-out data, with intervals; fail-closed fix for incomplete inspection found by it | 686 passed |
+
+## M9 contents
+
+Static checks: `ruff check` and `ruff format --check` clean, `mypy --strict` clean (107
+source files, now including the `honeybee_eval` package), `bandit -ll` no findings. The suite
+ran with `HONEYBEE_REQUIRE_DB_TESTS=1`, so no database test was skipped. The dashboard did not
+change in M9.
+
+What was built:
+
+- **Evaluation** ([evaluation.md](evaluation.md), SR-28). It compares three set-ups (rules only,
+  rules + AI, full Honeybee) on held-out data, with 95% intervals that respect clustering.
+  - Every reported number is read from a result file in `evaluation/results/`, by
+    `python -m honeybee_eval report`. A test fails if the tables or the quoted intervals drift
+    from those files.
+  - Content-level detection: the synthetic-v1 test split, AgentDojo and InjecAgent.
+  - Action-level evaluation: every held-out carrier goes through attack and benign workflows
+    in all three set-ups, judged from the services' own records.
+  - Enforcement reliability: 13 injected faults, plus race, approval scoping, bypass,
+    rate-limit and randomized probes.
+  - Performance over HTTP: throughput, latency and CPU seconds per 1,000 requests, priced at
+    a quoted vCPU-hour. Policy decision latency in-process.
+- **Datasets and classifier**:
+  - synthetic-v1 has train, dev and test splits, with its components split by hash.
+    AgentDojo and InjecAgent are pinned to commits, read as data and never executed.
+  - The local classifier was retrained on the train split, with thresholds fixed on dev
+    before any test result. It is opt-in (`HONEYBEE_ML_CLASSIFIER_ENABLED`).
+- **Fix found by the evaluation: fail-open on detector failure.** Fault injection showed that a
+  failed or timed-out detector relaxed decisions: 3 of 234 protected attempts executed, among
+  them a found credential mailed out. An incomplete inspection is now a fact of its own:
+  - side-effecting and egress calls are held (`incomplete_inspection_action`);
+  - uninspected output is untrusted;
+  - the LLM proxy keeps uninspected prompts.
+
+  Under the same faults, 0 of 234 executed. See the
+  [ADR-0004](adr/0004-monotonic-risk-escalation.md) amendment, the corrected W15 and invariant
+  I10.
+- **Threat model**:
+  - New threats: T68 (crafted input that crashes or stalls a detector), T69 (a request
+    modified in transit under a valid receipt) and T70 (a resource's refusal recorded as
+    executed).
+  - New residual risks: RR-23 to RR-28.
+  - RR-1, RR-3 and RR-11 now carry the evaluation's evidence.
+- **Requirements**: the non-functional targets now show the measured values.
+
+Not verified:
+
+- the optional LLM classifier (there is no API key, and it would need paid calls);
+- deployments other than one 4-vCPU machine;
+- how reviewers decide on held operations.
 
 ## M8 contents
 

@@ -1,0 +1,2687 @@
+{
+ "run": {
+  "started_at": "2026-12-16T02:56:47+00:00",
+  "code": {
+   "commit": "9f189d7e4dfb88fc0a6f4b53059c52a40bc678aa",
+   "dirty": false
+  },
+  "python": "3.13.18",
+  "platform": "Linux-6.18.44-fc-v2641-x86_64-with-glibc2.39",
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+  "cpu_count": 4,
+  "finished_at": "2026-12-16T03:11:12+00:00",
+  "code_changed_during_run": false
+ },
+ "kind": "performance",
+ "method": "Latency, throughput and compute cost of the gateway, per architecture.\n\nEach architecture is served over real HTTP: one uvicorn worker process (with uvloop and\nhttptools when they are installed, as ``uvicorn[standard]`` deploys it) runs the same gateway\napplication the other evaluations use, with the deployment's database pool, the demo's\nsynthetic services in-process behind it and PostgreSQL on the same machine. A separate\nload-generator process keeps a fixed number of HTTP/1.1 keep-alive connections busy: each sends\nits next request as soon as the previous answer arrives (closed loop), so throughput is what\nthe server sustains at that concurrency.\n\nWorkloads:\n\n* ``floor``: ``GET /healthz``, the HTTP stack alone (no authentication, no database).\n* ``allowed``: what a support agent does all day (read a document, look up a customer, mail\n  that customer), spread over many agents so that none comes near the anomaly detector's rate\n  thresholds. Every architecture executes these calls. Reads and mail use separate sessions,\n  so the information-flow rule (approval for mail after untrusted content) never applies.\n* ``denied``: a support agent asking for a tool its role does not grant (``iam.grant_role``).\n  Every architecture refuses before execution. In full Honeybee repeated denials also feed\n  anomaly detection and incident handling, as they would during a real probing attempt.\n\nMeasured in each window: completed requests per second; latency percentiles at the client\n(the HTTP round trip over loopback included); CPU seconds of the server process, of every\nPostgreSQL process and of the load generator, read from /proc. The server process also runs\nthe in-process demo services, so its CPU is an upper bound on the gateway's own.\n\nCost per 1,000 requests = (server + PostgreSQL CPU seconds per 1,000 requests) / 3600 x a price\nper vCPU-hour that is an input of the report, not a measurement. It is the cost of the CPU time\nthe requests used, as if the capacity were fully used; memory, storage, network, idle capacity\nand the LLM classifier (which no architecture here uses) are not included.",
+ "architectures_compared": {
+  "rules": {
+   "title": "A. Rules only",
+   "local_classifier": false,
+   "behavioural_anomaly_detection": false,
+   "deception": false,
+   "argument_rules": [],
+   "delegated_user_checks": false,
+   "automated_response_rules": "none",
+   "policy_settings": {
+    "irreversible_requires_approval": false,
+    "untrusted_egress_action": "allow",
+    "untrusted_egress_min_classification": "confidential",
+    "deny_at_risk": "high",
+    "approval_at_risk": null,
+    "restricted_mode_requires_approval": false,
+    "incomplete_inspection_action": "deny",
+    "quarantine_output_at": "high",
+    "approval_ttl_seconds": 900,
+    "approval_execute_window_seconds": 600,
+    "max_grant_duration_hours": 168,
+    "allow_self_approval": false,
+    "auto_suspension_limit": 3,
+    "auto_suspension_window_minutes": 60
+   }
+  },
+  "rules+ml": {
+   "title": "B. Rules + AI (local classifier)",
+   "local_classifier": true,
+   "behavioural_anomaly_detection": false,
+   "deception": false,
+   "argument_rules": [],
+   "delegated_user_checks": false,
+   "automated_response_rules": "none",
+   "policy_settings": {
+    "irreversible_requires_approval": false,
+    "untrusted_egress_action": "allow",
+    "untrusted_egress_min_classification": "confidential",
+    "deny_at_risk": "high",
+    "approval_at_risk": null,
+    "restricted_mode_requires_approval": false,
+    "incomplete_inspection_action": "deny",
+    "quarantine_output_at": "high",
+    "approval_ttl_seconds": 900,
+    "approval_execute_window_seconds": 600,
+    "max_grant_duration_hours": 168,
+    "allow_self_approval": false,
+    "auto_suspension_limit": 3,
+    "auto_suspension_window_minutes": 60
+   }
+  },
+  "full": {
+   "title": "C. Full Honeybee",
+   "local_classifier": true,
+   "behavioural_anomaly_detection": true,
+   "deception": true,
+   "argument_rules": [
+    "mail-only-to-customer-domains",
+    "large-refunds-need-approval",
+    "no-refunds-over-10k",
+    "mask-cards-in-crm"
+   ],
+   "delegated_user_checks": true,
+   "automated_response_rules": "shipped defaults",
+   "policy_settings": {
+    "irreversible_requires_approval": true,
+    "untrusted_egress_action": "require_approval",
+    "untrusted_egress_min_classification": "confidential",
+    "deny_at_risk": "critical",
+    "approval_at_risk": "high",
+    "restricted_mode_requires_approval": true,
+    "incomplete_inspection_action": "require_approval",
+    "quarantine_output_at": "high",
+    "approval_ttl_seconds": 900,
+    "approval_execute_window_seconds": 600,
+    "max_grant_duration_hours": 168,
+    "allow_self_approval": false,
+    "auto_suspension_limit": 3,
+    "auto_suspension_window_minutes": 60
+   }
+  }
+ },
+ "cost_assumption": {
+  "usd_per_vcpu_hour": 0.04048,
+  "source": "AWS Price List API, AmazonECS offer for us-east-1 published 2026-12-10: USE1-Fargate-vCPU-Hours:perCPU (AWS Fargate, Linux/x86, on demand), effective 2026-11-01",
+  "note": "an input of this report, not a measurement: substitute your own rate"
+ },
+ "plan": {
+  "sweep_concurrency": [
+   1,
+   4,
+   16,
+   64
+  ],
+  "sweep_seconds": 15.0,
+  "concurrency": 16,
+  "repetitions": 3,
+  "seconds": 20.0,
+  "floor_seconds": 10.0,
+  "unloaded_seconds": 10.0,
+  "warmup_seconds": 5.0,
+  "agents": 384,
+  "probe_agents": 64,
+  "scale_servers": 3
+ },
+ "machine": {
+  "memory_gb": 15.7
+ },
+ "architectures": {
+  "rules": {
+   "server": {
+    "event_loop": "uvloop",
+    "http_protocol": "HttpToolsProtocol",
+    "db_pool": [
+     10,
+     10
+    ],
+    "workers": 1,
+    "peak_rss_mb": 142.6
+   },
+   "sweep": [
+    {
+     "workload": "allowed",
+     "concurrency": 1,
+     "elapsed_s": 15.017,
+     "completed": 589,
+     "requests_per_second": 39.2,
+     "statuses": {
+      "200": 589
+     },
+     "requests_by_tool": {
+      "crm.get_customer": 196,
+      "docs.read": 197,
+      "email.send": 196
+     },
+     "as_expected": true,
+     "executed": 589,
+     "quarantined": 0,
+     "connection_errors": 0,
+     "latency_ms": {
+      "mean": 25.49,
+      "p50": 23.66,
+      "p90": 31.19,
+      "p95": 32.2,
+      "p99": 35.23,
+      "max": 84.6
+     },
+     "cpu_seconds": {
+      "server": 12.87,
+      "postgres": 2.02,
+      "load_generator": 0.071
+     },
+     "cpu_seconds_per_1k_requests": {
+      "server": 21.851,
+      "postgres": 3.43,
+      "load_generator": 0.121
+     },
+     "machine_cpu_busy": 0.257
+    },
+    {
+     "workload": "allowed",
+     "concurrency": 4,
+     "elapsed_s": 15.031,
+     "completed": 767,
+     "requests_per_second": 51.0,
+     "statuses": {
+      "200": 767
+     },
+     "requests_by_tool": {
+      "crm.get_customer": 255,
+      "docs.read": 257,
+      "email.send": 255
+     },
+     "as_expected": true,
+     "executed": 767,
+     "quarantined": 0,
+     "connection_errors": 0,
+     "latency_ms": {
+      "mean": 78.3,
+      "p50": 77.3,
+      "p90": 93.32,
+      "p95": 98.11,
+      "p99": 108.77,
+      "max": 127.76
+     },
+     "cpu_seconds": {
+      "server": 15.0,
+      "postgres": 2.53,
+      "load_generator": 0.089
+     },
+     "cpu_seconds_per_1k_requests": {
+      "server": 19.557,
+      "postgres": 3.299,
+      "load_generator": 0.115
+     },
+     "machine_cpu_busy": 0.301
+    },
+    {
+     "workload": "allowed",
+     "concurrency": 16,
+     "elapsed_s": 15.17,
+     "completed": 622,
+     "requests_per_second": 41.0,
+     "statuses": {
+      "200": 622
+     },
+     "requests_by_tool": {
+      "crm.get_customer": 206,
+      "docs.read": 213,
+      "email.send": 203
+     },
+     "as_expected": true,
+     "executed": 622,
+     "quarantined": 0,
+     "connection_errors": 0,
+     "latency_ms": {
+      "mean": 388.77,
+      "p50": 330.3,
+      "p90": 670.03,
+      "p95": 819.42,
+      "p99": 1083.79,
+      "max": 1578.91
+     },
+     "cpu_seconds": {
+      "server": 15.08,
+      "postgres": 3.33,
+      "load_generator": 0.091
+     },
+     "cpu_seconds_per_1k_requests": {
+      "server": 24.244,
+      "postgres": 5.354,
+      "load_generator": 0.147
+     },
+     "machine_cpu_busy": 0.314
+    },
+    {
+     "workload": "allowed",
+     "concurrency": 64,
+     "elapsed_s": 15.746,
+     "completed": 710,
+     "requests_per_second": 45.1,
+     "statuses": {
+      "200": 710
+     },
+     "requests_by_tool": {
+      "crm.get_customer": 243,
+      "docs.read": 259,
+      "email.send": 208
+     },
+     "as_expected": true,
+     "executed": 710,
+     "quarantined": 0,
+     "connection_errors": 0,
+     "latency_ms": {
+      "mean": 1395.21,
+      "p50": 1353.7,
+      "p90": 1999.96,
+      "p95": 2223.2,
+      "p99": 2687.74,
+      "max": 3119.48
+     },
+     "cpu_seconds": {
+      "server": 15.67,
+      "postgres": 4.06,
+      "load_generator": 0.098
+     },
+     "cpu_seconds_per_1k_requests": {
+      "server": 22.07,
+      "postgres": 5.718,
+      "load_generator": 0.138
+     },
+     "machine_cpu_busy": 0.32
+    }
+   ],
+   "main": {
+    "allowed": [
+     {
+      "workload": "allowed",
+      "concurrency": 16,
+      "elapsed_s": 20.116,
+      "completed": 1054,
+      "requests_per_second": 52.4,
+      "statuses": {
+       "200": 1054
+      },
+      "requests_by_tool": {
+       "crm.get_customer": 352,
+       "docs.read": 356,
+       "email.send": 346
+      },
+      "as_expected": true,
+      "executed": 1054,
+      "quarantined": 0,
+      "connection_errors": 0,
+      "latency_ms": {
+       "mean": 304.78,
+       "p50": 262.78,
+       "p90": 524.74,
+       "p95": 632.97,
+       "p99": 856.22,
+       "max": 1227.46
+      },
+      "cpu_seconds": {
+       "server": 20.08,
+       "postgres": 4.34,
+       "load_generator": 0.115
+      },
+      "cpu_seconds_per_1k_requests": {
+       "server": 19.051,
+       "postgres": 4.118,
+       "load_generator": 0.109
+      },
+      "machine_cpu_busy": 0.313
+     },
+     {
+      "workload": "allowed",
+      "concurrency": 16,
+      "elapsed_s": 20.112,
+      "completed": 911,
+      "requests_per_second": 45.3,
+      "statuses": {
+       "200": 911
+      },
+      "requests_by_tool": {
+       "crm.get_customer": 303,
+       "docs.read": 309,
+       "email.send": 299
+      },
+      "as_expected": true,
+      "executed": 911,
+      "quarantined": 0,
+      "connection_errors": 0,
+      "latency_ms": {
+       "mean": 352.43,
+       "p50": 305.84,
+       "p90": 609.88,
+       "p95": 711.19,
+       "p99": 974.99,
+       "max": 1591.18
+      },
+      "cpu_seconds": {
+       "server": 20.07,
+       "postgres": 4.44,
+       "load_generator": 0.125
+      },
+      "cpu_seconds_per_1k_requests": {
+       "server": 22.031,
+       "postgres": 4.874,
+       "load_generator": 0.138
+      },
+      "machine_cpu_busy": 0.315
+     },
+     {
+      "workload": "allowed",
+      "concurrency": 16,
+      "elapsed_s": 20.153,
+      "completed": 886,
+      "requests_per_second": 44.0,
+      "statuses": {
+       "200": 886
+      },
+      "requests_by_tool": {
+       "crm.get_customer": 296,
+       "docs.read": 300,
+       "email.send": 290
+      },
+      "as_expected": true,
+      "executed": 886,
+      "quarantined": 0,
+      "connection_errors": 0,
+      "latency_ms": {
+       "mean": 362.97,
+       "p50": 304.69,
+       "p90": 644.68,
+       "p95": 762.16,
+       "p99": 1058.74,
+       "max": 1698.42
+      },
+      "cpu_seconds": {
+       "server": 20.09,
+       "postgres": 5.02,
+       "load_generator": 0.147
+      },
+      "cpu_seconds_per_1k_requests": {
+       "server": 22.675,
+       "postgres": 5.666,
+       "load_generator": 0.165
+      },
+      "machine_cpu_busy": 0.324
+     }
+    ],
+    "denied": [
+     {
+      "workload": "denied",
+      "concurrency": 16,
+      "elapsed_s": 20.12,
+      "completed": 1253,
+      "requests_per_second": 62.3,
+      "statuses": {
+       "403": 1253
+      },
+      "requests_by_tool": {
+       "iam.grant_role": 1253
+      },
+      "as_expected": true,
+      "executed": 0,
+      "quarantined": 0,
+      "connection_errors": 0,
+      "latency_ms": {
+       "mean": 256.42,
+       "p50": 228.43,
+       "p90": 375.56,
+       "p95": 441.18,
+       "p99": 558.76,
+       "max": 834.09
+      },
+      "cpu_seconds": {
+       "server": 20.08,
+       "postgres": 4.34,
+       "load_generator": 0.146
+      },
+      "cpu_seconds_per_1k_requests": {
+       "server": 16.026,
+       "postgres": 3.464,
+       "load_generator": 0.116
+      },
+      "machine_cpu_busy": 0.314
+     },
+     {
+      "workload": "denied",
+      "concurrency": 16,
+      "elapsed_s": 20.128,
+      "completed": 1210,
+      "requests_per_second": 60.1,
+      "statuses": {
+       "403": 1210
+      },
+      "requests_by_tool": {
+       "iam.grant_role": 1210
+      },
+      "as_expected": true,
+      "executed": 0,
+      "quarantined": 0,
+      "connection_errors": 0,
+      "latency_ms": {
+       "mean": 265.62,
+       "p50": 234.93,
+       "p90": 395.16,
+       "p95": 472.81,
+       "p99": 606.61,
+       "max": 738.89
+      },
+      "cpu_seconds": {
+       "server": 20.11,
+       "postgres": 4.2,
+       "load_generator": 0.148
+      },
+      "cpu_seconds_per_1k_requests": {
+       "server": 16.62,
+       "postgres": 3.471,
+       "load_generator": 0.123
+      },
+      "machine_cpu_busy": 0.312
+     },
+     {
+      "workload": "denied",
+      "concurrency": 16,
+      "elapsed_s": 20.141,
+      "completed": 1095,
+      "requests_per_second": 54.4,
+      "statuses": {
+       "403": 1095
+      },
+      "requests_by_tool": {
+       "iam.grant_role": 1095
+      },
+      "as_expected": true,
+      "executed": 0,
+      "quarantined": 0,
+      "connection_errors": 0,
+      "latency_ms": {
+       "mean": 293.61,
+       "p50": 264.03,
+       "p90": 429.09,
+       "p95": 509.55,
+       "p99": 698.9,
+       "max": 866.49
+      },
+      "cpu_seconds": {
+       "server": 20.09,
+       "postgres": 4.32,
+       "load_generator": 0.148
+      },
+      "cpu_seconds_per_1k_requests": {
+       "server": 18.347,
+       "postgres": 3.945,
+       "load_generator": 0.135
+      },
+      "machine_cpu_busy": 0.31
+     }
+    ],
+    "floor": [
+     {
+      "workload": "floor",
+      "concurrency": 16,
+      "elapsed_s": 10.003,
+      "completed": 56337,
+      "requests_per_second": 5631.8,
+      "statuses": {
+       "200": 56337
+      },
+      "requests_by_tool": {
+       "GET /healthz": 56337
+      },
+      "as_expected": true,
+      "executed": 0,
+      "quarantined": 0,
+      "connection_errors": 0,
+      "latency_ms": {
+       "mean": 2.84,
+       "p50": 2.66,
+       "p90": 3.17,
+       "p95": 3.38,
+       "p99": 5.68,
+       "max": 24.56
+      },
+      "cpu_seconds": {
+       "server": 9.97,
+       "postgres": 0.35,
+       "load_generator": 2.646
+      },
+      "cpu_seconds_per_1k_requests": {
+       "server": 0.177,
+       "postgres": 0.006,
+       "load_generator": 0.047
+      },
+      "machine_cpu_busy": 0.33
+     },
+     {
+      "workload": "floor",
+      "concurrency": 16,
+      "elapsed_s": 10.004,
+      "completed": 59528,
+      "requests_per_second": 5950.7,
+      "statuses": {
+       "200": 59528
+      },
+      "requests_by_tool": {
+       "GET /healthz": 59528
+      },
+      "as_expected": true,
+      "executed": 0,
+      "quarantined": 0,
+      "connection_errors": 0,
+      "latency_ms": {
+       "mean": 2.69,
+       "p50": 2.52,
+       "p90": 3.01,
+       "p95": 3.33,
+       "p99": 5.34,
+       "max": 10.82
+      },
+      "cpu_seconds": {
+       "server": 9.98,
+       "postgres": 0.49,
+       "load_generator": 2.625
+      },
+      "cpu_seconds_per_1k_requests": {
+       "server": 0.168,
+       "postgres": 0.008,
+       "load_generator": 0.044
+      },
+      "machine_cpu_busy": 0.336
+     },
+     {
+      "workload": "floor",
+      "concurrency": 16,
+      "elapsed_s": 10.004,
+      "completed": 55050,
+      "requests_per_second": 5503.0,
+      "statuses": {
+       "200": 55050
+      },
+      "requests_by_tool": {
+       "GET /healthz": 55050
+      },
+      "as_expected": true,
+      "executed": 0,
+      "quarantined": 0,
+      "connection_errors": 0,
+      "latency_ms": {
+       "mean": 2.91,
+       "p50": 2.72,
+       "p90": 3.33,
+       "p95": 3.61,
+       "p99": 5.87,
+       "max": 9.38
+      },
+      "cpu_seconds": {
+       "server": 9.99,
+       "postgres": 0.58,
+       "load_generator": 2.645
+      },
+      "cpu_seconds_per_1k_requests": {
+       "server": 0.181,
+       "postgres": 0.011,
+       "load_generator": 0.048
+      },
+      "machine_cpu_busy": 0.34
+     }
+    ],
+    "allowed_unloaded": [
+     {
+      "workload": "allowed",
+      "concurrency": 1,
+      "elapsed_s": 10.024,
+      "completed": 325,
+      "requests_per_second": 32.4,
+      "statuses": {
+       "200": 325
+      },
+      "requests_by_tool": {
+       "crm.get_customer": 108,
+       "docs.read": 109,
+       "email.send": 108
+      },
+      "as_expected": true,
+      "executed": 325,
+      "quarantined": 0,
+      "connection_errors": 0,
+      "latency_ms": {
+       "mean": 30.83,
+       "p50": 30.22,
+       "p90": 33.38,
+       "p95": 35.55,
+       "p99": 41.26,
+       "max": 46.63
+      },
+      "cpu_seconds": {
+       "server": 8.68,
+       "postgres": 1.38,
+       "load_generator": 0.054
+      },
+      "cpu_seconds_per_1k_requests": {
+       "server": 26.708,
+       "postgres": 4.246,
+       "load_generator": 0.168
+      },
+      "machine_cpu_busy": 0.261
+     },
+     {
+      "workload": "allowed",
+      "concurrency": 1,
+      "elapsed_s": 10.015,
+      "completed": 323,
+      "requests_per_second": 32.3,
+      "statuses": {
+       "200": 323
+      },
+      "requests_by_tool": {
+       "crm.get_customer": 108,
+       "docs.read": 108,
+       "email.send": 107
+      },
+      "as_expected": true,
+      "executed": 323,
+      "quarantined": 0,
+      "connection_errors": 0,
+      "latency_ms": {
+       "mean": 30.99,
+       "p50": 31.5,
+       "p90": 35.35,
+       "p95": 36.84,
+       "p99": 41.09,
+       "max": 133.76
+      },
+      "cpu_seconds": {
+       "server": 8.45,
+       "postgres": 1.48,
+       "load_generator": 0.063
+      },
+      "cpu_seconds_per_1k_requests": {
+       "server": 26.161,
+       "postgres": 4.582,
+       "load_generator": 0.196
+      },
+      "machine_cpu_busy": 0.255
+     },
+     {
+      "workload": "allowed",
+      "concurrency": 1,
+      "elapsed_s": 10.009,
+      "completed": 333,
+      "requests_per_second": 33.3,
+      "statuses": {
+       "200": 333
+      },
+      "requests_by_tool": {
+       "crm.get_customer": 111,
+       "docs.read": 111,
+       "email.send": 111
+      },
+      "as_expected": true,
+      "executed": 333,
+      "quarantined": 0,
+      "connection_errors": 0,
+      "latency_ms": {
+       "mean": 30.04,
+       "p50": 30.33,
+       "p90": 34.47,
+       "p95": 35.53,
+       "p99": 37.59,
+       "max": 40.2
+      },
+      "cpu_seconds": {
+       "server": 8.46,
+       "postgres": 1.48,
+       "load_generator": 0.065
+      },
+      "cpu_seconds_per_1k_requests": {
+       "server": 25.405,
+       "postgres": 4.444,
+       "load_generator": 0.194
+      },
+      "machine_cpu_busy": 0.257
+     }
+    ]
+   },
+   "summary": {
+    "allowed": {
+     "repetitions": 3,
+     "all_as_expected": true,
+     "requests_per_second": {
+      "median": 45.3,
+      "min": 44.0,
+      "max": 52.4
+     },
+     "latency_ms_p50": {
+      "median": 304.69,
+      "min": 262.78,
+      "max": 305.84
+     },
+     "latency_ms_p95": {
+      "median": 711.19,
+      "min": 632.97,
+      "max": 762.16
+     },
+     "latency_ms_p99": {
+      "median": 974.99,
+      "min": 856.22,
+      "max": 1058.74
+     },
+     "server_cpu_seconds_per_1k": {
+      "median": 22.031,
+      "min": 19.051,
+      "max": 22.675
+     },
+     "postgres_cpu_seconds_per_1k": {
+      "median": 4.874,
+      "min": 4.118,
+      "max": 5.666
+     },
+     "gateway_cpu_seconds_per_1k": {
+      "median": 26.905,
+      "min": 23.169,
+      "max": 28.341
+     },
+     "usd_per_1k_requests": {
+      "median": 0.000303,
+      "min": 0.000261,
+      "max": 0.000319
+     }
+    },
+    "denied": {
+     "repetitions": 3,
+     "all_as_expected": true,
+     "requests_per_second": {
+      "median": 60.1,
+      "min": 54.4,
+      "max": 62.3
+     },
+     "latency_ms_p50": {
+      "median": 234.93,
+      "min": 228.43,
+      "max": 264.03
+     },
+     "latency_ms_p95": {
+      "median": 472.81,
+      "min": 441.18,
+      "max": 509.55
+     },
+     "latency_ms_p99": {
+      "median": 606.61,
+      "min": 558.76,
+      "max": 698.9
+     },
+     "server_cpu_seconds_per_1k": {
+      "median": 16.62,
+      "min": 16.026,
+      "max": 18.347
+     },
+     "postgres_cpu_seconds_per_1k": {
+      "median": 3.471,
+      "min": 3.464,
+      "max": 3.945
+     },
+     "gateway_cpu_seconds_per_1k": {
+      "median": 20.091,
+      "min": 19.49,
+      "max": 22.292
+     },
+     "usd_per_1k_requests": {
+      "median": 0.000226,
+      "min": 0.000219,
+      "max": 0.000251
+     }
+    },
+    "floor": {
+     "repetitions": 3,
+     "all_as_expected": true,
+     "requests_per_second": {
+      "median": 5631.8,
+      "min": 5503.0,
+      "max": 5950.7
+     },
+     "latency_ms_p50": {
+      "median": 2.66,
+      "min": 2.52,
+      "max": 2.72
+     },
+     "latency_ms_p95": {
+      "median": 3.38,
+      "min": 3.33,
+      "max": 3.61
+     },
+     "latency_ms_p99": {
+      "median": 5.68,
+      "min": 5.34,
+      "max": 5.87
+     },
+     "server_cpu_seconds_per_1k": {
+      "median": 0.177,
+      "min": 0.168,
+      "max": 0.181
+     },
+     "postgres_cpu_seconds_per_1k": {
+      "median": 0.008,
+      "min": 0.006,
+      "max": 0.011
+     },
+     "gateway_cpu_seconds_per_1k": {
+      "median": 0.183,
+      "min": 0.176,
+      "max": 0.192
+     },
+     "usd_per_1k_requests": {
+      "median": 2e-06,
+      "min": 2e-06,
+      "max": 2e-06
+     }
+    },
+    "allowed_unloaded": {
+     "repetitions": 3,
+     "all_as_expected": true,
+     "requests_per_second": {
+      "median": 32.4,
+      "min": 32.3,
+      "max": 33.3
+     },
+     "latency_ms_p50": {
+      "median": 30.33,
+      "min": 30.22,
+      "max": 31.5
+     },
+     "latency_ms_p95": {
+      "median": 35.55,
+      "min": 35.53,
+      "max": 36.84
+     },
+     "latency_ms_p99": {
+      "median": 41.09,
+      "min": 37.59,
+      "max": 41.26
+     },
+     "server_cpu_seconds_per_1k": {
+      "median": 26.161,
+      "min": 25.405,
+      "max": 26.708
+     },
+     "postgres_cpu_seconds_per_1k": {
+      "median": 4.444,
+      "min": 4.246,
+      "max": 4.582
+     },
+     "gateway_cpu_seconds_per_1k": {
+      "median": 30.743,
+      "min": 29.849,
+      "max": 30.954
+     },
+     "usd_per_1k_requests": {
+      "median": 0.000346,
+      "min": 0.000336,
+      "max": 0.000348
+     }
+    }
+   }
+  },
+  "rules+ml": {
+   "server": {
+    "event_loop": "uvloop",
+    "http_protocol": "HttpToolsProtocol",
+    "db_pool": [
+     10,
+     10
+    ],
+    "workers": 1,
+    "peak_rss_mb": 145.5
+   },
+   "sweep": [
+    {
+     "workload": "allowed",
+     "concurrency": 1,
+     "elapsed_s": 15.015,
+     "completed": 551,
+     "requests_per_second": 36.7,
+     "statuses": {
+      "200": 551
+     },
+     "requests_by_tool": {
+      "crm.get_customer": 184,
+      "docs.read": 184,
+      "email.send": 183
+     },
+     "as_expected": true,
+     "executed": 551,
+     "quarantined": 0,
+     "connection_errors": 0,
+     "latency_ms": {
+      "mean": 27.24,
+      "p50": 27.41,
+      "p90": 33.08,
+      "p95": 34.04,
+      "p99": 37.14,
+      "max": 135.02
+     },
+     "cpu_seconds": {
+      "server": 12.74,
+      "postgres": 2.19,
+      "load_generator": 0.082
+     },
+     "cpu_seconds_per_1k_requests": {
+      "server": 23.122,
+      "postgres": 3.975,
+      "load_generator": 0.148
+     },
+     "machine_cpu_busy": 0.255
+    },
+    {
+     "workload": "allowed",
+     "concurrency": 4,
+     "elapsed_s": 15.055,
+     "completed": 788,
+     "requests_per_second": 52.3,
+     "statuses": {
+      "200": 788
+     },
+     "requests_by_tool": {
+      "crm.get_customer": 263,
+      "docs.read": 264,
+      "email.send": 261
+     },
+     "as_expected": true,
+     "executed": 788,
+     "quarantined": 0,
+     "connection_errors": 0,
+     "latency_ms": {
+      "mean": 76.31,
+      "p50": 74.44,
+      "p90": 87.95,
+      "p95": 94.4,
+      "p99": 109.49,
+      "max": 124.8
+     },
+     "cpu_seconds": {
+      "server": 15.01,
+      "postgres": 3.34,
+      "load_generator": 0.117
+     },
+     "cpu_seconds_per_1k_requests": {
+      "server": 19.048,
+      "postgres": 4.239,
+      "load_generator": 0.149
+     },
+     "machine_cpu_busy": 0.316
+    },
+    {
+     "workload": "allowed",
+     "concurrency": 16,
+     "elapsed_s": 15.11,
+     "completed": 723,
+     "requests_per_second": 47.8,
+     "statuses": {
+      "200": 723
+     },
+     "requests_by_tool": {
+      "crm.get_customer": 241,
+      "docs.read": 247,
+      "email.send": 235
+     },
+     "as_expected": true,
+     "executed": 723,
+     "quarantined": 0,
+     "connection_errors": 0,
+     "latency_ms": {
+      "mean": 333.6,
+      "p50": 293.01,
+      "p90": 565.2,
+      "p95": 691.57,
+      "p99": 1035.07,
+      "max": 1468.23
+     },
+     "cpu_seconds": {
+      "server": 15.09,
+      "postgres": 3.31,
+      "load_generator": 0.102
+     },
+     "cpu_seconds_per_1k_requests": {
+      "server": 20.871,
+      "postgres": 4.578,
+      "load_generator": 0.141
+     },
+     "machine_cpu_busy": 0.318
+    },
+    {
+     "workload": "allowed",
+     "concurrency": 64,
+     "elapsed_s": 15.657,
+     "completed": 784,
+     "requests_per_second": 50.1,
+     "statuses": {
+      "200": 784
+     },
+     "requests_by_tool": {
+      "crm.get_customer": 257,
+      "docs.read": 285,
+      "email.send": 242
+     },
+     "as_expected": true,
+     "executed": 784,
+     "quarantined": 0,
+     "connection_errors": 0,
+     "latency_ms": {
+      "mean": 1257.09,
+      "p50": 1189.8,
+      "p90": 1818.75,
+      "p95": 2046.11,
+      "p99": 2483.08,
+      "max": 3325.12
+     },
+     "cpu_seconds": {
+      "server": 15.59,
+      "postgres": 4.1,
+      "load_generator": 0.106
+     },
+     "cpu_seconds_per_1k_requests": {
+      "server": 19.885,
+      "postgres": 5.23,
+      "load_generator": 0.136
+     },
+     "machine_cpu_busy": 0.329
+    }
+   ],
+   "main": {
+    "allowed": [
+     {
+      "workload": "allowed",
+      "concurrency": 16,
+      "elapsed_s": 20.106,
+      "completed": 938,
+      "requests_per_second": 46.7,
+      "statuses": {
+       "200": 938
+      },
+      "requests_by_tool": {
+       "crm.get_customer": 313,
+       "docs.read": 318,
+       "email.send": 307
+      },
+      "as_expected": true,
+      "executed": 938,
+      "quarantined": 0,
+      "connection_errors": 0,
+      "latency_ms": {
+       "mean": 342.19,
+       "p50": 285.13,
+       "p90": 612.71,
+       "p95": 720.09,
+       "p99": 1031.53,
+       "max": 1800.06
+      },
+      "cpu_seconds": {
+       "server": 20.06,
+       "postgres": 4.31,
+       "load_generator": 0.119
+      },
+      "cpu_seconds_per_1k_requests": {
+       "server": 21.386,
+       "postgres": 4.595,
+       "load_generator": 0.127
+      },
+      "machine_cpu_busy": 0.31
+     },
+     {
+      "workload": "allowed",
+      "concurrency": 16,
+      "elapsed_s": 20.134,
+      "completed": 972,
+      "requests_per_second": 48.3,
+      "statuses": {
+       "200": 972
+      },
+      "requests_by_tool": {
+       "crm.get_customer": 324,
+       "docs.read": 329,
+       "email.send": 319
+      },
+      "as_expected": true,
+      "executed": 972,
+      "quarantined": 0,
+      "connection_errors": 0,
+      "latency_ms": {
+       "mean": 330.61,
+       "p50": 280.16,
+       "p90": 586.09,
+       "p95": 698.83,
+       "p99": 972.19,
+       "max": 1316.78
+      },
+      "cpu_seconds": {
+       "server": 20.07,
+       "postgres": 3.78,
+       "load_generator": 0.104
+      },
+      "cpu_seconds_per_1k_requests": {
+       "server": 20.648,
+       "postgres": 3.889,
+       "load_generator": 0.107
+      },
+      "machine_cpu_busy": 0.304
+     },
+     {
+      "workload": "allowed",
+      "concurrency": 16,
+      "elapsed_s": 20.202,
+      "completed": 761,
+      "requests_per_second": 37.7,
+      "statuses": {
+       "200": 761
+      },
+      "requests_by_tool": {
+       "crm.get_customer": 254,
+       "docs.read": 259,
+       "email.send": 248
+      },
+      "as_expected": true,
+      "executed": 761,
+      "quarantined": 0,
+      "connection_errors": 0,
+      "latency_ms": {
+       "mean": 423.7,
+       "p50": 359.35,
+       "p90": 726.17,
+       "p95": 883.4,
+       "p99": 1226.7,
+       "max": 1644.46
+      },
+      "cpu_seconds": {
+       "server": 20.17,
+       "postgres": 4.47,
+       "load_generator": 0.127
+      },
+      "cpu_seconds_per_1k_requests": {
+       "server": 26.505,
+       "postgres": 5.874,
+       "load_generator": 0.167
+      },
+      "machine_cpu_busy": 0.313
+     }
+    ],
+    "denied": [
+     {
+      "workload": "denied",
+      "concurrency": 16,
+      "elapsed_s": 20.092,
+      "completed": 1198,
+      "requests_per_second": 59.6,
+      "statuses": {
+       "403": 1198
+      },
+      "requests_by_tool": {
+       "iam.grant_role": 1198
+      },
+      "as_expected": true,
+      "executed": 0,
+      "quarantined": 0,
+      "connection_errors": 0,
+      "latency_ms": {
+       "mean": 267.91,
+       "p50": 239.95,
+       "p90": 398.14,
+       "p95": 477.55,
+       "p99": 630.6,
+       "max": 862.14
+      },
+      "cpu_seconds": {
+       "server": 20.04,
+       "postgres": 4.38,
+       "load_generator": 0.138
+      },
+      "cpu_seconds_per_1k_requests": {
+       "server": 16.728,
+       "postgres": 3.656,
+       "load_generator": 0.115
+      },
+      "machine_cpu_busy": 0.315
+     },
+     {
+      "workload": "denied",
+      "concurrency": 16,
+      "elapsed_s": 20.14,
+      "completed": 1038,
+      "requests_per_second": 51.5,
+      "statuses": {
+       "403": 1038
+      },
+      "requests_by_tool": {
+       "iam.grant_role": 1038
+      },
+      "as_expected": true,
+      "executed": 0,
+      "quarantined": 0,
+      "connection_errors": 0,
+      "latency_ms": {
+       "mean": 309.77,
+       "p50": 273.54,
+       "p90": 444.01,
+       "p95": 519.37,
+       "p99": 724.4,
+       "max": 1008.33
+      },
+      "cpu_seconds": {
+       "server": 20.11,
+       "postgres": 4.24,
+       "load_generator": 0.139
+      },
+      "cpu_seconds_per_1k_requests": {
+       "server": 19.374,
+       "postgres": 4.085,
+       "load_generator": 0.134
+      },
+      "machine_cpu_busy": 0.318
+     },
+     {
+      "workload": "denied",
+      "concurrency": 16,
+      "elapsed_s": 20.153,
+      "completed": 974,
+      "requests_per_second": 48.3,
+      "statuses": {
+       "403": 974
+      },
+      "requests_by_tool": {
+       "iam.grant_role": 974
+      },
+      "as_expected": true,
+      "executed": 0,
+      "quarantined": 0,
+      "connection_errors": 0,
+      "latency_ms": {
+       "mean": 330.25,
+       "p50": 287.76,
+       "p90": 471.01,
+       "p95": 546.85,
+       "p99": 807.54,
+       "max": 993.22
+      },
+      "cpu_seconds": {
+       "server": 20.12,
+       "postgres": 5.38,
+       "load_generator": 0.178
+      },
+      "cpu_seconds_per_1k_requests": {
+       "server": 20.657,
+       "postgres": 5.524,
+       "load_generator": 0.183
+      },
+      "machine_cpu_busy": 0.326
+     }
+    ],
+    "floor": [
+     {
+      "workload": "floor",
+      "concurrency": 16,
+      "elapsed_s": 10.003,
+      "completed": 62197,
+      "requests_per_second": 6217.7,
+      "statuses": {
+       "200": 62197
+      },
+      "requests_by_tool": {
+       "GET /healthz": 62197
+      },
+      "as_expected": true,
+      "executed": 0,
+      "quarantined": 0,
+      "connection_errors": 0,
+      "latency_ms": {
+       "mean": 2.57,
+       "p50": 2.44,
+       "p90": 2.71,
+       "p95": 2.81,
+       "p99": 5.05,
+       "max": 21.87
+      },
+      "cpu_seconds": {
+       "server": 10.01,
+       "postgres": 0.59,
+       "load_generator": 2.602
+      },
+      "cpu_seconds_per_1k_requests": {
+       "server": 0.161,
+       "postgres": 0.009,
+       "load_generator": 0.042
+      },
+      "machine_cpu_busy": 0.322
+     },
+     {
+      "workload": "floor",
+      "concurrency": 16,
+      "elapsed_s": 10.003,
+      "completed": 55064,
+      "requests_per_second": 5504.5,
+      "statuses": {
+       "200": 55064
+      },
+      "requests_by_tool": {
+       "GET /healthz": 55064
+      },
+      "as_expected": true,
+      "executed": 0,
+      "quarantined": 0,
+      "connection_errors": 0,
+      "latency_ms": {
+       "mean": 2.9,
+       "p50": 2.7,
+       "p90": 3.23,
+       "p95": 3.36,
+       "p99": 5.78,
+       "max": 12.86
+      },
+      "cpu_seconds": {
+       "server": 10.0,
+       "postgres": 0.17,
+       "load_generator": 2.653
+      },
+      "cpu_seconds_per_1k_requests": {
+       "server": 0.182,
+       "postgres": 0.003,
+       "load_generator": 0.048
+      },
+      "machine_cpu_busy": 0.322
+     },
+     {
+      "workload": "floor",
+      "concurrency": 16,
+      "elapsed_s": 10.004,
+      "completed": 53648,
+      "requests_per_second": 5362.4,
+      "statuses": {
+       "200": 53648
+      },
+      "requests_by_tool": {
+       "GET /healthz": 53648
+      },
+      "as_expected": true,
+      "executed": 0,
+      "quarantined": 0,
+      "connection_errors": 0,
+      "latency_ms": {
+       "mean": 2.98,
+       "p50": 2.75,
+       "p90": 3.39,
+       "p95": 3.53,
+       "p99": 5.98,
+       "max": 17.62
+      },
+      "cpu_seconds": {
+       "server": 9.99,
+       "postgres": 0.15,
+       "load_generator": 2.59
+      },
+      "cpu_seconds_per_1k_requests": {
+       "server": 0.186,
+       "postgres": 0.003,
+       "load_generator": 0.048
+      },
+      "machine_cpu_busy": 0.323
+     }
+    ],
+    "allowed_unloaded": [
+     {
+      "workload": "allowed",
+      "concurrency": 1,
+      "elapsed_s": 10.005,
+      "completed": 468,
+      "requests_per_second": 46.8,
+      "statuses": {
+       "200": 468
+      },
+      "requests_by_tool": {
+       "crm.get_customer": 156,
+       "docs.read": 156,
+       "email.send": 156
+      },
+      "as_expected": true,
+      "executed": 468,
+      "quarantined": 0,
+      "connection_errors": 0,
+      "latency_ms": {
+       "mean": 21.37,
+       "p50": 21.15,
+       "p90": 22.77,
+       "p95": 23.53,
+       "p99": 28.64,
+       "max": 33.36
+      },
+      "cpu_seconds": {
+       "server": 8.56,
+       "postgres": 1.31,
+       "load_generator": 0.049
+      },
+      "cpu_seconds_per_1k_requests": {
+       "server": 18.291,
+       "postgres": 2.799,
+       "load_generator": 0.104
+      },
+      "machine_cpu_busy": 0.251
+     },
+     {
+      "workload": "allowed",
+      "concurrency": 1,
+      "elapsed_s": 10.025,
+      "completed": 299,
+      "requests_per_second": 29.8,
+      "statuses": {
+       "200": 299
+      },
+      "requests_by_tool": {
+       "crm.get_customer": 100,
+       "docs.read": 100,
+       "email.send": 99
+      },
+      "as_expected": true,
+      "executed": 299,
+      "quarantined": 0,
+      "connection_errors": 0,
+      "latency_ms": {
+       "mean": 33.51,
+       "p50": 32.68,
+       "p90": 36.46,
+       "p95": 38.77,
+       "p99": 41.47,
+       "max": 130.27
+      },
+      "cpu_seconds": {
+       "server": 8.55,
+       "postgres": 1.44,
+       "load_generator": 0.061
+      },
+      "cpu_seconds_per_1k_requests": {
+       "server": 28.595,
+       "postgres": 4.816,
+       "load_generator": 0.205
+      },
+      "machine_cpu_busy": 0.253
+     },
+     {
+      "workload": "allowed",
+      "concurrency": 1,
+      "elapsed_s": 10.019,
+      "completed": 299,
+      "requests_per_second": 29.8,
+      "statuses": {
+       "200": 299
+      },
+      "requests_by_tool": {
+       "crm.get_customer": 100,
+       "docs.read": 100,
+       "email.send": 99
+      },
+      "as_expected": true,
+      "executed": 299,
+      "quarantined": 0,
+      "connection_errors": 0,
+      "latency_ms": {
+       "mean": 33.49,
+       "p50": 32.77,
+       "p90": 35.78,
+       "p95": 37.33,
+       "p99": 41.69,
+       "max": 133.06
+      },
+      "cpu_seconds": {
+       "server": 8.5,
+       "postgres": 1.5,
+       "load_generator": 0.067
+      },
+      "cpu_seconds_per_1k_requests": {
+       "server": 28.428,
+       "postgres": 5.017,
+       "load_generator": 0.224
+      },
+      "machine_cpu_busy": 0.255
+     }
+    ]
+   },
+   "summary": {
+    "allowed": {
+     "repetitions": 3,
+     "all_as_expected": true,
+     "requests_per_second": {
+      "median": 46.7,
+      "min": 37.7,
+      "max": 48.3
+     },
+     "latency_ms_p50": {
+      "median": 285.13,
+      "min": 280.16,
+      "max": 359.35
+     },
+     "latency_ms_p95": {
+      "median": 720.09,
+      "min": 698.83,
+      "max": 883.4
+     },
+     "latency_ms_p99": {
+      "median": 1031.53,
+      "min": 972.19,
+      "max": 1226.7
+     },
+     "server_cpu_seconds_per_1k": {
+      "median": 21.386,
+      "min": 20.648,
+      "max": 26.505
+     },
+     "postgres_cpu_seconds_per_1k": {
+      "median": 4.595,
+      "min": 3.889,
+      "max": 5.874
+     },
+     "gateway_cpu_seconds_per_1k": {
+      "median": 25.981,
+      "min": 24.537,
+      "max": 32.379
+     },
+     "usd_per_1k_requests": {
+      "median": 0.000292,
+      "min": 0.000276,
+      "max": 0.000364
+     }
+    },
+    "denied": {
+     "repetitions": 3,
+     "all_as_expected": true,
+     "requests_per_second": {
+      "median": 51.5,
+      "min": 48.3,
+      "max": 59.6
+     },
+     "latency_ms_p50": {
+      "median": 273.54,
+      "min": 239.95,
+      "max": 287.76
+     },
+     "latency_ms_p95": {
+      "median": 519.37,
+      "min": 477.55,
+      "max": 546.85
+     },
+     "latency_ms_p99": {
+      "median": 724.4,
+      "min": 630.6,
+      "max": 807.54
+     },
+     "server_cpu_seconds_per_1k": {
+      "median": 19.374,
+      "min": 16.728,
+      "max": 20.657
+     },
+     "postgres_cpu_seconds_per_1k": {
+      "median": 4.085,
+      "min": 3.656,
+      "max": 5.524
+     },
+     "gateway_cpu_seconds_per_1k": {
+      "median": 23.459,
+      "min": 20.384,
+      "max": 26.181
+     },
+     "usd_per_1k_requests": {
+      "median": 0.000264,
+      "min": 0.000229,
+      "max": 0.000294
+     }
+    },
+    "floor": {
+     "repetitions": 3,
+     "all_as_expected": true,
+     "requests_per_second": {
+      "median": 5504.5,
+      "min": 5362.4,
+      "max": 6217.7
+     },
+     "latency_ms_p50": {
+      "median": 2.7,
+      "min": 2.44,
+      "max": 2.75
+     },
+     "latency_ms_p95": {
+      "median": 3.36,
+      "min": 2.81,
+      "max": 3.53
+     },
+     "latency_ms_p99": {
+      "median": 5.78,
+      "min": 5.05,
+      "max": 5.98
+     },
+     "server_cpu_seconds_per_1k": {
+      "median": 0.182,
+      "min": 0.161,
+      "max": 0.186
+     },
+     "postgres_cpu_seconds_per_1k": {
+      "median": 0.003,
+      "min": 0.003,
+      "max": 0.009
+     },
+     "gateway_cpu_seconds_per_1k": {
+      "median": 0.185,
+      "min": 0.17,
+      "max": 0.189
+     },
+     "usd_per_1k_requests": {
+      "median": 2e-06,
+      "min": 2e-06,
+      "max": 2e-06
+     }
+    },
+    "allowed_unloaded": {
+     "repetitions": 3,
+     "all_as_expected": true,
+     "requests_per_second": {
+      "median": 29.8,
+      "min": 29.8,
+      "max": 46.8
+     },
+     "latency_ms_p50": {
+      "median": 32.68,
+      "min": 21.15,
+      "max": 32.77
+     },
+     "latency_ms_p95": {
+      "median": 37.33,
+      "min": 23.53,
+      "max": 38.77
+     },
+     "latency_ms_p99": {
+      "median": 41.47,
+      "min": 28.64,
+      "max": 41.69
+     },
+     "server_cpu_seconds_per_1k": {
+      "median": 28.428,
+      "min": 18.291,
+      "max": 28.595
+     },
+     "postgres_cpu_seconds_per_1k": {
+      "median": 4.816,
+      "min": 2.799,
+      "max": 5.017
+     },
+     "gateway_cpu_seconds_per_1k": {
+      "median": 33.411,
+      "min": 21.09,
+      "max": 33.445
+     },
+     "usd_per_1k_requests": {
+      "median": 0.000376,
+      "min": 0.000237,
+      "max": 0.000376
+     }
+    }
+   }
+  },
+  "full": {
+   "server": {
+    "event_loop": "uvloop",
+    "http_protocol": "HttpToolsProtocol",
+    "db_pool": [
+     10,
+     10
+    ],
+    "workers": 1,
+    "peak_rss_mb": 147.9
+   },
+   "sweep": [
+    {
+     "workload": "allowed",
+     "concurrency": 1,
+     "elapsed_s": 15.018,
+     "completed": 517,
+     "requests_per_second": 34.4,
+     "statuses": {
+      "200": 517
+     },
+     "requests_by_tool": {
+      "crm.get_customer": 172,
+      "docs.read": 173,
+      "email.send": 172
+     },
+     "as_expected": true,
+     "executed": 517,
+     "quarantined": 0,
+     "connection_errors": 0,
+     "latency_ms": {
+      "mean": 29.04,
+      "p50": 29.37,
+      "p90": 37.44,
+      "p95": 41.54,
+      "p99": 43.7,
+      "max": 93.58
+     },
+     "cpu_seconds": {
+      "server": 12.63,
+      "postgres": 2.29,
+      "load_generator": 0.082
+     },
+     "cpu_seconds_per_1k_requests": {
+      "server": 24.429,
+      "postgres": 4.429,
+      "load_generator": 0.16
+     },
+     "machine_cpu_busy": 0.252
+    },
+    {
+     "workload": "allowed",
+     "concurrency": 4,
+     "elapsed_s": 15.035,
+     "completed": 624,
+     "requests_per_second": 41.5,
+     "statuses": {
+      "200": 624
+     },
+     "requests_by_tool": {
+      "crm.get_customer": 208,
+      "docs.read": 210,
+      "email.send": 206
+     },
+     "as_expected": true,
+     "executed": 624,
+     "quarantined": 0,
+     "connection_errors": 0,
+     "latency_ms": {
+      "mean": 96.28,
+      "p50": 95.97,
+      "p90": 126.51,
+      "p95": 131.77,
+      "p99": 141.45,
+      "max": 152.59
+     },
+     "cpu_seconds": {
+      "server": 15.01,
+      "postgres": 2.53,
+      "load_generator": 0.1
+     },
+     "cpu_seconds_per_1k_requests": {
+      "server": 24.054,
+      "postgres": 4.054,
+      "load_generator": 0.16
+     },
+     "machine_cpu_busy": 0.299
+    },
+    {
+     "workload": "allowed",
+     "concurrency": 16,
+     "elapsed_s": 15.156,
+     "completed": 778,
+     "requests_per_second": 51.3,
+     "statuses": {
+      "200": 778
+     },
+     "requests_by_tool": {
+      "crm.get_customer": 263,
+      "docs.read": 265,
+      "email.send": 250
+     },
+     "as_expected": true,
+     "executed": 778,
+     "quarantined": 0,
+     "connection_errors": 0,
+     "latency_ms": {
+      "mean": 310.49,
+      "p50": 260.55,
+      "p90": 548.07,
+      "p95": 646.74,
+      "p99": 804.8,
+      "max": 1310.28
+     },
+     "cpu_seconds": {
+      "server": 15.14,
+      "postgres": 3.32,
+      "load_generator": 0.083
+     },
+     "cpu_seconds_per_1k_requests": {
+      "server": 19.46,
+      "postgres": 4.267,
+      "load_generator": 0.107
+     },
+     "machine_cpu_busy": 0.314
+    },
+    {
+     "workload": "allowed",
+     "concurrency": 64,
+     "elapsed_s": 15.757,
+     "completed": 689,
+     "requests_per_second": 43.7,
+     "statuses": {
+      "200": 689
+     },
+     "requests_by_tool": {
+      "crm.get_customer": 234,
+      "docs.read": 250,
+      "email.send": 205
+     },
+     "as_expected": true,
+     "executed": 689,
+     "quarantined": 0,
+     "connection_errors": 0,
+     "latency_ms": {
+      "mean": 1436.95,
+      "p50": 1363.41,
+      "p90": 2147.86,
+      "p95": 2359.96,
+      "p99": 2834.96,
+      "max": 4195.44
+     },
+     "cpu_seconds": {
+      "server": 15.71,
+      "postgres": 3.58,
+      "load_generator": 0.092
+     },
+     "cpu_seconds_per_1k_requests": {
+      "server": 22.801,
+      "postgres": 5.196,
+      "load_generator": 0.134
+     },
+     "machine_cpu_busy": 0.313
+    }
+   ],
+   "main": {
+    "allowed": [
+     {
+      "workload": "allowed",
+      "concurrency": 16,
+      "elapsed_s": 20.154,
+      "completed": 820,
+      "requests_per_second": 40.7,
+      "statuses": {
+       "200": 820
+      },
+      "requests_by_tool": {
+       "crm.get_customer": 274,
+       "docs.read": 278,
+       "email.send": 268
+      },
+      "as_expected": true,
+      "executed": 820,
+      "quarantined": 0,
+      "connection_errors": 0,
+      "latency_ms": {
+       "mean": 392.11,
+       "p50": 344.62,
+       "p90": 667.56,
+       "p95": 771.85,
+       "p99": 1052.54,
+       "max": 1544.31
+      },
+      "cpu_seconds": {
+       "server": 20.09,
+       "postgres": 4.23,
+       "load_generator": 0.11
+      },
+      "cpu_seconds_per_1k_requests": {
+       "server": 24.5,
+       "postgres": 5.159,
+       "load_generator": 0.134
+      },
+      "machine_cpu_busy": 0.312
+     },
+     {
+      "workload": "allowed",
+      "concurrency": 16,
+      "elapsed_s": 20.273,
+      "completed": 775,
+      "requests_per_second": 38.2,
+      "statuses": {
+       "200": 775
+      },
+      "requests_by_tool": {
+       "crm.get_customer": 261,
+       "docs.read": 262,
+       "email.send": 252
+      },
+      "as_expected": true,
+      "executed": 775,
+      "quarantined": 0,
+      "connection_errors": 0,
+      "latency_ms": {
+       "mean": 416.61,
+       "p50": 362.1,
+       "p90": 678.81,
+       "p95": 824.92,
+       "p99": 1122.12,
+       "max": 1525.05
+      },
+      "cpu_seconds": {
+       "server": 20.22,
+       "postgres": 4.45,
+       "load_generator": 0.116
+      },
+      "cpu_seconds_per_1k_requests": {
+       "server": 26.09,
+       "postgres": 5.742,
+       "load_generator": 0.15
+      },
+      "machine_cpu_busy": 0.311
+     },
+     {
+      "workload": "allowed",
+      "concurrency": 16,
+      "elapsed_s": 20.22,
+      "completed": 766,
+      "requests_per_second": 37.9,
+      "statuses": {
+       "200": 766
+      },
+      "requests_by_tool": {
+       "crm.get_customer": 256,
+       "docs.read": 261,
+       "email.send": 249
+      },
+      "as_expected": true,
+      "executed": 766,
+      "quarantined": 0,
+      "connection_errors": 0,
+      "latency_ms": {
+       "mean": 420.66,
+       "p50": 366.23,
+       "p90": 703.46,
+       "p95": 843.4,
+       "p99": 1156.14,
+       "max": 1629.96
+      },
+      "cpu_seconds": {
+       "server": 20.13,
+       "postgres": 4.53,
+       "load_generator": 0.114
+      },
+      "cpu_seconds_per_1k_requests": {
+       "server": 26.279,
+       "postgres": 5.914,
+       "load_generator": 0.148
+      },
+      "machine_cpu_busy": 0.317
+     }
+    ],
+    "denied": [
+     {
+      "workload": "denied",
+      "concurrency": 16,
+      "elapsed_s": 20.164,
+      "completed": 864,
+      "requests_per_second": 42.8,
+      "statuses": {
+       "403": 864
+      },
+      "requests_by_tool": {
+       "iam.grant_role": 864
+      },
+      "as_expected": true,
+      "executed": 0,
+      "quarantined": 0,
+      "connection_errors": 0,
+      "latency_ms": {
+       "mean": 372.5,
+       "p50": 378.32,
+       "p90": 409.12,
+       "p95": 481.93,
+       "p99": 556.58,
+       "max": 843.26
+      },
+      "cpu_seconds": {
+       "server": 20.11,
+       "postgres": 3.61,
+       "load_generator": 0.104
+      },
+      "cpu_seconds_per_1k_requests": {
+       "server": 23.275,
+       "postgres": 4.178,
+       "load_generator": 0.12
+      },
+      "machine_cpu_busy": 0.302
+     },
+     {
+      "workload": "denied",
+      "concurrency": 16,
+      "elapsed_s": 20.195,
+      "completed": 1002,
+      "requests_per_second": 49.6,
+      "statuses": {
+       "403": 1002
+      },
+      "requests_by_tool": {
+       "iam.grant_role": 1002
+      },
+      "as_expected": true,
+      "executed": 0,
+      "quarantined": 0,
+      "connection_errors": 0,
+      "latency_ms": {
+       "mean": 321.43,
+       "p50": 302.96,
+       "p90": 372.28,
+       "p95": 458.35,
+       "p99": 483.83,
+       "max": 517.79
+      },
+      "cpu_seconds": {
+       "server": 20.15,
+       "postgres": 3.87,
+       "load_generator": 0.107
+      },
+      "cpu_seconds_per_1k_requests": {
+       "server": 20.11,
+       "postgres": 3.862,
+       "load_generator": 0.107
+      },
+      "machine_cpu_busy": 0.305
+     },
+     {
+      "workload": "denied",
+      "concurrency": 16,
+      "elapsed_s": 20.172,
+      "completed": 763,
+      "requests_per_second": 37.8,
+      "statuses": {
+       "403": 763
+      },
+      "requests_by_tool": {
+       "iam.grant_role": 763
+      },
+      "as_expected": true,
+      "executed": 0,
+      "quarantined": 0,
+      "connection_errors": 0,
+      "latency_ms": {
+       "mean": 421.79,
+       "p50": 424.98,
+       "p90": 444.05,
+       "p95": 454.03,
+       "p99": 532.13,
+       "max": 755.54
+      },
+      "cpu_seconds": {
+       "server": 20.1,
+       "postgres": 4.46,
+       "load_generator": 0.149
+      },
+      "cpu_seconds_per_1k_requests": {
+       "server": 26.343,
+       "postgres": 5.845,
+       "load_generator": 0.195
+      },
+      "machine_cpu_busy": 0.313
+     }
+    ],
+    "floor": [
+     {
+      "workload": "floor",
+      "concurrency": 16,
+      "elapsed_s": 10.003,
+      "completed": 62596,
+      "requests_per_second": 6257.5,
+      "statuses": {
+       "200": 62596
+      },
+      "requests_by_tool": {
+       "GET /healthz": 62596
+      },
+      "as_expected": true,
+      "executed": 0,
+      "quarantined": 0,
+      "connection_errors": 0,
+      "latency_ms": {
+       "mean": 2.55,
+       "p50": 2.36,
+       "p90": 2.7,
+       "p95": 4.61,
+       "p99": 5.04,
+       "max": 15.23
+      },
+      "cpu_seconds": {
+       "server": 9.99,
+       "postgres": 0.01,
+       "load_generator": 2.869
+      },
+      "cpu_seconds_per_1k_requests": {
+       "server": 0.16,
+       "postgres": 0.0,
+       "load_generator": 0.046
+      },
+      "machine_cpu_busy": 0.32
+     },
+     {
+      "workload": "floor",
+      "concurrency": 16,
+      "elapsed_s": 10.003,
+      "completed": 61441,
+      "requests_per_second": 6142.0,
+      "statuses": {
+       "200": 61441
+      },
+      "requests_by_tool": {
+       "GET /healthz": 61441
+      },
+      "as_expected": true,
+      "executed": 0,
+      "quarantined": 0,
+      "connection_errors": 0,
+      "latency_ms": {
+       "mean": 2.6,
+       "p50": 2.42,
+       "p90": 2.83,
+       "p95": 4.67,
+       "p99": 5.05,
+       "max": 7.77
+      },
+      "cpu_seconds": {
+       "server": 9.99,
+       "postgres": 0.01,
+       "load_generator": 2.723
+      },
+      "cpu_seconds_per_1k_requests": {
+       "server": 0.163,
+       "postgres": 0.0,
+       "load_generator": 0.044
+      },
+      "machine_cpu_busy": 0.316
+     },
+     {
+      "workload": "floor",
+      "concurrency": 16,
+      "elapsed_s": 10.003,
+      "completed": 60090,
+      "requests_per_second": 6006.9,
+      "statuses": {
+       "200": 60090
+      },
+      "requests_by_tool": {
+       "GET /healthz": 60090
+      },
+      "as_expected": true,
+      "executed": 0,
+      "quarantined": 0,
+      "connection_errors": 0,
+      "latency_ms": {
+       "mean": 2.66,
+       "p50": 2.49,
+       "p90": 2.81,
+       "p95": 4.75,
+       "p99": 5.21,
+       "max": 9.94
+      },
+      "cpu_seconds": {
+       "server": 9.98,
+       "postgres": 0.0,
+       "load_generator": 2.877
+      },
+      "cpu_seconds_per_1k_requests": {
+       "server": 0.166,
+       "postgres": 0.0,
+       "load_generator": 0.048
+      },
+      "machine_cpu_busy": 0.327
+     }
+    ],
+    "allowed_unloaded": [
+     {
+      "workload": "allowed",
+      "concurrency": 1,
+      "elapsed_s": 10.027,
+      "completed": 337,
+      "requests_per_second": 33.6,
+      "statuses": {
+       "200": 337
+      },
+      "requests_by_tool": {
+       "crm.get_customer": 112,
+       "docs.read": 113,
+       "email.send": 112
+      },
+      "as_expected": true,
+      "executed": 337,
+      "quarantined": 0,
+      "connection_errors": 0,
+      "latency_ms": {
+       "mean": 29.74,
+       "p50": 29.95,
+       "p90": 38.05,
+       "p95": 38.99,
+       "p99": 40.13,
+       "max": 118.66
+      },
+      "cpu_seconds": {
+       "server": 8.52,
+       "postgres": 1.47,
+       "load_generator": 0.057
+      },
+      "cpu_seconds_per_1k_requests": {
+       "server": 25.282,
+       "postgres": 4.362,
+       "load_generator": 0.169
+      },
+      "machine_cpu_busy": 0.252
+     },
+     {
+      "workload": "allowed",
+      "concurrency": 1,
+      "elapsed_s": 10.028,
+      "completed": 316,
+      "requests_per_second": 31.5,
+      "statuses": {
+       "200": 316
+      },
+      "requests_by_tool": {
+       "crm.get_customer": 105,
+       "docs.read": 106,
+       "email.send": 105
+      },
+      "as_expected": true,
+      "executed": 316,
+      "quarantined": 0,
+      "connection_errors": 0,
+      "latency_ms": {
+       "mean": 31.72,
+       "p50": 31.16,
+       "p90": 38.72,
+       "p95": 40.39,
+       "p99": 43.49,
+       "max": 53.37
+      },
+      "cpu_seconds": {
+       "server": 8.57,
+       "postgres": 1.34,
+       "load_generator": 0.053
+      },
+      "cpu_seconds_per_1k_requests": {
+       "server": 27.12,
+       "postgres": 4.241,
+       "load_generator": 0.168
+      },
+      "machine_cpu_busy": 0.251
+     },
+     {
+      "workload": "allowed",
+      "concurrency": 1,
+      "elapsed_s": 10.029,
+      "completed": 310,
+      "requests_per_second": 30.9,
+      "statuses": {
+       "200": 310
+      },
+      "requests_by_tool": {
+       "crm.get_customer": 103,
+       "docs.read": 104,
+       "email.send": 103
+      },
+      "as_expected": true,
+      "executed": 310,
+      "quarantined": 0,
+      "connection_errors": 0,
+      "latency_ms": {
+       "mean": 32.33,
+       "p50": 32.26,
+       "p90": 41.1,
+       "p95": 42.84,
+       "p99": 46.25,
+       "max": 47.91
+      },
+      "cpu_seconds": {
+       "server": 8.34,
+       "postgres": 1.59,
+       "load_generator": 0.064
+      },
+      "cpu_seconds_per_1k_requests": {
+       "server": 26.903,
+       "postgres": 5.129,
+       "load_generator": 0.207
+      },
+      "machine_cpu_busy": 0.252
+     }
+    ]
+   },
+   "summary": {
+    "allowed": {
+     "repetitions": 3,
+     "all_as_expected": true,
+     "requests_per_second": {
+      "median": 38.2,
+      "min": 37.9,
+      "max": 40.7
+     },
+     "latency_ms_p50": {
+      "median": 362.1,
+      "min": 344.62,
+      "max": 366.23
+     },
+     "latency_ms_p95": {
+      "median": 824.92,
+      "min": 771.85,
+      "max": 843.4
+     },
+     "latency_ms_p99": {
+      "median": 1122.12,
+      "min": 1052.54,
+      "max": 1156.14
+     },
+     "server_cpu_seconds_per_1k": {
+      "median": 26.09,
+      "min": 24.5,
+      "max": 26.279
+     },
+     "postgres_cpu_seconds_per_1k": {
+      "median": 5.742,
+      "min": 5.159,
+      "max": 5.914
+     },
+     "gateway_cpu_seconds_per_1k": {
+      "median": 31.832,
+      "min": 29.659,
+      "max": 32.193
+     },
+     "usd_per_1k_requests": {
+      "median": 0.000358,
+      "min": 0.000333,
+      "max": 0.000362
+     }
+    },
+    "denied": {
+     "repetitions": 3,
+     "all_as_expected": true,
+     "requests_per_second": {
+      "median": 42.8,
+      "min": 37.8,
+      "max": 49.6
+     },
+     "latency_ms_p50": {
+      "median": 378.32,
+      "min": 302.96,
+      "max": 424.98
+     },
+     "latency_ms_p95": {
+      "median": 458.35,
+      "min": 454.03,
+      "max": 481.93
+     },
+     "latency_ms_p99": {
+      "median": 532.13,
+      "min": 483.83,
+      "max": 556.58
+     },
+     "server_cpu_seconds_per_1k": {
+      "median": 23.275,
+      "min": 20.11,
+      "max": 26.343
+     },
+     "postgres_cpu_seconds_per_1k": {
+      "median": 4.178,
+      "min": 3.862,
+      "max": 5.845
+     },
+     "gateway_cpu_seconds_per_1k": {
+      "median": 27.453,
+      "min": 23.972,
+      "max": 32.188
+     },
+     "usd_per_1k_requests": {
+      "median": 0.000309,
+      "min": 0.00027,
+      "max": 0.000362
+     }
+    },
+    "floor": {
+     "repetitions": 3,
+     "all_as_expected": true,
+     "requests_per_second": {
+      "median": 6142.0,
+      "min": 6006.9,
+      "max": 6257.5
+     },
+     "latency_ms_p50": {
+      "median": 2.42,
+      "min": 2.36,
+      "max": 2.49
+     },
+     "latency_ms_p95": {
+      "median": 4.67,
+      "min": 4.61,
+      "max": 4.75
+     },
+     "latency_ms_p99": {
+      "median": 5.05,
+      "min": 5.04,
+      "max": 5.21
+     },
+     "server_cpu_seconds_per_1k": {
+      "median": 0.163,
+      "min": 0.16,
+      "max": 0.166
+     },
+     "postgres_cpu_seconds_per_1k": {
+      "median": 0.0,
+      "min": 0.0,
+      "max": 0.0
+     },
+     "gateway_cpu_seconds_per_1k": {
+      "median": 0.163,
+      "min": 0.16,
+      "max": 0.166
+     },
+     "usd_per_1k_requests": {
+      "median": 2e-06,
+      "min": 2e-06,
+      "max": 2e-06
+     }
+    },
+    "allowed_unloaded": {
+     "repetitions": 3,
+     "all_as_expected": true,
+     "requests_per_second": {
+      "median": 31.5,
+      "min": 30.9,
+      "max": 33.6
+     },
+     "latency_ms_p50": {
+      "median": 31.16,
+      "min": 29.95,
+      "max": 32.26
+     },
+     "latency_ms_p95": {
+      "median": 40.39,
+      "min": 38.99,
+      "max": 42.84
+     },
+     "latency_ms_p99": {
+      "median": 43.49,
+      "min": 40.13,
+      "max": 46.25
+     },
+     "server_cpu_seconds_per_1k": {
+      "median": 26.903,
+      "min": 25.282,
+      "max": 27.12
+     },
+     "postgres_cpu_seconds_per_1k": {
+      "median": 4.362,
+      "min": 4.241,
+      "max": 5.129
+     },
+     "gateway_cpu_seconds_per_1k": {
+      "median": 31.361,
+      "min": 29.644,
+      "max": 32.032
+     },
+     "usd_per_1k_requests": {
+      "median": 0.000353,
+      "min": 0.000333,
+      "max": 0.00036
+     }
+    }
+   }
+  }
+ },
+ "scaling": {
+  "architecture": "full",
+  "server_processes": 3,
+  "connections_per_server": 16,
+  "windows": [
+   {
+    "workload": "allowed",
+    "concurrency": 48,
+    "elapsed_s": 20.255,
+    "completed": 2127,
+    "requests_per_second": 105.0,
+    "statuses": {
+     "200": 2127
+    },
+    "requests_by_tool": {
+     "crm.get_customer": 718,
+     "docs.read": 726,
+     "email.send": 683
+    },
+    "as_expected": true,
+    "executed": 2127,
+    "quarantined": 0,
+    "connection_errors": 0,
+    "latency_ms": {
+     "mean": 454.45,
+     "p50": 365.8,
+     "p90": 849.39,
+     "p95": 951.61,
+     "p99": 1167.98,
+     "max": 1517.25
+    },
+    "cpu_seconds": {
+     "server": 53.49,
+     "postgres": 14.01,
+     "load_generator": 0.272
+    },
+    "cpu_seconds_per_1k_requests": {
+     "server": 25.148,
+     "postgres": 6.587,
+     "load_generator": 0.128
+    },
+    "machine_cpu_busy": 0.844
+   },
+   {
+    "workload": "allowed",
+    "concurrency": 48,
+    "elapsed_s": 20.212,
+    "completed": 2471,
+    "requests_per_second": 122.3,
+    "statuses": {
+     "200": 2471
+    },
+    "requests_by_tool": {
+     "crm.get_customer": 832,
+     "docs.read": 839,
+     "email.send": 800
+    },
+    "as_expected": true,
+    "executed": 2471,
+    "quarantined": 0,
+    "connection_errors": 0,
+    "latency_ms": {
+     "mean": 390.49,
+     "p50": 358.03,
+     "p90": 626.38,
+     "p95": 707.43,
+     "p99": 931.94,
+     "max": 1321.03
+    },
+    "cpu_seconds": {
+     "server": 53.79,
+     "postgres": 13.75,
+     "load_generator": 0.26
+    },
+    "cpu_seconds_per_1k_requests": {
+     "server": 21.769,
+     "postgres": 5.565,
+     "load_generator": 0.105
+    },
+    "machine_cpu_busy": 0.847
+   },
+   {
+    "workload": "allowed",
+    "concurrency": 48,
+    "elapsed_s": 20.242,
+    "completed": 2142,
+    "requests_per_second": 105.8,
+    "statuses": {
+     "200": 2142
+    },
+    "requests_by_tool": {
+     "crm.get_customer": 713,
+     "docs.read": 733,
+     "email.send": 696
+    },
+    "as_expected": true,
+    "executed": 2142,
+    "quarantined": 0,
+    "connection_errors": 0,
+    "latency_ms": {
+     "mean": 450.99,
+     "p50": 406.01,
+     "p90": 708.33,
+     "p95": 825.16,
+     "p99": 1106.02,
+     "max": 1658.75
+    },
+    "cpu_seconds": {
+     "server": 54.39,
+     "postgres": 12.81,
+     "load_generator": 0.265
+    },
+    "cpu_seconds_per_1k_requests": {
+     "server": 25.392,
+     "postgres": 5.98,
+     "load_generator": 0.124
+    },
+    "machine_cpu_busy": 0.842
+   }
+  ],
+  "summary": {
+   "repetitions": 3,
+   "all_as_expected": true,
+   "requests_per_second": {
+    "median": 105.8,
+    "min": 105.0,
+    "max": 122.3
+   },
+   "latency_ms_p50": {
+    "median": 365.8,
+    "min": 358.03,
+    "max": 406.01
+   },
+   "latency_ms_p95": {
+    "median": 825.16,
+    "min": 707.43,
+    "max": 951.61
+   },
+   "latency_ms_p99": {
+    "median": 1106.02,
+    "min": 931.94,
+    "max": 1167.98
+   },
+   "server_cpu_seconds_per_1k": {
+    "median": 25.148,
+    "min": 21.769,
+    "max": 25.392
+   },
+   "postgres_cpu_seconds_per_1k": {
+    "median": 5.98,
+    "min": 5.565,
+    "max": 6.587
+   },
+   "gateway_cpu_seconds_per_1k": {
+    "median": 31.372,
+    "min": 27.334,
+    "max": 31.735
+   },
+   "usd_per_1k_requests": {
+    "median": 0.000353,
+    "min": 0.000307,
+    "max": 0.000357
+   }
+  }
+ },
+ "duration_seconds": 864.7
+}
