@@ -20,7 +20,7 @@ runs.
 | M7 | `2a390b4` | Enterprise demo: synthetic protected services with receipt verification, tenant seed, attack scenario | 573 passed |
 | M8 | `d80b2af` | Operator dashboard (Next.js), detection metrics API, containment and sign-in fixes found through it | 594 passed |
 | M9 | `0f35ff6` | Evaluation of three architectures on held-out data, with intervals; fail-closed fix for incomplete inspection found by it | 686 passed |
-| M10 | this commit | Container images, Compose deployment with network segmentation, CI, metrics, traces, logs, alert rules and a Grafana dashboard | 741 passed |
+| M10 | `ca6891c` | Container images, Compose deployment with network segmentation, CI, metrics, traces, logs, alert rules and a Grafana dashboard | 741 passed |
 
 ## M10 contents
 
@@ -47,7 +47,14 @@ checks run against a stand-in ([deployment.md](deployment.md#what-was-verified-w
   fires for the decoy and honeytoken use;
 - the dashboard's Playwright suite: 22 of 22 against the containers.
 
-CI runs the same test with the real PostgreSQL, Valkey, Prometheus, Grafana and Jaeger images.
+In CI (GitHub-hosted ubuntu-24.04 runners), the same test passed at `66085f7` on 2026-12-16
+with the real images: `postgres:16-trixie`, `valkey/valkey:8.1`, `prom/prometheus:v3.17.0`,
+`grafana/grafana:13.4.0` and `jaegertracing/jaeger:2.23.0` (digests in the job log). Every
+check ran there: Grafana, Jaeger through its API v3, and 22 of 22 browser tests. The two runs
+before it, for `ca6891c` and `399145f`, failed; the last two fixes below explain why. In the
+same CI run, the backend suite passed (741) against `postgres:16-trixie` and
+`valkey/valkey:8.1`, `pip-audit` and `npm audit` found no known vulnerabilities, and the
+dashboard's 83 unit tests passed.
 
 What was built:
 
@@ -110,8 +117,10 @@ Fixes found while building and testing:
 
 Not verified:
 
-- Grafana, Jaeger and the real third-party images, which could not be pulled here (Docker Hub
-  answered 429). CI runs them.
+- Anything with the real third-party images outside CI: Docker Hub refused pulls here (HTTP
+  429), so Grafana, Jaeger, Prometheus 3.17.0, Valkey and the `postgres` image ran only in CI.
+- Removing the old Jaeger data source from an existing Grafana volume (`deleteDatasources`):
+  CI always starts from fresh volumes.
 - Browsers other than Chromium, Docker hosts other than Linux, and arm64 images (the Dockerfile
   supports arm64; only amd64 was built).
 

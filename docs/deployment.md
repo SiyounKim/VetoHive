@@ -314,7 +314,7 @@ The workflow uses no third-party actions:
 |---|---|---|
 | Both images build (amd64) | Here, Docker 29.9.3 | Passed |
 | Smoke test with `SMOKE_E2E=1`, Grafana checks skipped | Here, with local stand-ins for the Docker Hub images | Passed: 22 of 22 scenario steps, 7 of 7 network checks, the Jaeger checks against the stand-in, 22 of 22 browser tests |
-| Smoke test with the real `postgres`, `valkey`, `prom/prometheus`, `grafana/grafana` and `jaegertracing/jaeger` images | CI only | See the CI run for the commit |
+| Smoke test with the real `postgres`, `valkey`, `prom/prometheus`, `grafana/grafana` and `jaegertracing/jaeger` images | CI only (GitHub-hosted ubuntu-24.04) | Passed at `66085f7` on 2026-12-16, every check included. The two runs before it failed ([milestones.md](milestones.md#m10-contents)) |
 
 Docker Hub refused pulls from this development environment (HTTP 429). The local runs
 therefore used stand-ins:
