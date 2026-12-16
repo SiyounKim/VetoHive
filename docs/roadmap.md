@@ -4,7 +4,7 @@ Planned work, in priority order within each area, with the residual risk (RR-…
 
 Priorities:
 
-- **Next:** the next hardening milestone. These close open gaps in controls that already exist.
+- **Next:** the next hardening milestone, which closes the most important open gaps.
 - **Then:** needed before a production pilot with real data.
 - **Later:** extends the scope.
 

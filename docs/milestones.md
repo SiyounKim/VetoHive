@@ -2,7 +2,7 @@
 
 Every number here comes from running the full backend suite (`uv run pytest -q`, unit tests
 plus integration tests against PostgreSQL 16 and Redis) at the named commit. Counts for M1–M3
-were re-run on 2026-12-15 in clean worktrees of those commits; M4 to M10, and H1, were run
+were re-run on 2026-12-15 in clean worktrees of those commits; M4 to M11, and H1, were run
 when the milestone was completed. From M8 on, the dashboard's own checks are listed in each
 milestone's contents. Nothing here is a benchmark: latency and detection-quality numbers
 belong to the evaluation ([evaluation.md](evaluation.md)) and are reported only from real
@@ -22,6 +22,7 @@ runs.
 | M9 | `0f35ff6` | Evaluation of three architectures on held-out data, with intervals; fail-closed fix for incomplete inspection found by it | 686 passed |
 | M10 | `ca6891c` | Container images, Compose deployment with network segmentation, CI, metrics, traces, logs, alert rules and a Grafana dashboard | 741 passed |
 | H1 | `20a71e2` | Hardening: receipts bound to the request (`ef6b606`), TLS on the agent and resource paths, no raw sockets for agents, every image pinned by digest | 768 passed |
+| M11 | `baec2ea` | Documentation: architecture, reference docs checked against the code by tests, OWASP and MITRE ATLAS mappings, limitations, roadmap, costs, licences | 783 passed |
 
 ## M11 contents
 
@@ -67,6 +68,14 @@ Verification:
 - **Diagrams:** all 11 Mermaid diagrams in the documentation rendered with Mermaid 11.17.2 in Chromium, without errors.
 - **Dashboard, workflows, scripts and images:** unchanged.
 - **Dependencies:** none added or changed. The docs tests use `packaging` and `tomllib`, which the test environment already has.
+
+In CI (GitHub-hosted ubuntu-24.04 runners), all five jobs passed at `baec2ea` on 2026-12-16, with the real images:
+
+- **Backend:** `ruff check`, `ruff format --check` (183 files), `mypy` (107 source files) and `bandit` clean; 783 tests passed against the pinned PostgreSQL and Valkey images.
+- **Dashboard:** 83 of 83 unit tests passed.
+- **Dependency audit:** no known vulnerabilities in the runtime Python dependencies (every extra, `pip-audit --strict`) or the dashboard's production npm dependencies (`npm audit --omit=dev`).
+- **Image pins:** 12 image references, 9 pinned by digest and checked against the registry (index, platforms and freshness), 3 built in the job.
+- **Deployment test.** Every check ran: 22 of 22 scenario steps, 9 of 9 network checks, 11 of 11 alert rules with the critical-event alert firing, Grafana, Jaeger, and 22 of 22 browser tests.
 
 ## H1 contents
 
