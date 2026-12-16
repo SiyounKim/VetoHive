@@ -201,12 +201,14 @@ Versions are pinned exactly in `package.json` and the lockfile. Runtime dependen
 
 - TypeScript 6.0.3 and Playwright 1.63.0, both Apache-2.0;
 - `@axe-core/playwright` 4.14.1, MPL-2.0, used only in tests and not distributed;
-- Tailwind CSS 4.3.5, Vitest 5.1.2 and ESLint 9.39.5, all MIT.
+- Tailwind CSS 4.3.5, Vitest 5.1.2 and ESLint 10.16.0, all MIT.
 
-ESLint 9 is no longer supported upstream: npm marks 9.39.5 as unsupported. It stays because
-the Next.js lint plugins do not support ESLint 10 yet. It runs only on developer machines and
-in CI, against this repository's own code, and is not part of the built server. Upgrade when the
-plugins support ESLint 10.
+ESLint 10 arrived through Dependabot. Three plugins that `eslint-config-next` 16.5.1 bundles
+(`eslint-plugin-import`, `eslint-plugin-jsx-a11y` and `eslint-plugin-react`) still declare peer
+ranges that end at ESLint 9, so `npm ci` warns and overrides them. The rules the dashboard relies
+on still fire: `tests/unit/lint-rules.test.ts` lints a sample containing every forbidden construct
+and fails if any rule stays silent. ESLint runs only on developer machines and in CI, against this
+repository's own code, and is not part of the built server.
 
 ## Known limitations
 
