@@ -229,8 +229,9 @@ was 11 to 19 ms ([demo-scenario.md](demo-scenario.md#recorded-runs)).
   and no access-log line (`test_spans_carry_identifiers_and_decisions_never_content`).
 - On the Compose stack, every span the local OTLP receiver got (1,288 in one run, 270 in a
   later one) had only these attribute keys and no events.
-- The CI smoke test checks Jaeger 2.23.0: traces from both APIs with all three decisions,
-  and none of the demo's tool arguments in them.
+- The CI smoke test checks Jaeger 2.23.0 through its API v3: traces from both APIs with all
+  three decisions, and none of the demo's tool arguments in them. It also checks that
+  Grafana's Jaeger data source passes Grafana's health check.
 
 ## Logs
 

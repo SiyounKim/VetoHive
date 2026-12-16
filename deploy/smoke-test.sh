@@ -14,7 +14,9 @@
 #   * the alert rules load and pass their unit tests, and the critical-event alert fires after
 #     the demo's planted credential and decoy tool were used;
 #   * Grafana provisions the dashboard and its Prometheus data source;
-#   * Jaeger received the APIs' traces, and they carry decisions but no tool arguments;
+#   * Jaeger received the APIs' traces, and they carry decisions but no tool arguments (read
+#     through Jaeger's API v3: 2.23.0 no longer serves the older /api/services and /api/traces
+#     search), and Grafana's Jaeger data source can query it;
 #   * with SMOKE_E2E=1, the dashboard's Playwright suite passes against the containers, for a
 #     tenant of its own, seeded and run through the scenario once (this also checks that a
 #     second scenario run against the same demo services holds). Needs dashboard/node_modules
@@ -66,6 +68,7 @@ import os
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 GATEWAY = f"http://127.0.0.1:{os.environ.get('HONEYBEE_GATEWAY_PORT', '8000')}"
@@ -154,23 +157,64 @@ def grafana_dashboard():
     return len(panels) == 20, f"{board['title']!r} with {len(panels)} panels"
 
 
+def datasource_health(uid):
+    """Grafana's health check of a provisioned data source; a failed check answers 400 and why."""
+    try:
+        return get(f"{GRAFANA}/api/datasources/uid/{uid}/health", auth=grafana_admin())
+    except urllib.error.HTTPError as exc:
+        text = exc.read().decode(errors="replace")
+        try:
+            return json.loads(text)
+        except ValueError:
+            return {"status": f"HTTP {exc.code}", "message": text[:200]}
+
+
 def grafana_datasource():
-    health = get(f"{GRAFANA}/api/datasources/uid/prometheus/health", auth=grafana_admin())
+    health = datasource_health("prometheus")
     return health.get("status") == "OK", f"prometheus data source: {health.get('status')}"
 
 
+def grafana_jaeger():
+    health = datasource_health("jaeger")
+    detail = f"jaeger data source: {health.get('status')} {health.get('message')!r}"
+    return health.get("status") == "OK", detail
+
+
+def rfc3339(seconds):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))
+
+
 def jaeger_services():
-    names = sorted(get(f"{JAEGER}/api/services").get("data") or [])
+    names = sorted(get(f"{JAEGER}/api/v3/services").get("services") or [])
     return {"honeybee-admin", "honeybee-gateway"} <= set(names), f"services with traces: {names}"
 
 
 def jaeger_traces():
-    now = int(time.time() * 1_000_000)
-    url = f"{JAEGER}/api/traces?service=honeybee-gateway&limit=1000&start={now - 3_600_000_000}&end={now}"
-    body = get(url, raw=True)
-    spans = [s for t in json.loads(body)["data"] for s in t["spans"]]
+    now = time.time()
+    query = urllib.parse.urlencode(
+        {
+            "query.serviceName": "honeybee-gateway",
+            "query.startTimeMin": rfc3339(now - 3600),
+            "query.startTimeMax": rfc3339(now + 60),
+            "query.searchDepth": 1000,
+        }
+    )
+    # OTLP JSON under "result"; Jaeger answers 404 while no trace matches.
+    body = get(f"{JAEGER}/api/v3/traces?{query}", raw=True)
+    spans = [
+        span
+        for resource in json.loads(body)["result"].get("resourceSpans", [])
+        for scope in resource.get("scopeSpans", [])
+        for span in scope.get("spans", [])
+    ]
     decisions = sorted(
-        {tag["value"] for s in spans for tag in s.get("tags", []) if tag["key"] == "honeybee.decision"}
+        {
+            attribute["value"].get("stringValue", "")
+            for span in spans
+            for attribute in span.get("attributes", [])
+            if attribute["key"] == "honeybee.decision"
+        }
+        - {""}
     )
     leaked = [c for c in CONTENT if c.encode() in body]
     ok = {"allow", "deny", "require_approval"} <= set(decisions) and not leaked
@@ -256,6 +300,7 @@ step "Jaeger"
 if ! skipped jaeger; then
   retry 60 check jaeger-services
   retry 30 check jaeger-traces
+  skipped grafana || retry 30 check grafana-jaeger
 fi
 
 step "Dashboard end to end (Playwright against the containers)"

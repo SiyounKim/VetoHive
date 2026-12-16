@@ -37,9 +37,9 @@ Static checks:
   workflow, and shellcheck is clean on the three deploy scripts.
 - **Alert rules:** promtool 2.45.3 loads the 10 rules, and its 12 test groups pass.
 
-Deployment test (`SMOKE_E2E=1 deploy/smoke-test.sh`, 133 s). It passed here with local
-stand-ins for the Docker Hub images, with the Grafana and Jaeger checks skipped
-([deployment.md](deployment.md#what-was-verified-where)):
+Deployment test (`SMOKE_E2E=1 deploy/smoke-test.sh`, 148 s in its latest run). It passed here
+with local stand-ins for the Docker Hub images, with the Grafana checks skipped and the Jaeger
+checks run against a stand-in ([deployment.md](deployment.md#what-was-verified-where)):
 
 - production stack: the gateway is ready, its API docs are hidden, `/metrics` refuses requests
   without the token, and Prometheus scrapes both APIs;
@@ -99,6 +99,11 @@ Fixes found while building and testing:
 - **Traces:** health probes and scrapes made 209 of the first 1,288 spans; they are no longer
   traced. Executed tool calls' spans showed the status `executing`; they now show the final
   status.
+- **The smoke test could not read Jaeger 2.23.0.** It searched with Jaeger's older
+  `/api/services` and `/api/traces`, which 2.23.0 no longer serves (HTTP 404), so the first
+  CI run failed there. Local runs had skipped the Jaeger checks, so only CI could find this.
+  The test now uses API v3, whose routes and parameters were read from the 2.23.0 source.
+  It also checks Grafana's Jaeger data source now, which nothing had tested.
 
 Not verified:
 

@@ -271,9 +271,12 @@ This publishes Grafana on <http://127.0.0.1:3001> (user `admin`, password in
 4. **Grafana and Jaeger.**
    - Grafana is healthy, its Prometheus data source answers, and the provisioned dashboard has
      its 20 panels.
-   - Jaeger has traces from both APIs, with allow, deny and approval decisions.
+   - Jaeger has traces from both APIs, with allow, deny and approval decisions. The test reads
+     them through Jaeger's API v3 (`/api/v3/services` and `/api/v3/traces`): Jaeger 2.23.0 no
+     longer serves the older `/api/services` and `/api/traces` search.
    - None of the tool arguments the demo sends appears in a gateway trace: the check looks
      for a customer's e-mail address, its domain and a payment id.
+   - Grafana's Jaeger data source passes Grafana's health check.
 5. **Browser tests** (`SMOKE_E2E=1`). Seed a second tenant and run the scenario once, so every
    detail page has data, then run the dashboard's Playwright suite against the stack.
 
@@ -311,7 +314,7 @@ The workflow uses no third-party actions:
 | Check | Where it ran | Result |
 |---|---|---|
 | Both images build (amd64) | Here, Docker 29.9.3 | Passed |
-| Smoke test with `SMOKE_E2E=1`, Grafana and Jaeger checks skipped | Here, with local stand-ins for the Docker Hub images | Passed: 22 of 22 scenario steps, 7 of 7 network checks, 22 of 22 browser tests |
+| Smoke test with `SMOKE_E2E=1`, Grafana checks skipped | Here, with local stand-ins for the Docker Hub images | Passed: 22 of 22 scenario steps, 7 of 7 network checks, the Jaeger checks against the stand-in, 22 of 22 browser tests |
 | Smoke test with the real `postgres`, `valkey`, `prom/prometheus`, `grafana/grafana` and `jaegertracing/jaeger` images | CI only | See the CI run for the commit |
 
 Docker Hub refused pulls from this development environment (HTTP 429). The local runs
@@ -319,10 +322,11 @@ therefore used stand-ins:
 
 - PostgreSQL 16, and Redis 7.0.15 in place of Valkey, built from Ubuntu 24.04 packages;
 - Prometheus and promtool 2.45.3;
-- a small OTLP receiver in place of Jaeger.
+- in place of Jaeger, a small OTLP receiver that also answers the two API v3 queries the smoke
+  test makes, shaped after Jaeger 2.23.0's source.
 
-Grafana was not started locally. Grafana provisioning and the Jaeger checks have run only
-where CI runs them.
+Grafana was not started locally, and the stand-in is not Jaeger. Grafana provisioning, and
+the Jaeger checks against Jaeger itself, have run only in CI.
 
 ## Limitations
 
