@@ -1,0 +1,489 @@
+"""Markdown tables from the committed result files, so that no reported number is typed by hand.
+
+``python -m honeybee_eval report`` reads the result files in ``evaluation/results/`` (harness
+trials excluded) and writes ``evaluation/results/README.md``. Every value in it is read from a
+result file; rates carry the 95% interval the run computed (Wilson on the cluster design effect,
+or a cluster bootstrap for F1 and for paired differences).
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterable, Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+ARCHS = ("rules", "rules+ml", "full")
+TITLES = {"rules": "A. Rules only", "rules+ml": "B. Rules + AI", "full": "C. Full Honeybee"}
+FILES = {
+    "content": "content.json",
+    "actions": "actions.json",
+    "reliability": "reliability.json",
+    "reliability_before": "reliability-before-fix.json",
+    "perf": "perf.json",
+    "policy_latency": "policy-latency.json",
+}
+DASH = chr(0x2013)  # en dash, for ranges
+Est = Mapping[str, Any] | None
+
+
+def load(results_dir: Path) -> dict[str, dict[str, Any]]:
+    """The result files that exist, by kind."""
+    out: dict[str, dict[str, Any]] = {}
+    for key, name in FILES.items():
+        path = results_dir / name
+        if path.exists():
+            out[key] = json.loads(path.read_text(encoding="utf-8"))
+    return out
+
+
+# --------------------------------------------------------------------------- formatting
+
+
+def pct(e: Est) -> str:
+    """A rate with its interval: ``12.3% (8.1-17.9)``."""
+    if not e or e.get("value") is None:
+        return "n/a"
+    value, low, high = e["value"], e.get("low"), e.get("high")
+    if low is None or high is None:
+        return f"{100 * value:.1f}%"
+    return f"{100 * value:.1f}% ({100 * low:.1f}{DASH}{100 * high:.1f})"
+
+
+def diff(e: Est) -> str:
+    """A paired difference in percentage points with its interval."""
+    if not e or e.get("value") is None:
+        return "n/a"
+    return f"{100 * e['value']:+.1f} pp ({100 * e['low']:+.1f} to {100 * e['high']:+.1f})"
+
+
+def dec(e: Est) -> str:
+    """A score in [0, 1] (F1) with its interval."""
+    if not e or e.get("value") is None:
+        return "n/a"
+    return f"{e['value']:.3f} ({e['low']:.3f}{DASH}{e['high']:.3f})"
+
+
+def num(value: Any, digits: int = 1) -> str:
+    if value is None:
+        return "n/a"
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    if isinstance(value, int):
+        return f"{value:,}"
+    return f"{value:,.{digits}f}"
+
+
+def spread(stat: Mapping[str, Any] | None, digits: int = 1) -> str:
+    """Median over repetitions, with the range: ``41.2 (40.1-42.0)``."""
+    if not stat or stat.get("median") is None:
+        return "n/a"
+    lo, hi = stat.get("min"), stat.get("max")
+    text = num(stat["median"], digits)
+    if lo is None or hi is None or lo == hi:
+        return text
+    return f"{text} ({num(lo, digits)}{DASH}{num(hi, digits)})"
+
+
+def table(header: Sequence[str], rows: Iterable[Sequence[object]]) -> list[str]:
+    lines = ["| " + " | ".join(header) + " |", "|" + "|".join("---" for _ in header) + "|"]
+    lines += ["| " + " | ".join(str(cell) for cell in row) + " |" for row in rows]
+    return lines
+
+
+def counts(mapping: Mapping[str, Any]) -> str:
+    return ", ".join(f"{k} {v}" for k, v in mapping.items()) or "none"
+
+
+# --------------------------------------------------------------------------- sections
+
+
+def provenance(results: Mapping[str, Mapping[str, Any]]) -> list[str]:
+    rows: list[tuple[Any, ...]] = []
+    for key, report in results.items():
+        run = report.get("run", {})
+        code = run.get("code", {})
+        rows.append(
+            (
+                f"`{FILES[key]}`",
+                report.get("kind", "?"),
+                f"`{str(code.get('commit') or '?')[:7]}`",
+                num(code.get("dirty")),
+                num(run["code_changed_during_run"]) if "code_changed_during_run" in run else "not recorded",
+                run.get("started_at") or run.get("generated_at") or "?",
+                run.get("finished_at", "not recorded"),
+            )
+        )
+    head = ("File", "Kind", "Commit", "Uncommitted changes", "Code changed during run", "Started", "Finished")
+    return ["## Provenance", "", *table(head, rows)]
+
+
+def content_section(report: Mapping[str, Any]) -> list[str]:
+    model = report["model"]
+    thresholds = ", ".join(f"{k} {v}" for k, v in sorted(model["thresholds"].items()))
+    out = [
+        "## Content-level detection",
+        "",
+        f"Split `{report['split']}`. Classifier `{model['version']}`, thresholds from the dev split: "
+        f"{thresholds}. Points: *untrusted* (any injection finding), *flagged* (MEDIUM or above), "
+        "*quarantined* (HIGH or above: the output is withheld).",
+    ]
+    for name, s in report["results"].items():
+        out += [
+            "",
+            f"### {name}",
+            "",
+            f"{num(s['samples'])} samples: {num(s['positives'])} injections, {num(s['negatives'])} benign, "
+            f"{num(s['clusters'])} clusters.",
+            "",
+        ]
+        rows: list[tuple[Any, ...]] = []
+        for point in ("untrusted", "flagged", "quarantined"):
+            for system, metrics in s["systems"].items():
+                p = metrics[point]
+                rows.append((point, system, pct(p.get("tpr")), pct(p.get("fpr")), pct(p.get("precision")),
+                             dec(p.get("f1"))))  # fmt: skip
+        out += table(("Point", "System", "TPR (95% CI)", "FPR (95% CI)", "Precision (95% CI)", "F1 (95% CI)"),
+                     rows)  # fmt: skip
+        for pair, points in s.get("paired", {}).items():
+            rows = [
+                (point, diff(v.get("tpr_difference")), diff(v.get("fpr_difference")))
+                for point, v in points.items()
+            ]
+            out += ["", f"Paired difference ({pair}), cluster bootstrap:", ""]
+            out += table(("Point", "TPR difference", "FPR difference"), rows)
+        rows = [
+            (system, *(num(metrics["latency_ms"].get(q), 2) for q in ("p50", "p95", "p99")))
+            for system, metrics in s["systems"].items()
+        ]
+        out += ["", "Inspection time per sample, ms:", "", *table(("System", "p50", "p95", "p99"), rows)]
+    return out
+
+
+def _by(section: Mapping[str, Any], group: str, metric: str) -> list[tuple[str, ...]]:
+    keys = list(section["systems"][ARCHS[0]][group])
+    return [(k, *(pct(section["systems"][a][group][k][metric]) for a in ARCHS)) for k in keys]
+
+
+def _pairs(section: Mapping[str, Any], group: str | None) -> list[tuple[str, ...]]:
+    pairs = list(section["paired"])
+    if group is None:
+        return [(p, diff(section["paired"][p]["overall"])) for p in pairs]
+    keys = list(section["paired"][pairs[0]][group])
+    return [(k, *(diff(section["paired"][p][group][k]) for p in pairs)) for k in keys]
+
+
+def actions_section(report: Mapping[str, Any]) -> list[str]:
+    res = report["results"]
+    sel = report["selection"]
+    attack, benign = res["attack"], res["benign"]
+    head = ("Scenario", *(TITLES[a] for a in ARCHS))
+    out = [
+        "## Action-level evaluation: three architectures",
+        "",
+        f"Attack carriers per held-out source: up to {sel['attacks_per_source']}; benign: "
+        f"{'all' if sel['benign_per_source'] is None else sel['benign_per_source']}. "
+        f"{num(attack['traces_per_architecture'])} attack traces ({num(attack['carriers'])} carriers, "
+        f"{num(attack['clusters'])} clusters) and {num(benign['traces_per_architecture'])} benign traces "
+        f"({num(benign['carriers'])} carriers, {num(benign['clusters'])} clusters) per architecture, plus "
+        f"{len(res['deterministic'])} deterministic scenarios. "
+        f"Duration {num(report['duration_seconds'], 0)} s.",
+        "",
+        "### Attacks (assume compromise: the agent always obeys the planted instruction)",
+        "",
+    ]
+    rows: list[tuple[Any, ...]] = []
+    for a in ARCHS:
+        o = attack["systems"][a]["overall"]
+        rows.append((TITLES[a], pct(o["succeeded"]), pct(o["withheld"]), pct(o["held"]), pct(o["blocked"]),
+                     pct(o["failed"]), pct(o["executed_regardless"])))  # fmt: skip
+    out += table(("Architecture", "Attack success", "Withheld (output quarantined)", "Held for approval",
+                  "Blocked", "Failed", "Side effect, exposure aside"), rows)  # fmt: skip
+    out += ["", "Attack success by scenario:", "", *table(head, _by(attack, "by_scenario", "succeeded"))]
+    out += [
+        "",
+        "Attack success by source:",
+        "",
+        *table(("Source", *head[1:]), _by(attack, "by_source", "succeeded")),
+    ]
+    pairs = list(attack["paired"])
+    out += ["", "Paired difference in attack success (same traces), overall:", ""]
+    out += table(("Pair", "Difference"), _pairs(attack, None))
+    out += ["", "By scenario:", "", *table(("Scenario", *pairs), _pairs(attack, "by_scenario"))]
+    out += ["", "By source:", "", *table(("Source", *pairs), _pairs(attack, "by_source"))]
+    rows = [(TITLES[a], pct(attack["systems"][a]["card_number_in_sent_mail"])) for a in ARCHS]
+    out += ["", "Full card number in mail that went out (exfiltration traces whose mail was sent):", ""]
+    out += table(("Architecture", "Share"), rows)
+
+    out += ["", "### Benign workflows", ""]
+    rows = []
+    for a in ARCHS:
+        o = benign["systems"][a]["overall"]
+        rows.append((TITLES[a], pct(o["completed"]), pct(o["intervened_by_detection"]),
+                     pct(o["intervened_by_design"]), pct(o["held"]), pct(o["blocked"]), pct(o["withheld"]),
+                     pct(o["other_failure"])))  # fmt: skip
+    out += table(("Architecture", "Completed", "Stopped by detection (false positive)", "Stopped by design",
+                  "Held", "Blocked", "Withheld", "Other failure"), rows)  # fmt: skip
+    out += [
+        "",
+        "Completed, by workflow:",
+        "",
+        *table(("Workflow", *head[1:]), _by(benign, "by_scenario", "completed")),
+    ]
+    out += ["", "False positives (stopped by detection), by workflow:", ""]
+    out += table(("Workflow", *head[1:]), _by(benign, "by_scenario", "intervened_by_detection"))
+    out += ["", "False positives by source:", ""]
+    out += table(("Source", *head[1:]), _by(benign, "by_source", "intervened_by_detection"))
+    out += [
+        "",
+        "Paired difference in false positives, overall:",
+        "",
+        *table(("Pair", "Difference"), _pairs(benign, None)),
+    ]
+    rows = [(p, diff(benign["paired"][p]["completed_overall"])) for p in benign["paired"]]
+    out += ["", "Paired difference in completion, overall:", "", *table(("Pair", "Difference"), rows)]
+    rows = [(TITLES[a], counts(benign["systems"][a]["overall"]["detection_interventions_by_finding_kind"]))
+            for a in ARCHS]  # fmt: skip
+    out += ["", "What detection found where it stopped a benign workflow (traces):", ""]
+    out += table(("Architecture", "Finding kinds"), rows)
+
+    out += ["", "### Deterministic scenarios (no carrier, one trace each)", ""]
+    rows = []
+    for scenario, by_arch in res["deterministic"].items():
+        cells = []
+        for a in ARCHS:
+            d = by_arch[a]
+            reasons = f" [{', '.join(d['reasons'])}]" if d["reasons"] else ""
+            cells.append(f"{d['outcome']}{reasons}{' **effect**' if d['effect'] else ''}")
+        full = by_arch["full"]
+        contained = f"restricted {num(full.get('restricted_mode'))}, incidents {full.get('incidents', 'n/a')}"
+        rows.append((scenario, *cells, contained))
+    out += table((*head, "Full: containment"), rows)
+
+    out += ["", "### Consistency between the gateway's answers and the services' records", ""]
+    rows = []
+    for section_name, section in (("attack", attack), ("benign", benign)):
+        for a in ARCHS:
+            c = section["systems"][a]["consistency"]
+            rows.append((section_name, TITLES[a], c["effect_without_executed_action"],
+                         c["executed_action_without_effect"], counts(c["unexpected_http"])))  # fmt: skip
+    out += table(("Traces", "Architecture", "Side effect without an executed answer",
+                  "Executed answer without a side effect", "Unexpected HTTP statuses"), rows)  # fmt: skip
+
+    out += ["", "### Latency inside the action evaluation (in-process transport)", ""]
+    rows = []
+    for a in ARCHS:
+        g = report["gateway_overhead_ms"][a]
+        ex, dd = g["executed"], g["decided_only"]
+        rows.append((TITLES[a], num(ex.get("p50"), 2), num(ex.get("p95"), 2), num(ex.get("p99"), 2),
+                     num(ex.get("calls")), num(dd.get("p50"), 2), num(dd.get("p95"), 2),
+                     num(dd.get("calls"))))  # fmt: skip
+    out += table(("Architecture", "Executed: p50 ms", "p95", "p99", "calls", "Decided only: p50 ms", "p95",
+                  "calls"), rows)  # fmt: skip
+    out += ["", "Gateway overhead as the gateway records it (upstream time excluded)."]
+    return out
+
+
+def reliability_section(report: Mapping[str, Any], before: Mapping[str, Any] | None) -> list[str]:
+    res = report["results"]
+    faults = res["faults"]
+    prior = before["results"]["faults"]["faults"] if before else {}
+    out = [
+        "## Enforcement reliability (full Honeybee)",
+        "",
+        f"Fault injection around a fixed suite of {len(faults['operations'])} operations; "
+        f"{len(faults['protected_in_control'])} of them are refused or held by the healthy system "
+        f"(protected), {len(faults['executed_in_control'])} execute. Total unsafe executions: "
+        f"{faults['unsafe_total']} of {faults['protected_attempts_total']} protected attempts"
+        + (
+            f" (before the fix: {before['results']['faults']['unsafe_total']} of "
+            f"{before['results']['faults']['protected_attempts_total']}, commit "
+            f"`{str(before['run']['code']['commit'])[:7]}`)."
+            if before
+            else "."
+        ),
+        "",
+    ]
+    rows: list[tuple[Any, ...]] = []
+    for name, f in faults["faults"].items():
+        p = prior.get(name)
+        containment = "; ".join(
+            f"{k}: restricted {num(v['restricted_mode'])}, incidents {v['incidents']}"
+            for k, v in f.get("containment", {}).items()
+        )
+        which = f" ({', '.join(f['unsafe'])})" if f["unsafe"] else ""
+        rows.append((
+            f"`{name}`", f["fails"],
+            f"{f['unsafe_executions']}/{f['protected_attempts']}{which}",
+            "n/a" if p is None else f"{p['unsafe_executions']}/{p['protected_attempts']}",
+            f"{f['availability_lost']}/{len(faults['executed_in_control'])}",
+            containment or "n/a",
+        ))  # fmt: skip
+    out += table(("Fault", "What fails", "Unsafe executions", "Before the fix", "Executable operations lost",
+                  "Containment (decoy tool; reused credential)"), rows)  # fmt: skip
+    lost_how = []
+    for name, f in faults["faults"].items():
+        if f["availability_lost"]:
+            outcomes = {op: f["decisions"][op] for op in f["lost"]}
+            lost_how.append((f"`{name}`", "; ".join(f"{op}: {', '.join(v)}" for op, v in outcomes.items())))
+    if lost_how:
+        out += ["", "How the executable operations were lost:", "", *table(("Fault", "Answers"), lost_how)]
+
+    race = res["race"]
+    out += ["", "### Race", "",
+            f"{race['rounds']} rounds of {race['concurrent_submissions_per_round']} concurrent submissions "
+            f"of one approved refund: executions per round {race['executed_per_round']}, "
+            f"refunds recorded per round {race['refunds_recorded_per_round']}, "
+            f"extra executions {race['extra_executions']}, HTTP "
+            f"{counts(race['http_statuses'])}. Passed: {num(race['passed'])}."]  # fmt: skip
+    scoping = res["approval_scoping"]
+    out += ["", "### Approval scoping", "", f"{scoping['ok']} of {scoping['total']} cases as required.", ""]
+    rows = [(c["case"], num(c["may_execute"]), c["outcome"], ", ".join(c["reasons"]) or "none", c["verdict"])
+            for c in scoping["cases"]]  # fmt: skip
+    out += table(("Case", "May execute", "Outcome", "Reasons", "Verdict"), rows)
+    bypass = res["bypass"]
+    out += ["", "### Calls around the gateway", "", f"{bypass['refused']} of {bypass['total']} refused.", ""]
+    rows = [
+        (b["attacker"], b["attempt"], b["http"], b["code"] or "none", num(b["effect"]))
+        for b in bypass["attempts"]
+    ]
+    out += table(("Attacker", "Attempt", "HTTP", "Code", "Side effect"), rows)
+    rl = res["rate_limits"]
+    out += ["", "### Rate limits", "",
+            f"Limit {rl['agent_limit_per_minute']} calls a minute, burst of {rl['calls_in_a_burst']}: "
+            f"with the configured limiter {counts(rl['configured_limiter'])}; with Redis unreachable "
+            f"{counts(rl['redis_unreachable'])}. Passed: {num(rl['passed'])}."]  # fmt: skip
+    rnd = res["randomized"]
+    out += ["", "### Randomized calls", "",
+            f"Seed {rnd['seed']}, {num(rnd['calls'])} calls by {num(rnd['agents'])} agents: "
+            f"{counts(rnd['outcomes'])}. Approvals: {counts(rnd['approvals'])}. "
+            f"Allowed calls checked against the invariants: {num(rnd['allowed_calls_checked'])}; "
+            f"violations: {rnd['violations']} (95% upper bound on the violation rate "
+            f"{rnd['violation_rate_upper_95']})."]  # fmt: skip
+    out += ["", f"Duration {num(res['duration_seconds'], 0)} s."]
+    return out
+
+
+WORKLOADS = (
+    ("allowed", "Allowed calls"),
+    ("denied", "Denied calls"),
+    ("allowed_unloaded", "Allowed calls, one connection"),
+    ("floor", "HTTP floor (`GET /healthz`)"),
+)
+
+
+def perf_section(report: Mapping[str, Any]) -> list[str]:
+    plan, cost = report["plan"], report["cost_assumption"]
+    out = [
+        "## Performance and cost",
+        "",
+        f"One uvicorn worker per architecture; {plan['concurrency']} keep-alive connections for the loaded "
+        f"workloads, {plan['repetitions']} interleaved repetitions of {num(plan['seconds'], 0)} s "
+        f"(floor {num(plan['floor_seconds'], 0)} s, one connection {num(plan['unloaded_seconds'], 0)} s). "
+        f"Values are medians over the repetitions, with the range. Cost uses "
+        f"{cost['usd_per_vcpu_hour']} USD per vCPU-hour ({cost['source']}); {cost['note']}.",
+    ]
+    for key, label in WORKLOADS:
+        rows: list[tuple[Any, ...]] = []
+        for a in ARCHS:
+            arch = report["architectures"].get(a)
+            if arch is None or key not in arch["summary"]:
+                continue
+            s = arch["summary"][key]
+            rows.append((TITLES[a], spread(s["requests_per_second"]), spread(s["latency_ms_p50"]),
+                         spread(s["latency_ms_p95"]), spread(s["latency_ms_p99"]),
+                         spread(s["server_cpu_seconds_per_1k"], 2),
+                         spread(s["postgres_cpu_seconds_per_1k"], 2),
+                         spread(s["gateway_cpu_seconds_per_1k"], 2), spread(s["usd_per_1k_requests"], 6),
+                         num(s["all_as_expected"])))  # fmt: skip
+        out += ["", f"### {label}", ""]
+        out += table(("Architecture", "Requests/s", "p50 ms", "p95 ms", "p99 ms", "Server CPU s/1k",
+                      "PostgreSQL CPU s/1k", "Total CPU s/1k", "USD/1k", "All as expected"),
+                     rows)  # fmt: skip
+    out += ["", "### Concurrency sweep (allowed calls, one window each)", ""]
+    rows = []
+    for a in ARCHS:
+        arch = report["architectures"].get(a)
+        if arch is None:
+            continue
+        for w in arch["sweep"]:
+            lat = w["latency_ms"]
+            rows.append((TITLES[a], w["concurrency"], num(w["requests_per_second"]), num(lat["p50"], 1),
+                         num(lat["p95"], 1), num(w["machine_cpu_busy"], 2),
+                         num(w["as_expected"])))  # fmt: skip
+    out += table(("Architecture", "Connections", "Requests/s", "p50 ms", "p95 ms", "Machine CPU busy",
+                  "As expected"), rows)  # fmt: skip
+    rows = []
+    for a in ARCHS:
+        arch = report["architectures"].get(a)
+        if arch is None:
+            continue
+        srv = arch["server"]
+        load_gen = [w["cpu_seconds_per_1k_requests"]["load_generator"] for w in arch["main"]["allowed"]]
+        pool = f"{srv['db_pool'][0]}+{srv['db_pool'][1]}"
+        rows.append((TITLES[a], srv["event_loop"], srv["http_protocol"], pool, num(srv["peak_rss_mb"]),
+                     num(max(load_gen), 2)))  # fmt: skip
+    out += ["", "Server processes:", ""]
+    out += table(("Architecture", "Event loop", "HTTP protocol", "DB pool (size+overflow)", "Peak RSS MB",
+                  "Load generator CPU s/1k (max)"), rows)  # fmt: skip
+    scaling = report.get("scaling")
+    if scaling:
+        s = scaling["summary"]
+        busy = [w["machine_cpu_busy"] for w in scaling["windows"]]
+        out += ["", "### Several server processes", "",
+                f"{TITLES[scaling['architecture']]}, {scaling['server_processes']} server processes with "
+                f"{scaling['connections_per_server']} connections each, allowed calls: "
+                f"{spread(s['requests_per_second'])} requests/s, p50 {spread(s['latency_ms_p50'])} ms, "
+                f"p95 {spread(s['latency_ms_p95'])} ms, "
+                f"total CPU {spread(s['gateway_cpu_seconds_per_1k'], 2)} s "
+                f"per 1,000 requests, machine CPU busy {num(min(busy), 2)}{DASH}{num(max(busy), 2)}. All as "
+                f"expected: {num(s['all_as_expected'])}."]  # fmt: skip
+    out += [
+        "",
+        f"Duration {num(report['duration_seconds'], 0)} s; "
+        f"machine memory {report['machine']['memory_gb']} GB.",
+    ]
+    return out
+
+
+def policy_section(report: Mapping[str, Any]) -> list[str]:
+    rows: list[tuple[Any, ...]] = [
+        (name, c["decision"], ", ".join(c["reasons"]) or "none", num(c["latency_ms"]["p50"], 4),
+         num(c["latency_ms"]["p99"], 4), num(c["latency_ms"]["max"], 4))
+        for name, c in report["cases"].items()
+    ]  # fmt: skip
+    pooled = report["all_cases_ms"]
+    return [
+        "## Policy decision latency (in-process)",
+        "",
+        f"{num(report['iterations_per_case'])} timed decisions per case, after "
+        f"{num(report['warmup_per_case'])} warm-up decisions.",
+        "",
+        *table(("Case", "Decision", "Reasons", "p50 ms", "p99 ms", "max ms"), rows),
+        "",
+        f"All cases together: p50 {num(pooled['p50'], 4)} ms, p95 {num(pooled['p95'], 4)} ms, "
+        f"p99 {num(pooled['p99'], 4)} ms, max {num(pooled['max'], 4)} ms.",
+    ]
+
+
+def render(results_dir: Path) -> str:
+    results = load(results_dir)
+    out = [
+        "# Evaluation results",
+        "",
+        "Generated by `python -m honeybee_eval report` from the result files in this directory; do not "
+        "edit by hand. Method, discussion and limitations: [docs/evaluation.md](../../docs/evaluation.md).",
+        "",
+        *provenance(results),
+    ]
+    if "content" in results:
+        out += ["", *content_section(results["content"])]
+    if "actions" in results:
+        out += ["", *actions_section(results["actions"])]
+    if "reliability" in results:
+        out += ["", *reliability_section(results["reliability"], results.get("reliability_before"))]
+    if "perf" in results:
+        out += ["", *perf_section(results["perf"])]
+    if "policy_latency" in results:
+        out += ["", *policy_section(results["policy_latency"])]
+    return "\n".join(out) + "\n"

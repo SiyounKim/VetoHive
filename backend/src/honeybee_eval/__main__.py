@@ -228,6 +228,35 @@ def _perf(args: argparse.Namespace) -> int:
     return 0
 
 
+def _policy_latency(args: argparse.Namespace) -> int:
+    from honeybee_eval import policy_latency, runinfo
+
+    run_info = runinfo.describe(Path.cwd())
+    body = policy_latency.run(iterations=args.iterations)
+    report = {
+        "run": runinfo.finish(run_info, Path.cwd()),
+        "kind": "policy_latency",
+        "method": (policy_latency.__doc__ or "").strip(),
+        **body,
+    }
+    out_dir = args.root / "results"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / "policy-latency.json"
+    path.write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8")
+    print(f"wrote {path} ({body['duration_seconds']:.0f} s)", file=sys.stderr)
+    return 0
+
+
+def _report(args: argparse.Namespace) -> int:
+    from honeybee_eval import report
+
+    results = args.root / "results"
+    path = args.output or results / "README.md"
+    path.write_text(report.render(results), encoding="utf-8")
+    print(f"wrote {path}", file=sys.stderr)
+    return 0
+
+
 def _manifests(datasets_dir: Path) -> dict[str, object]:
     manifests: dict[str, object] = {}
     for name in ("synthetic-v1", "agentdojo", "injecagent"):
@@ -300,6 +329,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--output", help="result file name without .json (default: perf)")
     p.add_argument("--quick", action="store_true", help="harness check: short windows, writes perf-trial")
     p.set_defaults(run=_perf)
+
+    p = sub.add_parser("policy-latency", help="in-process latency of one policy decision")
+    p.add_argument("--iterations", type=int, default=20_000, help="timed decisions per case")
+    p.set_defaults(run=_policy_latency)
+
+    p = sub.add_parser("report", help="write the results tables (results/README.md) from the result files")
+    p.add_argument("--output", type=Path, help="where to write them (default: results/README.md)")
+    p.set_defaults(run=_report)
 
     args = parser.parse_args(argv)
     return int(args.run(args))
