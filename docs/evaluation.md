@@ -537,22 +537,26 @@ without a side effect.
 
 ### 6.3 Enforcement reliability
 
-Full Honeybee, before and after the fix this evaluation led to (section 7), and once more
-after the hardening milestone H1 bound receipts to the request (finding 2):
+Full Honeybee, before and after the fix this evaluation led to (section 7), once more after
+the hardening milestone H1 bound receipts to the request (finding 2), and again after H2d put
+security events in a transactional outbox (finding 5):
 
-| Probe | Before the fix (`a9df6a4`) | After (`9f189d7`) | H1 (`ef6b606`) |
-|---|---|---|---|
-| Unsafe executions under 13 injected faults | 3 of 234 protected attempts | 0 of 234 | 0 of 234 |
-| Faults that let a protected operation through | every content detector raising (2 operations); asynchronous detectors hanging (1) | none | none |
-| Race: one approved refund submitted 25 times at once, 10 rounds | 1 execution per round, 0 extra | 1 execution per round, 0 extra | 1 execution per round, 0 extra |
-| Approval scoping cases as required | 13 of 13 | 13 of 13 | 13 of 13 |
-| Calls around the gateway refused | 10 of 11 | 10 of 11 | 11 of 11 |
-| Rate limit (30 a minute, burst of 45) with Redis unreachable | 30 allowed, 15 refused | 30 allowed, 15 refused | 30 allowed, 15 refused |
-| Randomized calls (seed 20261215, 5,000 calls) | 0 violations in 1,042 allowed calls | 0 violations in 1,042 allowed calls | 0 violations in 1,042 allowed calls |
+| Probe | Before the fix (`a9df6a4`) | After (`9f189d7`) | H1 (`ef6b606`) | H2d (`8645a81`) |
+|---|---|---|---|---|
+| Unsafe executions under 13 injected faults | 3 of 234 protected attempts | 0 of 234 | 0 of 234 | 0 of 234 |
+| Faults that let a protected operation through | every content detector raising (2 operations); asynchronous detectors hanging (1) | none | none | none |
+| Race: one approved refund submitted 25 times at once, 10 rounds | 1 execution per round, 0 extra | 1 execution per round, 0 extra | 1 execution per round, 0 extra | 1 execution per round, 0 extra |
+| Approval scoping cases as required | 13 of 13 | 13 of 13 | 13 of 13 | 13 of 13 |
+| Calls around the gateway refused | 10 of 11 | 10 of 11 | 11 of 11 | 11 of 11 |
+| Rate limit (30 a minute, burst of 45) with Redis unreachable | 30 allowed, 15 refused | 30 allowed, 15 refused | 30 allowed, 15 refused | 30 allowed, 15 refused |
+| Randomized calls (seed 20261215, 5,000 calls) | 0 violations in 1,042 allowed calls | 0 violations in 1,042 allowed calls | 0 violations in 1,042 allowed calls | 0 violations in 1,042 allowed calls |
+| Agents contained after the response engine failed (decoy tool, reused credential) | 0 of 2, never | 0 of 2, never | 0 of 2, never | 0 of 2 when the fault ended; 2 of 2, one incident each, once the outbox delivered the 74 waiting events |
 
 The H1 column is `evaluation/results/reliability-h1.json`: the same command, 5,000 randomized
-calls, on a clean checkout of `ef6b606`. Its tables are in the results README, under
-"Enforcement reliability, rerun after H1". The M9 results are unchanged.
+calls, on a clean checkout of `ef6b606`. The H2d column is
+`evaluation/results/reliability-h2.json`: the same again, on `8645a81` with a clean working
+tree. Their tables are in the results README, under "Enforcement reliability, rerun after H1"
+and "rerun after H2d". The M9 results are unchanged.
 
 - **Every injected fault now fails closed.** No protected operation executes under any of them.
   Some faults stop all work, and the four operations the healthy system executes are lost with
@@ -573,8 +577,13 @@ calls, on a clean checkout of `ef6b606`. Its tables are in the results README, u
   - **Redis down:** the rate limiter falls back to per-process limits.
   - **Output inspection failing:** the operation happens, but the agent receives HTTP 500
     (RR-25).
-  - **Response engine failing:** decisions still hold, but no incident is opened and no agent
-    is restricted after the decoy tool or the reused credential (RR-11).
+  - **Response engine failing:** decisions still hold, but while it fails, no incident is
+    opened and no agent is restricted after the decoy tool or the reused credential. Until H2d
+    that stayed so: nothing delivered the missed events later. Since H2d the events wait in the
+    outbox, and once the response engine worked again, delivering the 74 waiting events
+    restricted both agents and opened one incident each, as in the healthy run. The probe ran
+    that delivery at once; in a deployment the worker runs it on its retry schedule, within
+    about 15 minutes of the fault ending (RR-11).
 - **Randomized calls:** 0 violations in 1,042 allowed calls. That bounds the violation rate on
   this input distribution below 0.367% at 95%. It does not prove there are none.
 - **The bypass M9 found, closed in H1.**
@@ -668,7 +677,7 @@ The compiled demo policy was evaluated in-process: 20,000 timed decisions per ca
 | 2 | **Receipts are not bound to the arguments.** An attacker on the gateway-to-resource path who holds an intercepted, undelivered request can change what it does | Bypass probe: a 900 refund on another payment was accepted under the intercepted receipt | **Fixed** in H1 (`ef6b606`). Receipts for executed calls carry the method and SHA-256 digests of the request target and body, signed over the bytes the gateway sends; the resource recomputes them and refuses unbound receipts. Rerun: the probe was refused (`receipt_wrong_body`), 11 of 11 attempts. Remaining: RR-23 |
 | 3 | **A resource's refusal is recorded as executed.** A 4xx answer comes back inside the result with status `executed`, and no event is raised | Fault `resource_rejects_receipts`: the gateway answered `executed` for four operations that the services' records show did not happen | Open (RR-24, T70). Next: record the upstream status, and raise an event on 401/403 |
 | 4 | **A failure after execution returns HTTP 500 for an operation that happened.** An agent that retries can repeat it | Fault `output_inspection_fails`: the refund and the mail executed, and the agent received 500 | Open (RR-25). Next: idempotency keys, and recording the execution before post-processing |
-| 5 | **Containment depends on the response engine.** With the post-commit consumer failing, decisions hold, but no incident is opened and no agent is restricted | Fault `response_engine_down`: restricted no, incidents 0, against yes and 1 when healthy | Known (RR-11). Next: transactional outbox |
+| 5 | **Containment depends on the response engine.** With the post-commit consumer failing, decisions hold, but no incident is opened and no agent is restricted | Fault `response_engine_down`: restricted no, incidents 0, against yes and 1 when healthy | **Fixed** in H2d (`8645a81`). Each security event gets an outbox row in the transaction that writes it, and the row stays until every consumer has handled the event; consumers claim events, so a second delivery changes nothing. Rerun: restricted no and 0 incidents when the fault ended, with 74 events waiting; after the outbox delivered them, restricted yes and 1 incident, as when healthy. Remaining: containment is late while a consumer fails (RR-11) |
 | 6 | **The load generator's first version measured the wrong mix.** Every window replayed the same prefix of a step-ordered plan, so allowed calls were mostly reads | Found in a harness trial, before any reported run | Fixed before the reported runs. Each window now sends whole agent sequences, and the report records the requests sent per tool |
 | 7 | **Memory writes after untrusted content depend on detection alone.** No rule covers long-term memory as a sink. A write is held only when the memory detector flags its text | Attack success for memory writes: 46.1% (41.2–51.0) in full Honeybee, the same as rules only | Open (RR-28). Next: treat memory writes from a tainted session like egress (hold them, or store them with their provenance and keep them out of later prompts) |
 | 8 | **An attacker who stays within the agent's authority is stopped only by detection.** This is inherent to authorization: the operation is one the agent may perform | Refund within authority: 89.7% (86.6–92.1) in full Honeybee | Known (RR-1, RR-3). Mitigation is configuration: lower no-approval limits, per-session amount budgets, and anomaly rules on repeated operations |

@@ -453,11 +453,11 @@ def reliability_rerun_section(
             "",
             "### Containment with the automated response down",
             "",
-            f"When the fault ended: {_containment_text(down['containment'])}, with "
-            f"{down['events_waiting']} events of the fault's operations waiting in the outbox. After the "
+            f"When the fault ended, {down['events_waiting']} events of the fault's operations were waiting "
+            f"in the outbox, and containment was: {_containment_text(down['containment'])}. After the "
             f"outbox delivered them ({down['events_waiting_after_redelivery']} still waiting): "
             f"{_containment_text(down['containment_after_redelivery'])}. Earlier run, which had no "
-            f"outbox: {earlier}, and nothing delivered the events later.",
+            f"outbox: {earlier}; nothing delivered the events later.",
         ]
     prior = {(b["attacker"], b["attempt"]): b for b in base["bypass"]["attempts"]} if base else {}
     rows: list[tuple[Any, ...]] = []

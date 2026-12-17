@@ -103,10 +103,10 @@ def test_the_h2_rerun_shows_containment_recovered_by_the_outbox() -> None:
     assert "(`reliability-h1.json`, commit `aaaaaaa`)" in text
     assert "The `response_engine_down` fault changed with H2d." in text
     assert (
-        "When the fault ended: decoy_tool: restricted no, incidents 0, with 9 events of the fault's operations "
-        "waiting in the outbox. After the outbox delivered them (0 still waiting): decoy_tool: restricted yes, "
-        "incidents 1. Earlier run, which had no outbox: decoy_tool: restricted no, incidents 0, and nothing "
-        "delivered the events later."
+        "When the fault ended, 9 events of the fault's operations were waiting in the outbox, and containment "
+        "was: decoy_tool: restricted no, incidents 0. After the outbox delivered them (0 still waiting): "
+        "decoy_tool: restricted yes, incidents 1. Earlier run, which had no outbox: decoy_tool: restricted no, "
+        "incidents 0; nothing delivered the events later."
     ) in text
 
 
