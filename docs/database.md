@@ -82,10 +82,10 @@ row-level security in that tenant's context.
 
 | Data | Stored as |
 |---|---|
-| Connector credentials, webhook signing secrets, tenant delegation secrets | AES-256-GCM, with the key version in the ciphertext and the tenant and object bound in as associated data. Keys come from `HONEYBEE_ENCRYPTION_KEYS`; the highest version encrypts, older ones still decrypt |
+| Connector credentials, webhook signing secrets, tenant delegation secrets, users' TOTP secrets | AES-256-GCM, with the key version in the ciphertext and the tenant and object bound in as associated data. Keys come from `HONEYBEE_ENCRYPTION_KEYS`; the highest version encrypts, older ones still decrypt |
 | Agent API key secrets | HMAC-SHA256 under `HONEYBEE_API_KEY_PEPPER`; the secret is shown once |
 | Honeytoken values | HMAC-SHA256 under `HONEYBEE_HONEYTOKEN_HMAC_KEY`, plus a six-character hint; the value is shown once |
-| Dashboard session and CSRF tokens | SHA-256 |
+| Dashboard session, CSRF and sign-in challenge tokens | SHA-256 |
 | User passwords | Argon2id |
 | Tool-call arguments | A redacted copy, with every data type the DLP detectors recognise masked (credentials, card numbers, national ids, e-mail addresses, phone numbers, IBANs), and the SHA-256 of the canonical original. Personal data the detectors do not recognise, such as names, stays readable |
 | Tool outputs | SHA-256 only. The output goes to the agent and is not kept |
@@ -138,6 +138,7 @@ what they point to and so writes stay cheap: `security_events.tool_call_id`,
 | `0004_response_integrity` | One open incident per correlation key, one pending proposal per agent and action, webhook secret fingerprints |
 | `0005_llm_proxy` | LLM proxy bookkeeping on `llm_requests`: budget reservation, outcome, digests, a stable sequence |
 | `0006_retention` | `tenant_retention` (with its row-level security and bounds) and the `ix_audit_log_checkpoints` index |
+| `0007_mfa` | The second factor: `tenants.mfa_required`, the TOTP and challenge columns of `users`, `user_sessions.mfa_verified` |
 
 Apply them with `honeybee migrate` (the Compose `migrate` service runs it as `honeybee_owner`
 before the API starts). Each migration has a downgrade; downgrading `0002` removes the
@@ -209,6 +210,7 @@ One row per customer organisation. Every other table hangs off it. Created by th
 | `plan` | varchar(32) | no |  |
 | `settings` | jsonb | no | Not used by the current code (reserved) |
 | `delegation_secret_enc` | text | yes | AES-256-GCM ciphertext of the HS256 secret that verifies user-context tokens |
+| `mfa_required` | boolean | no | Every user needs a second factor: until they have one, their sessions reach only the sign-in and set-up routes ([api.md](api.md#dashboard-sign-in)) |
 | `created_at` | timestamptz | no |  |
 | `updated_at` | timestamptz | no |  |
 
@@ -246,6 +248,11 @@ Dashboard users: the tenant's security team, not the end users agents act for.
 | `failed_login_count` | integer | no | Consecutive failures; the account locks at `login_max_failures` |
 | `locked_until` | timestamptz | yes | Lockout expiry |
 | `last_login_at` | timestamptz | yes |  |
+| `totp_secret_enc` | text | yes | AES-256-GCM ciphertext of the TOTP secret, bound to the tenant and user. Set while the user is setting it up; it counts only once `totp_enabled_at` is set |
+| `totp_enabled_at` | timestamptz | yes | When the second factor was turned on; null means the user has none |
+| `totp_last_step` | bigint | yes | The 30-second step of the last accepted code. A code for this step or an earlier one is refused, so each code works once |
+| `mfa_challenge_hash` | varchar(64) | yes | SHA-256 of the one-time challenge issued after a correct password, for the code step. Cleared when it is used or the account locks |
+| `mfa_challenge_expires_at` | timestamptz | yes | Five minutes after the password step |
 | `created_at` | timestamptz | no |  |
 | `updated_at` | timestamptz | no |  |
 
@@ -266,6 +273,7 @@ Server-side dashboard sessions. The cookie holds a random token; only its hash i
 | `last_seen_at` | timestamptz | no | For the idle timeout |
 | `expires_at` | timestamptz | no | Absolute timeout |
 | `revoked_at` | timestamptz | yes | Set at sign-out |
+| `mfa_verified` | boolean | no | The session was opened with a code, or the user turned the second factor on in it. Counts only while the user still has one |
 | `ip` | varchar(64) | yes |  |
 | `user_agent` | varchar(256) | yes |  |
 

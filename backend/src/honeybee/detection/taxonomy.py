@@ -59,6 +59,7 @@ CATEGORIES: dict[str, CategoryInfo] = {
     "decoy_interaction": CategoryInfo("Decoy resource interaction", ("AML.T0053",), ("LLM06:2025",)),
     # Platform events (not model-specific attacks)
     "authentication_failure": CategoryInfo("Authentication failure", (), ()),
+    "authentication_weakened": CategoryInfo("Authentication weakened", (), ()),
     "policy_violation": CategoryInfo("Policy violation", (), ("LLM06:2025",)),
 }
 

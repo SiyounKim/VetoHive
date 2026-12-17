@@ -71,6 +71,12 @@ async def user_principal(request: Request) -> UserPrincipal:
 
 def require(permission: str) -> Callable[..., Coroutine[Any, Any, UserPrincipal]]:
     async def dep(principal: UserPrincipal = Depends(user_principal)) -> UserPrincipal:
+        # The tenant requires a second factor and this session has not passed one: nothing but
+        # the auth routes (which take user_principal directly) until it is set up.
+        if principal.mfa_setup_required:
+            raise ApiError(
+                403, "mfa_required", "Your organization requires two-factor authentication: set it up first"
+            )
         if not has_permission(principal.roles, permission):
             raise ApiError(403, "forbidden", f"Missing permission {permission}")
         return principal

@@ -98,6 +98,7 @@ The table lists every package that installs on Linux. "Direct" means `backend/py
 | `referencing` | MIT | jsonschema, jsonschema-specifications |
 | `requests` | Apache-2.0 | OTLP exporters (`otel`) |
 | `rpds-py` | MIT | jsonschema, referencing |
+| `segno` | BSD-3-Clause | direct. Draws the QR code for TOTP enrolment as SVG; pure Python, no dependencies |
 | `sniffio` | MIT OR Apache-2.0 | anthropic |
 | `sqlalchemy` | MIT | direct, alembic |
 | `starlette` | BSD-3-Clause | fastapi |

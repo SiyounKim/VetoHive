@@ -22,10 +22,17 @@ permission on every request, so a hand-crafted request gets the same answer as a
 | | Audit log | The hash-chained audit trail, with on-demand chain verification | `audit:read` |
 | Analyze | Usage and cost | Tool calls and LLM tokens per UTC day, estimated LLM cost by agent and by model | `metrics:read` |
 | | Detection | Findings by source (detectors and deterministic controls), why tool calls were denied, LLM proxy outcomes, and the share of analyst-labelled findings that were confirmed, with a 95% Wilson interval | `metrics:read` |
-| Administer | Users | Create users, change roles, disable or enable accounts | `users:manage` |
-| | Tenant | Organization details and the tenant-wide kill switch | `metrics:read`, `tenant:kill_switch` |
+| Administer | Users | Create users, change roles, disable or enable accounts, see who has a second factor and reset a lost one | `users:manage` |
+| | Tenant | Organization details, the tenant-wide kill switch, the two-factor requirement, and how long each kind of record is kept (retention windows) | `metrics:read`, `tenant:kill_switch`, `tenant:manage`; `audit:read` to see the retention windows |
+| | Account security | Turn the user's own second factor on (QR code or key, then the password and a code) or off | any signed-in user |
 
 While the kill switch is engaged, every page shows a banner with the reason.
+
+**Two-factor sign-in.** For a user with a second factor, sign-in asks for the code from the
+authenticator app after the password. While the tenant requires a second factor, a user
+without one sees only Account security, with a banner, until they turn one on; the API refuses
+every other admin route to such a session (`403 mfa_required`), so the dashboard's hold is a
+convenience, not the control ([ADR-0010](adr/0010-totp-second-factor.md)).
 
 ## Architecture
 
@@ -66,13 +73,14 @@ flowchart LR
 | Untrusted text | Agent justifications, tool arguments, evidence and documents are shown in a dashed *untrusted* frame. They are never turned into links |
 | Invisible characters | Bidi overrides (Trojan Source), zero-width characters, tag characters (ASCII smuggling), variation selectors and C0/C1 controls are shown as visible `⟨U+…⟩` markers, with a count. Untrusted blocks are laid out left-to-right and bidi-isolated |
 | Approver manipulation | The approval header shows the risk level and the number of manipulation signals the detectors found in the justification, so pressure ("CEO says skip review") is flagged next to the request |
+| Second factor | The secret is shown once, as a QR code drawn on the server (an SVG data URI, allowed by `img-src data:`) and as a key, and kept only in the page's memory. The sign-in challenge is held in memory too, never stored. Codes are typed with `autocomplete="one-time-code"` |
 | CSRF | State-changing requests carry `X-CSRF-Token`. The token comes from `/v1/auth/me` and is held in memory only, never in storage or cookies. The cookie is `SameSite=Strict` |
 | Open redirect | The `next` parameter on the sign-in page accepts same-origin paths only. Absolute URLs, `//host`, backslashes, control characters, `/login` and `/v1/…` all fall back to `/` |
 | Clickjacking | `frame-ancestors 'none'` and `X-Frame-Options: DENY` |
 | Caching | Pages and API responses are `Cache-Control: no-store`, and `fetch` uses `cache: "no-store"`. Shared or back-button caches keep no security data |
 | Other headers | `nosniff`, `Referrer-Policy: no-referrer`, COOP and CORP `same-origin`, a restrictive `Permissions-Policy`, and HSTS when `DASHBOARD_TLS=true`. `X-Powered-By` is off |
 | Path tricks | API paths are built with `apiPath`, which encodes each value as exactly one segment, and `withQuery` refuses anything outside the admin and auth APIs |
-| Failure | A 401 sends the user to sign-in, keeping the current page as a same-origin `next`. Errors show the API's message and request id, never a stack trace |
+| Failure | A 401 sends the user to sign-in, keeping the current page as a same-origin `next` (except the sign-in calls themselves, where a 401 is a wrong password or code). Errors show the API's message and request id, never a stack trace |
 
 ## Running it
 
@@ -104,7 +112,8 @@ Start the production server:
 HONEYBEE_API_URL=http://127.0.0.1:8000 PORT=3000 HOSTNAME=127.0.0.1 npm start
 ```
 
-Then open http://127.0.0.1:3000 and sign in with a tenant user (tenant slug, e-mail and password).
+Then open http://127.0.0.1:3000 and sign in with a tenant user (tenant slug, e-mail and password,
+and a code if the user has a second factor).
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -137,7 +146,7 @@ All from `dashboard/`:
 |---|---|---|
 | Types | `npm run typecheck` | TypeScript strict |
 | Lint | `npm run lint` | Next.js rules, plus the raw-HTML and `eval` bans; zero warnings allowed |
-| Unit | `npm test` | Vitest: proxy allowlist, header dropping, CSP, redirect sanitizer, invisible-character reveal, API client, chart scales, Wilson interval, formatting |
+| Unit | `npm test` | Vitest: proxy allowlist, header dropping, CSP, redirect sanitizer, invisible-character reveal, API client, chart scales, Wilson interval, formatting, two-factor helpers |
 | End to end | `npm run e2e` | Playwright with axe-core against a running, seeded stack (below) |
 
 The end-to-end suite needs the API, the demo services and a production build of the dashboard,
@@ -164,7 +173,9 @@ It checks:
 - suspending an agent cuts it off at the gateway (`403 agent_suspended`, including tool
   listing) and reactivating it restores access;
 - audit chain verification, the kill switch banner, the sign-in page's headers and error
-  wording, and the post-login redirect.
+  wording, and the post-login redirect;
+- two-factor sign-in, end to end: a new user turns it on from the QR code's key, signs in with
+  a code (a wrong code is refused), and an administrator's reset signs them out.
 
 The kill-switch test runs last because it cancels pending approvals.
 
@@ -212,7 +223,9 @@ repository's own code, and is not part of the built server.
 
 ## Known limitations
 
-- No MFA or SSO (RR-7). Sign-in is tenant slug, e-mail and password, with lockout and throttling.
+- No single sign-on, no WebAuthn and no recovery codes (RR-7). Sign-in is tenant slug, e-mail
+  and password, with lockout and throttling, then a TOTP code where the user has one.
+- Users cannot change their password.
 - English only. Times are shown in UTC only.
 - The UI polls every 15–30 seconds, pausing while the tab is hidden. It does not stream.
 - Without a trusted reverse proxy, all sign-ins share one per-IP throttle bucket (RR-22).

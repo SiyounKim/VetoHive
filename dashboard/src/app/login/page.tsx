@@ -4,8 +4,9 @@ import { useEffect, useState, type FormEvent } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense } from "react";
 import { api, ApiError, setCsrfToken } from "@/lib/api";
+import { isCodeChallenge, isCompleteCode, normalizeCode } from "@/lib/mfa";
 import { safeNextPath } from "@/lib/nav";
-import type { Session } from "@/lib/types";
+import type { CodeChallenge, LoginResponse, Session } from "@/lib/types";
 import { Button, Field, Input } from "@/components/ui";
 
 function LoginForm() {
@@ -14,6 +15,8 @@ function LoginForm() {
   const [tenant, setTenant] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [challenge, setChallenge] = useState<CodeChallenge | null>(null);
+  const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -28,24 +31,31 @@ function LoginForm() {
     }
   }, []);
 
+  function signedIn(session: Session) {
+    setCsrfToken(session.csrf_token);
+    try {
+      window.localStorage.setItem("hb-tenant", tenant.trim().toLowerCase());
+    } catch {
+      /* ignore */
+    }
+    router.replace(safeNextPath(params.get("next")));
+  }
+
   async function submit(event: FormEvent) {
     event.preventDefault();
     setBusy(true);
     setError(null);
     try {
-      const session = await api.post<Session>("/v1/auth/login", {
+      const response = await api.post<LoginResponse>("/v1/auth/login", {
         tenant: tenant.trim().toLowerCase(),
         email: email.trim(),
         password,
       });
-      setCsrfToken(session.csrf_token);
-      try {
-        window.localStorage.setItem("hb-tenant", tenant.trim().toLowerCase());
-      } catch {
-        /* ignore */
-      }
       setPassword("");
-      router.replace(safeNextPath(params.get("next")));
+      if (isCodeChallenge(response)) {
+        setCode("");
+        setChallenge(response);
+      } else signedIn(response);
     } catch (err) {
       if (err instanceof ApiError && err.status === 429) setError("Too many sign-in attempts. Wait a minute and try again.");
       else if (err instanceof ApiError && (err.status === 401 || err.status === 422)) setError("Invalid credentials, or the account is temporarily locked.");
@@ -54,6 +64,73 @@ function LoginForm() {
     } finally {
       setBusy(false);
     }
+  }
+
+  async function submitCode(event: FormEvent) {
+    event.preventDefault();
+    if (!challenge) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const session = await api.post<Session>("/v1/auth/login/code", {
+        tenant: tenant.trim().toLowerCase(),
+        challenge: challenge.challenge,
+        code: normalizeCode(code),
+      });
+      setChallenge(null);
+      signedIn(session);
+    } catch (err) {
+      setCode("");
+      if (err instanceof ApiError && err.code === "challenge_invalid") {
+        setChallenge(null);
+        setError("That sign-in has expired. Enter your password again.");
+      } else if (err instanceof ApiError && err.status === 429) setError("Too many attempts. Wait a minute and try again.");
+      else if (err instanceof ApiError && (err.status === 401 || err.status === 422)) setError("Invalid code, or the account is temporarily locked.");
+      else setError("The sign-in service is unavailable.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (challenge) {
+    return (
+      <form onSubmit={submitCode} className="flex flex-col gap-4" aria-describedby={error ? "login-error" : undefined}>
+        <p className="text-sm text-ink-2">
+          Enter the six-digit code from the authenticator app for <span className="font-medium text-ink">{email.trim()}</span>.
+        </p>
+        <Field label="Authentication code">
+          <Input
+            name="code"
+            inputMode="numeric"
+            autoComplete="one-time-code"
+            required
+            autoFocus
+            maxLength={9}
+            pattern="[0-9 \-]{6,9}"
+            value={code}
+            onChange={(e) => setCode(e.target.value)}
+          />
+        </Field>
+        {error && (
+          <p id="login-error" role="alert" className="text-sm text-danger">
+            {error}
+          </p>
+        )}
+        <Button type="submit" variant="primary" disabled={busy || !isCompleteCode(code)}>
+          {busy ? "Verifying…" : "Verify"}
+        </Button>
+        <Button
+          type="button"
+          onClick={() => {
+            setChallenge(null);
+            setCode("");
+            setError(null);
+          }}
+        >
+          Use a different account
+        </Button>
+      </form>
+    );
   }
 
   return (

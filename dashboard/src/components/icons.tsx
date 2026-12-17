@@ -125,4 +125,10 @@ export const Icon = {
       <path d="M2.5 14.5v-10l5.5-3 5.5 3v10zM6 14.5v-4h4v4" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
     </Svg>
   ),
+  account: (
+    <Svg>
+      <rect x="3" y="7" width="10" height="7.5" rx="1.5" fill="none" stroke="currentColor" strokeWidth="1.3" />
+      <path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2M8 10v1.5" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+    </Svg>
+  ),
 };

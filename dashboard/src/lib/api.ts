@@ -96,7 +96,8 @@ async function request<T>(method: Method, path: string, body?: unknown, signal?:
   }
   if (!response.ok) {
     const error = parseError(response.status, data);
-    if (response.status === 401 && path !== "/v1/auth/login") {
+    // A wrong password or code is not a lost session: only other 401s sign the console out.
+    if (response.status === 401 && path !== "/v1/auth/login" && path !== "/v1/auth/login/code") {
       unauthorizedListeners.forEach((listener) => listener());
     }
     throw error;

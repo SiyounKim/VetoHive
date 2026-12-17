@@ -65,7 +65,12 @@ Honeybee bounds what an agent can do; it does not make a manipulated agent safe.
 
 ## Identity and access
 
-- **No MFA or SSO** for the dashboard. Sign-in is tenant, e-mail and password, with lockout and throttling (RR-7).
+- **No single sign-on** for the dashboard. Sign-in is tenant, e-mail and password, with lockout and throttling, plus a TOTP second factor where the user has one or the tenant requires it (RR-7).
+- **The second factor has limits** ([ADR-0010](adr/0010-totp-second-factor.md), RR-7).
+  - TOTP can be phished: a proxy that relays the password and the code in real time gets a session. WebAuthn, which would prevent this, is not supported.
+  - Someone who knows the password can guess codes at about 480 a day, roughly a 0.14 % chance a day. Every five wrong codes lock the account and raise a high-severity event, but nothing caps consecutive failures.
+  - There are no recovery codes. A user who loses the device needs an administrator, or the operator's `honeybee reset-mfa`, and after a reset the password alone signs in until the user enrols again.
+- **Passwords cannot be changed.** The administrator who creates a user chooses the password and keeps knowing it; there is no change or reset flow (RR-7).
 - **Sign-in throttling needs a trusted proxy.**
   - Without one, all sign-ins share one per-IP bucket.
   - Anyone who knows a tenant slug and an e-mail address can lock that account for 15 minutes (RR-22).
@@ -74,7 +79,6 @@ Honeybee bounds what an agent can do; it does not make a manipulated agent safe.
 ## Data protection and compliance
 
 - **Retention runs only when the operator schedules it.** Compose has no scheduler: run `honeybee prune` from the host, daily ([deployment.md](deployment.md#retention)). Until then records are kept.
-- **The dashboard has no retention screen yet.** Windows are set through the admin API.
 - **Retention covers the database only.** Logs, traces, Prometheus, webhook receivers, SIEM copies and backups keep what they received for as long as they are configured to.
 - **Pruning can make a dormant tool look new.** The first-use anomaly check looks at the tool calls that are kept, so after pruning, the first call to a tool unused for longer than the decisions window raises the anomaly again: a false positive, not a miss.
 - **No backups, replication or disk encryption in the reference deployment.** These are the operator's job ([database.md](database.md)).

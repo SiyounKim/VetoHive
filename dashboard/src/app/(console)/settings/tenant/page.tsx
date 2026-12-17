@@ -1,15 +1,201 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type FormEvent } from "react";
 import { useAuth } from "@/components/auth";
 import { useShell } from "@/components/shell";
 import { StatusBadge } from "@/components/badges";
 import { ConfirmDialog } from "@/components/dialog";
-import { Button, Card, ErrorBanner, KeyValues, Loading, Notice, PageHeader } from "@/components/ui";
+import { Button, Card, ErrorBanner, Input, KeyValues, Loading, Notice, PageHeader, Table, Td, TextLink } from "@/components/ui";
 import { api } from "@/lib/api";
 import { useApi } from "@/lib/use-api";
-import { fmtDateTime } from "@/lib/format";
-import type { Tenant } from "@/lib/types";
+import { fmtDateTime, fmtInt } from "@/lib/format";
+import { ACCOUNT_PATH } from "@/lib/mfa";
+import { RETENTION_KINDS, type Retention, type RetentionKind, type RetentionWindows, type Tenant } from "@/lib/types";
+
+const RETENTION_LABELS: Record<RetentionKind, [string, string]> = {
+  decisions: ["Tool-call decisions", "Tool calls, approvals, and agent sessions that hold no security state"],
+  events: ["Security events", "Except the events of incidents that are still kept"],
+  incidents: ["Closed incidents", "Resolved and closed incidents, with their timeline and response actions"],
+  llm_requests: ["LLM request records", "One record per request through the LLM proxy"],
+  usage: ["Daily usage", "Token and cost counters per agent and day"],
+  audit: ["Audit log", "Oldest entries first; a checkpoint keeps the chain verifiable"],
+  sign_ins: ["Ended sign-ins", "Dashboard sessions that expired or were revoked"],
+};
+
+function MfaRequirement({ tenant, onChanged }: { tenant: Tenant; onChanged: (message: string) => void }) {
+  const { user, can } = useAuth();
+  const [confirm, setConfirm] = useState(false);
+  const required = tenant.mfa_required;
+  const canManage = can("tenant:manage");
+  const ownFactorMissing = !required && !user.mfa.verified;
+
+  return (
+    <Card
+      title="Two-factor authentication"
+      actions={
+        canManage && (
+          <Button variant={required ? "danger" : "primary"} disabled={ownFactorMissing} onClick={() => setConfirm(true)}>
+            {required ? "Stop requiring…" : "Require for everyone…"}
+          </Button>
+        )
+      }
+    >
+      <KeyValues
+        items={[
+          [
+            "Requirement",
+            required ? (
+              <StatusBadge key="on" tone="good" label="Required for every user" />
+            ) : (
+              <StatusBadge key="off" tone="neutral" label="Optional" />
+            ),
+          ],
+        ]}
+      />
+      <p className="mt-3 text-sm text-ink-2">
+        When required, a session without a second factor can only set one up: every other request is refused until it has. An
+        administrator can reset the factor of a user who lost their device.
+      </p>
+      {canManage && ownFactorMissing && (
+        <p className="mt-2 text-sm text-ink">
+          Turn on two-factor authentication for your own account first: <TextLink href={ACCOUNT_PATH}>Account security</TextLink>.
+        </p>
+      )}
+      <ConfirmDialog
+        open={confirm}
+        title={required ? "Stop requiring two-factor authentication?" : "Require two-factor authentication?"}
+        confirmLabel={required ? "Stop requiring" : "Require"}
+        variant={required ? "danger" : "primary"}
+        onConfirm={async () => {
+          const result = await api.put<{ mfa_required: boolean; users_without_mfa: number }>("/v1/admin/tenant/mfa", {
+            required: !required,
+          });
+          const n = result.users_without_mfa;
+          onChanged(
+            result.mfa_required
+              ? `Two-factor authentication is required. ${n} active user${n === 1 ? " has" : "s have"} no second factor yet and must set one up.`
+              : "Two-factor authentication is optional again.",
+          );
+        }}
+        onClose={() => setConfirm(false)}
+      >
+        {required
+          ? "Users without a second factor can use the console again. Security analysts see an event for this change."
+          : "Users without a second factor, including those signed in now, can only set one up until they have."}
+      </ConfirmDialog>
+    </Card>
+  );
+}
+
+function RetentionCard() {
+  const { can } = useAuth();
+  const { data, error, reload } = useApi<Retention>("/v1/admin/retention");
+  const [draft, setDraft] = useState<RetentionWindows | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [saveError, setSaveError] = useState<unknown>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  if (error) return <ErrorBanner error={error} title="Could not load the retention settings" />;
+  if (!data) return <Loading />;
+  const editing = draft !== null;
+
+  async function save(event: FormEvent) {
+    event.preventDefault();
+    if (!draft || !data) return;
+    setBusy(true);
+    setSaveError(null);
+    try {
+      await api.put<Retention>("/v1/admin/retention", draft);
+      const shorter = RETENTION_KINDS.filter((k) => draft[`${k}_days`] < data.windows[`${k}_days`]);
+      setNotice(
+        shorter.length
+          ? `Saved. Records older than the shorter windows (${shorter.map((k) => RETENTION_LABELS[k][0].toLowerCase()).join(", ")}) are deleted at the next pruning run.`
+          : "Saved.",
+      );
+      setDraft(null);
+      reload();
+    } catch (err) {
+      setSaveError(err);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const deleted = data.last_pruned ? Object.values(data.last_pruned.deleted).reduce((a, b) => a + b, 0) : 0;
+  return (
+    <Card
+      title="Data retention"
+      className="xl:col-span-2"
+      actions={
+        can("tenant:manage") &&
+        !editing && (
+          <Button onClick={() => setDraft({ ...data.windows })}>Change…</Button>
+        )
+      }
+    >
+      {notice && <Notice tone="success">{notice}</Notice>}
+      <form onSubmit={save}>
+        <Table label="Retention windows" headers={["Records", "Kept for (days)", "Default", "Allowed"]} numeric={[1, 2]}>
+          {RETENTION_KINDS.map((kind) => {
+            const key = `${kind}_days` as const;
+            const [label, help] = RETENTION_LABELS[kind];
+            const bounds = data.bounds[key];
+            return (
+              <tr key={kind}>
+                <Td>
+                  <div className="font-medium">{label}</div>
+                  <div className="text-xs text-ink-2">{help}</div>
+                </Td>
+                <Td numeric>
+                  {editing ? (
+                    <Input
+                      type="number"
+                      aria-label={`${label}: days kept`}
+                      className="w-24 text-right"
+                      required
+                      min={bounds.min}
+                      max={bounds.max}
+                      value={draft[key]}
+                      onChange={(e) => setDraft({ ...draft, [key]: Number(e.target.value) })}
+                    />
+                  ) : (
+                    fmtInt(data.windows[key])
+                  )}
+                </Td>
+                <Td numeric className="text-ink-2">
+                  {fmtInt(data.defaults[key])}
+                </Td>
+                <Td className="whitespace-nowrap text-ink-2">
+                  {fmtInt(bounds.min)}–{fmtInt(bounds.max)}
+                </Td>
+              </tr>
+            );
+          })}
+        </Table>
+        {editing && (
+          <div className="mt-3 flex flex-col gap-3">
+            <ErrorBanner error={saveError} title="Not saved" />
+            <div className="flex gap-2">
+              <Button type="submit" variant="primary" disabled={busy}>
+                {busy ? "Saving…" : "Save windows"}
+              </Button>
+              <Button type="button" onClick={() => setDraft(null)} disabled={busy}>
+                Cancel
+              </Button>
+            </div>
+          </div>
+        )}
+      </form>
+      <p className="mt-3 text-sm text-ink-2">
+        {data.last_pruned
+          ? `Last pruning run ${fmtDateTime(data.last_pruned.at)}: ${fmtInt(deleted)} record${deleted === 1 ? "" : "s"} deleted (audit entry ${data.last_pruned.audit_seq}).`
+          : "No pruning run has deleted anything yet."}{" "}
+        Operators run <code className="font-mono text-xs">honeybee prune</code> on a schedule; it deletes records older than these
+        windows and records what it deleted in the audit log.
+      </p>
+    </Card>
+  );
+}
 
 export default function TenantPage() {
   const { can } = useAuth();
@@ -60,6 +246,14 @@ export default function TenantPage() {
             ]}
           />
         </Card>
+        <MfaRequirement
+          tenant={data}
+          onChanged={(message) => {
+            setNotice(message);
+            reload();
+          }}
+        />
+        {can("audit:read") && <RetentionCard />}
       </div>
       <ConfirmDialog
         open={confirm}

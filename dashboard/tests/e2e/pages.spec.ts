@@ -17,6 +17,7 @@ const PAGES: [string, string | RegExp][] = [
   ["/detection", "Detection"],
   ["/settings/users", "Users"],
   ["/settings/tenant", "Tenant"],
+  ["/settings/account", "Account security"],
 ];
 
 async function firstId(page: Page, path: string, key: string): Promise<string | null> {

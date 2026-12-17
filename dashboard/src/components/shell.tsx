@@ -1,11 +1,12 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
-import { createContext, useContext, useMemo, type ReactNode } from "react";
+import { usePathname, useRouter } from "next/navigation";
+import { createContext, useContext, useEffect, useMemo, type ReactNode } from "react";
 import { useApi } from "@/lib/use-api";
 import type { Approval, Tenant } from "@/lib/types";
 import { fmtDateTime } from "@/lib/format";
+import { ACCOUNT_PATH, heldBackFrom } from "@/lib/mfa";
 import { useAuth } from "./auth";
 import { Icon, StatusGlyph } from "./icons";
 import { DisplaySettings } from "./theme";
@@ -15,7 +16,8 @@ interface NavItem {
   href: string;
   label: string;
   icon: ReactNode;
-  permission: string;
+  /** null: every signed-in user (their own account). */
+  permission: string | null;
 }
 
 const NAV: { section: string; items: NavItem[] }[] = [
@@ -49,6 +51,7 @@ const NAV: { section: string; items: NavItem[] }[] = [
     items: [
       { href: "/settings/users", label: "Users", icon: Icon.users, permission: "users:manage" },
       { href: "/settings/tenant", label: "Tenant", icon: Icon.tenant, permission: "metrics:read" },
+      { href: ACCOUNT_PATH, label: "Account security", icon: Icon.account, permission: null },
     ],
   },
 ];
@@ -65,7 +68,7 @@ export function useShell() {
 }
 
 export function firstAllowedPath(can: (p: string) => boolean): string | null {
-  for (const group of NAV) for (const item of group.items) if (can(item.permission)) return item.href;
+  for (const group of NAV) for (const item of group.items) if (item.permission !== null && can(item.permission)) return item.href;
   return null;
 }
 
@@ -76,9 +79,17 @@ function isActive(pathname: string, href: string): boolean {
 export function Shell({ children }: { children: ReactNode }) {
   const { user, can, logout } = useAuth();
   const pathname = usePathname();
-  const tenant = useApi<Tenant>(can("metrics:read") ? "/v1/admin/tenant" : null, undefined, { refreshMs: 30_000 });
+  const router = useRouter();
+  // The tenant requires a second factor this session has not passed: only the account page works.
+  const setupRequired = user.mfa.setup_required;
+  const heldBack = heldBackFrom(pathname, setupRequired);
+  useEffect(() => {
+    if (heldBack) router.replace(ACCOUNT_PATH);
+  }, [heldBack, router]);
+  const visible = (item: NavItem) => (item.permission === null ? true : !setupRequired && can(item.permission));
+  const tenant = useApi<Tenant>(!setupRequired && can("metrics:read") ? "/v1/admin/tenant" : null, undefined, { refreshMs: 30_000 });
   const pending = useApi<{ approvals: Approval[] }>(
-    can("approvals:read") ? "/v1/admin/approvals" : null,
+    !setupRequired && can("approvals:read") ? "/v1/admin/approvals" : null,
     { status: "pending", limit: 200 },
     { refreshMs: 20_000 },
   );
@@ -108,7 +119,7 @@ export function Shell({ children }: { children: ReactNode }) {
         </div>
         <nav aria-label="Main" className="flex gap-4 overflow-x-auto px-2 pb-3 md:block md:space-y-4 md:overflow-visible">
           {NAV.map((group) => {
-            const items = group.items.filter((item) => can(item.permission));
+            const items = group.items.filter(visible);
             if (!items.length) return null;
             return (
               <div key={group.section} className="shrink-0">
@@ -166,8 +177,21 @@ export function Shell({ children }: { children: ReactNode }) {
             Sign out
           </Button>
         </header>
+        {setupRequired && (
+          <div role="region" aria-label="Two-factor authentication required" className="flex flex-wrap items-center gap-2 border-b border-line bg-raised px-6 py-2 text-sm text-ink">
+            <StatusGlyph tone="warning" className="h-4 w-4" />
+            <strong className="font-semibold">Two-factor authentication required:</strong>
+            <span>your organization requires it. Set it up to use the console.</span>
+          </div>
+        )}
         <main id="main" tabIndex={-1} className="mx-auto max-w-[1400px] px-6 py-6 outline-none">
-          {children}
+          {heldBack ? (
+            <p className="mt-12 text-center text-sm text-ink-2" role="status" aria-live="polite">
+              Opening account security…
+            </p>
+          ) : (
+            children
+          )}
         </main>
       </div>
     </div>

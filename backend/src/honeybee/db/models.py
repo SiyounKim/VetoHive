@@ -26,6 +26,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
     func,
     text,
 )
@@ -105,6 +106,8 @@ class Tenant(Base):
     settings: Mapped[dict[str, Any]] = mapped_column(default=dict)
     # AES-GCM encrypted HS256 secret for verifying user-context (delegation) tokens.
     delegation_secret_enc: Mapped[str | None] = mapped_column(Text)
+    # Every dashboard session must pass a second factor (TOTP) before using the admin API.
+    mfa_required: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     created_at: Mapped[datetime] = _created()
     updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=_utcnow)
 
@@ -130,6 +133,14 @@ class User(Base):
     failed_login_count: Mapped[int] = mapped_column(Integer, default=0)
     locked_until: Mapped[datetime | None]
     last_login_at: Mapped[datetime | None]
+    # Second factor (TOTP, ADR-0010). The secret is AES-GCM encrypted; set but not enabled while
+    # the user is setting it up. The last accepted time step makes each code single-use.
+    totp_secret_enc: Mapped[str | None] = mapped_column(Text)
+    totp_enabled_at: Mapped[datetime | None]
+    totp_last_step: Mapped[int | None] = mapped_column(BigInteger)
+    # Between a correct password and the code: SHA-256 of the one-time challenge, and its expiry.
+    mfa_challenge_hash: Mapped[str | None] = mapped_column(String(64))
+    mfa_challenge_expires_at: Mapped[datetime | None]
     created_at: Mapped[datetime] = _created()
     updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=_utcnow)
 
@@ -146,6 +157,7 @@ class UserSession(Base):
     last_seen_at: Mapped[datetime] = mapped_column(server_default=func.now())
     expires_at: Mapped[datetime]
     revoked_at: Mapped[datetime | None]
+    mfa_verified: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     ip: Mapped[str | None] = mapped_column(String(64))
     user_agent: Mapped[str | None] = mapped_column(String(256))
 

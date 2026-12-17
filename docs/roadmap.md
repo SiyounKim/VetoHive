@@ -26,15 +26,14 @@ Priorities:
 
 The proposed contents of the next hardening milestone, most important first:
 
-1. **MFA and single sign-on** for the dashboard: TOTP or WebAuthn, then OIDC and SAML (RR-7).
-2. **A transactional outbox for events**, so automated response survives a crash between commit and publication (RR-11, [ADR-0007](adr/0007-post-commit-event-bus.md)).
-3. **Safe retries and visible refusals** (RR-25, RR-24).
+1. **A transactional outbox for events**, so automated response survives a crash between commit and publication (RR-11, [ADR-0007](adr/0007-post-commit-event-bus.md)).
+2. **Safe retries and visible refusals** (RR-25, RR-24).
    - An idempotency key from the agent, honoured by the gateway.
    - The execution recorded before any post-processing.
    - The resource's status kept on the tool call, with an event when a resource refuses the gateway's authorisation.
-4. **Memory writes as an information-flow sink** (RR-28). Hold writes from a tainted session, or store them with their provenance and keep them out of later prompts.
-5. **Vulnerability scanning of the pinned images in CI** (RR-29).
-6. **Dashboard image clean-up**: leave out `sharp`, and ship third-party notices ([Dashboard](#dashboard)).
+3. **Memory writes as an information-flow sink** (RR-28). Hold writes from a tainted session, or store them with their provenance and keep them out of later prompts.
+4. **Vulnerability scanning of the pinned images in CI** (RR-29).
+5. **Dashboard image clean-up**: leave out `sharp`, and ship third-party notices ([Dashboard](#dashboard)).
 
 ## Enforcement
 
@@ -70,7 +69,10 @@ The proposed contents of the next hardening milestone, most important first:
 
 | Priority | Item | Addresses |
 |---|---|---|
-| Next | MFA and SSO (see [above](#next-hardening)) | RR-7 |
+| Then | Single sign-on through the customer's identity provider (OIDC, then SAML) | RR-7 |
+| Then | Password change, required at first sign-in: today the administrator who creates a user chooses the password, and it cannot be changed | RR-7 |
+| Then | WebAuthn and passkeys, a second factor that a phishing proxy cannot relay | RR-7 |
+| Then | A hard cap on consecutive second-factor failures that keeps the account locked until an administrator acts, as NIST SP 800-63B asks (at most 100) | RR-7 |
 | Then | Risk-based sign-in throttling that does not depend on a trusted proxy | RR-22 |
 | Later | SCIM provisioning | [requirements.md](requirements.md) |
 
@@ -128,7 +130,7 @@ None of this is certification. Honeybee makes no compliance claim until an accre
 
 ## Deferred scope
 
-[requirements.md](requirements.md) deferred these when the scope was set. SSO has since moved up to [Next](#next-hardening). The rest remain out of scope until the items above are done:
+[requirements.md](requirements.md) deferred these when the scope was set. SSO has since moved up to [Identity and access](#identity-and-access). The rest remain out of scope until the items above are done:
 
 - multi-agent orchestration security;
 - large-scale deception;

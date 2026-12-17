@@ -22,6 +22,7 @@ from honeybee.api.deps import get_services, require
 from honeybee.api.errors import ApiError
 from honeybee.audit import last_prune_entry
 from honeybee.auth.agents import AGENT_SCOPES, DEFAULT_KEY_SCOPES, new_key_material
+from honeybee.auth.mfa import clear_factor, revoke_sessions, weakened_event
 from honeybee.auth.rbac import ALL_ROLES
 from honeybee.auth.users import UserPrincipal
 from honeybee.db.models import (
@@ -135,7 +136,45 @@ async def get_tenant(request: Request, p: UserPrincipal = Depends(require("metri
         "kill_switch_reason": t.kill_switch_reason,
         "kill_switch_changed_at": _iso(t.kill_switch_changed_at),
         "delegation_configured": bool(t.delegation_secret_enc),
+        "mfa_required": t.mfa_required,
     }
+
+
+class MfaRequirementBody(_In):
+    required: bool
+
+
+@router.put("/tenant/mfa")
+async def set_mfa_requirement(
+    body: MfaRequirementBody, request: Request, p: UserPrincipal = Depends(require("tenant:manage"))
+) -> dict[str, Any]:
+    """Require a second factor for every dashboard session in the tenant. Users without one can
+    then only set one up. The administrator who turns this on must have one already."""
+    services = get_services(request)
+    if body.required and not p.mfa_verified:
+        raise ApiError(409, "mfa_not_enabled", "Turn on two-factor authentication for your own account first")
+    now = services.clock.now()
+    async with services.db.tenant_tx(p.tenant_id) as tx:
+        t = await tx.get(Tenant, p.tenant_id, with_for_update=True)
+        assert t is not None
+        before = t.mfa_required
+        t.mfa_required = body.required
+        if before and not body.required:
+            await weakened_event(
+                tx, tenant_id=p.tenant_id, now=now, subject=p.email,
+                title="Two-factor authentication no longer required",
+                description="An administrator turned off the tenant's second-factor requirement.",
+            )  # fmt: skip
+        without = (
+            await tx.execute(
+                select(func.count())
+                .select_from(User)
+                .where(User.status == "active", User.totp_enabled_at.is_(None))
+            )
+        ).scalar_one()
+        await _audit(services, tx, p, "tenant.mfa.update", target_type="tenant", target_id=str(p.tenant_id),
+                     details={"before": before, "after": body.required})  # fmt: skip
+    return {"mfa_required": body.required, "users_without_mfa": without}
 
 
 class KillSwitchBody(_In):
@@ -298,6 +337,7 @@ def _user_view(u: User, now: datetime) -> dict[str, Any]:
         "last_login_at": _iso(u.last_login_at),
         # A lockout ends by itself; locked_until is only cleared at the next successful sign-in.
         "locked": u.locked_until is not None and u.locked_until > now,
+        "mfa_enabled": u.totp_enabled_at is not None,
         "created_at": _iso(u.created_at),
     }
 
@@ -396,6 +436,36 @@ async def update_user(
             services, tx, p, "user.update", target_type="user", target_id=str(user.id), details=changes
         )
     return _user_view(user, services.clock.now())
+
+
+@router.post("/users/{user_id}/mfa/reset")
+async def reset_user_mfa(
+    user_id: uuid.UUID, request: Request, p: UserPrincipal = Depends(require("users:manage"))
+) -> dict[str, Any]:
+    """Remove another user's second factor (a lost device) and end their sessions. They sign in
+    with their password next time and, if the tenant requires it, set up a new factor."""
+    services = get_services(request)
+    if user_id == p.user_id:
+        raise ApiError(409, "self_reset", "Turn off your own two-factor authentication from your account")
+    now = services.clock.now()
+    async with services.db.tenant_tx(p.tenant_id) as tx:
+        user = await tx.get(User, user_id, with_for_update=True)
+        if user is None:
+            raise ApiError(404, "not_found", "User not found")
+        if user.totp_secret_enc is None:
+            raise ApiError(409, "mfa_not_enabled", "This user has no second factor")
+        was_enabled = user.totp_enabled_at is not None
+        clear_factor(user)
+        revoked = await revoke_sessions(tx, user.id, now=now)
+        if was_enabled:
+            await weakened_event(
+                tx, tenant_id=p.tenant_id, now=now, subject=user.email,
+                title="Two-factor authentication reset by an administrator",
+                description=f"{p.email} removed this user's second factor.",
+            )  # fmt: skip
+        await _audit(services, tx, p, "user.mfa.reset", target_type="user", target_id=str(user.id),
+                     details={"was_enabled": was_enabled, "sessions_revoked": revoked})  # fmt: skip
+    return _user_view(user, now)
 
 
 # ======================================================================================

@@ -12,6 +12,8 @@
 #   * a tenant can be created, the demo seeded over the admin API, and the enterprise demo
 #     scenario holds (demo-run exits non-zero if any step's outcome differs), with the gateway
 #     and the demo services on HTTPS and every receipt checked against the request it came with;
+#   * the demo tenant's audit chain verifies after the scenario, and the break-glass
+#     second-factor reset reaches the database from the ops container (verify-audit, reset-mfa);
 #   * an agent container on the agents network reaches the gateway and nothing else, and cannot
 #     open raw sockets (netcheck);
 #   * the alert rules load and pass their unit tests, and the critical-event alert fires after
@@ -298,10 +300,25 @@ start
 retry 90 check prometheus-targets  # before the demo, so its first events are an increase
 
 step "Demo: tenant, seed and the enterprise demo scenario"
-docker compose run --rm -T ops create-tenant --slug "$DEMO_TENANT" --name "Acme Retail (synthetic)" \
-  --admin-email "$DEMO_ADMIN_EMAIL" --admin-password-file /run/secrets/tenant_admin_password
+created=$(docker compose run --rm -T ops create-tenant --slug "$DEMO_TENANT" --name "Acme Retail (synthetic)" \
+  --admin-email "$DEMO_ADMIN_EMAIL" --admin-password-file /run/secrets/tenant_admin_password)
+echo "$created"
+demo_tenant_id=$(printf '%s\n' "$created" | sed -n 's/^tenant .* created: id=\([0-9a-f-]*\) .*/\1/p')
+[ -n "$demo_tenant_id" ] || { echo "  no tenant id in the create-tenant output" >&2; exit 1; }
 docker compose run --rm -T demo-seed
 docker compose run --rm -T demo-run
+
+step "Operator commands: audit chain and break-glass second-factor reset"
+# Exit status 2 if the chain does not verify.
+docker compose run --rm -T ops verify-audit --tenant-id "$demo_tenant_id"
+# reset-mfa connects as the application role, under row-level security. The administrator has
+# no second factor, so it changes nothing and says so.
+reset=$(docker compose run --rm -T ops reset-mfa --tenant-id "$demo_tenant_id" --email "$DEMO_ADMIN_EMAIL")
+echo "  $reset"
+case "$reset" in
+  *'"reset": false'*) ;;
+  *) echo "  unexpected reset-mfa output" >&2; exit 1 ;;
+esac
 
 step "Network segmentation: what an agent container can reach"
 docker compose run --rm -T netcheck

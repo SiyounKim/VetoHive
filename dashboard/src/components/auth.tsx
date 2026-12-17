@@ -11,6 +11,8 @@ interface AuthValue {
   user: Me;
   can: (permission: string) => boolean;
   logout: () => Promise<void>;
+  /** Reload the user, for example after their second factor changed. */
+  refresh: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthValue | null>(null);
@@ -62,6 +64,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [router],
   );
 
+  const refresh = useCallback(async () => {
+    const session = await api.get<Session>("/v1/auth/me");
+    setCsrfToken(session.csrf_token);
+    setUser(session.user);
+  }, []);
+
   const logout = useCallback(async () => {
     try {
       await api.post("/v1/auth/logout");
@@ -73,8 +81,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [router]);
 
   const value = useMemo<AuthValue | null>(
-    () => (user ? { user, can: (permission) => can(user.permissions, permission), logout } : null),
-    [user, logout],
+    () => (user ? { user, can: (permission) => can(user.permissions, permission), logout, refresh } : null),
+    [user, logout, refresh],
   );
 
   if (error) {

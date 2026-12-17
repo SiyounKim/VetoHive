@@ -170,6 +170,64 @@ def cmd_prune(args: argparse.Namespace) -> None:
     sys.exit(asyncio.run(_prune(args)))
 
 
+async def _reset_mfa(tenant_id: uuid.UUID, email: str) -> dict[str, object] | None:
+    from datetime import UTC, datetime
+
+    from sqlalchemy import select
+
+    from honeybee.audit import AuditLogger
+    from honeybee.auth.mfa import clear_factor, revoke_sessions, weakened_event
+    from honeybee.db.models import User
+    from honeybee.db.session import Database
+
+    settings = get_settings()
+    # The application role is enough: row-level security confines the change to this tenant.
+    db = Database(settings.database_url.get_secret_value(), pool_size=1, max_overflow=0)
+    audit = AuditLogger({1: settings.audit_hmac_key.get_secret_value().encode()})
+    now = datetime.now(UTC)
+    try:
+        async with db.tenant_tx(tenant_id) as tx:
+            user = (
+                await tx.execute(select(User).where(User.email == email.strip().lower()).with_for_update())
+            ).scalar_one_or_none()
+            if user is None:
+                return None
+            if user.totp_secret_enc is None:
+                return {"user_id": str(user.id), "reset": False, "reason": "no second factor"}
+            was_enabled = user.totp_enabled_at is not None
+            clear_factor(user)
+            revoked = await revoke_sessions(tx, user.id, now=now)
+            if was_enabled:
+                await weakened_event(
+                    tx, tenant_id=tenant_id, now=now, subject=user.email,
+                    title="Two-factor authentication reset from the CLI",
+                    description="An operator removed this user's second factor with honeybee reset-mfa.",
+                )  # fmt: skip
+            await audit.append(
+                tx,
+                tenant_id=tenant_id,
+                actor_type="system",
+                actor_id="system:cli",
+                action="user.mfa.reset",
+                target_type="user",
+                target_id=str(user.id),
+                occurred_at=now,
+                details={"was_enabled": was_enabled, "sessions_revoked": revoked},
+            )
+            return {"user_id": str(user.id), "reset": True, "sessions_revoked": revoked}
+    finally:
+        await db.dispose()
+
+
+def cmd_reset_mfa(args: argparse.Namespace) -> None:
+    import json
+
+    result = asyncio.run(_reset_mfa(uuid.UUID(args.tenant_id), args.email))
+    if result is None:
+        sys.exit(f"reset-mfa: no user {args.email!r} in tenant {args.tenant_id}; nothing was changed")
+    print(json.dumps(result, sort_keys=True))
+
+
 def cmd_gen_secrets(_: argparse.Namespace) -> None:
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
@@ -214,6 +272,11 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--limit", type=int, default=50_000, help="most rows of each kind per tenant and run")
     p.add_argument("--dry-run", action="store_true", help="count what would be deleted, delete nothing")
     p.set_defaults(func=cmd_prune)
+
+    p = sub.add_parser("reset-mfa", help="remove a dashboard user's second factor (break-glass)")
+    p.add_argument("--tenant-id", required=True)
+    p.add_argument("--email", required=True)
+    p.set_defaults(func=cmd_reset_mfa)
 
     p = sub.add_parser("gen-secrets", help="print fresh production secrets")
     p.set_defaults(func=cmd_gen_secrets)

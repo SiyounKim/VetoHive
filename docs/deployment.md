@@ -150,6 +150,31 @@ docker compose run --rm ops prune
   `17 3 * * * cd /srv/honeybee/deploy && docker compose run --rm ops prune >> /var/log/honeybee-prune.log 2>&1`
   (adjust the path), and alert when it fails.
 
+### Lost second factors
+
+Users turn the second factor on themselves, on the dashboard's Account security page, and a
+tenant can require it ([ADR-0010](adr/0010-totp-second-factor.md)). There are no recovery
+codes. When a user loses the device, an administrator with `users:manage` resets it on the
+Users page. Before resetting, confirm out of band that the request comes from the user: until
+the user enrols again, the password alone signs in.
+
+When no administrator can sign in, for example because the only one lost the device, the
+operator resets it from the `ops` container:
+
+```bash
+docker compose run --rm ops reset-mfa --tenant-id <tenant id> --email admin@acme.example
+```
+
+- It removes the user's second factor, ends all of their sessions, raises an
+  `authentication_weakened` event and writes a `user.mfa.reset` audit entry with the actor
+  `system:cli`.
+- It prints `{"reset": true, "sessions_revoked": …, "user_id": …}`, or `"reset": false` when
+  the user has no second factor. An unknown e-mail address exits with an error and changes
+  nothing.
+- It connects as the application role, so row-level security confines it to that tenant.
+- The tenant's requirement stays on: the user is asked to set up a new factor at the next
+  sign-in.
+
 ### Registering agents and resources
 
 Agents, connectors, the tool registry, webhooks, response rules and deception assets have no
@@ -397,6 +422,8 @@ This publishes Grafana on <http://127.0.0.1:3001> (user `admin`, password in
    - Create a tenant, then seed it and run the scenario: all 22 steps must come out as
      expected. The gateway and the demo services talk HTTPS, and the services check every
      receipt against the request it came with.
+   - From the `ops` container, verify the tenant's audit chain and run `reset-mfa` for the
+     administrator, who has no second factor, so nothing changes.
    - Run `netcheck`: the gateway only, and no raw sockets.
 3. **Alert rules.**
    - All 11 rules load, and their `promtool` unit tests pass.

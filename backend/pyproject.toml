@@ -20,6 +20,7 @@ dependencies = [
     "httpx>=0.29",
     "jsonschema>=4.26",
     "pyjwt>=2.15",
+    "segno>=1.6.6",  # QR codes for TOTP enrolment, rendered as SVG; pure Python, no dependencies
     "prometheus-client>=0.26",
     # Tracing API only: spans are no-ops unless the otel extra (SDK + OTLP exporter) is installed
     # and HONEYBEE_OTEL_ENDPOINT is set.

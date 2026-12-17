@@ -8,6 +8,10 @@
 * CSRF: per-session token, derived as HMAC(server key, session token), returned at login and
   by ``/v1/auth/me`` (so a reloaded dashboard can recover it) and required in ``X-CSRF-Token``
   for every state-changing request (double defence with SameSite cookies).
+* Second factor (``honeybee.auth.mfa``, ADR-0010): for a user with TOTP, a correct password
+  yields a five-minute challenge instead of a session. The password does not reset the failure
+  count then: only a correct code does, so codes cannot be guessed past the lockout by
+  re-entering the password.
 """
 
 from __future__ import annotations
@@ -29,6 +33,7 @@ from honeybee.services import Services
 
 SESSION_COOKIE = "hb_session"
 CSRF_HEADER = "X-CSRF-Token"
+MFA_CHALLENGE_SECONDS = 300
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,10 +46,20 @@ class UserPrincipal:
     external_subject: str | None
     session_id: uuid.UUID
     csrf_hash: str
+    mfa_enabled: bool = False
+    # The session passed the second factor, and the user still has it.
+    mfa_verified: bool = False
+    # The tenant requires a second factor for every session.
+    mfa_required: bool = False
 
     @property
     def actor_id(self) -> str:
         return f"user:{self.user_id}"
+
+    @property
+    def mfa_setup_required(self) -> bool:
+        """Only the auth routes are open to this session until it passes a second factor."""
+        return self.mfa_required and not self.mfa_verified
 
     def csrf_ok(self, token: str | None) -> bool:
         return bool(token) and hmac.compare_digest(sha256_hex(token or ""), self.csrf_hash)
@@ -55,6 +70,14 @@ class LoginResult:
     session_token: str
     csrf_token: str
     principal: UserPrincipal
+
+
+@dataclass(frozen=True, slots=True)
+class CodeChallenge:
+    """The password was right and the user has a second factor: a code is still needed."""
+
+    challenge: str
+    expires_in: int
 
 
 class LoginFailedError(Exception):
@@ -69,7 +92,7 @@ def csrf_token_for(services: Services, session_token: str) -> str:
 
 async def login(
     services: Services, *, tenant_slug: str, email: str, password: str, ip: str | None, user_agent: str | None
-) -> LoginResult:
+) -> LoginResult | CodeChallenge:
     now = services.clock.now()
     async with services.db.system_tx() as tx:
         tenant_id = (
@@ -79,7 +102,7 @@ async def login(
         verify_password(None, password)
         raise LoginFailedError
 
-    result: LoginResult | None = None
+    result: LoginResult | CodeChallenge | None = None
     async with services.db.tenant_tx(tenant_id) as tx:
         user = (
             await tx.execute(select(User).where(User.email == email.strip().lower()).with_for_update())
@@ -90,20 +113,60 @@ async def login(
         locked = user.locked_until is not None and user.locked_until > now
         ok = verify_password(user.password_hash, password)
         if locked or not ok:
-            await _record_failure(services, tx, user, now=now, ip=ip, locked=locked)
+            await record_failure(services, tx, user, now=now, ip=ip, locked=locked)
         else:
-            result = await _start_session(
-                services, tx, user, password=password, now=now, ip=ip, user_agent=user_agent
-            )
+            if needs_rehash(user.password_hash):
+                user.password_hash = hash_password(password)
+            if user.totp_enabled_at is not None:
+                result = await _issue_challenge(services, tx, user, now=now, ip=ip)
+            else:
+                tenant = await tx.get(Tenant, tenant_id)
+                assert tenant is not None
+                result = await start_session(
+                    services, tx, user, mfa_required=tenant.mfa_required, factor=None, now=now, ip=ip,
+                    user_agent=user_agent,
+                )  # fmt: skip
     if result is None:  # failure state was committed above; report a generic failure
         services.metrics.auth_failures.labels("user_login").inc()
         raise LoginFailedError
     return result
 
 
-async def _record_failure(
-    services: Services, tx: AsyncSession, user: User, *, now: datetime, ip: str | None, locked: bool
+async def _issue_challenge(
+    services: Services, tx: AsyncSession, user: User, *, now: datetime, ip: str | None
+) -> CodeChallenge:
+    """One challenge per user: a new one replaces the last. Only its SHA-256 is stored."""
+    challenge = generate_session_token()
+    user.mfa_challenge_hash = sha256_hex(challenge)
+    user.mfa_challenge_expires_at = now + timedelta(seconds=MFA_CHALLENGE_SECONDS)
+    await services.audit.append(
+        tx,
+        tenant_id=user.tenant_id,
+        actor_type="user",
+        actor_id=f"user:{user.id}",
+        action="auth.login.password",
+        occurred_at=now,
+        details={"ip": ip, "next": "totp"},
+    )
+    return CodeChallenge(challenge, MFA_CHALLENGE_SECONDS)
+
+
+async def record_failure(
+    services: Services,
+    tx: AsyncSession,
+    user: User,
+    *,
+    now: datetime,
+    ip: str | None,
+    locked: bool,
+    factor: str | None = None,
+    action: str = "auth.login",
 ) -> None:
+    """Counts a failed password or code toward the lockout (unless already locked) and audits it.
+
+    ``factor`` names the second factor when the code was what failed: the password was right,
+    so a lockout from it is a sign that someone else knows the password.
+    """
     settings = services.settings
     if not locked:
         user.failed_login_count += 1
@@ -111,6 +174,17 @@ async def _record_failure(
             user.failed_login_count = 0
             user.locked_until = now + timedelta(minutes=settings.login_lockout_minutes)
             ctx = EventContext(tenant_id=user.tenant_id, occurred_at=now, user_subject=user.email)
+            if factor is None:
+                severity, title, description = (
+                    Severity.MEDIUM, "Dashboard account locked after repeated failed logins", ""
+                )  # fmt: skip
+            else:
+                severity = Severity.HIGH
+                title = "Dashboard account locked after repeated wrong second-factor codes"
+                description = (
+                    "The last failure was a wrong code after a correct password: someone other "
+                    "than the user may know the password."
+                )
             await store(
                 tx,
                 [
@@ -118,40 +192,50 @@ async def _record_failure(
                         ctx,
                         event_type="authentication",
                         category="authentication_failure",
-                        severity=Severity.MEDIUM,
-                        title="Dashboard account locked after repeated failed logins",
-                        evidence={"ip": ip},
+                        severity=severity,
+                        title=title,
+                        description=description,
+                        evidence={"ip": ip} if factor is None else {"ip": ip, "factor": factor},
                         action_taken="locked",
                     )
                 ],
             )
+    if user.locked_until is not None and user.locked_until > now:
+        # A locked account keeps no pending sign-in: the password step must be passed again.
+        user.mfa_challenge_hash = None
+        user.mfa_challenge_expires_at = None
+    details: dict[str, object] = {"ip": ip, "locked": locked}
+    if factor is not None:
+        details["factor"] = factor
     await services.audit.append(
         tx,
         tenant_id=user.tenant_id,
         actor_type="user",
         actor_id=f"user:{user.id}",
-        action="auth.login",
+        action=action,
         outcome="failure",
         occurred_at=now,
-        details={"ip": ip, "locked": locked},
+        details=details,
     )
 
 
-async def _start_session(
+async def start_session(
     services: Services,
     tx: AsyncSession,
     user: User,
     *,
-    password: str,
+    mfa_required: bool,
+    factor: str | None,
     now: datetime,
     ip: str | None,
     user_agent: str | None,
 ) -> LoginResult:
-    if needs_rehash(user.password_hash):
-        user.password_hash = hash_password(password)
+    """Every check has passed: ``factor`` names the second factor if one was used."""
     user.failed_login_count = 0
     user.locked_until = None
     user.last_login_at = now
+    user.mfa_challenge_hash = None
+    user.mfa_challenge_expires_at = None
     token = generate_session_token()
     csrf = csrf_token_for(services, token)
     session = UserSession(
@@ -165,8 +249,12 @@ async def _start_session(
         expires_at=now + timedelta(hours=services.settings.session_absolute_hours),
         ip=(ip or "")[:64] or None,
         user_agent=(user_agent or "")[:256] or None,
+        mfa_verified=factor is not None,
     )
     tx.add(session)
+    details: dict[str, object] = {"ip": ip, "session": str(session.id)}
+    if factor is not None:
+        details["factor"] = factor
     await services.audit.append(
         tx,
         tenant_id=user.tenant_id,
@@ -174,7 +262,7 @@ async def _start_session(
         actor_id=f"user:{user.id}",
         action="auth.login",
         occurred_at=now,
-        details={"ip": ip, "session": str(session.id)},
+        details=details,
     )
     principal = UserPrincipal(
         tenant_id=user.tenant_id,
@@ -185,6 +273,9 @@ async def _start_session(
         external_subject=user.external_subject,
         session_id=session.id,
         csrf_hash=session.csrf_token_hash,
+        mfa_enabled=user.totp_enabled_at is not None,
+        mfa_verified=factor is not None,
+        mfa_required=mfa_required,
     )
     return LoginResult(token, csrf, principal)
 
@@ -230,6 +321,10 @@ async def resolve_session(services: Services, token: str) -> UserPrincipal | Non
             external_subject=user.external_subject,
             session_id=session.id,
             csrf_hash=session.csrf_token_hash,
+            mfa_enabled=user.totp_enabled_at is not None,
+            # A factor reset by an administrator stops counting even if a session was missed.
+            mfa_verified=session.mfa_verified and user.totp_enabled_at is not None,
+            mfa_required=tenant.mfa_required,
         )
 
 

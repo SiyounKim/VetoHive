@@ -2,7 +2,7 @@
 
 import { useState, type FormEvent } from "react";
 import { useAuth } from "@/components/auth";
-import { StateBadge } from "@/components/badges";
+import { StateBadge, StatusBadge } from "@/components/badges";
 import { ConfirmDialog } from "@/components/dialog";
 import { Button, Card, Chips, ErrorBanner, Field, Input, Loading, Notice, PageHeader, Refetch, Table, Td } from "@/components/ui";
 import { api, apiPath } from "@/lib/api";
@@ -89,7 +89,10 @@ function CreateUser({ onCreated }: { onCreated: (u: User) => void }) {
   );
 }
 
-type Pending = { kind: "roles"; user: User } | { kind: "status"; user: User; to: "active" | "disabled" };
+type Pending =
+  | { kind: "roles"; user: User }
+  | { kind: "status"; user: User; to: "active" | "disabled" }
+  | { kind: "mfa_reset"; user: User };
 
 export default function UsersPage() {
   const { user: me } = useAuth();
@@ -103,9 +106,12 @@ export default function UsersPage() {
     if (pending.kind === "roles") {
       await api.patch(apiPath`/v1/admin/users/${pending.user.id}`, { roles });
       setNotice(`Roles updated for ${pending.user.email}.`);
-    } else {
+    } else if (pending.kind === "status") {
       await api.patch(apiPath`/v1/admin/users/${pending.user.id}`, { status: pending.to });
       setNotice(`${pending.user.email} is ${pending.to}.`);
+    } else {
+      await api.post(apiPath`/v1/admin/users/${pending.user.id}/mfa/reset`);
+      setNotice(`${pending.user.email} has no second factor now and was signed out.`);
     }
     reload();
   }
@@ -118,14 +124,14 @@ export default function UsersPage() {
       />
       {notice && <Notice tone="success">{notice}</Notice>}
       <ErrorBanner error={error} title="Could not load users" />
-      <div className="grid gap-4 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+      <div className="grid gap-4 2xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
         <div>
           {!data ? (
             !error && <Loading />
           ) : (
             <Refetch loading={loading}>
               <div className="rounded-lg border border-line bg-surface">
-                <Table label="Users" headers={["User", "Roles", "Status", "Last sign-in", ""]}>
+                <Table label="Users" headers={["User", "Roles", "Status", "Two-factor", "Last sign-in", ""]}>
                   {data.users.map((u) => (
                     <tr key={u.id}>
                       <Td>
@@ -141,10 +147,13 @@ export default function UsersPage() {
                           {u.locked && <StateBadge state="suspended" label="Locked out" />}
                         </span>
                       </Td>
+                      <Td className="whitespace-nowrap">
+                        {u.mfa_enabled ? <StatusBadge tone="good" label="On" /> : <span className="text-ink-2">Off</span>}
+                      </Td>
                       <Td className="whitespace-nowrap text-ink-2">{fmtRelative(u.last_login_at)}</Td>
                       <Td>
                         {u.id !== me.user_id && (
-                          <span className="flex gap-1">
+                          <span className="flex flex-wrap gap-1 whitespace-nowrap">
                             <Button
                               size="sm"
                               onClick={() => {
@@ -161,6 +170,11 @@ export default function UsersPage() {
                             >
                               {u.status === "active" ? "Disable…" : "Enable…"}
                             </Button>
+                            {u.mfa_enabled && (
+                              <Button size="sm" onClick={() => setPending({ kind: "mfa_reset", user: u })}>
+                                Reset two-factor…
+                              </Button>
+                            )}
                           </span>
                         )}
                       </Td>
@@ -185,15 +199,27 @@ export default function UsersPage() {
             ? `Roles for ${pending.user.email}`
             : pending?.kind === "status"
               ? `${pending.to === "disabled" ? "Disable" : "Enable"} ${pending.user.email}?`
-              : ""
+              : pending?.kind === "mfa_reset"
+                ? `Reset two-factor authentication for ${pending.user.email}?`
+                : ""
         }
-        confirmLabel={pending?.kind === "roles" ? "Save roles" : pending?.kind === "status" && pending.to === "disabled" ? "Disable" : "Enable"}
-        variant={pending?.kind === "status" && pending.to === "disabled" ? "danger" : "primary"}
+        confirmLabel={
+          pending?.kind === "roles"
+            ? "Save roles"
+            : pending?.kind === "mfa_reset"
+              ? "Reset"
+              : pending?.kind === "status" && pending.to === "disabled"
+                ? "Disable"
+                : "Enable"
+        }
+        variant={(pending?.kind === "status" && pending.to === "disabled") || pending?.kind === "mfa_reset" ? "danger" : "primary"}
         onConfirm={perform}
         onClose={() => setPending(null)}
       >
         {pending?.kind === "roles" && <RolePicker value={roles} onChange={setRoles} />}
         {pending?.kind === "status" && pending.to === "disabled" && "The user is signed out and cannot sign in until re-enabled."}
+        {pending?.kind === "mfa_reset" &&
+          "For a lost device. The user is signed out, signs in next time with their password alone and, if the tenant requires it, sets up a new second factor. Confirm who is asking before you reset: anyone who knows the password can then sign in. Security analysts see an event."}
       </ConfirmDialog>
     </>
   );

@@ -8,6 +8,16 @@ export const SEVERITIES: readonly Severity[] = ["info", "low", "medium", "high",
 export type Decision = "allow" | "deny" | "require_approval";
 export const DECISIONS: readonly Decision[] = ["allow", "deny", "require_approval"];
 
+export interface MfaState {
+  enabled: boolean;
+  /** This session passed the second factor (and the user still has one). */
+  verified: boolean;
+  /** The tenant requires a second factor. */
+  required: boolean;
+  /** Only the account page works until a second factor is set up. */
+  setup_required: boolean;
+}
+
 export interface Me {
   user_id: string;
   tenant_id: string;
@@ -15,11 +25,30 @@ export interface Me {
   display_name: string;
   roles: string[];
   permissions: string[];
+  mfa: MfaState;
 }
 
 export interface Session {
   csrf_token: string;
   user: Me;
+}
+
+/** The password was right; a code from the authenticator app is still needed. */
+export interface CodeChallenge {
+  code_required: true;
+  factor: "totp";
+  challenge: string;
+  expires_in: number;
+}
+
+export type LoginResponse = Session | CodeChallenge;
+
+export interface MfaEnrolment {
+  factor: "totp";
+  secret: string;
+  otpauth_uri: string;
+  /** data:image/svg+xml URI */
+  qr_svg: string;
 }
 
 export interface Tenant {
@@ -32,6 +61,21 @@ export interface Tenant {
   kill_switch_reason: string | null;
   kill_switch_changed_at: string | null;
   delegation_configured: boolean;
+  mfa_required: boolean;
+}
+
+export const RETENTION_KINDS = ["decisions", "events", "incidents", "llm_requests", "usage", "audit", "sign_ins"] as const;
+export type RetentionKind = (typeof RETENTION_KINDS)[number];
+export type RetentionWindows = Record<`${RetentionKind}_days`, number>;
+
+export interface Retention {
+  windows: RetentionWindows;
+  defaults: RetentionWindows;
+  bounds: Record<`${RetentionKind}_days`, { min: number; max: number }>;
+  customized: boolean;
+  updated_by: string | null;
+  updated_at: string | null;
+  last_pruned: { at: string | null; audit_seq: number; deleted: Record<string, number> } | null;
 }
 
 export interface Overview {
@@ -378,6 +422,7 @@ export interface User {
   external_subject: string | null;
   last_login_at: string | null;
   locked: boolean;
+  mfa_enabled: boolean;
   created_at: string;
 }
 

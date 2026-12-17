@@ -110,14 +110,14 @@ Shared pieces:
 
 | Package | What it holds |
 |---|---|
-| `honeybee/auth/` | Agent API keys, dashboard users and sessions, role-based access control |
-| `honeybee/security/` | AES-256-GCM encryption, keyed hashes, user-context (delegation) tokens, decision receipts, password hashing |
+| `honeybee/auth/` | Agent API keys, dashboard users and sessions, the TOTP second factor (`mfa.py`, [ADR-0010](adr/0010-totp-second-factor.md)), role-based access control |
+| `honeybee/security/` | AES-256-GCM encryption, keyed hashes, user-context (delegation) tokens, decision receipts, password hashing, TOTP codes (RFC 6238) |
 | `honeybee/db/` | Models and tenant-scoped transactions under row-level security |
 | `honeybee/audit.py` | The per-tenant HMAC chain |
 | `honeybee/ratelimit.py` | Rate limits in Valkey, with an in-process fallback |
 | `honeybee/egress.py` | Outbound HTTP pinned to a checked address, for connectors and webhooks |
 | `honeybee/telemetry.py`, `metrics.py`, `logs.py` | Traces, Prometheus metrics and logs, all without content |
-| `honeybee/cli.py` | `serve`, `migrate`, `create-tenant`, `verify-audit`, `prune`, `gen-secrets` |
+| `honeybee/cli.py` | `serve`, `migrate`, `create-tenant`, `verify-audit`, `prune`, `reset-mfa`, `gen-secrets` |
 | `honeybee/retention.py` | Retention windows and the pruning run |
 
 Two packages sit beside the product: `honeybee_demo` (synthetic protected services, the demo
@@ -417,8 +417,9 @@ Licences of the runtime dependencies and images are listed in
 | [ADR-0002](adr/0002-gateway-executes-tool-calls.md) | The gateway executes tool calls (credential brokering) | Accepted, amended in H1 |
 | [ADR-0003](adr/0003-postgres-row-level-security.md) | PostgreSQL row-level security for tenant isolation | Accepted |
 | [ADR-0004](adr/0004-monotonic-risk-escalation.md) | Detection may only escalate authorization decisions | Accepted, amended in M9 |
-| [ADR-0005](adr/0005-tamper-evident-audit-chain.md) | Tamper-evident audit log via a per-tenant HMAC chain | Accepted, amended in M11 |
+| [ADR-0005](adr/0005-tamper-evident-audit-chain.md) | Tamper-evident audit log via a per-tenant HMAC chain | Accepted, amended in M11 and H2 |
 | [ADR-0006](adr/0006-session-information-flow-labels.md) | Session information-flow labels | Accepted, amended in M11 |
 | [ADR-0007](adr/0007-post-commit-event-bus.md) | Post-commit event bus and synchronous automated response | Accepted |
 | [ADR-0008](adr/0008-optional-isolated-deception-module.md) | Deception as an optional, isolated module | Accepted |
 | [ADR-0009](adr/0009-llm-proxy-and-mcp-endpoint.md) | Provider-independent LLM proxy and MCP endpoint | Accepted |
+| [ADR-0010](adr/0010-totp-second-factor.md) | TOTP second factor for dashboard sign-in | Accepted |
