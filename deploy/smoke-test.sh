@@ -183,7 +183,7 @@ def grafana_health():
 def grafana_dashboard():
     board = get(f"{GRAFANA}/api/dashboards/uid/honeybee-overview", auth=grafana_admin())["dashboard"]
     panels = [p for p in board["panels"] if p.get("type") != "row"]
-    return len(panels) == 20, f"{board['title']!r} with {len(panels)} panels"
+    return len(panels) == 22, f"{board['title']!r} with {len(panels)} panels"
 
 
 def datasource_health(uid):

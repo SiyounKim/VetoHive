@@ -17,6 +17,11 @@ Responses are graduated and internal only. Nothing here reaches outside the plat
 notifications to the tenant's own webhooks; there is no retaliation against external systems.
 Events produced by responses (``event_type == "response_action"``) never trigger rules, so
 responses cannot feed back into themselves.
+
+Events arrive through the transactional outbox, at least once (RR-11). The engine claims each
+event in the transaction that applies its response, so a redelivered event changes nothing,
+and it raises when a response fails, so the outbox delivers those events again later. A
+redelivered event is judged by the policy active when it is delivered.
 """
 
 from __future__ import annotations
@@ -42,12 +47,14 @@ from honeybee.db.models import Agent, Incident, IncidentTimelineEntry, ResponseA
 from honeybee.detection.taxonomy import info
 from honeybee.domain import AgentStatus, Severity
 from honeybee.events import EventContext, EventRef, export_event, make_event, store
+from honeybee.outbox import claim
 from honeybee.policy.document import ResponseRule
 from honeybee.services import Services
 from honeybee.webhooks import Notification
 
 log = logging.getLogger("honeybee.response")
 
+CONSUMER = "response"  # its name on the event bus and in the outbox's claims
 OPEN_INCIDENT_STATES = ("open", "investigating", "contained")
 NON_TRIGGERING_EVENT_TYPES = frozenset({"response_action"})
 AGENT_ACTIONS = frozenset({"restrict_agent", "revoke_grants", "propose_suspension", "suspend_agent"})
@@ -91,16 +98,22 @@ class ResponseEngine:
         self._notify = notify
 
     async def on_events(self, refs: list[EventRef]) -> None:
-        """Event-bus consumer."""
+        """Event-bus consumer. Raises after trying every tenant if any tenant's response failed."""
         by_tenant: dict[uuid.UUID, list[EventRef]] = {}
         for r in refs:
             if r.event_type not in NON_TRIGGERING_EVENT_TYPES:
                 by_tenant.setdefault(r.tenant_id, []).append(r)
+        failed: list[Exception] = []
         for tenant_id, items in by_tenant.items():
             try:
                 await self.handle(tenant_id, items)
-            except Exception:  # one tenant's failure must not block another's response
-                log.exception("automated response failed for tenant %s", tenant_id)
+            except Exception as exc:  # noqa: BLE001 - re-raised below, after the other tenants
+                exc.add_note(f"automated response for tenant {tenant_id}")
+                failed.append(exc)
+        if len(failed) == 1:
+            raise failed[0]
+        if failed:
+            raise ExceptionGroup("automated response failed for several tenants", failed)
 
     async def handle(self, tenant_id: uuid.UUID, refs: list[EventRef]) -> None:
         s = self.s
@@ -125,6 +138,10 @@ class ResponseEngine:
                 )
                 agents = {a.id: a for a in rows.scalars()}
             await tx.execute(select(func.pg_advisory_xact_lock(_lock_key(tenant_id))))
+            # After the locks, so a concurrent delivery of the same events has committed or
+            # rolled back: an event it handled is no longer returned, and is skipped here.
+            claimed = await claim(tx, CONSUMER, [r.id for r, _ in plans])
+            plans = [(r, acts) for r, acts in plans if r.id in claimed]
             events = {
                 e.id: e
                 for e in (

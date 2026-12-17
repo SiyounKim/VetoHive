@@ -220,10 +220,37 @@ tests:
         severity: critical
       exp_annotations:
         summary: Event consumer response is failing on api-gateway:8000
-        description: Decisions still hold, but automated response (incidents, agent restriction) and notifications
-          may be skipped for these events (RR-11). Review recent critical events by hand.
+        description: Decisions still hold. The event outbox delivers the events to this consumer again, with backoff,
+          so automated response (incidents, agent restriction) is delayed until it recovers (RR-11). Check the API
+          logs for the error.
   - eval_time: 20m
     alertname: HoneybeeEventConsumerFailing
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  # Oldest undelivered event: none until 6m, then one ageing by a minute a minute until it is
+  # delivered at 21m. Above 300 s from 11m, so the alert fires at 16m.
+  - series: honeybee_event_outbox_oldest_seconds{job="honeybee", instance="api-gateway:8000"}
+    values: 0x5 60+60x14 0x10
+  - series: honeybee_event_outbox_oldest_seconds{job="honeybee", instance="api-admin:8000"}
+    values: 0x30
+  alert_rule_test:
+  - eval_time: 15m
+    alertname: HoneybeeEventDeliveryBacklog
+    exp_alerts: []
+  - eval_time: 17m
+    alertname: HoneybeeEventDeliveryBacklog
+    exp_alerts:
+    - exp_labels:
+        severity: critical
+      exp_annotations:
+        summary: Security events have waited more than 5 minutes for automated response
+        description: At least one committed security event has not reached every consumer, so its automated response
+          (incidents, agent restriction) has not run. The outbox keeps retrying with backoff. Fix the failing consumer
+          (see HoneybeeEventConsumerFailing and the API logs) and review recent high and critical events by hand
+          meanwhile.
+  - eval_time: 25m
+    alertname: HoneybeeEventDeliveryBacklog
     exp_alerts: []
 - interval: 1m
   input_series:

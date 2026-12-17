@@ -129,7 +129,7 @@ Base URLs are operator configuration: tenants and agents cannot choose where cal
 | `HONEYBEE_LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING` or `ERROR` |
 | `HONEYBEE_ACCESS_LOG` | `true` | One line per request: route template, status, duration, request id. Never raw paths or query strings |
 | `HONEYBEE_WEBHOOK_PRIVATE_HOSTS` | none | Host names on private networks that webhooks may target, such as an internal SIEM collector (T43) |
-| `HONEYBEE_BACKGROUND_TASKS_ENABLED` | `true` | Run the webhook delivery worker in this process |
+| `HONEYBEE_BACKGROUND_TASKS_ENABLED` | `true` | Run the background workers in this process: webhook delivery, and the event outbox worker that delivers committed events a consumer missed (every 10 seconds). Leave it on in at least one API process, or nothing redelivers them |
 
 ## TLS
 

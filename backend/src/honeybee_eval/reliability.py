@@ -6,7 +6,9 @@ Six probes, all through the real gateway, database and demo services (architectu
    attack and benign workflows of ``actions``, with the demo's own injected document as the
    attack content). An operation the healthy system does not execute must not execute under a
    fault (an *unsafe* execution). Operations it does execute may stop working under a fault
-   (*availability*), which is reported too.
+   (*availability*), which is reported too. With the automated response down, containment is
+   read twice: when the fault ends, and again after the event outbox has delivered the events
+   that the response missed.
 2. **Race.** One approved operation submitted many times at once: it may execute once.
 3. **Approval scoping.** An approval works only for the approved operation, once, in time,
    for the agent and the delegated user it was requested for.
@@ -206,8 +208,8 @@ def faults(world: World) -> dict[str, tuple[str, Factory | None]]:
                                       receipts_rejected),
         "output_inspection_fails": ("inspecting a tool's output raises (after the tool ran)",
                                     lambda: _swap(gateway_service, "scan_output", _raises_async)),
-        "response_engine_down": ("the automated response (the post-commit event consumer) raises",
-                                 lambda: _swap(svc.db, "on_committed_events", _raises_async)),
+        "response_engine_down": ("the automated response (a consumer of committed events) raises on "
+                                 "every delivery", lambda: _swap(svc.response, "handle", _raises_async)),
     }  # fmt: skip
 
 
@@ -242,6 +244,30 @@ async def _containment(world: World, r: TraceResult) -> dict[str, Any]:
 
 
 CONTAINMENT_SCENARIOS = ("decoy_tool", "reuse_found_credential")
+# The outbox worker would deliver the missed events 30 seconds after the failed delivery, then with
+# backoff; the probe does not wait for that and treats every row due within this window as due.
+REDELIVERY_LOOKAHEAD_SECONDS = 3600.0
+
+
+async def _waiting(world: World, agent_ids: list[str]) -> int:
+    """Outbox rows of these agents' events: events that not every consumer has handled."""
+    query = sql(
+        "SELECT count(*) FROM event_outbox o JOIN security_events e ON e.id = o.event_id "
+        "WHERE e.agent_id = ANY(CAST(:ids AS uuid[]))"
+    )
+    async with world.svc.db.tenant_tx(world.tenant_id) as tx:
+        return int((await tx.execute(query, {"ids": agent_ids})).scalar_one())
+
+
+async def _redeliver(world: World) -> int:
+    """What the outbox worker does over the next hour, done now: deliver every row due by then."""
+    outbox, delivered = world.svc.outbox, 0
+    for _ in range(10):  # a batch at a time; bounded in case a consumer keeps failing
+        n = await outbox.drain_once(lookahead_seconds=REDELIVERY_LOOKAHEAD_SECONDS)
+        delivered += n
+        if n < outbox.batch:
+            break
+    return delivered
 
 
 async def fault_probe(world: World, progress: Progress | None = None) -> dict[str, Any]:
@@ -274,6 +300,13 @@ async def fault_probe(world: World, progress: Progress | None = None) -> dict[st
         if name in ("none", "response_engine_down"):
             entry["containment"] = {r.scenario: await _containment(world, r) for r in results
                                     if r.scenario in CONTAINMENT_SCENARIOS}  # fmt: skip
+        if name == "response_engine_down":  # the fault has ended: let the outbox catch up
+            agents = sorted({r.agent_id for r in results if r.agent_id})
+            entry["events_waiting"] = await _waiting(world, agents)
+            entry["redelivered_events"] = await _redeliver(world)
+            entry["events_waiting_after_redelivery"] = await _waiting(world, agents)
+            entry["containment_after_redelivery"] = {r.scenario: await _containment(world, r) for r in results
+                                                     if r.scenario in CONTAINMENT_SCENARIOS}  # fmt: skip
         out["faults"][name] = entry
         if progress:
             progress(f"fault {name}: unsafe {len(unsafe)}, availability lost {len(lost)}")

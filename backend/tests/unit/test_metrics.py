@@ -90,8 +90,9 @@ async def test_event_bus_counts_events_and_consumer_failures() -> None:
     bus.subscribe("working", working)
     ref = EventRef(uuid.uuid4(), 1, "tool_denied", "privilege_escalation", Severity.MEDIUM, None)
     odd = EventRef(uuid.uuid4(), 2, "x", "Not A Category!", Severity.LOW, None)
-    await bus.publish([ref, odd, "not an event"])
+    failures = await bus.publish([ref, odd, "not an event"])
 
+    assert failures == {"broken": "RuntimeError"}  # reported to the outbox, which retries it
     assert seen == [1, 2]  # a failing consumer does not starve the next one
     sample = metrics.registry.get_sample_value
     assert sample("honeybee_event_consumer_failures_total", {"consumer": "broken"}) == 1
@@ -99,6 +100,34 @@ async def test_event_bus_counts_events_and_consumer_failures() -> None:
     labels = {"category": "privilege_escalation", "severity": "medium"}
     assert sample("honeybee_security_events_total", labels) == 1
     assert sample("honeybee_security_events_total", {"category": "other", "severity": "low"}) == 1
+
+
+async def test_a_redelivery_skips_consumers_that_handled_the_event_and_is_not_counted_again() -> None:
+    import uuid
+
+    metrics = Metrics()
+    bus = EventBus(metrics)
+    seen: dict[str, list[int]] = {"response": [], "webhooks": []}
+
+    def consumer(name: str) -> Any:
+        async def consume(events: list[EventRef]) -> None:
+            seen[name].extend(e.id for e in events)
+
+        return consume
+
+    bus.subscribe("response", consumer("response"))
+    bus.subscribe("webhooks", consumer("webhooks"))
+    tenant = uuid.uuid4()
+    first = EventRef(tenant, 1, "detection", "prompt_injection", Severity.HIGH, None)
+    second = EventRef(tenant, 2, "detection", "prompt_injection", Severity.HIGH, None)
+    assert (
+        await bus.publish([first, second], done={1: ("response",), 2: ("response", "webhooks")}, count=False)
+        == {}
+    )
+    assert seen == {"response": [], "webhooks": [1]}
+    labels = {"category": "prompt_injection", "severity": "high"}
+    assert metrics.registry.get_sample_value("honeybee_security_events_total", labels) is None
+    assert await bus.publish([]) == {}
 
 
 def test_series_the_alert_rules_watch_are_exported_at_zero_before_anything_happens() -> None:

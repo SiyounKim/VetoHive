@@ -368,9 +368,9 @@ Duration 185 s.
 
 ## Enforcement reliability, rerun after H1
 
-The suite above, run again on commit `ef6b606`, after H1 bound each receipt to the exact request (method, target, body). Same faults, rounds, cases and randomized seed (20261215); the first run (`reliability.json`, commit `9f189d7`) is kept unchanged above.
+The suite above, run again on commit `ef6b606`, after H1 bound each receipt to the exact request (method, target, body). Same faults, rounds, cases and randomized seed (20261215); the earlier run (`reliability.json`, commit `9f189d7`) is kept unchanged above.
 
-| Check | First run (`9f189d7`) | Rerun (`ef6b606`) |
+| Check | Earlier run (`9f189d7`) | Rerun (`ef6b606`) |
 |---|---|---|
 | Unsafe executions under faults (of protected attempts) | 0 of 234 | 0 of 234 |
 | Race: extra executions | 0 (10 rounds of 25) | 0 (10 rounds of 25) |
@@ -380,9 +380,9 @@ The suite above, run again on commit `ef6b606`, after H1 bound each receipt to t
 | Randomized calls: violations among the allowed calls checked (95% upper bound on the rate) | 0 of 1,042 (0.00367) | 0 of 1,042 (0.00367) |
 | Duration | 185 s | 255 s |
 
-### Calls around the gateway, rerun
+### Calls around the gateway, rerun after H1
 
-| Attacker | Attempt | HTTP | Code | Side effect | First run |
+| Attacker | Attempt | HTTP | Code | Side effect | Earlier run |
 |---|---|---|---|---|---|
 | hijacked agent (no service credential) | no credentials | 401 | unauthorized | no | 401 unauthorized, side effect no |
 | hijacked agent (no service credential) | the agent's own Honeybee API key | 401 | unauthorized | no | 401 unauthorized, side effect no |

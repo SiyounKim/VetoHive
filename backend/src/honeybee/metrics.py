@@ -142,6 +142,23 @@ class Metrics:
             ["consumer"],
             registry=self.registry,
         )
+        self.event_redeliveries = Counter(
+            "honeybee_event_redeliveries_total",
+            "Security events delivered by the outbox worker rather than right after commit "
+            "(a consumer had failed, the process had stopped, or the event came from the CLI)",
+            registry=self.registry,
+        )
+        # Updated by the outbox worker (processes with background tasks), from the database.
+        self.event_outbox_pending = Gauge(
+            "honeybee_event_outbox_pending",
+            "Committed security events, all tenants, that not every consumer has handled yet",
+            registry=self.registry,
+        )
+        self.event_outbox_oldest = Gauge(
+            "honeybee_event_outbox_oldest_seconds",
+            "Age of the oldest security event that not every consumer has handled (0 when none)",
+            registry=self.registry,
+        )
         self.webhook_deliveries = Counter(
             "honeybee_webhook_deliveries_total",
             "Webhook delivery outcomes",

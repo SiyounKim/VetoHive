@@ -32,7 +32,7 @@ application never connects as a superuser or as the schema owner.
 |---|---|---|---|
 | `honeybee_owner` | yes | `migrate` and the `ops` commands (`create-tenant`, `prune`) | Owns the schema and runs migrations. Creates and deletes tenants. Deletes records past their retention windows, audit entries included ([Retention](#retention)) |
 | `honeybee_app` | yes | the API processes | `SELECT`, `INSERT`, `UPDATE`, `DELETE` on tenant data, **except** `audit_log` (`INSERT` and `SELECT` only: the database enforces the append-only log) and `tenant_retention` (no `DELETE`). `SELECT` and `UPDATE` on `tenants`, never `INSERT` or `DELETE`. `NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS`, owns nothing, so row-level security always applies to it |
-| `honeybee_auth` | no | owner of the sign-in lookup functions | Column-level `SELECT` on `tenants (id, slug, status)`, `agent_api_keys (key_id, tenant_id)` and `user_sessions (token_hash, tenant_id)`, nothing else |
+| `honeybee_auth` | no | owner of the sign-in and outbox lookup functions | Column-level `SELECT` on `tenants (id, slug, status)`, `agent_api_keys (key_id, tenant_id)`, `user_sessions (token_hash, tenant_id)` and `event_outbox (tenant_id, next_attempt_at, created_at)`, nothing else |
 
 The migrations read the role names from `HONEYBEE_DB_APP_ROLE` and `HONEYBEE_DB_AUTH_ROLE`
 (defaults above) and accept plain identifiers only. Migration `0002` refuses to run until both
@@ -78,6 +78,15 @@ Three `SECURITY DEFINER` functions in the `hb_auth` schema bridge that gap. They
 Everything after the lookup (comparing the key's hash, loading the session or user) runs under
 row-level security in that tenant's context.
 
+The event outbox's worker has the same problem: it must find work in every tenant. Two more
+functions, built the same way, answer with tenant ids and counts only. The worker then works in
+each tenant's own context ([`event_outbox`](#event_outbox)).
+
+| Function | Returns |
+|---|---|
+| `hb_auth.outbox_due_tenants(p_due, p_limit)` | Ids of tenants with outbox rows due by `p_due`, the longest-waiting first |
+| `hb_auth.outbox_backlog()` | How many rows wait, across all tenants, and the oldest one's age in seconds |
+
 ## What is stored, and how
 
 | Data | Stored as |
@@ -116,6 +125,7 @@ erDiagram
     tool_calls ||--o| approvals : "may need"
     agents ||--o{ llm_requests : sends
     agents ||--o{ security_events : "is subject of"
+    security_events ||--o| event_outbox : "waits in"
     incidents ||--o{ incident_timeline : records
     incidents ||--o{ response_actions : proposes
     tenants ||--o| tenant_retention : "keeps records for"
@@ -139,6 +149,7 @@ what they point to and so writes stay cheap: `security_events.tool_call_id`,
 | `0005_llm_proxy` | LLM proxy bookkeeping on `llm_requests`: budget reservation, outcome, digests, a stable sequence |
 | `0006_retention` | `tenant_retention` (with its row-level security and bounds) and the `ix_audit_log_checkpoints` index |
 | `0007_mfa` | The second factor: `tenants.mfa_required`, the TOTP and challenge columns of `users`, `user_sessions.mfa_verified` |
+| `0008_event_outbox` | `event_outbox` (with its row-level security), the `security_events_outbox` trigger that fills it, and the two `hb_auth` functions its worker uses |
 
 Apply them with `honeybee migrate` (the Compose `migrate` service runs it as `honeybee_owner`
 before the API starts). Each migration has a downgrade; downgrading `0002` removes the
@@ -586,6 +597,22 @@ Detection findings and security-relevant decisions. Evidence is masked before st
 | `owasp_categories` | text[] | no | OWASP Top 10 for LLM Applications **2025** ids for the category (exported as `owasp_llm_top10_2025`) |
 | `incident_id` | uuid | yes |  |
 | `status` | varchar(20) | no | `new`, `acknowledged`, `resolved`, `false_positive` |
+
+### `event_outbox`
+
+Committed security events that not every consumer has handled yet (RR-11, [ADR-0007](adr/0007-post-commit-event-bus.md)). The statement-level trigger `security_events_outbox` writes one row per new event, in the same transaction, so no code path can commit an event without its row; application code never inserts them. The delivery right after commit deletes the rows of the events that every consumer handled. The worker in the API processes delivers the others again (`honeybee/outbox.py`). Deleting an event deletes its row.
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `event_id` | bigint | no | PK; → `security_events.id` |
+| `tenant_id` | uuid | no | → `tenants.id` |
+| `done` | text[] | no | Consumers that have handled the event: `response`, `webhooks`, `deception` |
+| `attempts` | integer | no | Raised when the delivery right after commit fails, and each time the worker claims the row |
+| `next_attempt_at` | timestamptz | no | When the worker may deliver it: 30 seconds after the insert, then 30 seconds doubled per attempt, at most 15 minutes. A claim leases the row for 2 minutes |
+| `created_at` | timestamptz | no |  |
+| `last_error` | varchar(200) | yes | The consumers that failed last time and their exception types; no messages, no event data |
+
+Indexes on `tenant_id` and `next_attempt_at`.
 
 ### `incidents`
 

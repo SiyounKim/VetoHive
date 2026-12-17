@@ -68,13 +68,46 @@ def _reliability(commit: str, code: str | None, effect: bool) -> dict[str, Any]:
 def test_a_rerun_is_shown_beside_the_first_run() -> None:
     first = _reliability("aaaaaaa1234", None, True)
     rerun = _reliability("bbbbbbb5678", "receipt_wrong_body", False)
-    text = "\n".join(report.reliability_rerun_section(rerun, first))
+    text = "\n".join(report.reliability_rerun_section("reliability_h1", rerun, first))
+    assert "## Enforcement reliability, rerun after H1" in text
     assert "| Calls around the gateway refused | 0 of 1 | 1 of 1 |" in text
     assert "| changed arguments | 403 | receipt_wrong_body | no | 200 none, side effect yes |" in text
-    assert "First run (`aaaaaaa`)" in text and "Rerun (`bbbbbbb`)" in text
-    alone = "\n".join(report.reliability_rerun_section(rerun, None))
+    assert "Earlier run (`aaaaaaa`)" in text and "Rerun (`bbbbbbb`)" in text
+    assert "(`reliability.json`, commit `aaaaaaa`)" in text
+    alone = "\n".join(report.reliability_rerun_section("reliability_h1", rerun, None))
     assert "| Calls around the gateway refused | n/a | 1 of 1 |" in alone
     assert alone.rstrip().endswith("| no | n/a |")
+
+
+def _contained(restricted: bool, incidents: int) -> dict[str, Any]:
+    return {"agent_status": "active", "restricted_mode": restricted, "incidents": incidents}
+
+
+def test_the_h2_rerun_shows_containment_recovered_by_the_outbox() -> None:
+    earlier = _reliability("aaaaaaa1234", "receipt_wrong_body", False)
+    earlier["results"]["faults"]["faults"] = {
+        "response_engine_down": {"containment": {"decoy_tool": _contained(False, 0)}}
+    }
+    rerun = _reliability("ccccccc9012", "receipt_wrong_body", False)
+    rerun["results"]["faults"]["faults"] = {
+        "response_engine_down": {
+            "containment": {"decoy_tool": _contained(False, 0)},
+            "events_waiting": 9,
+            "redelivered_events": 11,
+            "events_waiting_after_redelivery": 0,
+            "containment_after_redelivery": {"decoy_tool": _contained(True, 1)},
+        }
+    }
+    text = "\n".join(report.reliability_rerun_section("reliability_h2", rerun, earlier))
+    assert "## Enforcement reliability, rerun after H2d" in text
+    assert "(`reliability-h1.json`, commit `aaaaaaa`)" in text
+    assert "The `response_engine_down` fault changed with H2d." in text
+    assert (
+        "When the fault ended: decoy_tool: restricted no, incidents 0, with 9 events of the fault's operations "
+        "waiting in the outbox. After the outbox delivered them (0 still waiting): decoy_tool: restricted yes, "
+        "incidents 1. Earlier run, which had no outbox: decoy_tool: restricted no, incidents 0, and nothing "
+        "delivered the events later."
+    ) in text
 
 
 @pytest.mark.skipif(not (RESULTS / "README.md").exists(), reason="no committed results")

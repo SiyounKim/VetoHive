@@ -203,11 +203,16 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
         if getattr(app.state, "services", None) is None:
             _attach(app, Services.from_settings(settings))
         svc: Services = app.state.services
-        if settings.background_tasks_enabled and svc.webhooks is not None:
+        background = settings.background_tasks_enabled
+        if background and svc.webhooks is not None:
             svc.webhooks.start()
+        if background and svc.outbox is not None:
+            svc.outbox.start()  # redelivers events a consumer missed (RR-11)
         try:
             yield
         finally:
+            if svc.outbox is not None:  # stopped even when the caller owns the services
+                await svc.outbox.aclose()
             if owns_services:
                 await svc.aclose()
 

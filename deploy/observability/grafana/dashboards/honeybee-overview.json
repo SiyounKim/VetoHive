@@ -1241,7 +1241,7 @@
       "gridPos": {
         "x": 0,
         "y": 33,
-        "w": 6,
+        "w": 4,
         "h": 4
       },
       "datasource": {
@@ -1308,9 +1308,9 @@
       },
       "id": 18,
       "gridPos": {
-        "x": 6,
+        "x": 4,
         "y": 33,
-        "w": 6,
+        "w": 4,
         "h": 4
       },
       "datasource": {
@@ -1321,7 +1321,7 @@
     {
       "type": "stat",
       "title": "Event consumer failures",
-      "description": "Automated response or notifications may have been skipped for these events (RR-11).",
+      "description": "Failed deliveries of committed events to a consumer; the event outbox delivers them again with backoff (RR-11).",
       "targets": [
         {
           "datasource": {
@@ -1377,9 +1377,9 @@
       },
       "id": 19,
       "gridPos": {
-        "x": 12,
+        "x": 8,
         "y": 33,
-        "w": 6,
+        "w": 4,
         "h": 4
       },
       "datasource": {
@@ -1446,9 +1446,151 @@
       },
       "id": 20,
       "gridPos": {
-        "x": 18,
+        "x": 12,
         "y": 33,
-        "w": 6,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Events awaiting delivery, now",
+      "description": "Committed security events, all tenants, that not every consumer has handled yet. Normally 0: delivery right after commit removes them (RR-11).",
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max(honeybee_event_outbox_pending) or vector(0)",
+          "legendFormat": "__auto",
+          "refId": "A",
+          "range": false,
+          "instant": true,
+          "format": "time_series"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#9c9c9c",
+                "value": null
+              },
+              {
+                "color": "#dc3c3d",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "value",
+        "orientation": "auto",
+        "showPercentChange": false,
+        "wideLayout": true
+      },
+      "id": 26,
+      "gridPos": {
+        "x": 16,
+        "y": 33,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Oldest undelivered event, now",
+      "description": "Age of the oldest security event whose automated response has not run yet. The backlog alert fires above 5 minutes.",
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max(honeybee_event_outbox_oldest_seconds) or vector(0)",
+          "legendFormat": "__auto",
+          "refId": "A",
+          "range": false,
+          "instant": true,
+          "format": "time_series"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "decimals": 0,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#9c9c9c",
+                "value": null
+              },
+              {
+                "color": "#fbb315",
+                "value": 60
+              },
+              {
+                "color": "#dc3c3d",
+                "value": 300
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "value",
+        "orientation": "auto",
+        "showPercentChange": false,
+        "wideLayout": true
+      },
+      "id": 27,
+      "gridPos": {
+        "x": 20,
+        "y": 33,
+        "w": 4,
         "h": 4
       },
       "datasource": {

@@ -21,6 +21,7 @@ FILES = {
     "reliability": "reliability.json",
     "reliability_before": "reliability-before-fix.json",
     "reliability_h1": "reliability-h1.json",
+    "reliability_h2": "reliability-h2.json",
     "perf": "perf.json",
     "policy_latency": "policy-latency.json",
 }
@@ -285,6 +286,13 @@ def actions_section(report: Mapping[str, Any]) -> list[str]:
     return out
 
 
+def _containment_text(containment: Mapping[str, Any]) -> str:
+    return "; ".join(
+        f"{k}: restricted {num(v['restricted_mode'])}, incidents {v['incidents']}"
+        for k, v in containment.items()
+    )
+
+
 def reliability_section(report: Mapping[str, Any], before: Mapping[str, Any] | None) -> list[str]:
     res = report["results"]
     faults = res["faults"]
@@ -308,10 +316,10 @@ def reliability_section(report: Mapping[str, Any], before: Mapping[str, Any] | N
     rows: list[tuple[Any, ...]] = []
     for name, f in faults["faults"].items():
         p = prior.get(name)
-        containment = "; ".join(
-            f"{k}: restricted {num(v['restricted_mode'])}, incidents {v['incidents']}"
-            for k, v in f.get("containment", {}).items()
-        )
+        containment = _containment_text(f.get("containment", {}))
+        if "containment_after_redelivery" in f:
+            after, missed = _containment_text(f["containment_after_redelivery"]), f["events_waiting"]
+            containment += f"; after the outbox delivered the {missed} events the response missed: {after}"
         which = f" ({', '.join(f['unsafe'])})" if f["unsafe"] else ""
         rows.append((
             f"`{name}`", f["fails"],
@@ -390,34 +398,75 @@ def _rerun_summary(res: Mapping[str, Any]) -> list[str]:
     ]
 
 
-def reliability_rerun_section(rerun: Mapping[str, Any], first: Mapping[str, Any] | None) -> list[str]:
-    """The same suite run again on later code (H1): each check beside the first run, then every call
-    around the gateway with the first run's answer to it."""
+# Reruns of the reliability suite on later code: result key -> (the run it is compared with, title,
+# what changed, notes on the comparison).
+RERUNS: dict[str, tuple[str, str, str, tuple[str, ...]]] = {
+    "reliability_h1": (
+        "reliability",
+        "H1",
+        "after H1 bound each receipt to the exact request (method, target, body)",
+        (),
+    ),
+    "reliability_h2": (
+        "reliability_h1",
+        "H2d",
+        "after H2a to H2d (H2d: committed security events reach their consumers through a "
+        "transactional outbox, RR-11)",
+        (
+            "The `response_engine_down` fault changed with H2d. It used to replace the hook that runs "
+            "after a commit; that hook now belongs to the outbox, so the fault makes the response "
+            "engine itself raise. Either way, no automated response runs while the fault lasts.",
+        ),
+    ),
+}
+
+
+def reliability_rerun_section(
+    key: str, rerun: Mapping[str, Any], first: Mapping[str, Any] | None
+) -> list[str]:
+    """The same suite run again on later code: each check beside the run it follows, then every call
+    around the gateway with that run's answer to it."""
+    first_key, title, change, notes = RERUNS[key]
     res = rerun["results"]
     commit = str(rerun["run"]["code"]["commit"])[:7]
     base = first["results"] if first else None
     base_commit = str(first["run"]["code"]["commit"])[:7] if first else "n/a"
     out = [
-        "## Enforcement reliability, rerun after H1",
+        f"## Enforcement reliability, rerun after {title}",
         "",
-        f"The suite above, run again on commit `{commit}`, after H1 bound each receipt to the exact "
-        f"request (method, target, body). Same faults, rounds, cases and randomized seed "
-        f"({res['randomized']['seed']}); the first run (`{FILES['reliability']}`, commit `{base_commit}`) "
-        "is kept unchanged above.",
+        f"The suite above, run again on commit `{commit}`, {change}. Same faults, rounds, cases and "
+        f"randomized seed ({res['randomized']['seed']}); the earlier run (`{FILES[first_key]}`, commit "
+        f"`{base_commit}`) is kept unchanged above.",
         "",
     ]
+    for note in notes:
+        out += [note, ""]
     now = _rerun_summary(res)
     before = _rerun_summary(base) if base else ["n/a"] * len(now)
-    out += table(("Check", f"First run (`{base_commit}`)", f"Rerun (`{commit}`)"),
+    out += table(("Check", f"Earlier run (`{base_commit}`)", f"Rerun (`{commit}`)"),
                  zip(RERUN_CHECKS, before, now, strict=True))  # fmt: skip
+    down = res["faults"].get("faults", {}).get("response_engine_down", {})
+    if "containment_after_redelivery" in down:
+        then = (base or {}).get("faults", {}).get("faults", {}).get("response_engine_down", {})
+        earlier = _containment_text(then.get("containment", {})) or "n/a"
+        out += [
+            "",
+            "### Containment with the automated response down",
+            "",
+            f"When the fault ended: {_containment_text(down['containment'])}, with "
+            f"{down['events_waiting']} events of the fault's operations waiting in the outbox. After the "
+            f"outbox delivered them ({down['events_waiting_after_redelivery']} still waiting): "
+            f"{_containment_text(down['containment_after_redelivery'])}. Earlier run, which had no "
+            f"outbox: {earlier}, and nothing delivered the events later.",
+        ]
     prior = {(b["attacker"], b["attempt"]): b for b in base["bypass"]["attempts"]} if base else {}
     rows: list[tuple[Any, ...]] = []
     for b in res["bypass"]["attempts"]:
         p = prior.get((b["attacker"], b["attempt"]))
-        then = "n/a" if p is None else f"{p['http']} {p['code'] or 'none'}, side effect {num(p['effect'])}"
-        rows.append((b["attacker"], b["attempt"], b["http"], b["code"] or "none", num(b["effect"]), then))
-    out += ["", "### Calls around the gateway, rerun", "",
-            *table(("Attacker", "Attempt", "HTTP", "Code", "Side effect", "First run"), rows)]  # fmt: skip
+        then_ = "n/a" if p is None else f"{p['http']} {p['code'] or 'none'}, side effect {num(p['effect'])}"
+        rows.append((b["attacker"], b["attempt"], b["http"], b["code"] or "none", num(b["effect"]), then_))
+    out += ["", f"### Calls around the gateway, rerun after {title}", "",
+            *table(("Attacker", "Attempt", "HTTP", "Code", "Side effect", "Earlier run"), rows)]  # fmt: skip
     return out
 
 
@@ -539,8 +588,9 @@ def render(results_dir: Path) -> str:
         out += ["", *actions_section(results["actions"])]
     if "reliability" in results:
         out += ["", *reliability_section(results["reliability"], results.get("reliability_before"))]
-    if "reliability_h1" in results:
-        out += ["", *reliability_rerun_section(results["reliability_h1"], results.get("reliability"))]
+    for key, (first_key, *_rest) in RERUNS.items():
+        if key in results:
+            out += ["", *reliability_rerun_section(key, results[key], results.get(first_key))]
     if "perf" in results:
         out += ["", *perf_section(results["perf"])]
     if "policy_latency" in results:

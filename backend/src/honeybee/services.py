@@ -52,6 +52,7 @@ class Services:
     plugins: dict[str, Any] = field(default_factory=dict)  # optional modules, by name
     response: Any = None  # honeybee.response.ResponseEngine
     webhooks: Any = None  # honeybee.webhooks.WebhookDispatcher
+    outbox: Any = None  # honeybee.outbox.EventOutbox: delivers committed events to the bus
     llm: ProviderRegistry = field(default_factory=ProviderRegistry)  # configured LLM providers
     # Tracing: a no-op unless otel_endpoint is set (honeybee.telemetry); flushed in aclose().
     tracer: Tracer = field(default_factory=NoOpTracer)
@@ -137,9 +138,13 @@ class Services:
     def install_consumers(
         self, *, webhook_client: httpx.AsyncClient | None = None, webhook_resolver: Resolver | None = None
     ) -> None:
-        """Response engine, webhooks and enabled optional modules, subscribed once per container."""
+        """Response engine, webhooks and enabled optional modules, subscribed once per container.
+
+        Committed events reach them through the transactional outbox (RR-11).
+        """
+        from honeybee.outbox import EventOutbox
         from honeybee.plugins import enabled_modules
-        from honeybee.response import ResponseEngine
+        from honeybee.response import CONSUMER, ResponseEngine
         from honeybee.webhooks import WebhookDispatcher
 
         if self.response is not None:
@@ -152,11 +157,12 @@ class Services:
             ssl_context=None if webhook_client else outbound_ssl_context(self.settings.outbound_ca_file),
         )
         self.response = ResponseEngine(self, notify=self.webhooks.notify)
-        self.bus.subscribe("response", self.response.on_events)
+        self.bus.subscribe(CONSUMER, self.response.on_events)
         self.bus.subscribe("webhooks", self.webhooks.on_events)
         for module in enabled_modules(self.settings):
             module.install(self)
-        self.db.on_committed_events = self.bus.publish
+        self.outbox = EventOutbox(self)
+        self.db.on_committed_events = self.outbox.deliver
 
     @property
     def api_key_pepper(self) -> str:
@@ -166,6 +172,8 @@ class Services:
         return f"tenant:{tenant_id}:delegation"
 
     async def aclose(self) -> None:
+        if self.outbox is not None:  # first: its worker delivers to the webhook queue
+            await self.outbox.aclose()
         if self.webhooks is not None:
             await self.webhooks.aclose()
         await self.connectors.aclose()

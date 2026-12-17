@@ -103,7 +103,7 @@ flowchart LR
 | B | Deterministic policy engine | `honeybee/policy/` | `evaluate(PolicyInput, policy)` returns allow, require approval or deny, with reason codes and obligations. Versioned JSON policies, simulated before activation | [ADR-0001](adr/0001-embedded-deterministic-policy-engine.md), [policy-language.md](policy-language.md) |
 | C | Hybrid detection | `honeybee/detection/` | Injection rules (English and Korean), DLP, tool-call risk, behavioural anomaly, memory poisoning, a local classifier and an optional LLM classifier. Findings are inputs to the policy, never decisions | [ADR-0004](adr/0004-monotonic-risk-escalation.md), [threat-mappings.md](threat-mappings.md#detection-categories) |
 | D | Isolated deception | `honeybee/deception/`, loaded by `honeybee/plugins.py` | Decoy tools, decoy documents and honeytokens. Off unless enabled; the core never imports it | [ADR-0008](adr/0008-optional-isolated-deception-module.md) |
-| E | Incident response | `honeybee/events.py`, `eventbus.py`, `response.py`, `agent_control.py`, `webhooks.py`, `api/incidents.py` | Structured events, incidents, graduated automated responses, signed webhooks, SIEM export (JSON and CEF) | [ADR-0007](adr/0007-post-commit-event-bus.md) |
+| E | Incident response | `honeybee/events.py`, `outbox.py`, `eventbus.py`, `response.py`, `agent_control.py`, `webhooks.py`, `api/incidents.py` | Structured events, a transactional outbox that delivers each event to every consumer, incidents, graduated automated responses, signed webhooks, SIEM export (JSON and CEF) | [ADR-0007](adr/0007-post-commit-event-bus.md) |
 | F | Enterprise dashboard | `dashboard/` | Operator console: approvals, incidents, events, agents, policies, audit. It reaches only the admin API | [dashboard.md](dashboard.md) |
 
 Shared pieces:
@@ -242,14 +242,15 @@ They rely on agents passing session ids honestly (SA-4).
 
 ## Events, incidents and response
 
-Security events are written in the same transaction as the decision that raised them, and
-published only after it commits ([ADR-0007](adr/0007-post-commit-event-bus.md)).
+Security events are written in the same transaction as the decision that raised them, together
+with an outbox row for each. They reach the consumers only after that transaction commits, and
+until every consumer has handled them ([ADR-0007](adr/0007-post-commit-event-bus.md)).
 
 ```mermaid
 flowchart LR
-  SRC["Gateway · LLM proxy · sign-in ·<br/>admin API · response engine"]
-  DB[("security_events<br/>(same transaction)")]
-  BUS["Event bus<br/>after commit"]
+  SRC["Gateway · LLM proxy · sign-in ·<br/>admin API · response engine · CLI"]
+  DB[("security_events + event_outbox<br/>(same transaction)")]
+  BUS["Event bus<br/>right after commit,<br/>outbox worker retries"]
   RE["Response engine<br/>tenant response rules"]
   WH["Webhook dispatcher<br/>signed, background queue"]
   DC["Deception module<br/>(when enabled)"]
@@ -272,8 +273,14 @@ flowchart LR
 - Automatic suspension has a circuit breaker: beyond 3 in 60 minutes, suspensions become
   proposals and a high alert is raised, so planted content cannot switch off every agent.
 - Events of type `response_action` never trigger rules.
-- Delivery to consumers is at most once per process (RR-11). The events themselves are always
-  in the database, and the cursor-based export API is the reliable integration.
+- Delivery is at least once (RR-11). Right after the commit, the bus runs every consumer and
+  the rows of the events they all handled are deleted. A worker in each API process delivers
+  the rest again, 30 seconds doubled per attempt up to 15 minutes: after a crash, a failing
+  consumer, or an event from the operator CLI. It sends each event only to the consumers that
+  have not handled it.
+- The response engine and the deception bookkeeping claim each event in the transaction that
+  applies their effects, so a second delivery changes nothing. Webhook notifications stay best
+  effort; the cursor-based export API is the reliable integration.
 
 ## LLM proxy
 
@@ -392,7 +399,7 @@ arguments or outputs. The details are in [observability.md](observability.md):
 
 - `/metrics` needs a token;
 - incoming trace context is ignored unless trusted;
-- 11 alert rules have `promtool` tests, both firing and silent.
+- 12 alert rules have `promtool` tests, both firing and silent.
 
 ## Technology
 
@@ -419,7 +426,7 @@ Licences of the runtime dependencies and images are listed in
 | [ADR-0004](adr/0004-monotonic-risk-escalation.md) | Detection may only escalate authorization decisions | Accepted, amended in M9 |
 | [ADR-0005](adr/0005-tamper-evident-audit-chain.md) | Tamper-evident audit log via a per-tenant HMAC chain | Accepted, amended in M11 and H2 |
 | [ADR-0006](adr/0006-session-information-flow-labels.md) | Session information-flow labels | Accepted, amended in M11 |
-| [ADR-0007](adr/0007-post-commit-event-bus.md) | Post-commit event bus and synchronous automated response | Accepted |
+| [ADR-0007](adr/0007-post-commit-event-bus.md) | Post-commit event bus and synchronous automated response | Accepted, amended in H2 (transactional outbox) |
 | [ADR-0008](adr/0008-optional-isolated-deception-module.md) | Deception as an optional, isolated module | Accepted |
 | [ADR-0009](adr/0009-llm-proxy-and-mcp-endpoint.md) | Provider-independent LLM proxy and MCP endpoint | Accepted |
 | [ADR-0010](adr/0010-totp-second-factor.md) | TOTP second factor for dashboard sign-in | Accepted |

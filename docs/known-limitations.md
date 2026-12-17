@@ -52,10 +52,11 @@ Honeybee bounds what an agent can do; it does not make a manipulated agent safe.
 
 ## Reliability
 
-- **Automated response is at most once.**
-  - Events are published after the transaction commits.
-  - If a process crashes in between, the events stay in the database and the console, but no incident is opened and no agent is restricted for them. M9's fault injection showed this (RR-11).
-  - Webhook delivery is best effort (RR-12).
+- **Automated response can be late** (RR-11).
+  - Every committed event reaches every consumer at least once, through a transactional outbox. While a consumer is broken, though, its effects wait: decisions hold, but no incident is opened and no agent is restricted until it works again.
+  - After a crash between commit and delivery, the response waits at least 30 seconds, until a worker in a running API process delivers the events. With background tasks off in every API process, nothing delivers them.
+  - A delayed event is judged by the policy active when it is delivered.
+  - Webhook delivery is best effort (RR-12). A redelivered event can be notified twice.
 - **A retry after a late failure can repeat an operation.** If the gateway fails after the tool ran (for example, while inspecting the output), the agent gets HTTP 500 for an operation that happened (RR-25).
 - **Refusals by resources are recorded as executions.** A resource answering 4xx produces no event (RR-24).
 - **Per-tenant serialisation.** Audit appends and tenant-wide token budgets serialise per tenant (RR-10, RR-18).

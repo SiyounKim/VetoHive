@@ -229,7 +229,7 @@ through ([evaluation.md](evaluation.md)).
 For the faults the evaluation injects, availability degrades and security does not. Residual
 risks remain:
 
-- Containment needs the response engine (RR-11).
+- Containment needs the response engine. While it is down, containment waits; since H2 the event outbox applies it once the engine works again (RR-11).
 - A failure after execution returns an error for an operation that happened (RR-25).
 
 ## W16. The gateway is the new crown jewel

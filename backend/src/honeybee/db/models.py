@@ -470,6 +470,31 @@ class SecurityEvent(Base):
     status: Mapped[str] = mapped_column(String(20), default="new")
 
 
+class EventOutbox(Base):
+    """A committed security event that not every consumer has handled yet (RR-11, ADR-0007).
+
+    Rows are written by a trigger on ``security_events`` (migration 0008), in the same
+    transaction as the event, never by application code. ``honeybee.outbox`` deletes a row once
+    every consumer has handled its event and delivers the rest again, with backoff.
+    """
+
+    __tablename__ = "event_outbox"
+
+    event_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("security_events.id", ondelete="CASCADE"), primary_key=True
+    )
+    tenant_id: Mapped[uuid.UUID] = _tenant_fk()
+    done: Mapped[list[str]] = mapped_column(server_default=text("'{}'"))  # consumers that handled it
+    attempts: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    # The trigger makes it due 30 s after the insert, so the delivery right after commit can
+    # finish first; after a failure, 30 s doubled per attempt, at most 15 minutes.
+    next_attempt_at: Mapped[datetime] = mapped_column(
+        server_default=text("now() + interval '30 seconds'"), index=True
+    )
+    created_at: Mapped[datetime] = _created()
+    last_error: Mapped[str | None] = mapped_column(String(200))  # consumer names and exception types
+
+
 class Incident(Base):
     __tablename__ = "incidents"
     __table_args__ = (

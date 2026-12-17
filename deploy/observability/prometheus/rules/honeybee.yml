@@ -92,9 +92,22 @@ groups:
         annotations:
           summary: "Event consumer {{ $labels.consumer }} is failing on {{ $labels.instance }}"
           description: >-
-            Decisions still hold, but automated response (incidents, agent restriction) and
-            notifications may be skipped for these events (RR-11). Review recent critical events
-            by hand.
+            Decisions still hold. The event outbox delivers the events to this consumer again,
+            with backoff, so automated response (incidents, agent restriction) is delayed until it
+            recovers (RR-11). Check the API logs for the error.
+
+      - alert: HoneybeeEventDeliveryBacklog
+        expr: max(honeybee_event_outbox_oldest_seconds) > 300
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Security events have waited more than 5 minutes for automated response"
+          description: >-
+            At least one committed security event has not reached every consumer, so its
+            automated response (incidents, agent restriction) has not run. The outbox keeps
+            retrying with backoff. Fix the failing consumer (see HoneybeeEventConsumerFailing and
+            the API logs) and review recent high and critical events by hand meanwhile.
 
       - alert: HoneybeeWebhookNotificationsDropped
         expr: sum by (instance) (increase(honeybee_webhook_dropped_total[15m])) > 0
