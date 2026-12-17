@@ -159,10 +159,19 @@ def prometheus_targets():
     return up == ["api-admin:8000", "api-gateway:8000"], f"honeybee targets up: {up}"
 
 
+def rules_in_file():
+    """The alerting and recording rules in the file Prometheus loads, counted from the repository."""
+    with open("observability/prometheus/rules/honeybee.yml", encoding="utf-8") as fh:
+        return sum(1 for line in fh if line.lstrip().startswith(("- alert:", "- record:")))
+
+
 def prometheus_rules():
     rules = [r for g in get(f"{PROMETHEUS}/api/v1/rules")["data"]["groups"] for r in g["rules"]]
     healthy = [r for r in rules if r.get("health") == "ok"]
-    return len(rules) == len(healthy) == 11, f"{len(healthy)}/{len(rules)} rules loaded and healthy"
+    want = rules_in_file()
+    return want > 0 and len(rules) == len(healthy) == want, (
+        f"{len(healthy)}/{len(rules)} rules loaded and healthy, {want} in the rules file"
+    )
 
 
 def critical_alert():
@@ -180,10 +189,16 @@ def grafana_health():
     return health.get("database") == "ok", f"database {health.get('database')}"
 
 
+def panels(board):
+    return [p for p in board["panels"] if p.get("type") != "row"]
+
+
 def grafana_dashboard():
     board = get(f"{GRAFANA}/api/dashboards/uid/honeybee-overview", auth=grafana_admin())["dashboard"]
-    panels = [p for p in board["panels"] if p.get("type") != "row"]
-    return len(panels) == 22, f"{board['title']!r} with {len(panels)} panels"
+    with open("observability/grafana/dashboards/honeybee-overview.json", encoding="utf-8") as fh:
+        want = len(panels(json.load(fh)))
+    have = len(panels(board))
+    return want > 0 and have == want, f"{board['title']!r} with {have} panels, {want} in the file"
 
 
 def datasource_health(uid):
