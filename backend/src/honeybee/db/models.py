@@ -549,11 +549,23 @@ class ResponseAction(Base):
 # --------------------------------------------------------------------------------------
 
 
+# The action of a retention run's entry, its checkpoint when it deleted audit entries
+# (honeybee.audit, honeybee.retention).
+AUDIT_CHECKPOINT_ACTION = "retention.pruned"
+
+
 class AuditLog(Base):
     __tablename__ = "audit_log"
     __table_args__ = (
         UniqueConstraint("tenant_id", "seq", name="uq_audit_log_tenant_seq"),
         _check_in("actor_type", ("user", "agent", "system"), "actor_type"),
+        # Finds the newest checkpoint without reading the whole chain (verification, settings).
+        Index(
+            "ix_audit_log_checkpoints",
+            "tenant_id",
+            "seq",
+            postgresql_where=text(f"action = '{AUDIT_CHECKPOINT_ACTION}'"),
+        ),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
@@ -580,6 +592,47 @@ class AuditChainHead(Base):
     )
     last_seq: Mapped[int] = mapped_column(BigInteger, default=0)
     last_mac: Mapped[str] = mapped_column(String(64))
+    updated_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+# --------------------------------------------------------------------------------------
+# Data retention (RR-36, honeybee.retention)
+# --------------------------------------------------------------------------------------
+
+# Days each kind of record is kept: (default, minimum, maximum). The minimums stop an
+# administrator, or someone holding an administrator's session, from cutting the evidence of
+# recent actions short. Migration 0006 repeats them as CHECK constraints.
+RETENTION_BOUNDS: dict[str, tuple[int, int, int]] = {
+    "decisions": (400, 30, 3650),
+    "events": (400, 30, 3650),
+    "incidents": (730, 90, 3650),
+    "llm_requests": (90, 7, 3650),
+    "usage": (400, 35, 3650),
+    "audit": (400, 90, 3650),
+    "sign_ins": (30, 1, 365),
+}
+
+
+class TenantRetention(Base):
+    """A tenant's retention windows, in days. A tenant without a row keeps the defaults."""
+
+    __tablename__ = "tenant_retention"
+    __table_args__ = tuple(
+        CheckConstraint(f"{name}_days BETWEEN {low} AND {high}", name=f"{name}_days_range")
+        for name, (_, low, high) in RETENTION_BOUNDS.items()
+    )
+
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("tenants.id", ondelete="CASCADE"), primary_key=True
+    )
+    decisions_days: Mapped[int] = mapped_column(Integer)
+    events_days: Mapped[int] = mapped_column(Integer)
+    incidents_days: Mapped[int] = mapped_column(Integer)
+    llm_requests_days: Mapped[int] = mapped_column(Integer)
+    usage_days: Mapped[int] = mapped_column(Integer)
+    audit_days: Mapped[int] = mapped_column(Integer)
+    sign_ins_days: Mapped[int] = mapped_column(Integer)
+    updated_by: Mapped[str] = mapped_column(String(128))
     updated_at: Mapped[datetime] = mapped_column(server_default=func.now())
 
 

@@ -51,12 +51,18 @@ class Database:
         self.on_committed_events: EventPublisher | None = None
 
     @asynccontextmanager
-    async def tenant_tx(self, tenant_id: uuid.UUID) -> AsyncIterator[AsyncSession]:
-        """Transaction bound to one tenant. RLS hides every other tenant's rows."""
+    async def tenant_tx(self, tenant_id: uuid.UUID, *, snapshot: bool = False) -> AsyncIterator[AsyncSession]:
+        """Transaction bound to one tenant. RLS hides every other tenant's rows.
+
+        With ``snapshot``, every statement reads the same snapshot (REPEATABLE READ): what other
+        transactions commit meanwhile stays invisible. Audit verification needs this.
+        """
         if not isinstance(tenant_id, uuid.UUID):  # defensive: never interpolate untyped input
             raise TypeError("tenant_id must be a UUID")
         async with self.sessionmaker() as session:
             async with session.begin():
+                if snapshot:  # before the first statement; reverted when the connection is returned
+                    await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
                 await session.execute(select(func.set_config("app.tenant_id", str(tenant_id), True)))
                 yield session
             committed = session.info.pop(COMMITTED_EVENTS_KEY, None)

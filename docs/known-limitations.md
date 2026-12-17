@@ -73,15 +73,15 @@ Honeybee bounds what an agent can do; it does not make a manipulated agent safe.
 
 ## Data protection and compliance
 
-- **No retention controls.**
-  - Decision records, security events, incidents, audit entries, LLM request records and usage rows are kept until an operator deletes them.
-  - The records hold redacted arguments, masked evidence and digests. Prompts and completions are not stored.
-  - Deleting the oldest audit entries by hand breaks chain verification from the start (RR-36, [ADR-0005](adr/0005-tamper-evident-audit-chain.md)).
+- **Retention runs only when the operator schedules it.** Compose has no scheduler: run `honeybee prune` from the host, daily ([deployment.md](deployment.md#retention)). Until then records are kept.
+- **The dashboard has no retention screen yet.** Windows are set through the admin API.
+- **Retention covers the database only.** Logs, traces, Prometheus, webhook receivers, SIEM copies and backups keep what they received for as long as they are configured to.
+- **Pruning can make a dormant tool look new.** The first-use anomaly check looks at the tool calls that are kept, so after pruning, the first call to a tool unused for longer than the decisions window raises the anomaly again: a false positive, not a miss.
 - **No backups, replication or disk encryption in the reference deployment.** These are the operator's job ([database.md](database.md)).
 - **No certification.**
   - Honeybee is not certified against SOC 2 or ISO 27001, and no audit has taken place.
   - The design supports future readiness: a tamper-evident audit trail, RBAC, encryption of stored secrets and versioned policies.
-  - The gaps above, retention and MFA among them, would be findings in an audit.
+  - The gaps above, MFA among them, would be findings in an audit.
 - **No independent security review or penetration test** has been done. The [security design review](security-design-review.md) and the [threat model](threat-model.md) were written by the same team that built the code.
 
 ## LLM proxy

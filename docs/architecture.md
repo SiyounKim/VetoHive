@@ -117,7 +117,8 @@ Shared pieces:
 | `honeybee/ratelimit.py` | Rate limits in Valkey, with an in-process fallback |
 | `honeybee/egress.py` | Outbound HTTP pinned to a checked address, for connectors and webhooks |
 | `honeybee/telemetry.py`, `metrics.py`, `logs.py` | Traces, Prometheus metrics and logs, all without content |
-| `honeybee/cli.py` | `serve`, `migrate`, `create-tenant`, `verify-audit`, `gen-secrets` |
+| `honeybee/cli.py` | `serve`, `migrate`, `create-tenant`, `verify-audit`, `prune`, `gen-secrets` |
+| `honeybee/retention.py` | Retention windows and the pruning run |
 
 Two packages sit beside the product: `honeybee_demo` (synthetic protected services, the demo
 agent and the network check; [demo-scenario.md](demo-scenario.md)) and `honeybee_eval` (the
@@ -338,7 +339,9 @@ All state lives in PostgreSQL ([database.md](database.md)):
 - sign-in lookups run as a separate role through `SECURITY DEFINER` functions;
 - the audit log is an HMAC chain per tenant, with its key outside the database, and the
   application role can only insert and read it
-  ([ADR-0005](adr/0005-tamper-evident-audit-chain.md)).
+  ([ADR-0005](adr/0005-tamper-evident-audit-chain.md));
+- each tenant sets how long records are kept, and `honeybee prune`, run as the schema owner,
+  deletes older ones, checkpointing the audit chain first ([Retention](database.md#retention)).
 
 Valkey holds only rate-limit counters. Losing it loses no security state.
 

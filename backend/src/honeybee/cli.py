@@ -4,6 +4,7 @@
 * ``migrate``        apply database migrations as the schema owner
 * ``create-tenant``  provision a tenant and its first administrator
 * ``verify-audit``   recompute a tenant's audit HMAC chain
+* ``prune``          delete records older than each tenant's retention windows (RR-36)
 * ``gen-secrets``    print fresh random keys for a production environment file
 """
 
@@ -119,7 +120,7 @@ async def _verify(tenant_id: uuid.UUID) -> bool:
     settings = get_settings()
     db = Database(settings.database_url.get_secret_value(), pool_size=1, max_overflow=0)
     try:
-        async with db.tenant_tx(tenant_id) as tx:
+        async with db.tenant_tx(tenant_id, snapshot=True) as tx:
             result = await AuditLogger({1: settings.audit_hmac_key.get_secret_value().encode()}).verify(
                 tx, tenant_id
             )
@@ -131,6 +132,42 @@ async def _verify(tenant_id: uuid.UUID) -> bool:
 
 def cmd_verify_audit(args: argparse.Namespace) -> None:
     sys.exit(0 if asyncio.run(_verify(uuid.UUID(args.tenant_id))) else 2)
+
+
+async def _prune(args: argparse.Namespace) -> int:
+    import json
+    from datetime import UTC, datetime
+
+    from honeybee.audit import AuditLogger
+    from honeybee.db.session import Database
+    from honeybee.retention import ClockSkewError, prune_tenant, tenant_ids
+
+    settings = get_settings()
+    # As the schema owner: the application role cannot delete audit entries (ADR-0005).
+    db = Database(_owner_url(), pool_size=1, max_overflow=0)
+    audit = AuditLogger({1: settings.audit_hmac_key.get_secret_value().encode()})
+    skipped = 0
+    try:
+        targets = [uuid.UUID(args.tenant_id)] if args.tenant_id else await tenant_ids(db)
+        for tenant_id in targets:
+            try:
+                report = await prune_tenant(
+                    db, audit, tenant_id, now=datetime.now(UTC), limit=args.limit, dry_run=args.dry_run
+                )
+            except ClockSkewError as exc:
+                print(f"prune: {exc}", file=sys.stderr)
+                return 4
+            skipped += report.skipped
+            print(json.dumps(report.as_dict(), sort_keys=True), flush=True)
+    finally:
+        await db.dispose()
+    return 3 if skipped else 0
+
+
+def cmd_prune(args: argparse.Namespace) -> None:
+    if args.limit < 1:
+        sys.exit("--limit must be at least 1")
+    sys.exit(asyncio.run(_prune(args)))
 
 
 def cmd_gen_secrets(_: argparse.Namespace) -> None:
@@ -171,6 +208,12 @@ def main(argv: list[str] | None = None) -> None:
     p = sub.add_parser("verify-audit", help="verify a tenant's audit chain")
     p.add_argument("--tenant-id", required=True)
     p.set_defaults(func=cmd_verify_audit)
+
+    p = sub.add_parser("prune", help="delete records older than each tenant's retention windows")
+    p.add_argument("--tenant-id", help="only this tenant (default: every tenant)")
+    p.add_argument("--limit", type=int, default=50_000, help="most rows of each kind per tenant and run")
+    p.add_argument("--dry-run", action="store_true", help="count what would be deleted, delete nothing")
+    p.set_defaults(func=cmd_prune)
 
     p = sub.add_parser("gen-secrets", help="print fresh production secrets")
     p.set_defaults(func=cmd_gen_secrets)

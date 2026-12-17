@@ -26,19 +26,15 @@ Priorities:
 
 The proposed contents of the next hardening milestone, most important first:
 
-1. **Retention windows and pruning** (RR-36).
-   - Per-tenant retention for decisions, events, incidents, LLM request records and usage rows.
-   - An owner-role pruning job.
-   - For the audit log, pruning writes a checkpoint entry, so the chain still verifies from the oldest kept entry ([ADR-0005](adr/0005-tamper-evident-audit-chain.md)).
-2. **MFA and single sign-on** for the dashboard: TOTP or WebAuthn, then OIDC and SAML (RR-7).
-3. **A transactional outbox for events**, so automated response survives a crash between commit and publication (RR-11, [ADR-0007](adr/0007-post-commit-event-bus.md)).
-4. **Safe retries and visible refusals** (RR-25, RR-24).
+1. **MFA and single sign-on** for the dashboard: TOTP or WebAuthn, then OIDC and SAML (RR-7).
+2. **A transactional outbox for events**, so automated response survives a crash between commit and publication (RR-11, [ADR-0007](adr/0007-post-commit-event-bus.md)).
+3. **Safe retries and visible refusals** (RR-25, RR-24).
    - An idempotency key from the agent, honoured by the gateway.
    - The execution recorded before any post-processing.
    - The resource's status kept on the tool call, with an event when a resource refuses the gateway's authorisation.
-5. **Memory writes as an information-flow sink** (RR-28). Hold writes from a tainted session, or store them with their provenance and keep them out of later prompts.
-6. **Vulnerability scanning of the pinned images in CI** (RR-29).
-7. **Dashboard image clean-up**: leave out `sharp`, and ship third-party notices ([Dashboard](#dashboard)).
+4. **Memory writes as an information-flow sink** (RR-28). Hold writes from a tainted session, or store them with their provenance and keep them out of later prompts.
+5. **Vulnerability scanning of the pinned images in CI** (RR-29).
+6. **Dashboard image clean-up**: leave out `sharp`, and ship third-party notices ([Dashboard](#dashboard)).
 
 ## Enforcement
 
@@ -82,7 +78,7 @@ The proposed contents of the next hardening milestone, most important first:
 
 | Priority | Item | Addresses |
 |---|---|---|
-| Next | Retention windows and pruning (see [above](#next-hardening)) | RR-36 |
+| Then | Time-partitioned `tool_calls`, `security_events`, `audit_log` and `llm_requests`, so pruning drops whole partitions instead of deleting rows | — |
 | Then | Documented backup, restore and disaster-recovery procedures, tested | RR-33 |
 | Then | Readiness work for SOC 2 and ISO 27001 (see below) | — |
 | Then | An independent penetration test of an isolated, authorised deployment | [known-limitations.md](known-limitations.md#data-protection-and-compliance) |

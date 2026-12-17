@@ -245,6 +245,8 @@ Tenant configuration: agents, keys, grants, tools, connector secrets, policies, 
 | `GET /v1/admin/tenant` | `metrics:read` | Tenant name, status, plan and kill-switch state |
 | `POST /v1/admin/tenant/kill-switch` | `tenant:kill_switch` | Engage or release the tenant-wide emergency stop (`{"enabled", "reason"}`). Engaging denies every tool call and cancels pending approvals |
 | `POST /v1/admin/tenant/delegation-secret` | `tenant:manage` | Create or rotate the HS256 secret the customer's backend signs user-context tokens with. Shown once; tokens signed with the previous secret stop working |
+| `GET /v1/admin/retention` | `audit:read` | How many days each kind of record is kept (`windows`), the `defaults` and `bounds`, who changed them last, and what the last pruning run deleted (`last_pruned`) ([database.md](database.md#retention)) |
+| `PUT /v1/admin/retention` | `tenant:manage` | Set every window at once (`decisions_days`, `events_days`, `incidents_days`, `llm_requests_days`, `usage_days`, `audit_days`, `sign_ins_days`). A window outside its bounds is a 422. Audited with the old and new windows and which ones got shorter. Records are deleted later, by `honeybee prune` |
 | `GET /v1/admin/users` | `users:manage` | Dashboard users |
 | `POST /v1/admin/users` | `users:manage` | Create a user with roles |
 | `PATCH /v1/admin/users/{user_id}` | `users:manage` | Change roles, name or status. A disabled user's sessions stop working at once. Administrators cannot disable themselves or drop their own `admin` role |
@@ -308,7 +310,7 @@ Investigation, approvals and reporting for the dashboard and the SOC.
 | `GET /v1/admin/llm-requests` | `llm_requests:read` | LLM proxy log; filters `agent_id`, `outcome`, `provider` |
 | `GET /v1/admin/agents/{agent_id}/sessions` | `agents:read` | An agent's information-flow sessions and their labels |
 | `GET /v1/admin/audit` | `audit:read` | The tamper-evident audit log; filters `action`, `actor_id` |
-| `GET /v1/admin/audit/verify` | `audit:read` | Recompute the tenant's HMAC chain up to the stored chain head: `ok`, entries checked, and the first failing sequence number (`failed_seq`) if any |
+| `GET /v1/admin/audit/verify` | `audit:read` | Recompute the tenant's HMAC chain up to the stored chain head, from one snapshot: `ok`, entries checked, the first sequence number checked (`first_seq`, above 1 once pruning has deleted the oldest entries) and the first failing one (`failed_seq`) if any |
 | `GET /v1/admin/overview` | `metrics:read` | Dashboard counters for the last `hours` |
 | `GET /v1/admin/usage` | `metrics:read` | Daily usage per agent: tool calls, decisions, LLM tokens and cost |
 | `GET /v1/admin/detection-metrics` | `metrics:read` | Detection counts by category and detector, and triage outcomes (false-positive share) |

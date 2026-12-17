@@ -117,6 +117,39 @@ docker compose run --rm ops verify-audit --tenant-id <tenant id>
 
 Stop the stack with `docker compose down`. Add `--volumes` to delete the database as well.
 
+### Retention
+
+Each tenant sets how long each kind of record is kept with `PUT /v1/admin/retention`, which
+needs the `tenant:manage` permission ([api.md](api.md)). The defaults, the limits and what each
+window deletes are in [database.md](database.md#retention). Nothing is deleted until the
+operator runs `prune`, which connects as the schema owner. Check what it would delete first:
+
+```bash
+docker compose run --rm ops prune --dry-run
+```
+
+Then run it for real, and from then on on a schedule:
+
+```bash
+docker compose run --rm ops prune
+```
+
+- It prints one JSON line per tenant: the windows, the cutoffs and how many rows of each kind
+  it deleted (or, with `--dry-run`, would delete).
+- `--tenant-id` limits a run to one tenant. `--limit` (default 50 000) caps the rows of each
+  kind deleted per tenant and run, which keeps transactions short; a backlog is worked off over
+  several runs.
+- It exits with status 3 when another run was busy with a tenant. That tenant is skipped and
+  the next run picks it up.
+- It exits with status 4, deleting nothing, when the clock of the machine that runs it is more
+  than five minutes from the database's: the cutoffs come from that clock.
+- A run that deletes anything writes a `retention.pruned` audit entry. When it deletes audit
+  entries, that entry is the checkpoint `verify-audit` starts from
+  ([ADR-0005](adr/0005-tamper-evident-audit-chain.md)).
+- Compose has no scheduler. Run it daily from the host, for example with a cron entry such as
+  `17 3 * * * cd /srv/honeybee/deploy && docker compose run --rm ops prune >> /var/log/honeybee-prune.log 2>&1`
+  (adjust the path), and alert when it fails.
+
 ### Registering agents and resources
 
 Agents, connectors, the tool registry, webhooks, response rules and deception assets have no

@@ -60,13 +60,13 @@ and names how it is verified. Status values come from actual test runs recorded 
 | SR-19 | Per-agent behavioural anomaly detection (rate, novelty, breadth, denial bursts) | — | `test_anomaly.py` |
 | SR-20 | Memory-write poisoning detection | — | `test_memory_poisoning.py` |
 | SR-21 | Optional AI classifier: structured output, budgets, timeouts, monotonic influence, fail-safe | W4 | `test_llm_classifier.py` |
-| SR-22 | Stored secrets encrypted with AES-256-GCM (versioned key); no secrets or raw prompts in logs; redacted + hashed decision records. Retention controls are not implemented (RR-36) | W18, T27, T34 | `test_crypto.py`, `test_gateway_flows.py` |
+| SR-22 | Stored secrets encrypted with AES-256-GCM (versioned key); no secrets or raw prompts in logs; redacted + hashed decision records; per-tenant retention windows with minimums, and an audited pruning job (RR-36) | W18, T27, T34, T82 | `test_crypto.py`, `test_gateway_flows.py`, `test_retention.py` |
 
 ### Audit, events and response
 
 | ID | Requirement | Traces to | Verification |
 |---|---|---|---|
-| SR-23 | Tamper-evident per-tenant HMAC chain; DB-level append-only; verification API | W11, T25 | `test_audit_chain.py` |
+| SR-23 | Tamper-evident per-tenant HMAC chain; DB-level append-only; verification API; the oldest entries deleted only after a checkpoint | W11, T25 | `test_audit_chain.py`, `test_retention.py` |
 | SR-24 | Security events in a structured, SIEM-compatible schema with ATLAS/OWASP tags | — | `test_events.py` |
 | SR-25 | Configurable automated responses. High-impact actions are proposed for approval by default; auto-suspension circuit breaker; responses never trigger responses; no retaliatory external actions | W9, T41, T47 | `test_response.py` |
 | SR-26 | Webhooks signed (HMAC + timestamp), secrets shown once and encrypted at rest, SSRF-guarded at creation and at every delivery, delivered off the request path | T42, T43, T48, T49 | `test_webhooks.py`, `test_webhook_signature.py` |

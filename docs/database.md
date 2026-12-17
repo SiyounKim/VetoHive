@@ -16,6 +16,7 @@ fails when a table or column is added, renamed or removed without updating this 
 - [What is stored, and how](#what-is-stored-and-how)
 - [Relationships](#relationships)
 - [Migrations](#migrations)
+- [Retention](#retention)
 - [Not provided](#not-provided)
 - Tables: [tenants and people](#tenants-and-people), [agents and credentials](#agents-and-credentials),
   [tools and policy](#tools-and-policy), [gateway records](#gateway-records),
@@ -29,8 +30,8 @@ application never connects as a superuser or as the schema owner.
 
 | Role | Login | Used by | Can |
 |---|---|---|---|
-| `honeybee_owner` | yes | `migrate` and the `ops` commands (`create-tenant`) | Owns the schema and runs migrations. Creates and deletes tenants |
-| `honeybee_app` | yes | the API processes | `SELECT`, `INSERT`, `UPDATE`, `DELETE` on tenant data, **except** `audit_log` (`INSERT` and `SELECT` only: the database enforces the append-only log). `SELECT` and `UPDATE` on `tenants`, never `INSERT` or `DELETE`. `NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS`, owns nothing, so row-level security always applies to it |
+| `honeybee_owner` | yes | `migrate` and the `ops` commands (`create-tenant`, `prune`) | Owns the schema and runs migrations. Creates and deletes tenants. Deletes records past their retention windows, audit entries included ([Retention](#retention)) |
+| `honeybee_app` | yes | the API processes | `SELECT`, `INSERT`, `UPDATE`, `DELETE` on tenant data, **except** `audit_log` (`INSERT` and `SELECT` only: the database enforces the append-only log) and `tenant_retention` (no `DELETE`). `SELECT` and `UPDATE` on `tenants`, never `INSERT` or `DELETE`. `NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS`, owns nothing, so row-level security always applies to it |
 | `honeybee_auth` | no | owner of the sign-in lookup functions | Column-level `SELECT` on `tenants (id, slug, status)`, `agent_api_keys (key_id, tenant_id)` and `user_sessions (token_hash, tenant_id)`, nothing else |
 
 The migrations read the role names from `HONEYBEE_DB_APP_ROLE` and `HONEYBEE_DB_AUTH_ROLE`
@@ -117,6 +118,7 @@ erDiagram
     agents ||--o{ security_events : "is subject of"
     incidents ||--o{ incident_timeline : records
     incidents ||--o{ response_actions : proposes
+    tenants ||--o| tenant_retention : "keeps records for"
     tenants ||--|| audit_chain_heads : "chain head"
     tenants ||--o{ audit_log : "audit trail"
 ```
@@ -135,15 +137,54 @@ what they point to and so writes stay cheap: `security_events.tool_call_id`,
 | `0003_connector_secrets` | `connector_secrets` (with its row-level security) and the `ix_tool_calls_agent_tool` index |
 | `0004_response_integrity` | One open incident per correlation key, one pending proposal per agent and action, webhook secret fingerprints |
 | `0005_llm_proxy` | LLM proxy bookkeeping on `llm_requests`: budget reservation, outcome, digests, a stable sequence |
+| `0006_retention` | `tenant_retention` (with its row-level security and bounds) and the `ix_audit_log_checkpoints` index |
 
 Apply them with `honeybee migrate` (the Compose `migrate` service runs it as `honeybee_owner`
 before the API starts). Each migration has a downgrade; downgrading `0002` removes the
 row-level security, so do not run it against a database in use.
 
+## Retention
+
+Each tenant sets how many days each kind of record is kept: `GET` and `PUT /v1/admin/retention`
+([api.md](api.md)), stored in [`tenant_retention`](#tenant_retention). Without a row the
+defaults apply. No window can be shorter than its minimum, so recent evidence cannot be cut
+short; the database checks the bounds too. The operator runs `honeybee prune` as the schema
+owner on a schedule ([deployment.md](deployment.md#retention)). Nothing is deleted until it
+runs. Each run handles one tenant at a time, in one transaction per tenant, and deletes at most
+`--limit` rows of each kind per tenant, oldest first.
+
+| Window | Deletes | Default | Min | Max |
+|---|---|---|---|---|
+| `decisions_days` | Tool calls; approvals, never a pending one that has not expired; agent sessions not seen since, if they hold no labels, no classification above `public` and no denials | 400 | 30 | 3650 |
+| `events_days` | Security events, except those of an incident that is kept | 400 | 30 | 3650 |
+| `incidents_days` | Resolved and closed incidents, counted from when they were resolved, with their timeline and response actions | 730 | 90 | 3650 |
+| `llm_requests_days` | LLM proxy request records | 90 | 7 | 3650 |
+| `usage_days` | Daily usage counters | 400 | 35 | 3650 |
+| `audit_days` | The oldest audit entries, up to the first entry inside the window | 400 | 90 | 3650 |
+| `sign_ins_days` | Dashboard sign-in sessions, counted from when they expired or were revoked | 30 | 1 | 365 |
+
+- **The audit chain survives pruning.** A run that deletes anything appends a
+  `retention.pruned` audit entry saying what it deleted, in the same transaction. When it
+  deletes audit entries, that entry is the chain's checkpoint: it names the last deleted entry
+  and its MAC. Verification starts from the oldest kept entry and requires it to follow the
+  checkpoint, so entries deleted any other way are still detected
+  ([ADR-0005](adr/0005-tamper-evident-audit-chain.md)).
+- **Information-flow labels are never pruned.** An agent session that holds labels, a
+  classification or denials is kept as long as its agent. Deleting it would reset the labels of
+  a conversation that resumes later ([ADR-0006](adr/0006-session-information-flow-labels.md)).
+- **Configuration is not pruned.** Users, agents, keys, grants, tools, policy versions,
+  webhooks and deception assets stay until they are deleted.
+- **Plain links can dangle.** An event kept longer than its tool call refers to a tool call that
+  is gone (see [Relationships](#relationships)).
+- **A wrong clock deletes nothing.** The cutoffs come from the clock of the machine that runs
+  `prune`. A run whose clock is more than five minutes from the database's refuses to start.
+- **A dry run can count fewer events than a real run deletes.** The events of an incident that
+  the same run deletes are counted only by the next run.
+- **Space is reused, not returned.** PostgreSQL reuses the space of deleted rows (autovacuum);
+  the volume itself does not shrink.
+
 ## Not provided
 
-- **Retention.** Nothing is deleted automatically and tenants cannot set retention windows
-  (RR-36). The records hold redacted or hashed data, but they grow without bound.
 - **Backups and point-in-time recovery.** The reference deployment keeps PostgreSQL on one
   Docker volume (RR-33). Production needs the operator's own backups, replication and disk
   encryption.
@@ -169,6 +210,23 @@ One row per customer organisation. Every other table hangs off it. Created by th
 | `settings` | jsonb | no | Not used by the current code (reserved) |
 | `delegation_secret_enc` | text | yes | AES-256-GCM ciphertext of the HS256 secret that verifies user-context tokens |
 | `created_at` | timestamptz | no |  |
+| `updated_at` | timestamptz | no |  |
+
+### `tenant_retention`
+
+How many days each kind of record is kept, per tenant ([Retention](#retention)). No row means the defaults. The application role reads, creates and updates it, never deletes it; CHECK constraints hold each window within its bounds.
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `tenant_id` | uuid | no | PK; → `tenants.id` |
+| `decisions_days` | integer | no | 30 to 3650 |
+| `events_days` | integer | no | 30 to 3650 |
+| `incidents_days` | integer | no | 90 to 3650 |
+| `llm_requests_days` | integer | no | 7 to 3650 |
+| `usage_days` | integer | no | 35 to 3650 |
+| `audit_days` | integer | no | 90 to 3650 |
+| `sign_ins_days` | integer | no | 1 to 365 |
+| `updated_by` | varchar(128) | no | Who set the windows (`user:<id>`) |
 | `updated_at` | timestamptz | no |  |
 
 ### `users`
@@ -354,7 +412,7 @@ Constraints: unique (tenant_id, version); `uq_policy_versions_one_active`: uniqu
 
 ### `agent_sessions`
 
-Information-flow state per agent session (ADR-0006). Labels only ever grow.
+Information-flow state per agent session (ADR-0006). Labels only ever grow. Pruning deletes a session only when it holds no labels, no classification above `public` and no denials ([Retention](#retention)).
 
 | Column | Type | Null | Notes |
 |---|---|---|---|
@@ -588,7 +646,7 @@ Constraints: `uq_response_actions_pending`: unique (tenant_id, target_agent_id, 
 
 ### `audit_log`
 
-Tamper-evident, append-only audit trail (ADR-0005). Each entry's MAC covers the previous entry's MAC; the key is held outside the database. The application role has `INSERT` and `SELECT` only.
+Tamper-evident, append-only audit trail (ADR-0005). Each entry's MAC covers the previous entry's MAC; the key is held outside the database. The application role has `INSERT` and `SELECT` only. Only `honeybee prune`, as the schema owner, deletes entries: the oldest ones, after a checkpoint ([Retention](#retention)).
 
 | Column | Type | Null | Notes |
 |---|---|---|---|
@@ -607,7 +665,7 @@ Tamper-evident, append-only audit trail (ADR-0005). Each entry's MAC covers the 
 | `prev_mac` | varchar(64) | no | Previous entry's MAC (genesis value for the first) |
 | `mac` | varchar(64) | no | HMAC-SHA256 over the canonical entry and `prev_mac` |
 
-Constraints: unique (tenant_id, seq).
+Constraints: unique (tenant_id, seq). Index `ix_audit_log_checkpoints` on (tenant_id, seq) where action = 'retention.pruned': finds the newest retention checkpoint without reading the whole chain.
 
 ### `audit_chain_heads`
 

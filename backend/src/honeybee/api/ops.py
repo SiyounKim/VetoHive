@@ -626,7 +626,7 @@ async def list_audit(
 async def verify_audit(request: Request, p: UserPrincipal = Depends(require("audit:read"))) -> dict[str, Any]:
     """Recompute the tenant's HMAC chain. Detects modified, deleted or reordered entries."""
     services = get_services(request)
-    async with services.db.tenant_tx(p.tenant_id) as tx:
+    async with services.db.tenant_tx(p.tenant_id, snapshot=True) as tx:
         result = await services.audit.verify(tx, p.tenant_id)
     return result.as_dict() | {"verified_at": services.clock.now().isoformat()}
 

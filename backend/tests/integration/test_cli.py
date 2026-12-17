@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import json
 import os
 import re
 import secrets
@@ -117,3 +118,33 @@ def test_creating_a_tenant_without_a_terminal_asks_for_a_password_file() -> None
     assert result.returncode != 0
     assert "no terminal to read the password from; pass --admin-password-file" in result.stderr
     assert "Traceback" not in result.stderr
+
+
+def test_prune_reports_each_tenant_as_json_and_refuses_a_zero_limit(tmp_path: Path) -> None:
+    password = tmp_path / "admin.password"
+    password.write_text("correct-horse-battery-2026\n", encoding="utf-8")
+    slug = unique_slug("cli")
+    args = ["create-tenant", "--slug", slug, "--name", "CLI test", "--admin-email", f"admin@{slug}.example",
+            "--admin-password-file", str(password)]  # fmt: skip
+    env = {"HONEYBEE_ENV": "development", "HONEYBEE_DATABASE_OWNER_URL": TEST_DB_OWNER_URL}
+    created = _cli(args, env)
+    assert created.returncode == 0, created.stderr
+    found = re.search(r"id=([0-9a-f-]{36})", created.stdout)
+    assert found is not None, created.stdout
+    tenant_id = found.group(1)
+
+    one = _cli(["prune", "--tenant-id", tenant_id], env)
+    assert one.returncode == 0, one.stderr
+    [report] = [json.loads(line) for line in one.stdout.splitlines()]
+    assert (report["tenant_id"], report["dry_run"], report["skipped"]) == (tenant_id, False, False)
+    assert report["windows"]["audit_days"] == 400
+    assert set(report["deleted"].values()) == {0}  # a new tenant has nothing that old
+    # Without --tenant-id, every tenant: the schema owner sees them all.
+    every = _cli(["prune", "--dry-run"], env)
+    assert every.returncode == 0, every.stderr
+    reports = [json.loads(line) for line in every.stdout.splitlines()]
+    assert tenant_id in {r["tenant_id"] for r in reports}
+    assert all(r["dry_run"] for r in reports)
+    zero = _cli(["prune", "--limit", "0"], env)
+    assert zero.returncode != 0
+    assert "--limit must be at least 1" in zero.stderr

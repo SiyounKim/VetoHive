@@ -1,6 +1,6 @@
 # ADR-0005: Tamper-evident audit log via per-tenant HMAC chain
 
-**Status:** Accepted · **Date:** 2026-12-14 · **Amended:** 2026-12-16 (M11)
+**Status:** Accepted · **Date:** 2026-12-14 · **Amended:** 2026-12-16 (M11), 2026-12-17 (H2)
 
 ## Decision
 `audit_log` entries carry `seq`, `prev_mac` and
@@ -18,6 +18,15 @@ newest entry from `GET /v1/admin/audit?limit=1` carries both. Nothing automates 
 - Per-tenant serialization caps audit append throughput per tenant (documented; roadmap:
   batched Merkle checkpoints).
 - Retention pruning requires the owner role and records a checkpoint entry. *Amendment (M11):*
-  pruning is not implemented. Audit entries are kept until deleted by hand, and deleting the
-  oldest entries breaks verification from the start of the chain. Tracked as RR-36 in the
-  [threat model](../threat-model.md) and in [known-limitations.md](../known-limitations.md).
+  pruning was not implemented, and deleting the oldest entries by hand broke verification
+  (RR-36 in the [threat model](../threat-model.md)).
+- *Amendment (H2):* `honeybee prune` implements it ([database.md](../database.md#retention)).
+  - A run deletes only a prefix of the chain, up to the first entry inside the window, and in
+    the same transaction appends a `retention.pruned` entry naming the last deleted entry's
+    `seq` and MAC.
+  - Verification starts at the oldest kept entry and requires it to follow the newest
+    checkpoint. The checkpoint is itself part of the verified chain, so deleting entries any
+    other way, or deleting or editing the checkpoint, is detected.
+  - Verification reads one snapshot, so an append or a run that commits meanwhile is not
+    reported as tampering.
+  - An attacker holding both owner access and `K_audit` can still forge a checkpoint (A6).

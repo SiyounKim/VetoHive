@@ -99,7 +99,7 @@ The marginal CPU for full Honeybee at 31.83 CPU seconds per 1,000 allowed calls,
 ## What the estimates leave out
 
 - Storage:
-  - the PostgreSQL volume, which grows without bound until retention exists (RR-36);
+  - the PostgreSQL volume, which grows with traffic up to the tenants' retention windows ([database.md](database.md#retention));
   - backups;
   - Prometheus's 15 days of metrics.
 - Network: load balancers, NAT gateways and data transfer.

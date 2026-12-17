@@ -20,16 +20,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from honeybee.agent_control import Actor, cancel_pending_approvals, set_agent_status
 from honeybee.api.deps import get_services, require
 from honeybee.api.errors import ApiError
+from honeybee.audit import last_prune_entry
 from honeybee.auth.agents import AGENT_SCOPES, DEFAULT_KEY_SCOPES, new_key_material
 from honeybee.auth.rbac import ALL_ROLES
 from honeybee.auth.users import UserPrincipal
 from honeybee.db.models import (
+    RETENTION_BOUNDS,
     Agent,
     AgentApiKey,
     AgentGrant,
     ConnectorSecret,
     PolicyVersion,
     Tenant,
+    TenantRetention,
     Tool,
     ToolCall,
     User,
@@ -65,6 +68,7 @@ from honeybee.policy.facts import (
     TenantFacts,
     UserFacts,
 )
+from honeybee.retention import RetentionWindows
 from honeybee.security.passwords import WeakPasswordError, hash_password, validate_password_strength
 from honeybee.security.tokens import sha256_hex
 from honeybee.services import Services, random_secret
@@ -196,6 +200,86 @@ async def rotate_delegation_secret(
         await _audit(services, tx, p, "tenant.delegation_secret.rotate", target_type="tenant",
                      target_id=str(p.tenant_id), details={"fingerprint": fingerprint})  # fmt: skip
     return {"secret": secret, "algorithm": "HS256", "audience": "honeybee", "max_lifetime_seconds": 900}
+
+
+# ======================================================================================
+# Data retention (RR-36)
+# ======================================================================================
+
+
+def _days(name: str) -> Any:
+    _, low, high = RETENTION_BOUNDS[name]
+    return Field(ge=low, le=high)
+
+
+class RetentionBody(_In):
+    decisions_days: int = _days("decisions")
+    events_days: int = _days("events")
+    incidents_days: int = _days("incidents")
+    llm_requests_days: int = _days("llm_requests")
+    usage_days: int = _days("usage")
+    audit_days: int = _days("audit")
+    sign_ins_days: int = _days("sign_ins")
+
+
+async def _retention_view(tx: AsyncSession, tenant_id: uuid.UUID) -> dict[str, Any]:
+    row = await tx.get(TenantRetention, tenant_id)
+    last = await last_prune_entry(tx, tenant_id)
+    return {
+        "windows": RetentionWindows.of(row).as_dict(),
+        "defaults": RetentionWindows.defaults().as_dict(),
+        "bounds": {f"{n}_days": {"min": low, "max": high} for n, (_, low, high) in RETENTION_BOUNDS.items()},
+        "customized": row is not None,
+        "updated_by": row.updated_by if row else None,
+        "updated_at": _iso(row.updated_at) if row else None,
+        "last_pruned": None
+        if last is None
+        else {
+            "at": _iso(last.occurred_at),
+            "audit_seq": last.seq,
+            "deleted": last.details.get("deleted", {}),
+        },
+    }
+
+
+@router.get("/retention")
+async def get_retention(
+    request: Request, p: UserPrincipal = Depends(require("audit:read"))
+) -> dict[str, Any]:
+    """How long this tenant's records are kept, and what the last pruning run deleted."""
+    services = get_services(request)
+    async with services.db.tenant_tx(p.tenant_id) as tx:
+        return await _retention_view(tx, p.tenant_id)
+
+
+@router.put("/retention")
+async def set_retention(
+    body: RetentionBody, request: Request, p: UserPrincipal = Depends(require("tenant:manage"))
+) -> dict[str, Any]:
+    """Set how many days each kind of record is kept. ``honeybee prune`` deletes older ones.
+
+    Every window has a minimum (``bounds``), so recent evidence cannot be cut short. The change
+    is audited with the old and new windows.
+    """
+    services = get_services(request)
+    now = services.clock.now()
+    after = body.model_dump()
+    async with services.db.tenant_tx(p.tenant_id) as tx:
+        await tx.get(Tenant, p.tenant_id, with_for_update=True)  # serializes concurrent changes
+        row = await tx.get(TenantRetention, p.tenant_id)
+        before = RetentionWindows.of(row).as_dict()
+        if row is None:
+            tx.add(TenantRetention(tenant_id=p.tenant_id, updated_by=p.actor_id, updated_at=now, **after))
+        else:
+            for name, days in after.items():
+                setattr(row, name, days)
+            row.updated_by, row.updated_at = p.actor_id, now
+        await tx.flush()
+        shortened = sorted(name for name, days in after.items() if days < before[name])
+        await _audit(services, tx, p, "tenant.retention.update", target_type="tenant",
+                     target_id=str(p.tenant_id),
+                     details={"before": before, "after": after, "shortened": shortened})  # fmt: skip
+        return await _retention_view(tx, p.tenant_id)
 
 
 # ======================================================================================
