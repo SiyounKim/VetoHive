@@ -113,7 +113,7 @@ services:
 
   valkey:  # rate limiting (BSD-licensed, Redis protocol)
     <<: *hardened
-    image: valkey/valkey:8.1@sha256:d7fbb828d41b0d6859be1f33d53f65b5f7c3f07a4052e6b83b3b3664d2f147cd
+    image: valkey/valkey:9.2@sha256:1789cb9924bde095461d6d1f4543deefa5929aaff7808a86f4b8f0f275a60b91
     user: "999:999"
     # Nothing is persisted: rate-limit state is short-lived and rebuilt after a restart.
     command:
