@@ -513,8 +513,9 @@ Pins must still move, or the images keep their known vulnerabilities:
     together, and CI passed on that pull request.
   - For the distroless bases, whose `nonroot` and `debug` tags are not versions, it compared
     each tag's current digest with the pin and found nothing to update.
-  - It skips the cooldown for the gcr.io images, because it finds no publication dates it can
-    verify there. A moved distroless tag is therefore proposed at once (RR-29).
+  - It skips the cooldown for the images on gcr.io and ghcr.io, because it finds no publication
+    dates it can verify there. A moved distroless tag or a new scanner release is therefore
+    proposed at once. Check its age before you merge (RR-29).
 - **A weekly check** (`.github/workflows/image-pins.yml`) fails when the tag of any pin has
   moved, which is how publishers ship fixes to a release's base packages. Its log names the
   pin and the new digest.
@@ -540,7 +541,9 @@ it finds:
 - **A finding needs a decision** if the vulnerability is known to be exploited (it is in CISA's
   catalogue), or if any source rates it high or critical and a fixed version exists. The run
   then fails.
-- **Every other finding is counted** in the output, not judged. Most have no fix yet.
+- **Every other finding is listed**, not judged. The run's log names each vulnerability rated high
+  or critical that has no fix, with its packages. Leaving the package out of the image may be the
+  answer.
 - **The decision** is to update the package or the image, or to accept the finding for a limited
   time in `.github/ci/vulnerability-exceptions.toml`. An exception names the vulnerability, the
   image and the package, gives a reason, and expires within 90 days. After that the finding
@@ -551,7 +554,8 @@ it finds:
 | Where | Images | When |
 |---|---|---|
 | CI, "Image scan" | API and dashboard, as built from the commit | Every push and pull request |
-| `.github/workflows/image-pins.yml`, "No known vulnerability awaits a decision" | The same two, and the third-party images in the Compose files | Weekly, because new vulnerabilities become known without a push |
+| CI, "Image scan" | The third-party images in the Compose files | When a push or pull request changes a Compose file, the scan or its exceptions, so a new pin is scanned before it is merged |
+| `.github/workflows/image-pins.yml`, "No known vulnerability awaits a decision" | All of them | Weekly, because new vulnerabilities become known without a push |
 
 To scan by hand (it needs Docker and Python 3.11 or later):
 
@@ -562,7 +566,7 @@ python3 .github/ci/image_scan.py honeybee-api:local honeybee-dashboard:local --s
 `--services` pulls the third-party images of the Compose files. The script also takes the name of
 any other image that Docker has, such as a new release you are considering.
 
-The scanner is pinned by digest like every other image (`.github/ci/scanner/Dockerfile`). Only the
+The scanner is pinned by digest like every other image (`deploy/scanner/Dockerfile`). Only the
 step that downloads its vulnerability database (from `grype.anchore.io`) has a network. The
 containers that read the images have no network, no capabilities and a read-only file system.
 

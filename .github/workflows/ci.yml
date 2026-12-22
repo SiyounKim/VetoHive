@@ -218,11 +218,12 @@ jobs:
   scan:
     name: Image scan (known vulnerabilities)
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
-      - name: Check out the commit
+      - name: Check out the commit, and the one it is compared with
         env:
           TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
           echo "::add-mask::$auth"
@@ -230,6 +231,10 @@ jobs:
           git init -q .
           git fetch -q --depth=1 --no-tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_SHA"
           git checkout -q --detach FETCH_HEAD
+          # Without a base (a new branch, a run by hand), the last step scans everything.
+          if [ -n "$BASE" ] && git fetch -q --depth=1 --no-tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$BASE"; then
+            git tag base FETCH_HEAD
+          fi
 
       - name: Build the API image
         run: docker build -t honeybee-api:local backend
@@ -237,8 +242,14 @@ jobs:
       - name: Build the dashboard image
         run: docker build -t honeybee-dashboard:local dashboard
 
+      # The third-party images are scanned weekly (image-pins.yml), so that a vulnerability newly
+      # published for one of them does not fail every push. A change to their pins, to the scan or
+      # to its exceptions is tested here, before it is merged.
       - name: No known vulnerability in them awaits a decision
-        run: python3 .github/ci/image_scan.py honeybee-api:local honeybee-dashboard:local
+        run: |
+          services=--services
+          if git diff --quiet base HEAD -- 'deploy/compose*.yaml' deploy/scanner .github/ci; then services=; fi
+          python3 .github/ci/image_scan.py honeybee-api:local honeybee-dashboard:local $services
 
   compose:
     name: Images and Compose deployment (end to end)

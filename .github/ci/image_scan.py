@@ -7,9 +7,9 @@
 A finding needs a decision if the vulnerability is known to be exploited (CISA's catalogue), or if
 it is rated high or critical and a fixed version exists. The run then fails until the package is
 updated, or the finding is accepted for at most 90 days in vulnerability-exceptions.toml. Every
-other finding is only counted.
+other finding is only listed.
 
-The scanner is pinned by digest (scanner/Dockerfile). The containers that read the images have no
+The scanner is pinned by digest (deploy/scanner). The containers that read the images have no
 network; only the download of the vulnerability database does.
 
 Needs Docker; otherwise the standard library only.
@@ -49,6 +49,7 @@ class Finding:
     severity: str
     exploited: bool
     fixed_in: str | None
+    declined: bool = False  # the publisher says it will not fix it
     files: frozenset[str] = field(default_factory=frozenset)
 
     @property
@@ -58,7 +59,8 @@ class Finding:
     def __str__(self) -> str:
         aliases = f" ({', '.join(self.ids[1:])})" if self.ids[1:] else ""
         exploited = ", known to be exploited" if self.exploited else ""
-        fix = f"fixed in {self.fixed_in}" if self.fixed_in is not None else "no fix yet"
+        no_fix = "its publisher will not fix it" if self.declined else "no fix yet"
+        fix = f"fixed in {self.fixed_in}" if self.fixed_in is not None else no_fix
         path, *others = sorted(self.files) or ["?"]
         more = f" and {len(others)} more" if others else ""
         return (
@@ -97,6 +99,7 @@ def findings(report: dict[str, Any]) -> list[Finding]:
             severity=next((s for s in SEVERITIES if s in ratings), "unknown"),  # the highest rating
             exploited=any(source.get("knownExploited") for source in sources),
             fixed_in=(", ".join(fix["versions"]) or "a later version") if fix["state"] == "fixed" else None,
+            declined=fix["state"] == "wont-fix",
             files=frozenset(files | (known.files if known else set())),
         )
     return sorted(merged.values(), key=lambda f: (SEVERITIES.index(f.severity), f.package, f.ids))
@@ -140,10 +143,26 @@ def judge(image: str, found: Iterable[Finding], accepted: Iterable[Accepted], to
         print(f"::error title={image}::{finding}{expired}")
     for entry in unused:
         print(f"::warning title={image}::remove the exception for {entry.id}: the finding is gone")
-    counts = Counter(finding.severity for finding in found)
-    rated = ", ".join(f"{counts[s]} {s}" for s in SEVERITIES if counts[s]) or "none"
-    print(f"  known vulnerabilities: {rated}; {undecided} need a decision")
+    summarise(image, found, undecided)
     return undecided == 0
+
+
+def summarise(image: str, found: list[Finding], undecided: int) -> None:
+    """Print the counts, what is severe but has no fix, and (folded in CI's log) everything."""
+    vulnerabilities: dict[str, list[Finding]] = {}  # one can affect several packages
+    for finding in found:  # the most severe first
+        vulnerabilities.setdefault(finding.ids[0], []).append(finding)
+    counts = Counter(findings[0].severity for findings in vulnerabilities.values())
+    rated = ", ".join(f"{counts[s]} {s}" for s in SEVERITIES if counts[s]) or "none"
+    print(f"  known vulnerabilities: {rated}; {undecided} findings need a decision")
+    for name, findings in vulnerabilities.items():
+        if findings[0].severity in SEVERE and all(finding.fixed_in is None for finding in findings):
+            packages = ", ".join(sorted({f"{finding.package} {finding.version}" for finding in findings}))
+            print(f"  no fix: {name}, {findings[0].severity}: {packages}")
+    print(f"::group::{image}: every finding")
+    for finding in found:
+        print(f"  {finding}")
+    print("::endgroup::")
 
 
 def docker(*arguments: str) -> str:

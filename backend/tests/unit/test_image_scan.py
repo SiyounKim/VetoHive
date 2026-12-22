@@ -91,6 +91,25 @@ def test_one_finding_per_package_version_with_aliases_and_the_highest_rating(sca
     assert (second.severity, second.fixed_in) == ("negligible", None)
 
 
+def test_what_has_no_fix_is_listed(scan: ModuleType, capsys: pytest.CaptureFixture[str]) -> None:
+    report = {
+        "matches": [
+            match("CVE-2026-1", "Critical", "wont-fix", package="python3"),
+            match("CVE-2026-1", "Critical", "wont-fix", package="libpython3"),
+            match("CVE-2026-2", "High", "not-fixed", package="libc6"),
+            match("CVE-2026-3", "Medium", "not-fixed", package="libc6"),
+        ]
+    }
+    assert scan.judge("example/app", scan.findings(report), [], TODAY)
+    summary, _, everything = capsys.readouterr().out.partition("::group::")
+    assert "1 critical, 1 high, 1 medium; 0 findings need a decision" in summary  # each counted once
+    assert "no fix: CVE-2026-1, critical: libpython3 1.0.0, python3 1.0.0\n" in summary
+    assert "no fix: CVE-2026-2, high: libc6 1.0.0\n" in summary
+    assert "CVE-2026-3" not in summary
+    assert everything.count("its publisher will not fix it") == 2
+    assert everything.count("no fix yet") == 2
+
+
 def test_a_report_in_another_shape_is_an_error(scan: ModuleType) -> None:
     with pytest.raises(KeyError):
         scan.findings({"results": []})
