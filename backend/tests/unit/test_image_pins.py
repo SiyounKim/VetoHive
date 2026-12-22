@@ -38,6 +38,7 @@ def test_every_third_party_image_in_the_repository_is_pinned(pins: ModuleType) -
         "jaegertracing/jaeger",
     } <= names
     assert {"gcr.io/distroless/python3-debian13", "gcr.io/distroless/nodejs22-debian13"} <= names
+    assert "ghcr.io/anchore/grype" in names  # the scanner CI runs (image_scan.py)
     unpinned = {ref.text for ref in refs if not ref.pin}
     assert unpinned == {
         "${HONEYBEE_API_IMAGE:-honeybee-api:local}",

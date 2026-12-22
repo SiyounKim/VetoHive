@@ -1,5 +1,6 @@
 # Continuous integration: static checks and tests for the backend and the dashboard, an audit of
-# dependencies for known vulnerabilities, and an end-to-end test of the Compose deployment
+# dependencies and a scan of the built images for known vulnerabilities (.github/ci/image_scan.py;
+# image-pins.yml scans the third-party images weekly), and an end-to-end test of the Compose deployment
 # (deploy/smoke-test.sh: production start-up, the enterprise demo scenario, network
 # segmentation, alert rules, Grafana, traces, and the dashboard's Playwright suite).
 #
@@ -213,6 +214,31 @@ jobs:
 
       - name: Each pin is a multi-platform index (a tag that has moved since is a warning)
         run: python3 .github/ci/image_pins.py --registry
+
+  scan:
+    name: Image scan (known vulnerabilities)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out the commit
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraheader GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"
+          git init -q .
+          git fetch -q --depth=1 --no-tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+
+      - name: Build the API image
+        run: docker build -t honeybee-api:local backend
+
+      - name: Build the dashboard image
+        run: docker build -t honeybee-dashboard:local dashboard
+
+      - name: No known vulnerability in them awaits a decision
+        run: python3 .github/ci/image_scan.py honeybee-api:local honeybee-dashboard:local
 
   compose:
     name: Images and Compose deployment (end to end)

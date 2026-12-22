@@ -1,10 +1,15 @@
-# Weekly re-check of the container image pins (RR-29): does each pin's tag still name the pinned
-# image? Publishers rebuild a release under the same tag for fixes to its base packages. When
-# that has happened, this run fails and its log names the pin and the tag's new digest: review
-# the change, then update the pin (docs/deployment.md, "Image updates"). It covers every pinned
-# image, whether or not Dependabot follows it. GitHub runs scheduled workflows from the default
+# Weekly checks of the container images (RR-29). GitHub runs scheduled workflows from the default
 # branch only, and pauses them in a repository with no activity for 60 days.
-name: Image pins
+#
+# pins: does each pin's tag still name the pinned image? Publishers rebuild a release under the
+# same tag for fixes to its base packages. When that has happened, this job fails and its log names
+# the pin and the tag's new digest: review the change, then update the pin (docs/deployment.md,
+# "Image updates"). It covers every pinned image, whether or not Dependabot follows it.
+#
+# scan: does a known vulnerability in any image await a decision? It covers the third-party images
+# the Compose files run, and our own again, because new vulnerabilities become known without a
+# push (docs/deployment.md, "Vulnerability scans").
+name: Images (weekly)
 
 on:
   schedule:
@@ -37,3 +42,27 @@ jobs:
 
       - name: Each pin is a multi-platform index that its tag still names
         run: python3 .github/ci/image_pins.py --registry --fail-stale
+
+  scan:
+    name: No known vulnerability awaits a decision
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out the commit
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraheader GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"
+          git init -q .
+          git fetch -q --depth=1 --no-tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+
+      - name: Build the API and dashboard images
+        run: |
+          docker build -t honeybee-api:local backend
+          docker build -t honeybee-dashboard:local dashboard
+
+      - name: Scan them and the third-party images of the Compose files
+        run: python3 .github/ci/image_scan.py honeybee-api:local honeybee-dashboard:local --services

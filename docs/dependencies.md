@@ -166,6 +166,7 @@ These tools run on developer machines and in CI. None of them is copied into an 
 | TypeScript, Playwright | Apache-2.0 |
 | ESLint, eslint-config-next, Tailwind CSS, PostCSS, Vite, Vitest, `@types/*` | MIT |
 | axe-core, `@axe-core/playwright` | MPL-2.0 |
+| Grype (the image scanner, run from its own container image) | Apache-2.0 |
 
 The GitHub Actions used by CI are pinned by commit in `.github/workflows/`. They run on GitHub's runners and are not distributed.
 

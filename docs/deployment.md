@@ -37,7 +37,7 @@ The API image includes the `otel` extra (the OpenTelemetry SDK and its OTLP/HTTP
 Tracing stays off until an endpoint is configured. In the dashboard image, the server's code
 belongs to root and is read-only for the user it runs as.
 
-As built here, the images are 326 MB (API) and 303 MB (dashboard), uncompressed.
+As built here, the images are 326 MB (API) and 234 MB (dashboard), uncompressed.
 
 Behind a TLS-intercepting proxy, pass the proxy's CA bundle as a build secret. Only the
 download steps use it, and it is never written to an image layer:
@@ -462,6 +462,7 @@ are tested through their pull requests only, so each commit runs once:
 | Dashboard | Type check, lint (zero warnings), unit tests |
 | Dependency audit | `pip-audit --strict` on the packages in the API image; `npm audit --omit=dev --audit-level=high` on the dashboard's |
 | Image pins | Every third-party image is pinned by digest; each pin is a multi-platform index with linux/amd64 and linux/arm64; a pin whose tag has moved since is reported as a warning ([Image updates](#image-updates)) |
+| Image scan | Builds both images and scans them for known vulnerabilities; fails when a finding awaits a decision ([Vulnerability scans](#vulnerability-scans)) |
 | Images and Compose | Builds both images, then runs `SMOKE_E2E=1 deploy/smoke-test.sh` with the real third-party images, and lists the image digests it used |
 
 The workflow uses no third-party actions:
@@ -499,9 +500,9 @@ multi-platform index, fixes which image is pulled, so a re-pushed tag cannot cha
 
 Pins must still move, or the images keep their known vulnerabilities:
 
-- **Dependabot** (`.github/dependabot.yml`) checks the Compose files, both Dockerfiles,
-  `uv.lock` and `package-lock.json` every Monday, and again whenever the file changes on the
-  default branch.
+- **Dependabot** (`.github/dependabot.yml`) checks the Compose files, both Dockerfiles, the
+  scanner's pin, `uv.lock` and `package-lock.json` every Monday, and again whenever the file
+  changes on the default branch.
   - Minor and patch updates of each ecosystem come as one pull request, and majors one by one.
     A release is proposed once it is 7 days old.
   - Two kinds of major update are ignored. PostgreSQL majors: a new major version cannot read
@@ -517,10 +518,11 @@ Pins must still move, or the images keep their known vulnerabilities:
 - **A weekly check** (`.github/workflows/image-pins.yml`) fails when the tag of any pin has
   moved, which is how publishers ship fixes to a release's base packages. Its log names the
   pin and the new digest.
+- **Vulnerability scans** say which updates cannot wait ([below](#vulnerability-scans)).
 
 To update a pin by hand, look up the digest of the index the tag names now, review what
-changed (release notes, `docker scout` or another scanner), replace the digest, and let CI
-run:
+changed (release notes, and a [scan](#vulnerability-scans) of the new image), replace the
+digest, and let CI run:
 
 ```bash
 docker buildx imagetools inspect postgres:16-trixie --format '{{json .Manifest}}'
@@ -529,6 +531,48 @@ docker buildx imagetools inspect postgres:16-trixie --format '{{json .Manifest}}
 The build tools are pinned by checksum and updated by hand: uv (in `backend/Dockerfile` and
 `.github/ci/uv-requirements.txt`, the same release), npm (in `dashboard/Dockerfile`) and Node
 (`NODE_VERSION` and `NODE_SHA256` in the CI workflow).
+
+## Vulnerability scans
+
+`.github/ci/image_scan.py` scans images with Grype (Apache-2.0) and applies fixed rules to what
+it finds:
+
+- **A finding needs a decision** if the vulnerability is known to be exploited (it is in CISA's
+  catalogue), or if any source rates it high or critical and a fixed version exists. The run
+  then fails.
+- **Every other finding is counted** in the output, not judged. Most have no fix yet.
+- **The decision** is to update the package or the image, or to accept the finding for a limited
+  time in `.github/ci/vulnerability-exceptions.toml`. An exception names the vulnerability, the
+  image and the package, gives a reason, and expires within 90 days. After that the finding
+  fails again.
+- **A scan that could not work fails too:** no database, a database older than five days, a
+  scanner error, or an image in which the scanner recognises no package.
+
+| Where | Images | When |
+|---|---|---|
+| CI, "Image scan" | API and dashboard, as built from the commit | Every push and pull request |
+| `.github/workflows/image-pins.yml`, "No known vulnerability awaits a decision" | The same two, and the third-party images in the Compose files | Weekly, because new vulnerabilities become known without a push |
+
+To scan by hand (it needs Docker and Python 3.11 or later):
+
+```bash
+python3 .github/ci/image_scan.py honeybee-api:local honeybee-dashboard:local --services
+```
+
+`--services` pulls the third-party images of the Compose files. The script also takes the name of
+any other image that Docker has, such as a new release you are considering.
+
+The scanner is pinned by digest like every other image (`.github/ci/scanner/Dockerfile`). Only the
+step that downloads its vulnerability database (from `grype.anchore.io`) has a network. The
+containers that read the images have no network, no capabilities and a read-only file system.
+
+What a scan does not show:
+
+- It finds known vulnerabilities in packages that the scanner recognises. Code compiled into a
+  binary without package data can go unnoticed.
+- It says nothing about whether the vulnerable code can be reached.
+- It scans the linux/amd64 images. The arm64 images hold the same releases, but are not scanned.
+- The result is only as good as the database and the scanner. Honeybee trusts Anchore for both.
 
 ## What was verified where
 
@@ -572,7 +616,8 @@ the Jaeger checks against Jaeger itself, have run only in CI.
   Jaeger 2.23.0 removed, so read traces in Jaeger's UI
   ([observability.md](observability.md#grafana-dashboard)).
 - **Pinned images age.** A pinned image keeps its known vulnerabilities until the pin is
-  updated, and an update is only as safe as its review. CI does not scan the images yet
+  updated, and an update is only as safe as its review. The scans show when that matters, but
+  only GitHub runs them on a schedule: a copy of this repository elsewhere needs its own
   (RR-29).
 - **The observability UIs have no Honeybee sign-in.** Prometheus and Jaeger are open to anyone
   who can reach 127.0.0.1 on the host. Grafana has its own admin password (RR-32).

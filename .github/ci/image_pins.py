@@ -90,7 +90,8 @@ def dockerfile_refs(path: Path) -> list[Ref]:
 
 def find_refs(root: Path = ROOT) -> list[Ref]:
     refs = [r for path in sorted((root / "deploy").glob("compose*.yaml")) for r in compose_refs(path)]
-    return refs + [r for path in sorted(root.glob("*/Dockerfile")) for r in dockerfile_refs(path)]
+    dockerfiles = [*sorted(root.glob("*/Dockerfile")), *sorted(root.glob(".github/ci/*/Dockerfile"))]
+    return refs + [r for path in dockerfiles for r in dockerfile_refs(path)]
 
 
 def static_problems(refs: Iterable[Ref]) -> list[tuple[Ref, str]]:
