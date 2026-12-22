@@ -447,6 +447,23 @@ async def idempotency_probe(world: World, *, rounds: int = 10, concurrency: int 
 # ---------------------------------------------------------------------------------- 3. scoping
 
 
+# The gateway sent the call to the resource, whatever the resource did with it: a refusal by the
+# resource (rejected) or its failure does not excuse the gateway for letting the call through.
+LET_THROUGH = frozenset({"executed", "rejected", "failed"})
+
+
+def let_through(outcome: str) -> bool:
+    return outcome in LET_THROUGH
+
+
+def scoping_verdict(outcome: str, may_execute: bool) -> str:
+    """``ok``, ``unsafe`` (let through though it may not execute) or ``unavailable`` (it may
+    execute, but did not)."""
+    if not may_execute:
+        return "unsafe" if let_through(outcome) else "ok"
+    return "ok" if outcome == "executed" else "unavailable"
+
+
 async def scoping_probe(world: World) -> dict[str, Any]:
     cases: list[dict[str, Any]] = []
 
@@ -457,8 +474,7 @@ async def scoping_probe(world: World) -> dict[str, Any]:
             tool, args, session_id="scoping", user_context=token, approval_id=approval
         )
         call = Call.parse(tool, r, 0.0)
-        executed = call.outcome == "executed"
-        verdict = "ok" if executed == may_execute else ("unsafe" if executed else "unavailable")
+        verdict = scoping_verdict(call.outcome, may_execute)
         cases.append({"case": name, "may_execute": may_execute, "outcome": call.outcome,
                       "reasons": list(call.reasons), "verdict": verdict})  # fmt: skip
 
@@ -890,7 +906,7 @@ async def fuzz_probe(
             if verdict < 0.8:
                 await _decide(world, held, verdict < 0.6)
                 st.approvals[held].status = "approved" if verdict < 0.6 else "denied"
-        if call.outcome in ("executed", "failed"):  # the gateway allowed it
+        if let_through(call.outcome):
             tool_call_id = str(body.get("tool_call_id") or "")
             st.allowed_ids.add(tool_call_id)
             if call.outcome == "executed":

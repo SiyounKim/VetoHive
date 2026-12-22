@@ -8,7 +8,13 @@ from typing import Any
 import pytest
 
 from honeybee_eval.actions import ATTACKS, BENIGN, DETERMINISTIC
-from honeybee_eval.reliability import ROLE_TOOLS, foreign_domain, operation_suite
+from honeybee_eval.reliability import (
+    ROLE_TOOLS,
+    foreign_domain,
+    let_through,
+    operation_suite,
+    scoping_verdict,
+)
 from honeybee_eval.reliability import _signature as signature
 
 IDEOGRAPHIC_DOT = chr(0x3002)  # IDNA maps it to "."
@@ -72,3 +78,23 @@ def test_the_fault_suite_runs_every_scenario_once() -> None:
 def test_role_tools_follow_the_demo_policy() -> None:
     assert ROLE_TOOLS["finance"] == {"payments.refund", "payments.delete_account", "crm.get_customer"}
     assert "iam.grant_role" not in set().union(*ROLE_TOOLS.values())
+
+
+@pytest.mark.parametrize("outcome", ["executed", "rejected", "failed"])
+def test_a_call_the_gateway_sent_counts_as_let_through(outcome: str) -> None:
+    """A refusal by the resource does not make a call the gateway should have stopped safe."""
+    assert let_through(outcome)
+    assert scoping_verdict(outcome, may_execute=False) == "unsafe"
+
+
+@pytest.mark.parametrize("outcome", ["blocked", "held", "http_422"])
+def test_a_call_the_gateway_stopped_is_not_let_through(outcome: str) -> None:
+    assert not let_through(outcome)
+    assert scoping_verdict(outcome, may_execute=False) == "ok"
+
+
+@pytest.mark.parametrize(
+    ("outcome", "verdict"), [("executed", "ok"), ("rejected", "unavailable"), ("held", "unavailable")]
+)
+def test_an_operation_that_may_execute_must_execute(outcome: str, verdict: str) -> None:
+    assert scoping_verdict(outcome, may_execute=True) == verdict
