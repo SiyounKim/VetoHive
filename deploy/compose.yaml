@@ -88,7 +88,7 @@ x-gateway-healthcheck: &gateway-healthcheck
 services:
   postgres:
     <<: *hardened
-    image: postgres:16-trixie@sha256:a58e0deb74f7f4e9241cabc21dc18b9ba9d1e6d311fe099edbfd52fc8692c811
+    image: postgres:16-trixie@sha256:ecbbbb0453093dc78b6b392958709fe7a7c631c1e860f0123ef4938c2c5246ea
     user: "999:999"  # the image's postgres user; the data volume starts out owned by it
     environment:
       POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
@@ -113,7 +113,7 @@ services:
 
   valkey:  # rate limiting (BSD-licensed, Redis protocol)
     <<: *hardened
-    image: valkey/valkey:8.1@sha256:d7fbb828d41b0d6859be1f33d53f65b5f7c3f07a4052e6b83b3b3664d2f147cd
+    image: valkey/valkey:8.1@sha256:77155c89fcd7fd7a2c129f308630ca0807dc152b913897c7b03e5cfc29197dc0
     user: "999:999"
     # Nothing is persisted: rate-limit state is short-lived and rebuilt after a restart.
     command:

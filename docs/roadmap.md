@@ -104,6 +104,7 @@ None of this is certification. Honeybee makes no compliance claim until an accre
 | Then | TLS to PostgreSQL and Valkey, and between hosts | RR-35 |
 | Then | Replicated PostgreSQL and persistent trace storage | RR-33 |
 | Then | Certificates from the organisation's PKI or ACME, with automatic renewal | RR-34 |
+| Then | Python from upstream in the API image, instead of Debian's 3.13.5, so its security fixes arrive when Python releases them | RR-29 |
 | Later | Sign-in for Prometheus and Jaeger, or no published ports | RR-32 |
 
 ## Dashboard

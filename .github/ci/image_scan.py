@@ -27,7 +27,7 @@ import tempfile
 import tomllib
 from collections import Counter
 from collections.abc import Iterable
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -71,14 +71,15 @@ class Finding:
 
 @dataclass(frozen=True)
 class Accepted:
-    id: str
     image: str
-    package: str
+    packages: tuple[str, ...]
     expires: date
     reason: str
+    ids: tuple[str, ...] = ()  # none: whatever is found in the packages, unless it is being exploited
 
     def covers(self, finding: Finding) -> bool:
-        return self.id in finding.ids and self.package == finding.package
+        listed = bool(set(self.ids) & set(finding.ids)) if self.ids else not finding.exploited
+        return listed and finding.package in self.packages
 
 
 def findings(report: dict[str, Any]) -> list[Finding]:
@@ -111,38 +112,45 @@ def load_exceptions(text: str, today: date) -> list[Accepted]:
     if unknown := document.keys() - {"accepted"}:
         raise ValueError(f"unknown keys: {', '.join(sorted(unknown))}")
     accepted = []
-    names = {f.name for f in fields(Accepted)}
     for number, entry in enumerate(document.get("accepted", []), 1):
-        where = f"accepted finding {number} ({entry.get('id', 'no id')})"
-        if entry.keys() != names:
-            raise ValueError(f"{where}: needs exactly the fields {', '.join(sorted(names))}")
+        where = f"accepted entry {number} ({entry.get('image', 'no image')})"
+        if entry.keys() - {"ids"} != {"image", "packages", "expires", "reason"}:
+            raise ValueError(f"{where}: needs image, packages, expires and reason, and may have ids")
+        lists = {name: entry[name] for name in ("packages", "ids") if name in entry}
+        if not all(isinstance(names, list) and names for names in lists.values()):
+            raise ValueError(f"{where}: packages and ids must be lists and not empty")
+        texts = [entry["image"], entry["reason"], *(name for names in lists.values() for name in names)]
+        if not all(isinstance(value, str) and value.strip() for value in texts):
+            raise ValueError(f"{where}: image, reason and every listed name must be text and not empty")
         if type(entry["expires"]) is not date:
             raise ValueError(f"{where}: expires must be a date, such as 2027-01-31")
-        if not all(isinstance(entry[n], str) and entry[n].strip() for n in names - {"expires"}):
-            raise ValueError(f"{where}: every other field must be text and not empty")
         if entry["expires"] > today + LONGEST_EXCEPTION:
             raise ValueError(f"{where}: expires more than {LONGEST_EXCEPTION.days} days from today")
-        accepted.append(Accepted(**entry))
+        accepted.append(Accepted(**(entry | {name: tuple(names) for name, names in lists.items()})))
     return accepted
 
 
 def judge(image: str, found: Iterable[Finding], accepted: Iterable[Accepted], today: date) -> bool:
     """Print what the findings mean for ``image``; True if none of them needs a decision."""
     found = list(found)
-    unused = [entry for entry in accepted if entry.image == image]
-    entries, undecided = list(unused), 0
+    covered: dict[Accepted, list[Finding]] = {entry: [] for entry in accepted if entry.image == image}
+    undecided = 0
     for finding in (f for f in found if f.needs_decision):
-        entry = next((e for e in entries if e.covers(finding)), None)
-        if entry in unused:
-            unused.remove(entry)
-        if entry is not None and entry.expires >= today:
-            print(f"  accepted until {entry.expires}: {finding}\n    {entry.reason}")
-            continue
-        undecided += 1
-        expired = f" (accepted until {entry.expires}, which has passed)" if entry else ""
-        print(f"::error title={image}::{finding}{expired}")
-    for entry in unused:
-        print(f"::warning title={image}::remove the exception for {entry.id}: the finding is gone")
+        entries = [entry for entry in covered if entry.covers(finding)]
+        for entry in entries:
+            covered[entry].append(finding)
+        expires = max((entry.expires for entry in entries), default=None)
+        if expires is None or expires < today:
+            undecided += 1
+            expired = f" (accepted until {expires}, which has passed)" if expires else ""
+            print(f"::error title={image}::{finding}{expired}")
+    for entry, matched in covered.items():
+        if matched and entry.expires >= today:
+            print(f"  accepted until {entry.expires}: {', '.join(dict.fromkeys(f.ids[0] for f in matched))}")
+            print(f"    in {', '.join(dict.fromkeys(f.package for f in matched))}. {entry.reason}")
+        needed = {name for finding in matched for name in (finding.package, *finding.ids)}
+        if idle := [name for name in (*entry.packages, *entry.ids) if name not in needed]:
+            print(f"::warning title={image}::remove from the exceptions, nothing needs it: {', '.join(idle)}")
     summarise(image, found, undecided)
     return undecided == 0
 

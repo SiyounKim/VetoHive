@@ -48,7 +48,7 @@ def match(
 
 def exception(**changes: str) -> str:
     entry = {
-        "id": '"CVE-2026-1"', "image": '"example/app"', "package": '"libexample"',
+        "image": '"example/app"', "packages": '["libexample"]', "ids": '["CVE-2026-1"]',
         "expires": "2027-01-31", "reason": '"Not reachable: the feature is off."',
     } | changes  # fmt: skip
     return "[[accepted]]\n" + "".join(f"{key} = {value}\n" for key, value in entry.items() if value)
@@ -115,7 +115,7 @@ def test_a_report_in_another_shape_is_an_error(scan: ModuleType) -> None:
         scan.findings({"results": []})
 
 
-def test_an_exception_covers_only_its_image_package_and_time(
+def test_an_exception_covers_only_its_image_packages_ids_and_time(
     scan: ModuleType, capsys: pytest.CaptureFixture[str]
 ) -> None:
     found = scan.findings({"matches": [match("GHSA-x", related=({"id": "CVE-2026-1"},))]})  # by its alias
@@ -124,27 +124,72 @@ def test_an_exception_covers_only_its_image_package_and_time(
         return bool(scan.judge(image, found, scan.load_exceptions(text, TODAY), today))
 
     assert accepts(exception())
-    assert "accepted until 2027-01-31" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert (
+        "accepted until 2027-01-31: GHSA-x\n    in libexample. Not reachable: the feature is off." in output
+    )
+    assert "::warning" not in output
     assert accepts(exception(), today=date(2027, 1, 31))
     assert not accepts(exception(), today=date(2027, 2, 1))
     assert "accepted until 2027-01-31, which has passed" in capsys.readouterr().out
+    assert accepts(exception() + exception(expires="2027-02-28"), today=date(2027, 2, 1))  # one still holds
     assert not accepts(exception(), image="example/other")
-    assert not accepts(exception(package='"libother"'))
-    assert not accepts(exception(id='"CVE-2026-2"'))
-    assert "remove the exception for CVE-2026-2" in capsys.readouterr().out
+    assert not accepts(exception(packages='["libother"]'))
+    assert not accepts(exception(ids='["CVE-2026-2"]'))
+
+
+def test_an_exception_without_ids_covers_its_packages_but_nothing_that_is_exploited(
+    scan: ModuleType, capsys: pytest.CaptureFixture[str]
+) -> None:
+    used = {"knownExploited": [{"cve": "CVE-2026-2"}]}
+    quiet = [match("CVE-2026-1"), match("CVE-2026-3", "Critical", package="shell")]
+    exploited = match("CVE-2026-2", **used)
+    unused = exception(packages='["libexample", "shell"]', ids="", reason='"No process runs it."')
+
+    def accepts(matches: list[dict[str, Any]], text: str = unused) -> bool:
+        return bool(scan.judge("example/app", scan.findings({"matches": matches}), accepted(text), TODAY))
+
+    def accepted(text: str) -> Any:
+        return scan.load_exceptions(text, TODAY)
+
+    assert accepts(quiet)
+    assert "CVE-2026-3, CVE-2026-1\n    in shell, libexample. No process runs it." in capsys.readouterr().out
+    assert not accepts([*quiet, match(package="libother")])
+    assert not accepts([*quiet, exploited])
+    assert "CVE-2026-2, high, known to be exploited" in capsys.readouterr().out
+    assert accepts([*quiet, exploited], unused + exception(ids='["CVE-2026-2"]'))
+
+
+def test_what_an_exception_no_longer_needs_is_named(
+    scan: ModuleType, capsys: pytest.CaptureFixture[str]
+) -> None:
+    entries = scan.load_exceptions(
+        exception(packages='["libexample", "libgone"]', ids='["CVE-2026-1", "CVE-2026-9"]')
+        + exception(packages='["shell"]', ids=""),
+        TODAY,
+    )
+    assert scan.judge("example/app", scan.findings({"matches": [match()]}), entries, TODAY)
+    output = capsys.readouterr().out
+    assert "remove from the exceptions, nothing needs it: libgone, CVE-2026-9\n" in output
+    assert "remove from the exceptions, nothing needs it: shell\n" in output
 
 
 @pytest.mark.parametrize(
     ("text", "problem"),
     [
-        (exception(reason=""), "needs exactly the fields"),
-        (exception(expires=""), "needs exactly the fields"),
-        (exception(severity='"high"'), "needs exactly the fields"),
+        (exception(reason=""), "needs image, packages, expires and reason"),
+        (exception(expires=""), "needs image, packages, expires and reason"),
+        (exception(id='"CVE-2026-1"'), "needs image, packages, expires and reason"),
+        (exception(ids="[]"), "lists and not empty"),  # would read as "every vulnerability"
+        (exception(packages="[]"), "lists and not empty"),
+        (exception(packages='"libexample"'), "lists and not empty"),
+        (exception(ids='["CVE-2026-1", ""]'), "must be text and not empty"),
+        (exception(packages="[1]"), "must be text and not empty"),
         (exception(reason='" "'), "must be text and not empty"),
         (exception(expires='"2027-01-31"'), "must be a date"),
         (exception(expires="2027-01-31T00:00:00Z"), "must be a date"),
         (exception(expires=str(TODAY + timedelta(days=91))), "more than 90 days"),
-        ('[[acepted]]\nid = "CVE-2026-1"\n', "unknown keys: acepted"),
+        ('[[acepted]]\nimage = "example/app"\n', "unknown keys: acepted"),
     ],
 )
 def test_malformed_exceptions_are_refused(scan: ModuleType, text: str, problem: str) -> None:

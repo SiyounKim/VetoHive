@@ -545,9 +545,12 @@ it finds:
   or critical that has no fix, with its packages. Leaving the package out of the image may be the
   answer.
 - **The decision** is to update the package or the image, or to accept the finding for a limited
-  time in `.github/ci/vulnerability-exceptions.toml`. An exception names the vulnerability, the
-  image and the package, gives a reason, and expires within 90 days. After that the finding
+  time in `.github/ci/vulnerability-exceptions.toml`. An exception names the image, the packages
+  and the vulnerabilities, gives a reason, and expires within 90 days. After that the finding
   fails again.
+- **An exception may leave out the vulnerabilities** if nothing in the container runs or loads the
+  packages. It then covers whatever is found in them, except a vulnerability that is being
+  exploited: that one always needs an exception with its ID.
 - **A scan that could not work fails too:** no database, a database older than five days, a
   scanner error, or an image in which the scanner recognises no package.
 
@@ -575,6 +578,9 @@ What a scan does not show:
 - It finds known vulnerabilities in packages that the scanner recognises. Code compiled into a
   binary without package data can go unnoticed.
 - It says nothing about whether the vulnerable code can be reached.
+- "No fix" means that the package's publisher has none. The API image takes Python from Debian,
+  which ships some of Python's own security fixes late or not at all. Those findings are listed
+  and do not fail the run, so read them (RR-29).
 - It scans the linux/amd64 images. The arm64 images hold the same releases, but are not scanned.
 - The result is only as good as the database and the scanner. Honeybee trusts Anchore for both.
 
