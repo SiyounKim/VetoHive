@@ -35,7 +35,7 @@ Honeybee bounds what an agent can do; it does not make a manipulated agent safe.
 - **The egress rule starts at confidential data.**
   - Untrusted content in a session holds outbound calls only when the session or the tool handles data at or above `untrusted_egress_min_classification` (default `confidential`).
   - INTERNAL data can still leave after an injection ([evaluation.md](evaluation.md#8-limitations)).
-- **Sessions are what the agent says they are.** An agent that starts a new session sheds its taint labels (RR-5).
+- **Sessions are what the agent says they are.** An agent whose own code is compromised can start a new session and shed its taint labels, and with them the holds on outbound calls and memory writes after untrusted content (RR-5). A session named in the signed user token (`sid`) prevents that, on calls that carry the token.
 - **LLM completions do not taint the session** (RR-27). An agent in restricted mode can still use the LLM proxy (RR-20).
 - **Approvers can be fooled.** The dashboard shows the evidence and the manipulation signals, but a reviewer who approves a malicious operation lets it run (RR-9). There is no two-person rule.
 - **Tool metadata must be accurate.** Honeybee cannot tell what a tool really does. A tool registered as `read` that deletes data defeats the approval rules (RR-4).
@@ -110,7 +110,7 @@ The reference deployment is one Docker Compose host. [deployment.md](deployment.
 - **Plain TCP inside the stack.** The admin API, PostgreSQL, Valkey and telemetry run on internal networks that no agent or resource joins (RR-35).
 - **A private CA, renewed by hand.** Renewal replaces the CA (RR-34).
 - **Agents share one network with the gateway.** A container run without the agent template can still spoof ARP (RR-30).
-- **Image scans find known vulnerabilities only.** A pinned image keeps them until its pin is updated, and the scans run on GitHub, not in a deployment (RR-29).
+- **Image scans find known vulnerabilities only.** Severe ones without a fix are listed and do not fail the run, so someone has to read them. A pinned image keeps its vulnerabilities until its pin is updated, and the scans run on GitHub, not in a deployment (RR-29).
 - **Python fixes reach the API image late.** It uses Debian's Python 3.13.5, and Debian ships some of Python's security fixes late or not at all. The scan lists such findings without failing (RR-29).
 - **Monitoring gaps.** Prometheus and Jaeger have no sign-in (RR-32). An alert can miss an event in the first scrape after a process starts (RR-31).
 - **No Kubernetes manifests.** Multi-host deployments must rebuild the network segmentation themselves.

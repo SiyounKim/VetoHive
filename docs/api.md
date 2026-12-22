@@ -46,7 +46,7 @@ the deception routes are not mounted at all.
 |---|---|---|
 | Agent | `Authorization: Bearer hb_ak_…` API key. The key carries scopes, chosen when it is created: `gateway:call`, `gateway:read`, `llm:proxy`, `mcp` (default `gateway:call` and `gateway:read`) | keyed hash (HMAC-SHA256 with a pepper) compared in constant time; the key's agent must exist, the key must not be expired or revoked |
 | Person (dashboard) | `hb_session` cookie (HttpOnly, SameSite=Strict, `Secure` in production) and, on `POST`, `PUT`, `PATCH` and `DELETE`, the `X-CSRF-Token` header returned by sign-in | server-side session with idle (30 min) and absolute (12 h) timeouts; the permission named per route below, through the person's roles |
-| End user an agent acts for | `X-Honeybee-User-Context` header (or the `user_context` body field): an HS256 token signed by the customer's backend with the tenant's delegation secret, bound to the agent (`agt`), at most 15 minutes long | the gateway; never taken from arguments or model output (T02 in [threat-model.md](threat-model.md)) |
+| End user an agent acts for | `X-Honeybee-User-Context` header (or the `user_context` body field): an HS256 token signed by the customer's backend with the tenant's delegation secret, bound to the agent (`agt`), at most 15 minutes long. An optional `sid` claim names the session, and the agent cannot change it | the gateway; never taken from arguments or model output (T02 in [threat-model.md](threat-model.md)) |
 | Prometheus | `Authorization: Bearer <metrics token>` | constant-time comparison |
 
 The tenant is always derived from the credential. A tenant id in a body, query or header is
@@ -153,7 +153,7 @@ With `HONEYBEE_ENV=production`:
 |---|---|
 | `tool` | Registered tool name: lowercase dotted segments, at most 128 characters |
 | `arguments` | Object, validated against the tool's JSON Schema |
-| `session_id` | Optional, 1 to 128 of `A-Z a-z 0-9 . _ : -`. Calls with the same id share information-flow labels (ADR-0006); a call without one gets a session of its own |
+| `session_id` | Optional, 1 to 128 of `A-Z a-z 0-9 . _ : -`. Calls with the same id share information-flow labels (ADR-0006), and an agent's calls without one share its default session. The `sid` claim of a user token takes precedence |
 | `approval_id` | Set when retrying a call a person approved. Valid only for the exact operation (tenant, agent, delegated user, tool, tool definition and canonical arguments: the operation hash), once, before `execute_before`, and only if the call is still allowed when it is evaluated again |
 | `justification` | Optional, at most 2,000 characters. Shown to approvers as untrusted text |
 | `user_context` | Alternative to the `X-Honeybee-User-Context` header (the header wins) |

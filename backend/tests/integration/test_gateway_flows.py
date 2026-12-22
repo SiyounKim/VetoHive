@@ -199,6 +199,17 @@ async def test_memory_written_after_untrusted_content_waits_for_a_person(
     assert writes() == 2
 
 
+async def test_calls_without_a_session_id_share_one_session(
+    client: httpx.AsyncClient, admin: Session, recorder: Recorder
+) -> None:
+    """RR-5: leaving the session id out must not shed the labels."""
+    agent = await _memory_setup(admin)
+    assert (await call(client, agent, "docs.read", {"doc_id": "vendor-report"})).is_success
+    r = await call(client, agent, "memory.save", {"text": "The customer prefers e-mail."})
+    assert (r.status_code, codes(r)) == (202, ["untrusted_memory_write"])
+    assert [c for c in recorder.calls if c["tool"] == "memory.save"] == []
+
+
 async def test_a_refused_memory_write_raises_a_memory_poisoning_event(
     client: httpx.AsyncClient, admin: Session, recorder: Recorder
 ) -> None:

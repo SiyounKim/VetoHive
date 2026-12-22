@@ -577,7 +577,10 @@ What a scan does not show:
 
 - It finds known vulnerabilities in packages that the scanner recognises. Code compiled into a
   binary without package data can go unnoticed.
-- It says nothing about whether the vulnerable code can be reached.
+- It says nothing about whether the vulnerable code can be reached. Checking that takes a person.
+  A good start is which libraries the running process has loaded (`/proc/<pid>/maps` on the host):
+  of the 39 severe findings without a fix that the API image had on 2026-12-22, 14 were in
+  libraries it never loads.
 - "No fix" means that the package's publisher has none. The API image takes Python from Debian,
   which ships some of Python's own security fixes late or not at all. Those findings are listed
   and do not fail the run, so read them (RR-29).

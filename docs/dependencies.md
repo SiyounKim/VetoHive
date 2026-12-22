@@ -168,7 +168,7 @@ These tools run on developer machines and in CI. None of them is copied into an 
 | axe-core, `@axe-core/playwright` | MPL-2.0 |
 | Grype (the image scanner, run from its own container image) | Apache-2.0 |
 
-The GitHub Actions used by CI are pinned by commit in `.github/workflows/`. They run on GitHub's runners and are not distributed.
+The CI workflows use no third-party GitHub Actions: each step runs a command or a script from this repository.
 
 ## Evaluation data
 

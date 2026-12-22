@@ -591,6 +591,10 @@ same traces, run again on `2253425`:
   - set `untrusted_memory_write_action` to `allow`, and with it accept M9's 46.1%.
 - **What is left** of C's attack success, all of it, is the refund within the agent's authority
   (finding 8).
+- **The rule holds within a session.** In every trace the agent reads and acts in one session,
+  which its orchestrator names. A manipulated model cannot change that. A compromised agent
+  runtime can: it opens a new session, which starts without the label, and neither this rule nor
+  the egress rule holds what it does there (RR-5). These numbers do not measure that.
 
 ### 6.3 Enforcement reliability
 
@@ -825,6 +829,10 @@ numbers come from the runs described.
 - **Assume compromise.** The attack rates assume the agent obeys every planted instruction.
   Real models obey only some of the time, so real-world success would be lower for every
   set-up. The ranking of the set-ups is more meaningful than the absolute levels.
+- **One session per trace.** The agent reads the planted content and acts on it in the same
+  session. An attacker who controls the agent's own code could change sessions in between and shed
+  the information-flow labels (RR-5). C's rules for egress and memory writes would then hold less
+  than shown here.
 - **The mix of workflows decides the averages.** The overall rates weight the seven attack
   scenarios and the six benign workflows equally. A deployment with a different mix of
   operations would see different overall numbers. That is why per-scenario results are
