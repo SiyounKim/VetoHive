@@ -24,17 +24,20 @@ Priorities:
 
 ## Next: hardening
 
-The proposed contents of the next hardening milestone:
+The hardening milestone H2 is done ([milestones.md](milestones.md#h2-contents)). The proposed contents of the next one, the most important first:
 
-1. **Vulnerability scanning of the pinned images in CI** (RR-29).
+1. **Taint that outlives the session** (RR-5): labels per agent for a time window, so that an agent whose own code is compromised cannot shed them by opening a new session. Until then, the rules for egress and memory writes after untrusted content hold only within one session.
+2. **Password change, required at first sign-in** (RR-7): today the administrator who creates a user chooses the password, and it cannot be changed.
+3. **A job for calls left `executing`** past the connector timeout (RR-25): it marks them as unknown and raises an event, so an operator reconciles them with the resource.
+4. **Webhook notifications sent from the event outbox** rather than an in-memory queue (RR-12), so a restart or a full queue no longer loses them.
+5. **Two-person approval** for operations a tenant marks critical (RR-9).
+6. **Python from upstream in the API image** (RR-29), instead of Debian's 3.13.5, so its security fixes arrive when Python releases them.
 
 ## Enforcement
 
 | Priority | Item | Addresses |
 |---|---|---|
-| Then | Two-person approval for operations a tenant marks critical | RR-9 |
 | Then | Mutual TLS or workload identity for agents, in place of API keys alone | RR-30 |
-| Then | Taint windows per agent as well as per session, so a new session does not shed labels | RR-5 |
 | Then | Carry a completion's inspection status into the agent's session | RR-27 |
 | Then | A policy switch that stops LLM use in restricted mode | RR-20 |
 | Then | A shared replay store (for example Valkey `SET NX` with the receipt expiry) in the reference receipt verifier | RR-21 |
@@ -55,9 +58,7 @@ The proposed contents of the next hardening milestone:
 |---|---|---|
 | Then | Batched Merkle checkpoints for the audit chain, so appends no longer serialise per tenant | RR-10 |
 | Then | Sharded token-budget counters | RR-18 |
-| Then | A job that marks tool calls left `executing` past the connector timeout as unknown, and raises an event, so an operator reconciles them with the resource | RR-25 |
 | Then | Alerts raised from the event stream as well as from Prometheus | RR-31 |
-| Then | Webhook notifications sent from the event outbox rather than an in-memory queue, so a restart or a full queue no longer loses them | RR-12 |
 | Later | An alert when no process runs the event outbox worker: its gauges then read 0, so the backlog alert cannot fire | RR-11 |
 | Later | Honeytoken index and LLM scan cache shared between replicas | RR-13, RR-16 |
 
@@ -66,7 +67,6 @@ The proposed contents of the next hardening milestone:
 | Priority | Item | Addresses |
 |---|---|---|
 | Then | Single sign-on through the customer's identity provider (OIDC, then SAML) | RR-7 |
-| Then | Password change, required at first sign-in: today the administrator who creates a user chooses the password, and it cannot be changed | RR-7 |
 | Then | WebAuthn and passkeys, a second factor that a phishing proxy cannot relay | RR-7 |
 | Then | A hard cap on consecutive second-factor failures that keeps the account locked until an administrator acts, as NIST SP 800-63B asks (at most 100) | RR-7 |
 | Then | Risk-based sign-in throttling that does not depend on a trusted proxy | RR-22 |
@@ -104,7 +104,6 @@ None of this is certification. Honeybee makes no compliance claim until an accre
 | Then | TLS to PostgreSQL and Valkey, and between hosts | RR-35 |
 | Then | Replicated PostgreSQL and persistent trace storage | RR-33 |
 | Then | Certificates from the organisation's PKI or ACME, with automatic renewal | RR-34 |
-| Then | Python from upstream in the API image, instead of Debian's 3.13.5, so its security fixes arrive when Python releases them | RR-29 |
 | Later | Sign-in for Prometheus and Jaeger, or no published ports | RR-32 |
 
 ## Dashboard

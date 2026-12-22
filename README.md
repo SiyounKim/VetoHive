@@ -4,7 +4,7 @@ Honeybee is a security gateway and control plane for enterprise AI agents. Agent
 
 It assumes that any agent, model response, document or tool output may be compromised. A model can recommend; only the policy engine authorises, and protected operations fail closed.
 
-**Status:** a reference implementation, built and tested in milestones M0 to M11 ([milestones.md](docs/milestones.md)).
+**Status:** a reference implementation, built and tested in milestones M0 to M11 and the hardening milestones H1 and H2 ([milestones.md](docs/milestones.md)).
 
 - It has not been deployed publicly.
 - It is not certified against any standard, and it has had no independent security review.
@@ -19,7 +19,7 @@ It assumes that any agent, model response, document or tool output may be compro
 | **C. Detection** | Rules for direct and indirect prompt injection, DLP, tool-call risk, memory poisoning, behavioural anomalies and honeytokens. An optional local classifier and an optional LLM classifier can only raise risk |
 | **D. Deception** (optional) | Decoy tools and documents carrying honeytokens, isolated from production and holding no real data |
 | **E. Response** | Incidents, restricted mode, grant revocation, suspension, a tenant kill switch, webhooks and a SIEM export (CEF or JSON) tagged with MITRE ATLAS and OWASP IDs. No action ever reaches outside the organisation |
-| **F. Dashboard** | A Next.js console for approvals, events, incidents, agents, policies and audit verification |
+| **F. Dashboard** | A Next.js console for approvals, events, incidents, agents, policies and audit verification, with two-factor sign-in |
 
 ```mermaid
 flowchart LR

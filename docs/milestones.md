@@ -2,7 +2,7 @@
 
 Every number here comes from running the full backend suite (`uv run pytest -q`, unit tests
 plus integration tests against PostgreSQL 16 and Redis) at the named commit. Counts for M1–M3
-were re-run on 2026-12-15 in clean worktrees of those commits; M4 to M11, and H1, were run
+were re-run on 2026-12-15 in clean worktrees of those commits; M4 to M11, H1 and H2 were run
 when the milestone was completed. From M8 on, the dashboard's own checks are listed in each
 milestone's contents. Nothing here is a benchmark: latency and detection-quality numbers
 belong to the evaluation ([evaluation.md](evaluation.md)) and are reported only from real
@@ -23,6 +23,143 @@ runs.
 | M10 | `ca6891c` | Container images, Compose deployment with network segmentation, CI, metrics, traces, logs, alert rules and a Grafana dashboard | 741 passed |
 | H1 | `20a71e2` | Hardening: receipts bound to the request (`ef6b606`), TLS on the agent and resource paths, no raw sockets for agents, every image pinned by digest | 768 passed |
 | M11 | `baec2ea` | Documentation: architecture, reference docs checked against the code by tests, OWASP and MITRE ATLAS mappings, limitations, roadmap, costs, licences | 783 passed |
+| H2 | `605b83b` | Hardening: retention and audited pruning, TOTP second factor, transactional event outbox, outcomes before answers with idempotency keys, memory writes held after untrusted content, image scans | 947 passed |
+
+## H2 contents
+
+H2 is the second hardening milestone. It works through the gaps that the evaluation and M11's
+review ranked first:
+
+| Part | Commit | Before | Now |
+|---|---|---|---|
+| H2a (RR-37) | `63cedc4` | A production gateway without a receipt signing key started, with a different key in each process | It refuses to start |
+| H2b (RR-36) | `3a1e649` | Records were kept until someone deleted them by hand | Retention windows per tenant, and audited pruning after which the audit chain still verifies |
+| H2c (RR-7) | `3cd7437` | Dashboard sign-in took a password only | A TOTP second factor, which a tenant can require |
+| H2d (RR-11) | `8645a81` | An event was lost to a consumer that failed, so containment could fail to happen | A transactional outbox delivers the event again until every consumer has handled it |
+| H2e (RR-24, RR-25) | `4a6b55b` | A resource's refusal was recorded as executed. A failure after execution returned HTTP 500, and a retry could repeat the operation | The resource's HTTP status decides the record, which is committed before the answer is read. Idempotency keys make a retry safe |
+| H2f (RR-28) | `2253425` | A memory write after untrusted content was held only when the memory detector recognised the text | It waits for approval, whatever the text says |
+| H2g (RR-29) | `36f8641`, `906f0c0`, `5b3d934`, `605b83b` | The images were not scanned | Every image is scanned for known vulnerabilities. One that is exploited, or severe with a fix, fails the run until someone decides |
+| H2h | `6b322de` | The dashboard image held an image library it never used (libvips, LGPL-3.0-or-later), and no licence texts | 7 npm packages instead of 17, with their licence texts. 234 MB instead of 303 MB |
+
+ADR-0010 (second factor) and ADR-0011 (outcome before answer) are new, and ADR-0005, ADR-0006 and
+ADR-0007 have amendments. Migrations 0006 to 0009 are new.
+
+Verification (on `605b83b`):
+
+- **Backend:** `ruff check` and `ruff format --check` clean (197 files), `mypy --strict` clean
+  (112 source files), `bandit -ll` no findings. The suite ran with
+  `HONEYBEE_REQUIRE_DB_TESTS=1`: 947 passed, none skipped (M11: 783).
+- **Dashboard:** type check, lint and production build clean, 100 of 100 unit tests (M11: 83).
+- **Alert rules:** promtool loads the 14 rules (M11: 11), and their tests pass.
+- **Migrations:** the schema they build matches the models.
+
+In CI (GitHub-hosted ubuntu-24.04 runners), all six jobs passed at `605b83b` on 2026-12-22, with
+the real images:
+
+- **Backend:** 947 tests passed, against the pinned PostgreSQL and Valkey images.
+- **Dashboard:** 100 of 100 unit tests passed.
+- **Dependency audit:** no known vulnerabilities in the runtime Python dependencies or the
+  dashboard's production npm dependencies.
+- **Image pins:** all 10 pins are multi-platform indexes with amd64 and arm64, and no tag had moved.
+- **Image scan:** all seven images, and no finding awaits a decision.
+- **Deployment test.** Every check ran: 23 of 23 scenario steps in each of two runs, 9 of 9 network
+  checks, 14 of 14 alert rules with the critical-event alert firing, Grafana, Jaeger, and 25 of 25
+  browser tests over HTTPS. New in H2 are the operator commands that check the audit chain and
+  reset a second factor (here for a user who has none).
+
+Evaluation reruns ([evaluation.md](evaluation.md)), each on a clean checkout:
+
+- **Attacks on a hijacked agent**, after H2f. With full Honeybee, 12.8% (12.0–13.7) succeeded,
+  against 19.4% (18.4–20.4) in M9. Planted text written to memory fell from 46.1% (41.2–51.0) to
+  0.0% (0.0–0.9). Of 26,937 traces, only full Honeybee's memory writes ended differently. What
+  remains is the refund within the agent's own authority.
+- **Reliability**, after H2d, H2e and H2f. No protected attempt executed under faults in any run
+  (234, 234 and 247 attempts). Since H2d, both agents are contained once the outbox has delivered
+  the events of an outage. Since H2e, every refused call is recorded as `rejected`, and 25
+  concurrent submissions of one refund with one idempotency key make one refund, in each of 10
+  rounds.
+- **Performance**, after H2e, measured in pairs against the commit before it (below).
+
+What H2 costs:
+
+- **Reviewers' time.** Benign workflows that complete without a person fell from 46.5%
+  (43.1–49.8) to 31.7% (30.1–33.5) in the evaluation's mix. A useful note waits like a planted
+  one. A tenant can switch the rule off (`untrusted_memory_write_action`).
+- **Latency.** One call at a time, H2e's extra transaction adds 8.1% (+3.6 to +10.0) to an
+  executed call's median latency. At 16 connections, any change was smaller than the noise.
+
+The first scan of the images, on 2026-12-22:
+
+- **The two images built here:** nothing awaits a decision.
+- **The five third-party images:** 102 findings did.
+  - PostgreSQL and Valkey moved to rebuilds that carry Debian's fixes.
+  - Prometheus, Grafana and Jaeger, the optional observability stack, have no release that settles
+    theirs. Six exceptions with a reason and an end date cover them
+    (`.github/ci/vulnerability-exceptions.toml`). The first ends on 2027-01-31. The owner of a
+    deployment should read them: each one accepts a risk.
+- **Severe findings without a fix are listed, and do not fail the run.** The API image has 39 and
+  the dashboard image 8. Each was checked by hand in images built from this code. For the API
+  image, that included every library and module its two servers loaded while the demo scenario ran.
+  None of the findings applies to how these images run. The API image's 39 are:
+  - **Never loaded (14):** Kerberos, SQLite and ncurses.
+  - **An unused part (19):**
+    - libexpat, 7: Debian builds this XML parser into Python, and Honeybee never imports it;
+    - util-linux, 4: they are in programs that the image does not contain;
+    - glibc, 6: regular expressions and message catalogs that no loaded program uses, one charset
+      conversion that nothing asks for, a tool that is never run, and a way around a hardening
+      measure that needs another flaw first;
+    - the C++ runtime, 2: no program in the images contains or calls the affected functions.
+  - **Python 3.13.5 (6).** Python itself has fixed them, and Debian has not:
+    - tar, HTML and XML parsing (CVE-2026-82049, CVE-2026-15308, CVE-2026-7210): Honeybee never
+      imports the affected modules;
+    - TLS servers that choose a certificate by name (CVE-2026-19445): Honeybee uses no such
+      callback;
+    - TLS clients that pass no server name (CVE-2026-19553): the gateway always passes it. Tested
+      in the image with real TLS servers, it refused every certificate for another name;
+    - certificates from compromised eMudhra authorities (CVE-2026-115557): neither trust store in
+      the image holds a root they chain to.
+
+  The dashboard image's 8 are the same ones in glibc and the C++ runtime.
+- **PostgreSQL's image has 49 severe findings without a fix, and Valkey's 29.** They were not
+  checked one by one.
+
+The owner merged one of Dependabot's pull requests meanwhile
+([SiyounKim/VetoHive#4](https://github.com/SiyounKim/VetoHive/pull/4), ESLint 10). Three of the
+lint plugins do not declare support for ESLint 10, so a unit test now proves that every rule
+against XSS still fires (`767f73c`).
+
+Fixes found while building and testing:
+
+- **The downgrade of migration 0009 would have left rows behind.** Row-level security applies to
+  the schema owner too, so the `UPDATE` in the downgrade matched nothing. It now lifts the
+  restriction around that statement.
+- **The reliability harness skipped the calls that a resource refused.** The first rerun after H2e
+  checked 815 of 1,042 allowed calls. The harness was fixed (`0199cf7`) and the evaluation run
+  again.
+- **Two performance runs, one after the other, were not comparable.** The machine slowed down
+  between them: the bare HTTP floor fell by about a quarter. Those runs were discarded.
+  `perf-compare` now serves both versions at once and alternates their windows.
+- **The smoke test expected a fixed number of alert rules**, so CI failed on `8645a81`, which added
+  one. It now takes the expected counts from the files.
+- **Dependabot may not change files under `.github`.** The scanner's pin was there at first
+  (`36f8641`). Updating it failed, and the base images' updates with it. The pin moved to
+  `deploy/scanner`, and Dependabot then opened a pull request for it.
+- **Documents that were out of date or wrong:** the OWASP mapping still said there were no
+  retention windows, ADR-0005's status did not mention its amendment, and the API reference said
+  that a call without a session id gets a session of its own. An agent's calls without one share a
+  session, so they keep its labels. A test now covers that.
+
+Not verified, or not done:
+
+- **An agent that changes sessions (RR-5).** The rules for egress and memory writes after untrusted
+  content hold within one session. A manipulated model cannot change it, but a compromised agent
+  runtime can open a new one and shed the label. The evaluation does not measure that. Taint per
+  agent is the first item of the [next milestone](roadmap.md#next-hardening).
+- **Changing a password (RR-7).** The administrator who creates a user chooses the password, and
+  nobody can change it afterwards. It is the second item.
+- **The weekly workflow, as scheduled.** Its scan is the same script that CI runs, but its first
+  scheduled run with it is on Monday 2026-12-28.
+- **arm64 images.** Only amd64 is built and scanned.
 
 ## M11 contents
 
@@ -50,15 +187,15 @@ New documents:
 
 What the review found, and corrected:
 
-- **Retention controls were documented but never built.** The design review (W18), SR-22 and ADR-0005 described per-tenant retention and audited pruning. None exists. The documents now say so, and RR-36 tracks it.
+- **Retention controls were documented but never built.** The design review (W18), SR-22 and ADR-0005 described per-tenant retention and audited pruning. None existed. The documents said so from then on, and RR-36 tracked it. H2b built them.
 - **ADR-0006 described the labels wrongly.** Injection seen in a tool output sets `injection_observed`, not `untrusted_content`, and the egress threshold is `untrusted_egress_min_classification`. The ADR has an amendment.
 - **ADR-0005 named the wrong verification path.** It is `GET /v1/admin/audit/verify`, and the chain head can be exported.
 - **`backend/pyproject.toml` claimed every runtime dependency was MIT, BSD or Apache-2.0.** certifi is MPL-2.0, and typing-extensions and part of greenlet are PSF-2.0. The comment now points to [dependencies.md](dependencies.md), and a test keeps that list complete.
 - **Licensing of the dashboard image.**
   - It contains `sharp` with prebuilt libvips under LGPL-3.0-or-later, which the dashboard never uses.
   - It carries no third-party licence texts.
-  - Both are on the [roadmap](roadmap.md#dashboard).
-- **A production gateway starts without a receipt signing key** and falls back to an ephemeral key per process (RR-37).
+  - H2h removed the library and added the texts.
+- **A production gateway starts without a receipt signing key** and falls back to an ephemeral key per process (RR-37). Since H2a it refuses to start.
 - **Unused category.** The `context_poisoning` category has no detector ([threat-mappings.md](threat-mappings.md#not-covered)).
 - **Events record OWASP 2025 IDs.** The current list is 2026, so [threat-mappings.md](threat-mappings.md) gives the crosswalk.
 

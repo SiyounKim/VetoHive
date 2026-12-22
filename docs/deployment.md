@@ -591,10 +591,10 @@ What a scan does not show:
 
 | Check | Where it ran | Result |
 |---|---|---|
-| Both images build (amd64) | Here, Docker 29.9.3 | Passed (M10; again in H1, from the base images pinned by digest in the `FROM` lines) |
+| Both images build (amd64) | Here, Docker 29.9.3 | Passed (M10; in H1, from the base images pinned by digest in the `FROM` lines; in H2) |
 | Smoke test with `SMOKE_E2E=1`, Grafana checks skipped | Here, with local stand-ins for the Docker Hub images | H1: passed. The gateway answered over HTTPS only, refused plain HTTP and exported its certificate's expiry. Also: 22 of 22 scenario steps in each of two runs, 9 of 9 network checks (raw sockets refused), 11 of 11 alert rules, the Jaeger checks against the stand-in, and 22 of 22 browser tests over HTTPS. M10: passed, with 7 of 7 network checks |
-| The third-party pins are multi-platform indexes (amd64 and arm64), and their tags have not moved | Here, for the 4 gcr.io pins; in CI, for all 9 (the pins job) | Passed (the registry check of `image_pins.py`; in CI at `20a71e2`) |
-| Smoke test with the real `postgres`, `valkey`, `prom/prometheus`, `grafana/grafana` and `jaegertracing/jaeger` images | CI only (GitHub-hosted ubuntu-24.04) | H1: passed at `20a71e2` on 2026-12-16, every check included: the pinned images, raw sockets refused, Grafana, Jaeger itself and 22 of 22 browser tests over HTTPS ([milestones.md](milestones.md#h1-contents)). M10: passed at `66085f7`, after two failed runs ([milestones.md](milestones.md#m10-contents)) |
+| The third-party pins are multi-platform indexes (amd64 and arm64), and their tags have not moved | Here, for the 4 gcr.io pins; in CI, for every pin (the pins job; 10 since H2) | Passed (the registry check of `image_pins.py`; in CI at `605b83b`) |
+| Smoke test with the real `postgres`, `valkey`, `prom/prometheus`, `grafana/grafana` and `jaegertracing/jaeger` images | CI only (GitHub-hosted ubuntu-24.04) | H2: passed at `605b83b` on 2026-12-22, every check included ([milestones.md](milestones.md#h2-contents)). H1: passed at `20a71e2` on 2026-12-16, every check included: the pinned images, raw sockets refused, Grafana, Jaeger itself and 22 of 22 browser tests over HTTPS ([milestones.md](milestones.md#h1-contents)). M10: passed at `66085f7`, after two failed runs ([milestones.md](milestones.md#m10-contents)) |
 
 Docker Hub refused pulls from this development environment (HTTP 429). The local runs
 therefore used stand-ins:
