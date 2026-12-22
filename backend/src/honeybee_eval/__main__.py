@@ -192,6 +192,14 @@ def _write_rows(path: Path, rows: Iterable[Mapping[str, object]]) -> None:
             gz.write((json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8"))
 
 
+def _cost_assumption(args: argparse.Namespace) -> dict[str, object]:
+    return {
+        "usd_per_vcpu_hour": args.usd_per_vcpu_hour,
+        "source": args.price_source,
+        "note": "an input of this report, not a measurement: substitute your own rate",
+    }
+
+
 def _perf(args: argparse.Namespace) -> int:
     import asyncio
 
@@ -213,16 +221,55 @@ def _perf(args: argparse.Namespace) -> int:
         "kind": "performance",
         "method": (perf.__doc__ or "").strip(),
         "architectures_compared": world.describe_architectures(),
-        "cost_assumption": {
-            "usd_per_vcpu_hour": args.usd_per_vcpu_hour,
-            "source": args.price_source,
-            "note": "an input of this report, not a measurement: substitute your own rate",
-        },
+        "cost_assumption": _cost_assumption(args),
         **body,
     }
     out_dir = args.root / "results"
     out_dir.mkdir(parents=True, exist_ok=True)
     name = "perf-trial" if args.quick else (args.output or "perf")
+    (out_dir / f"{name}.json").write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8")
+    print(f"wrote {out_dir / f'{name}.json'} ({body['duration_seconds']:.0f} s)", file=sys.stderr)
+    return 0
+
+
+def _perf_compare(args: argparse.Namespace) -> int:
+    import asyncio
+    import dataclasses
+
+    from honeybee_eval import perf, runinfo, world
+
+    baseline = (args.baseline / "backend").resolve()
+    if not (baseline / "src" / "honeybee_eval" / "perf.py").is_file():
+        raise SystemExit(f"{args.baseline} is not a checkout of this repository")
+    run_info, baseline_code = runinfo.describe(Path.cwd()), runinfo.git_revision(baseline)
+    half = args.seconds / 2
+    plan = perf.Plan(seconds=args.seconds, reps=args.reps, floor_seconds=half, unloaded_seconds=half)
+    if args.quick:
+        plan = dataclasses.replace(perf.Plan.quick(), reps=2)  # each side goes first once
+    body = asyncio.run(
+        perf.compare(
+            before=perf.Checkout(baseline, args.baseline_database_url, args.baseline_owner_url),
+            after=perf.Checkout(world.BACKEND_DIR, world.EVAL_DB_URL, world.EVAL_DB_OWNER_URL),
+            plan=plan,
+            usd_per_vcpu_hour=args.usd_per_vcpu_hour,
+            work_dir=args.root.resolve() / ".cache",
+            progress=lambda m: print(m, file=sys.stderr),
+        )
+    )
+    report = {
+        "run": runinfo.finish(run_info, Path.cwd()),
+        "baseline": {
+            "code": baseline_code,
+            "code_changed_during_run": runinfo.git_revision(baseline) != baseline_code,
+        },
+        "kind": "performance comparison",
+        "method": " ".join((perf.compare.__doc__ or "").split()),
+        "cost_assumption": _cost_assumption(args),
+        **body,
+    }
+    out_dir = args.root / "results"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    name = "perf-compare-trial" if args.quick else args.output
     (out_dir / f"{name}.json").write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8")
     print(f"wrote {out_dir / f'{name}.json'} ({body['duration_seconds']:.0f} s)", file=sys.stderr)
     return 0
@@ -329,6 +376,36 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--output", help="result file name without .json (default: perf)")
     p.add_argument("--quick", action="store_true", help="harness check: short windows, writes perf-trial")
     p.set_defaults(run=_perf)
+
+    p = sub.add_parser(
+        "perf-compare",
+        help="full Honeybee at another commit and at this one, in alternating windows (needs PostgreSQL "
+        "with a second evaluation database)",
+    )
+    p.add_argument("--baseline", type=Path, required=True, help="a checkout of the commit to compare with")
+    p.add_argument(
+        "--baseline-database-url",
+        default="postgresql+asyncpg://honeybee_app:honeybee_app@localhost:5432/honeybee_eval_baseline",
+    )
+    p.add_argument(
+        "--baseline-owner-url",
+        default="postgresql+asyncpg://honeybee_owner:honeybee_owner@localhost:5432/honeybee_eval_baseline",
+        help="every run resets this database; its name must contain 'eval'",
+    )
+    p.add_argument(
+        "--seconds",
+        type=float,
+        default=12.0,
+        help="length of each window with 16 connections; the others take half",
+    )
+    p.add_argument("--reps", type=int, default=8, help="repetitions (even: each commit goes first equally)")
+    p.add_argument(
+        "--usd-per-vcpu-hour", type=float, required=True, help="price used to turn CPU time into cost"
+    )
+    p.add_argument("--price-source", required=True, help="where that price comes from (recorded)")
+    p.add_argument("--output", default="perf-compare", help="result file name without .json")
+    p.add_argument("--quick", action="store_true", help="harness check: writes perf-compare-trial")
+    p.set_defaults(run=_perf_compare)
 
     p = sub.add_parser("policy-latency", help="in-process latency of one policy decision")
     p.add_argument("--iterations", type=int, default=20_000, help="timed decisions per case")

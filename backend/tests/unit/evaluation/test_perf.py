@@ -5,6 +5,9 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -153,3 +156,66 @@ def test_summary_takes_medians_and_prices_cpu_time() -> None:
     assert s["gateway_cpu_seconds_per_1k"]["median"] == 7.5
     assert s["usd_per_1k_requests"]["median"] == pytest.approx(0.0075)
     assert s["all_as_expected"] is True
+
+
+def test_change_is_computed_within_each_repetition() -> None:
+    """A machine that halves its speed between repetitions leaves the change between the two
+    commits visible: 100 against 90, then 50 against 45 requests, over equal time."""
+    before = [_window("denied", {"403": n}, 0, [1.0] * n).summary() for n in (100, 50)]
+    after = [_window("denied", {"403": n}, 0, [2.0] * n).summary() for n in (90, 45)]
+    change = perf.paired_change(before, after)
+    assert change["requests_per_second"] == {
+        "median": -10.0, "min": -10.0, "max": -10.0, "per_repetition": [-10.0, -10.0],
+    }  # fmt: skip
+    assert change["latency_ms_p50"]["median"] == 100.0
+    assert perf.summarize(before, 1.0)["requests_per_second"]["min"] < 30  # the drift itself
+
+
+async def test_compare_alternates_which_commit_goes_first(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    ports = {"-before": 1001, "-after": 1002}
+    windows: list[tuple[int, str, int]] = []
+    resets: list[Path] = []
+    stopped: list[int] = []
+
+    def start(arch_key: str, plan: perf.Plan, work_dir: Path, name: str = "", checkout: Any = None) -> Any:
+        assert arch_key == "full" and checkout.backend.name == name[1:]
+        info = {"pid": os.getpid(), "port": ports[name], "allowed": KEYS, "denied": KEYS,
+                "event_loop": "asyncio", "http_protocol": "h11", "db_pool": [1, 1]}  # fmt: skip
+        return perf.ServerProcess(None, info)
+
+    async def run_window(
+        targets: Sequence[perf.Target], workload: str, concurrency: int, seconds: float
+    ) -> perf.Window:
+        windows.append((targets[0].port, workload, concurrency))
+        status = str(perf.EXPECTED[workload])
+        return _window(workload, {status: 10}, 10 if workload == "allowed" else 0, [1.0] * 10)
+
+    monkeypatch.setattr(perf, "start_server", start)
+    monkeypatch.setattr(perf, "stop_server", lambda s: stopped.append(s.port))
+    monkeypatch.setattr(perf, "run_window", run_window)
+    monkeypatch.setattr(perf.Checkout, "reset_database", lambda self: resets.append(self.backend))
+    sides = [perf.Checkout(tmp_path / side, f"{side}-eval", f"{side}-eval-owner") for side in perf.SIDES]
+    result = await perf.compare(
+        before=sides[0], after=sides[1], plan=perf.Plan(reps=2, concurrency=4), usd_per_vcpu_hour=0.04,
+        work_dir=tmp_path, progress=lambda _: None,
+    )  # fmt: skip
+
+    assert resets == [tmp_path / "before", tmp_path / "after"] and stopped == [1001, 1002]
+    measured = windows[2:]  # after one warm-up window each
+    first = [port for port, _, _ in measured[::2]]
+    assert first == [1001] * 4 + [1002] * 4
+    for one, other in zip(measured[::2], measured[1::2], strict=True):
+        assert {one[0], other[0]} == {1001, 1002} and one[1:] == other[1:]  # the same window, back to back
+    assert result["summary"]["after"]["allowed_unloaded"]["repetitions"] == 2
+    assert result["change_percent"]["floor"]["requests_per_second"]["median"] == 0.0
+
+
+def test_a_checkout_runs_its_own_code_on_its_own_database(tmp_path: Path) -> None:
+    env = perf.Checkout(tmp_path, "app-url", "owner-url").env()
+    assert env == {
+        "PYTHONPATH": str(tmp_path / "src"),
+        "HONEYBEE_EVAL_DATABASE_URL": "app-url",
+        "HONEYBEE_EVAL_DATABASE_OWNER_URL": "owner-url",
+    }

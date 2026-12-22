@@ -24,6 +24,7 @@ FILES = {
     "reliability_h2": "reliability-h2.json",
     "reliability_h2e": "reliability-h2e.json",
     "perf": "perf.json",
+    "perf_h2e": "perf-h2e.json",
     "policy_latency": "policy-latency.json",
 }
 DASH = chr(0x2013)  # en dash, for ranges
@@ -467,6 +468,11 @@ def reliability_rerun_section(
     if "containment_after_redelivery" in down:
         then = (base or {}).get("faults", {}).get("faults", {}).get("response_engine_down", {})
         earlier = _containment_text(then.get("containment", {})) or "n/a"
+        if "containment_after_redelivery" in then:
+            recovered = _containment_text(then["containment_after_redelivery"])
+            earlier = f"Earlier run: {earlier}; after the outbox delivered them: {recovered}."
+        else:
+            earlier = f"Earlier run, which had no outbox: {earlier}; nothing delivered the events later."
         out += [
             "",
             "### Containment with the automated response down",
@@ -474,8 +480,7 @@ def reliability_rerun_section(
             f"When the fault ended, {down['events_waiting']} events of the fault's operations were waiting "
             f"in the outbox, and containment was: {_containment_text(down['containment'])}. After the "
             f"outbox delivered them ({down['events_waiting_after_redelivery']} still waiting): "
-            f"{_containment_text(down['containment_after_redelivery'])}. Earlier run, which had no "
-            f"outbox: {earlier}; nothing delivered the events later.",
+            f"{_containment_text(down['containment_after_redelivery'])}. {earlier}",
         ]
     compared = COMPARE_ANSWERS.get(key, ())
     if compared:
@@ -522,34 +527,39 @@ WORKLOADS = (
 )
 
 
-def perf_section(report: Mapping[str, Any]) -> list[str]:
+PERF_HEAD = ("Requests/s", "p50 ms", "p95 ms", "p99 ms", "Server CPU s/1k", "PostgreSQL CPU s/1k",
+             "Total CPU s/1k", "USD/1k", "All as expected")  # fmt: skip
+
+
+def _perf_cells(s: Mapping[str, Any]) -> tuple[Any, ...]:
+    return (spread(s["requests_per_second"]), spread(s["latency_ms_p50"]), spread(s["latency_ms_p95"]),
+            spread(s["latency_ms_p99"]), spread(s["server_cpu_seconds_per_1k"], 2),
+            spread(s["postgres_cpu_seconds_per_1k"], 2), spread(s["gateway_cpu_seconds_per_1k"], 2),
+            spread(s["usd_per_1k_requests"], 6), num(s["all_as_expected"]))  # fmt: skip
+
+
+def _perf_plan(report: Mapping[str, Any], subject: str) -> str:
     plan, cost = report["plan"], report["cost_assumption"]
-    out = [
-        "## Performance and cost",
-        "",
-        f"One uvicorn worker per architecture; {plan['concurrency']} keep-alive connections for the loaded "
+    return (
+        f"One uvicorn worker per {subject}; {plan['concurrency']} keep-alive connections for the loaded "
         f"workloads, {plan['repetitions']} interleaved repetitions of {num(plan['seconds'], 0)} s "
         f"(floor {num(plan['floor_seconds'], 0)} s, one connection {num(plan['unloaded_seconds'], 0)} s). "
         f"Values are medians over the repetitions, with the range. Cost uses "
-        f"{cost['usd_per_vcpu_hour']} USD per vCPU-hour ({cost['source']}); {cost['note']}.",
-    ]
+        f"{cost['usd_per_vcpu_hour']} USD per vCPU-hour ({cost['source']}); {cost['note']}."
+    )
+
+
+def perf_section(report: Mapping[str, Any]) -> list[str]:
+    out = ["## Performance and cost", "", _perf_plan(report, "architecture")]
     for key, label in WORKLOADS:
         rows: list[tuple[Any, ...]] = []
         for a in ARCHS:
             arch = report["architectures"].get(a)
             if arch is None or key not in arch["summary"]:
                 continue
-            s = arch["summary"][key]
-            rows.append((TITLES[a], spread(s["requests_per_second"]), spread(s["latency_ms_p50"]),
-                         spread(s["latency_ms_p95"]), spread(s["latency_ms_p99"]),
-                         spread(s["server_cpu_seconds_per_1k"], 2),
-                         spread(s["postgres_cpu_seconds_per_1k"], 2),
-                         spread(s["gateway_cpu_seconds_per_1k"], 2), spread(s["usd_per_1k_requests"], 6),
-                         num(s["all_as_expected"])))  # fmt: skip
+            rows.append((TITLES[a], *_perf_cells(arch["summary"][key])))
         out += ["", f"### {label}", ""]
-        out += table(("Architecture", "Requests/s", "p50 ms", "p95 ms", "p99 ms", "Server CPU s/1k",
-                      "PostgreSQL CPU s/1k", "Total CPU s/1k", "USD/1k", "All as expected"),
-                     rows)  # fmt: skip
+        out += table(("Architecture", *PERF_HEAD), rows)
     out += ["", "### Concurrency sweep (allowed calls, one window each)", ""]
     rows = []
     for a in ARCHS:
@@ -596,6 +606,54 @@ def perf_section(report: Mapping[str, Any]) -> list[str]:
     return out
 
 
+# Paired performance comparisons: the milestone measured, the one before it, and what to read.
+PERF_COMPARISONS = {
+    "perf_h2e": (
+        "H2e",
+        "H2d",
+        "H2e adds one database transaction to every call that reaches a resource (phase D2, which "
+        "records the outcome before the answer is inspected). Denied calls never reach a resource and "
+        "`GET /healthz` runs none of the gateway, so both are controls: a change there is noise, or "
+        "something other than that transaction.",
+    ),
+}
+
+
+def signed(stat: Mapping[str, Any]) -> str:
+    """Median percentage change over repetitions, with the range: ``+4.1% (+2.0 to +6.3)``."""
+    if stat.get("median") is None:
+        return "n/a"
+    return f"{stat['median']:+.1f}% ({stat['min']:+.1f} to {stat['max']:+.1f})"
+
+
+def perf_compare_section(key: str, report: Mapping[str, Any]) -> list[str]:
+    milestone, earlier, note = PERF_COMPARISONS[key]
+    before, after = report["baseline"]["code"], report["run"]["code"]
+    names = {
+        "before": f"{earlier} (`{str(before['commit'])[:7]}`)",
+        "after": f"{milestone} (`{str(after['commit'])[:7]}`)",
+    }
+    out = [
+        f"## Performance: {milestone} against {earlier}",
+        "",
+        f"{report['method']} File: `{FILES[key]}`, on {report['run'].get('cpu')}, "
+        f"{report['run'].get('cpu_count')} CPUs. {note}",
+        "",
+        _perf_plan(report, "commit"),
+    ]
+    for workload, label in WORKLOADS:
+        change = report["change_percent"][workload]
+        rows = [(names[side], *_perf_cells(report["summary"][side][workload])) for side in names]
+        # The cost is the total CPU times a price, so it changes by the same percentage.
+        measures = ("requests_per_second", "latency_ms_p50", "latency_ms_p95", "latency_ms_p99",
+                    "server_cpu_seconds_per_1k", "postgres_cpu_seconds_per_1k",
+                    "gateway_cpu_seconds_per_1k", "gateway_cpu_seconds_per_1k")  # fmt: skip
+        rows.append(("Change within a repetition", *(signed(change[m]) for m in measures), ""))
+        out += ["", f"### {label}", "", *table(("Commit", *PERF_HEAD), rows)]
+    out += ["", f"Duration {num(report['duration_seconds'], 0)} s."]
+    return out
+
+
 def policy_section(report: Mapping[str, Any]) -> list[str]:
     rows: list[tuple[Any, ...]] = [
         (name, c["decision"], ", ".join(c["reasons"]) or "none", num(c["latency_ms"]["p50"], 4),
@@ -637,6 +695,9 @@ def render(results_dir: Path) -> str:
             out += ["", *reliability_rerun_section(key, results[key], results.get(first_key))]
     if "perf" in results:
         out += ["", *perf_section(results["perf"])]
+    for key in PERF_COMPARISONS:
+        if key in results:
+            out += ["", *perf_compare_section(key, results[key])]
     if "policy_latency" in results:
         out += ["", *policy_section(results["policy_latency"])]
     return "\n".join(out) + "\n"

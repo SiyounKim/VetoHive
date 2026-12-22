@@ -28,6 +28,10 @@ Cost per 1,000 requests = (server + PostgreSQL CPU seconds per 1,000 requests) /
 per vCPU-hour that is an input of the report, not a measurement. It is the cost of the CPU time
 the requests used, as if the capacity were fully used; memory, storage, network, idle capacity
 and the LLM classifier (which no architecture here uses) are not included.
+
+``compare`` measures full Honeybee at two commits. Both are served at once, each from its own
+checkout with its own database, and their windows alternate: a machine that slows down or speeds
+up during the run then changes both alike, which two runs one after the other cannot promise.
 """
 
 from __future__ import annotations
@@ -501,7 +505,36 @@ class ServerProcess:
         return int(self.info["port"])
 
 
-def start_server(arch_key: str, plan: Plan, work_dir: Path, name: str = "") -> ServerProcess:
+@dataclass(frozen=True, slots=True)
+class Checkout:
+    """A checkout of this repository to serve from, and the database its server uses."""
+
+    backend: Path
+    database_url: str
+    owner_url: str
+
+    def env(self) -> dict[str, str]:
+        return {
+            "PYTHONPATH": str(self.backend / "src"),  # ahead of the installed package
+            "HONEYBEE_EVAL_DATABASE_URL": self.database_url,
+            "HONEYBEE_EVAL_DATABASE_OWNER_URL": self.owner_url,
+        }
+
+    def reset_database(self) -> None:
+        """A fresh schema from this checkout's own migrations."""
+        # this repository's own code, with fixed arguments
+        import subprocess  # nosec B404
+        import sys
+
+        code = "from honeybee_eval.world import reset_database; reset_database()"
+        subprocess.run(  # noqa: S603
+            [sys.executable, "-c", code], cwd=self.backend, env={**os.environ, **self.env()}, check=True
+        )
+
+
+def start_server(
+    arch_key: str, plan: Plan, work_dir: Path, name: str = "", checkout: Checkout | None = None
+) -> ServerProcess:
     # this module's own server, with fixed arguments
     import subprocess  # nosec B404
     import sys
@@ -515,9 +548,13 @@ def start_server(arch_key: str, plan: Plan, work_dir: Path, name: str = "") -> S
             "--port", str(free_port()), "--state", str(state), "--agents", str(plan.agents),
             "--probe-agents", str(plan.probe_agents)]  # fmt: skip
     env = {**os.environ, "HONEYBEE_BACKGROUND_TASKS_ENABLED": "true"}  # webhook delivery, as deployed
+    cwd = BACKEND_DIR
+    if checkout is not None:
+        env |= checkout.env()
+        cwd = checkout.backend
     with log_path.open("wb") as log:
         proc = subprocess.Popen(  # noqa: S603
-            argv, cwd=BACKEND_DIR, env=env, stdin=subprocess.PIPE, stdout=log, stderr=log
+            argv, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=log, stderr=log
         )
     deadline = time.monotonic() + 900
     while not state.exists():
@@ -547,36 +584,73 @@ def _median(values: Sequence[float | None]) -> float | None:
     return round(statistics.median(present), 3) if present else None
 
 
+def _gateway_cpu(w: dict[str, Any]) -> float | None:
+    per = w["cpu_seconds_per_1k_requests"]
+    return None if per["server"] is None else round(per["server"] + per["postgres"], 3)
+
+
+MEASURES: dict[str, Callable[[dict[str, Any]], float | None]] = {
+    "requests_per_second": lambda w: w["requests_per_second"],
+    "latency_ms_p50": lambda w: w["latency_ms"]["p50"],
+    "latency_ms_p95": lambda w: w["latency_ms"]["p95"],
+    "latency_ms_p99": lambda w: w["latency_ms"]["p99"],
+    "server_cpu_seconds_per_1k": lambda w: w["cpu_seconds_per_1k_requests"]["server"],
+    "postgres_cpu_seconds_per_1k": lambda w: w["cpu_seconds_per_1k_requests"]["postgres"],
+    "gateway_cpu_seconds_per_1k": _gateway_cpu,
+}
+
+
+def _spread(values: Sequence[float | None]) -> dict[str, float | None]:
+    present = [v for v in values if v is not None]
+    return {
+        "median": _median(values),
+        "min": min(present, default=None),
+        "max": max(present, default=None),
+    }
+
+
 def summarize(windows: Sequence[dict[str, Any]], usd_per_vcpu_hour: float) -> dict[str, Any]:
     """Median over repetitions, with the range, and the derived cost per 1,000 requests."""
-
-    def pick(get: Callable[[dict[str, Any]], float | None]) -> dict[str, float | None]:
-        values = [get(w) for w in windows]
-        present = [v for v in values if v is not None]
-        return {
-            "median": _median(values),
-            "min": min(present, default=None),
-            "max": max(present, default=None),
-        }
-
-    def gateway_cpu(w: dict[str, Any]) -> float | None:
-        per = w["cpu_seconds_per_1k_requests"]
-        return None if per["server"] is None else round(per["server"] + per["postgres"], 3)
-
-    cpu = pick(gateway_cpu)
+    stats = {name: _spread([get(w) for w in windows]) for name, get in MEASURES.items()}
     return {
         "repetitions": len(windows),
         "all_as_expected": all(w["as_expected"] for w in windows),
-        "requests_per_second": pick(lambda w: w["requests_per_second"]),
-        "latency_ms_p50": pick(lambda w: w["latency_ms"]["p50"]),
-        "latency_ms_p95": pick(lambda w: w["latency_ms"]["p95"]),
-        "latency_ms_p99": pick(lambda w: w["latency_ms"]["p99"]),
-        "server_cpu_seconds_per_1k": pick(lambda w: w["cpu_seconds_per_1k_requests"]["server"]),
-        "postgres_cpu_seconds_per_1k": pick(lambda w: w["cpu_seconds_per_1k_requests"]["postgres"]),
-        "gateway_cpu_seconds_per_1k": cpu,
+        **stats,
         "usd_per_1k_requests": {
-            k: None if v is None else round(v / 3600 * usd_per_vcpu_hour, 6) for k, v in cpu.items()
+            k: None if v is None else round(v / 3600 * usd_per_vcpu_hour, 6)
+            for k, v in stats["gateway_cpu_seconds_per_1k"].items()
         },
+    }
+
+
+def paired_change(before: Sequence[dict[str, Any]], after: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """Percentage change of each measure within every repetition, whose two windows ran back to
+    back: the median and range of those changes, and each of them."""
+    out: dict[str, Any] = {}
+    for name, get in MEASURES.items():
+        changes: list[float | None] = []
+        for b, a in zip(before, after, strict=True):
+            x, y = get(b), get(a)
+            changes.append(round((y / x - 1) * 100, 1) if x and y is not None else None)
+        out[name] = {**_spread(changes), "per_repetition": changes}
+    return out
+
+
+def _targets(server: ServerProcess, plan: Plan) -> dict[str, list[Target]]:
+    """What each workload sends to one server."""
+    port, pid = server.port, server.pid
+    floor = [[http_request(port, "GET", "/healthz")] for _ in range(max(*plan.sweep, plan.concurrency))]
+    return {
+        "allowed": [Target(port, pid, allowed_sequences(port, server.info["allowed"]))],
+        "denied": [Target(port, pid, denied_sequences(port, server.info["denied"]))],
+        "floor": [Target(port, pid, floor)],
+    }
+
+
+def _server_info(server: ServerProcess) -> dict[str, Any]:
+    return {k: server.info[k] for k in ("event_loop", "http_protocol", "db_pool")} | {
+        "workers": 1,
+        "peak_rss_mb": peak_rss_mb(server.pid),
     }
 
 
@@ -588,13 +662,7 @@ async def measure(
     reset_database()  # every architecture starts from an empty schema
     server = start_server(arch_key, plan, work_dir)
     try:
-        port, pid = server.port, server.pid
-        floor = [[http_request(port, "GET", "/healthz")] for _ in range(max(*plan.sweep, plan.concurrency))]
-        workloads = {
-            "allowed": [Target(port, pid, allowed_sequences(port, server.info["allowed"]))],
-            "denied": [Target(port, pid, denied_sequences(port, server.info["denied"]))],
-            "floor": [Target(port, pid, floor)],
-        }
+        workloads = _targets(server, plan)
 
         async def window(workload: str, concurrency: int, seconds: float) -> dict[str, Any]:
             w = (await run_window(workloads[workload], workload, concurrency, seconds)).summary()
@@ -614,10 +682,8 @@ async def measure(
             main["denied"].append(await window("denied", plan.concurrency, plan.seconds))
             main["floor"].append(await window("floor", plan.concurrency, plan.floor_seconds))
             main["allowed_unloaded"].append(await window("allowed", 1, plan.unloaded_seconds))
-        rss = peak_rss_mb(pid)
         return {
-            "server": {k: server.info[k] for k in ("event_loop", "http_protocol", "db_pool")}
-            | {"workers": 1, "peak_rss_mb": rss},
+            "server": _server_info(server),
             "sweep": sweep,
             "main": main,
         }
@@ -662,6 +728,73 @@ async def measure_scaling(
     finally:
         codes = [stop_server(s) for s in servers]
         progress(f"{arch_key} x{len(servers)}: servers stopped (exit {codes})")
+
+
+SIDES = ("before", "after")
+
+
+async def compare(
+    *,
+    before: Checkout,
+    after: Checkout,
+    plan: Plan,
+    usd_per_vcpu_hour: float,
+    work_dir: Path,
+    progress: Callable[[str], None],
+) -> dict[str, Any]:
+    """Full Honeybee at two commits. Every repetition runs each workload on both servers back to
+    back, and the one that goes first changes with every repetition. The change is computed within
+    each repetition, then summarized over them."""
+    started = time.perf_counter()
+    schedule = (
+        ("allowed", "allowed", plan.concurrency, plan.seconds),
+        ("denied", "denied", plan.concurrency, plan.seconds),
+        ("floor", "floor", plan.concurrency, plan.floor_seconds),
+        ("allowed_unloaded", "allowed", 1, plan.unloaded_seconds),
+    )
+    servers: dict[str, ServerProcess] = {}
+    windows: dict[str, dict[str, list[dict[str, Any]]]] = {s: {w[0]: [] for w in schedule} for s in SIDES}
+    try:
+        for side, checkout in zip(SIDES, (before, after), strict=True):
+            checkout.reset_database()
+            servers[side] = start_server("full", plan, work_dir, name=f"-{side}", checkout=checkout)
+        targets = {side: _targets(servers[side], plan) for side in SIDES}
+        for side in SIDES:  # warm-up, discarded
+            await run_window(targets[side]["allowed"], "allowed", plan.concurrency, plan.warmup_seconds)
+        for repetition in range(plan.reps):
+            order = SIDES if repetition % 2 == 0 else SIDES[::-1]
+            for name, workload, concurrency, seconds in schedule:
+                for side in order:
+                    w = (await run_window(targets[side][workload], workload, concurrency, seconds)).summary()
+                    _report(progress, f"{repetition + 1}/{plan.reps} {side}", w)
+                    windows[side][name].append(w)
+        info = {side: _server_info(servers[side]) for side in SIDES}
+    finally:
+        codes = {side: stop_server(server) for side, server in servers.items()}
+        progress(f"servers stopped (exit {codes})")
+    return {
+        "plan": {
+            "concurrency": plan.concurrency,
+            "repetitions": plan.reps,
+            "seconds": plan.seconds,
+            "floor_seconds": plan.floor_seconds,
+            "unloaded_seconds": plan.unloaded_seconds,
+            "warmup_seconds": plan.warmup_seconds,
+            "agents": plan.agents,
+            "probe_agents": plan.probe_agents,
+        },
+        "machine": {"memory_gb": round(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30, 1)},
+        "servers": info,
+        "windows": windows,
+        "summary": {
+            side: {name: summarize(ws, usd_per_vcpu_hour) for name, ws in windows[side].items()}
+            for side in SIDES
+        },
+        "change_percent": {
+            name: paired_change(windows["before"][name], windows["after"][name]) for name in windows["before"]
+        },
+        "duration_seconds": round(time.perf_counter() - started, 1),
+    }
 
 
 async def run(

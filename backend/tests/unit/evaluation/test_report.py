@@ -19,7 +19,7 @@ DASH = chr(0x2013)
 # value with its interval or range (F1, medians over repetitions).
 QUOTED = re.compile(
     rf"\d+\.\d% \(\d+\.\d{DASH}\d+\.\d\)"
-    rf"|[+-]\d+\.\d pp \([+-]\d+\.\d to [+-]\d+\.\d\)"
+    rf"|[+-]\d+\.\d(?: pp|%) \([+-]\d+\.\d to [+-]\d+\.\d\)"
     rf"|\d[\d,]*\.\d+ \(\d[\d,]*\.\d+{DASH}\d[\d,]*\.\d+\)"
 )
 
@@ -109,6 +109,14 @@ def test_the_h2_rerun_shows_containment_recovered_by_the_outbox() -> None:
         "incidents 0; nothing delivered the events later."
     ) in text
 
+    # A later rerun is compared with a run that had the outbox too, and must not say otherwise.
+    later = "\n".join(report.reliability_rerun_section("reliability_h2e", rerun, rerun))
+    assert (
+        "Earlier run: decoy_tool: restricted no, incidents 0; after the outbox delivered them: decoy_tool: "
+        "restricted yes, incidents 1."
+    ) in later
+    assert "no outbox" not in later
+
 
 @pytest.mark.skipif(not (RESULTS / "README.md").exists(), reason="no committed results")
 def test_committed_tables_match_the_result_files() -> None:
@@ -169,3 +177,40 @@ def test_the_h2e_rerun_shows_changed_answers_and_retries() -> None:
     )
     # Earlier reruns keep their sections as they were.
     assert "### Retries" not in "\n".join(report.reliability_rerun_section("reliability_h2", earlier, None))
+
+
+def _comparison() -> dict[str, Any]:
+    def stat(v: float) -> dict[str, float]:
+        return {"median": v, "min": v - 1, "max": v + 1}
+
+    measures = ("requests_per_second", "latency_ms_p50", "latency_ms_p95", "latency_ms_p99",
+                "server_cpu_seconds_per_1k", "postgres_cpu_seconds_per_1k",
+                "gateway_cpu_seconds_per_1k")  # fmt: skip
+    workloads = [key for key, _ in report.WORKLOADS]
+
+    def side(value: float) -> dict[str, Any]:
+        summary = {m: stat(value) for m in measures}
+        return {w: {**summary, "usd_per_1k_requests": stat(1.0), "all_as_expected": True} for w in workloads}
+
+    return {
+        "run": {"code": {"commit": "eeee5678"}, "cpu": "Test CPU", "cpu_count": 4},
+        "baseline": {"code": {"commit": "dddd1234"}},
+        "method": "Both commits at once.",
+        "plan": {"concurrency": 16, "repetitions": 6, "seconds": 20.0, "floor_seconds": 10.0,
+                 "unloaded_seconds": 10.0},
+        "cost_assumption": {"usd_per_vcpu_hour": 0.04, "source": "a price list", "note": "an input"},
+        "summary": {"before": side(38.0), "after": side(36.0)},
+        "change_percent": {w: {m: {"median": -5.3, "min": -6.0, "max": 1.0} for m in measures}
+                           for w in workloads},
+        "duration_seconds": 720.0,
+    }  # fmt: skip
+
+
+def test_a_perf_comparison_shows_both_commits_and_the_change_within_repetitions() -> None:
+    text = "\n".join(report.perf_compare_section("perf_h2e", _comparison()))
+    assert "## Performance: H2e against H2d" in text
+    assert "6 interleaved repetitions of 20 s" in text
+    assert f"| H2d (`dddd123`) | 38.0 (37.0{DASH}39.0) |" in text
+    assert f"| H2e (`eeee567`) | 36.0 (35.0{DASH}37.0) |" in text
+    assert text.count("| Change within a repetition | -5.3% (-6.0 to +1.0) |") == len(report.WORKLOADS)
+    assert report.signed({"median": None}) == "n/a"
