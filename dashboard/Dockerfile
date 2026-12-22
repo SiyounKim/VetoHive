@@ -9,7 +9,8 @@
 # updated by Dependabot); the runtime has no shell and no package manager, runs as
 # uid 65532, and cannot write to its own code. npm is fetched from the registry with a pinned
 # checksum (the distroless image ships node only) and installs exactly what package-lock.json
-# lists, with install scripts disabled.
+# lists, with install scripts disabled. The build stops if the server would ship an npm package that
+# is not in scripts/shipped-packages.json; /app/THIRD-PARTY-NOTICES.txt holds the licence texts.
 #
 # Behind a TLS-intercepting proxy, pass its CA bundle as a build secret. Only the download steps
 # use it, and it is never written to an image layer:

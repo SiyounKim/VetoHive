@@ -18,6 +18,11 @@ const nextConfig: NextConfig = {
   poweredByHeader: false,
   reactStrictMode: true,
   output: "standalone",
+  // No image optimiser: the dashboard has no `next/image`. `/_next/image` answers 404, and sharp,
+  // with the native decoders of libvips (LGPL), stays out of the image
+  // (scripts/standalone-assets.mjs checks this).
+  images: { unoptimized: true },
+  outputFileTracingExcludes: { "*": ["**/node_modules/sharp/**/*", "**/node_modules/@img/**/*"] },
   async headers() {
     return [{ source: "/:path*", headers: SECURITY_HEADERS }];
   },

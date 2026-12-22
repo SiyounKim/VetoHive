@@ -90,3 +90,9 @@ test("signed-out visitors are sent to sign-in, keeping a same-origin destination
   await expect(page).toHaveURL(/\/login\?next=%2Fevents%3Fmin_severity%3Dhigh/);
   await context.close();
 });
+
+test("the image optimiser is off, so no request reaches an image decoder", async ({ request }) => {
+  const response = await request.get("/_next/image?url=%2Ficon.svg&w=64&q=75");
+  expect(response.status()).toBe(404);
+  expect(response.headers()["content-security-policy"]).toContain("default-src 'self'");
+});

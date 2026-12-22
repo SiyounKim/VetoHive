@@ -135,7 +135,6 @@ The reference deployment is one Docker Compose host. [deployment.md](deployment.
 ## Licensing
 
 - **The repository has no licence file.** Until the owner chooses a licence, nobody else has permission to use, copy or modify the code. This is the owner's decision.
-- **The dashboard image ships no third-party licence texts.** It also contains `sharp` with libvips under LGPL-3.0-or-later ([dependencies.md](dependencies.md#what-needs-attention)).
 - **Grafana, in the observability overlay, is AGPL-3.0** ([deployment.md](deployment.md#image-licences)).
 
 ## Not yet done at all

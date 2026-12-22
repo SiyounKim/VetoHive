@@ -1,6 +1,6 @@
 # Dependencies and licences
 
-What Honeybee's own container images contain, and under which licences. The lists were taken on 2026-12-16 from `backend/uv.lock`, `dashboard/package-lock.json` and the licence metadata of the locked versions: the `License-Expression`, `License` and classifier fields of each Python distribution, the `license` field of each npm package, and the licence files the packages ship.
+What Honeybee's own container images contain, and under which licences. The lists were taken on 2026-12-16 (the dashboard image's on 2026-12-22) from `backend/uv.lock`, `dashboard/package-lock.json` and the licence metadata of the locked versions: the `License-Expression`, `License` and classifier fields of each Python distribution, the `license` field of each npm package, and the licence files the packages ship.
 
 This is an engineering inventory, not legal advice. Have it reviewed before you distribute the images to anyone else.
 
@@ -19,7 +19,7 @@ This is an engineering inventory, not legal advice. Have it reviewed before you 
 | Where | What ships | Licences found | Needs attention |
 |---|---|---|---|
 | API image (`backend/Dockerfile`) | 62 Python packages: the runtime dependencies and the `otel` extra, as installed on Linux | MIT, MIT-0, BSD-2-Clause, BSD-3-Clause, Apache-2.0, PSF-2.0, MPL-2.0 | `certifi` is MPL-2.0 |
-| Dashboard image (`dashboard/Dockerfile`) | 17 npm packages in the Next.js standalone server, one of them in two versions | MIT, ISC, Apache-2.0, LGPL-3.0-or-later | `sharp` brings prebuilt libvips binaries under LGPL-3.0-or-later; the image carries no licence texts for its npm packages |
+| Dashboard image (`dashboard/Dockerfile`) | 7 npm packages in the Next.js standalone server, and what Next.js compiles into its own package | MIT, Apache-2.0; compiled into Next.js also ISC, BSD and Blue Oak | None |
 | Base images and third-party services | distroless, PostgreSQL, Valkey, Prometheus, Grafana, Jaeger | See [deployment.md](deployment.md#image-licences) | Grafana is AGPL-3.0 |
 | Development and CI tools | Nothing; they are not in any image | MIT, Apache-2.0, MPL-2.0 | None for distribution |
 | Evaluation data | `evaluation/datasets/` | MIT, and data generated in this repository | None |
@@ -29,15 +29,10 @@ The comment in `backend/pyproject.toml` used to say every runtime dependency was
 ## What needs attention
 
 - **certifi (MPL-2.0).** certifi supplies the CA bundle that httpx and requests use. MPL-2.0 is a weak copyleft licence that applies file by file. Honeybee uses certifi unmodified. If you change certifi's files and distribute them, you must make those files available under MPL-2.0. Nothing else in Honeybee is affected.
-- **sharp and libvips in the dashboard image.**
-  - Next.js lists `sharp` as an optional dependency of its image optimiser. The standalone build copies `sharp` and its prebuilt libvips into the image.
-  - libvips is a shared library, loaded at run time, under LGPL-3.0-or-later.
-  - It bundles further libraries. glib, pango, fribidi, libexif, libheif, librsvg and proxy-libintl are LGPLv3. cairo is MPL-1.1. aom is BSD-2-Clause with the Alliance for Open Media patent licence. The rest are MIT, BSD, zlib or similar. The full list is in the README of `@img/sharp-libvips-linux-x64`.
-  - The dashboard never uses the image optimiser: it has no `next/image`, and serves its one icon as a static file.
-  - Leaving sharp out would also remove native image decoding from a path that `dashboard/src/proxy.ts` exempts from the sign-in check (`/_next/image`). This is a [roadmap](roadmap.md#dashboard) item.
-- **No licence texts in the dashboard image.** Next's standalone output copies only the files the server loads, and no `LICENSE` file is among them. The notices that MIT, ISC, Apache-2.0 and LGPL require do not travel with the image. Shipping a third-party notices file in the image is a [roadmap](roadmap.md#dashboard) item.
-  - Until then, add the notices yourself before you distribute the dashboard image outside your organisation.
-  - The API image is different: every Python distribution keeps its licence files in its `.dist-info` directory.
+- **The dashboard image needs no action.** Everything in it is under permissive licences (MIT, ISC, BSD, Apache-2.0 and similar), and the licence texts travel with it:
+  - The build writes `/app/THIRD-PARTY-NOTICES.txt` ([below](#dashboard-image-npm)).
+  - Until H2 the image carried no licence texts. It also held `sharp`, with prebuilt libvips binaries under LGPL-3.0-or-later, for the image optimiser of Next.js. The dashboard never used the optimiser, which is now off.
+  - In the API image, every Python distribution keeps its licence files in its `.dist-info` directory.
 
 ## API image (Python)
 
@@ -122,7 +117,7 @@ Only httptools declares its vendored licences in its metadata. The others were n
 
 ## Dashboard image (npm)
 
-The dashboard image contains only the Next.js standalone output (`.next/standalone`), which holds the files the server loads. `dashboard/package.json` has three runtime dependencies: `next`, `react` and `react-dom`. These packages were in the standalone output of a build from the current lock file on Linux x64:
+The dashboard image contains only the Next.js standalone output (`.next/standalone`), which holds the files the server loads. `dashboard/package.json` has three runtime dependencies: `next`, `react` and `react-dom`. The output holds these packages:
 
 | Package | Licence | Why it is there |
 |---|---|---|
@@ -132,20 +127,25 @@ The dashboard image contains only the Next.js standalone output (`.next/standalo
 | `@next/env` | MIT | next |
 | `@swc/helpers` | Apache-2.0 | next |
 | `styled-jsx` | MIT | next |
-| `client-only` | MIT | next |
-| `sharp` | Apache-2.0 | next (optional dependency of the image optimiser) |
-| `@img/sharp-linux-x64`, `@img/sharp-linuxmusl-x64` | Apache-2.0 | sharp's native bindings |
-| `@img/sharp-libvips-linux-x64`, `@img/sharp-libvips-linuxmusl-x64` | **LGPL-3.0-or-later** | Prebuilt libvips with bundled libraries (see [above](#what-needs-attention)) |
-| `@img/sharp-wasm32` | **Apache-2.0 AND LGPL-3.0-or-later AND MIT** | WebAssembly build of sharp and libvips |
-| `@img/colour` | MIT | sharp |
-| `@emnapi/runtime` | MIT | sharp's WebAssembly build |
-| `detect-libc` | Apache-2.0 | sharp |
-| `semver` (6.3.2 and 7.8.6) | ISC | sharp (7.x); 6.x is copied in by Next's file tracing |
+| `client-only` | MIT | next, styled-jsx |
 
-Next.js also bundles third-party code in `next/dist/compiled`. The `next` package's licence covers Next.js itself, not that bundled code, and the standalone output has no licence file for either.
+`dashboard/scripts/shipped-packages.json` holds the same list. The build stops when the output contains another package, or when one of these changes its licence, so either has to be reviewed first.
+
+Other code in the image:
+
+- **Compiled into Next.js.** `next/dist/compiled` holds further packages, 51 entries of which are in the image. Most are MIT; the others are ISC, BSD, Apache-2.0 or Blue Oak. `@vercel/og` (MPL-2.0) is in the npm package but not in the image.
+- **In the browser bundles.** React, React DOM and its scheduler, `process`, `@swc/helpers`, the client side of Next.js, and core-js polyfills for older browsers. All are MIT, except `@swc/helpers` (Apache-2.0).
+- **In the style sheet.** Parts of Tailwind CSS (MIT).
+
+The licence texts are in `/app/THIRD-PARTY-NOTICES.txt`, which `dashboard/scripts/standalone-assets.mjs` writes on every build. The file covers every package compiled into Next.js, including those the image does not hold. The web server does not serve it. To read it:
+
+```bash
+docker run --rm --entrypoint /nodejs/bin/node honeybee-dashboard:local -p "fs.readFileSync('THIRD-PARTY-NOTICES.txt', 'utf8')"
+```
 
 Some packages are not in the image even though the lock file does not mark them as development-only:
 
+- `sharp`, its `@img/*` packages, `detect-libc` and `semver` belong to the image optimiser, which `dashboard/next.config.ts` switches off. The build leaves them out of the server.
 - `caniuse-lite` (CC-BY-4.0) is browser data used at build time.
 - `@playwright/test`, `playwright` and `playwright-core` (Apache-2.0) are optional peer dependencies of Next. The end-to-end tests install them.
 - `@next/swc-*` (MIT) is Next's compiler.
@@ -182,7 +182,7 @@ The injection classifier in the API image was trained only on the synthetic-v1 t
 ## Keeping this list current
 
 - `backend/tests/unit/test_docs.py` fails when a package enters or leaves the API image's dependency set in `uv.lock`. A new runtime dependency therefore gets a licence review before it merges. Version bumps that keep the same set of packages still pass; most of Dependabot's weekly groups are like that.
-- The dashboard list is checked by hand. After `dashboard/package-lock.json` changes, run `npm run build` and compare `.next/standalone/node_modules` with the table above.
+- The dashboard build stops when the server holds an npm package or a licence that `dashboard/scripts/shipped-packages.json` does not list, or code without a licence text. The same docs test keeps the table above equal to that file.
 - To see the Python list and the reason for each package:
 
 ```bash

@@ -6,7 +6,8 @@
 * docs/policy-language.md covers every field, default, operator, attribute and response action.
 * docs/threat-mappings.md lists every detection category with the framework IDs it records, and
   names every MITRE ATLAS ID the docs cite.
-* docs/dependencies.md lists every Python package the API image installs, and no other.
+* docs/dependencies.md lists every Python package the API image installs and every npm package the
+  dashboard image ships, and no other.
 * IDs cited anywhere in the docs (T01, RR-1, AC-01, SR-01, W1, SA-1, TB1) exist where they are defined.
 * Relative links and #anchors in the Markdown files resolve.
 """
@@ -413,16 +414,17 @@ def test_dependencies_doc_lists_what_the_api_image_installs() -> None:
     assert set(documented) - image == set(), "docs/dependencies.md lists packages the API image lacks"
 
 
-def test_dependencies_doc_names_dashboard_packages_from_the_lock_file() -> None:
-    lock = json.loads((ROOT / "dashboard" / "package-lock.json").read_text(encoding="utf-8"))
-    locked = {key.rpartition("node_modules/")[2] for key in lock["packages"] if key}
+def test_dependencies_doc_lists_what_the_dashboard_image_ships() -> None:
+    """The dashboard build stops on a package or licence that is not in shipped-packages.json."""
+    shipped = json.loads((ROOT / "dashboard/scripts/shipped-packages.json").read_text(encoding="utf-8"))
+    documented = {
+        cells[0].strip("`"): cells[1]
+        for cells in _table_rows(_section(_read("dependencies.md"), "Dashboard image (npm)"))
+        if cells[0].startswith("`")
+    }
+    assert documented == shipped
     package = json.loads((ROOT / "dashboard" / "package.json").read_text(encoding="utf-8"))
-    documented: set[str] = set()
-    for cells in _table_rows(_section(_read("dependencies.md"), "Dashboard image (npm)")):
-        documented.update(re.findall(r"`([^`]+)`", cells[0]))
-    assert documented, "no dashboard packages listed"
-    assert documented - locked == set(), "not in dashboard/package-lock.json"
-    assert set(package["dependencies"]) <= documented
+    assert set(package["dependencies"]) <= set(shipped)
 
 
 # --------------------------------------------------------------------------- IDs and links

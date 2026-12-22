@@ -1,0 +1,9 @@
+{
+  "@next/env": "MIT",
+  "@swc/helpers": "Apache-2.0",
+  "client-only": "MIT",
+  "next": "MIT",
+  "react": "MIT",
+  "react-dom": "MIT",
+  "styled-jsx": "MIT"
+}

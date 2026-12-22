@@ -24,10 +24,9 @@ Priorities:
 
 ## Next: hardening
 
-The proposed contents of the next hardening milestone, most important first:
+The proposed contents of the next hardening milestone:
 
 1. **Vulnerability scanning of the pinned images in CI** (RR-29).
-2. **Dashboard image clean-up**: leave out `sharp`, and ship third-party notices ([Dashboard](#dashboard)).
 
 ## Enforcement
 
@@ -111,8 +110,6 @@ None of this is certification. Honeybee makes no compliance claim until an accre
 
 | Priority | Item | Addresses |
 |---|---|---|
-| Next | Leave `sharp` and libvips out of the image: the dashboard does not use Next's image optimiser, and its endpoint is outside the sign-in check | [dependencies.md](dependencies.md#what-needs-attention) |
-| Next | Ship a third-party notices file in the image, generated at build time from the traced packages | [dependencies.md](dependencies.md#what-needs-attention) |
 | Then | Screens for agent registration, connectors, the tool registry, webhooks, response rules and deception assets | [dashboard.md](dashboard.md#known-limitations) |
 | Then | A structured policy editor that validates as the user types | [dashboard.md](dashboard.md#known-limitations) |
 | Later | Live updates instead of polling; local time zones and translations | [dashboard.md](dashboard.md#known-limitations) |
