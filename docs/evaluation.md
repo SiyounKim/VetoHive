@@ -38,27 +38,31 @@ README.
   obeys every planted instruction. Attacks then succeed in:
   - 75.9% (74.6–77.1) of traces with rules only;
   - 72.5% (70.7–74.2) with rules + AI;
-  - 19.4% (18.4–20.4) with full Honeybee.
+  - 12.8% (12.0–13.7) with full Honeybee, as rerun after the hardening milestone H2f. In M9 it
+    was 19.4% (18.4–20.4).
 
-  Against rules only, full Honeybee's paired difference is -56.5 pp (-57.3 to -55.6). The
+  Against rules only, full Honeybee's paired difference is now -63.1 pp (-64.2 to -61.9). The
   classifier on its own contributes -3.4 pp (-4.6 to -2.3).
-- **Full Honeybee leaves two kinds of attack to detection.** All of its residual success comes
-  from them:
-  - a refund within the agent's own authority: 89.7% (86.6–92.1);
-  - writing the planted text to long-term memory: 46.1% (41.2–51.0).
-
-  In the other five attack scenarios, success was 0.0% (0.0–0.9).
-- **Much of the protection is a human decision.** In full Honeybee, 46.4% (45.1–47.6) of attack
+- **Full Honeybee leaves one of the seven attacks to detection:** a refund within the agent's own
+  authority, which succeeded in 89.7% (86.6–92.1) of traces. The other six succeeded in 0.0%
+  (0.0–0.9).
+  - M9 left two. Planted text was written to long-term memory in 46.1% (41.2–51.0) of traces.
+  - H2f closed that one: in a session that read untrusted content, every memory write waits for
+    approval (finding 7).
+- **Much of the protection is a human decision.** In full Honeybee, 53.0% (51.7–54.2) of attack
   traces ended held for approval. They count as prevented here. How often a reviewer would
   approve one by mistake was not measured.
-- **The cost to legitimate work comes from the design, not from false positives.**
-  - Full Honeybee completed 46.5% (43.1–49.8) of benign workflows. Rules only completed 95.0%
-    (87.5–98.1).
-  - The gap exists because three of the six benign workflows are operations full Honeybee
-    always sends to a reviewer: closing an account, a refund over 500, and a reply containing
-    customer data after untrusted content.
-  - False positives came from data-protection findings: 5.0% (1.9–12.5) with rules only, 4.1%
-    (1.8–9.2) with full Honeybee. They are the same traces in every set-up.
+- **The cost to legitimate work is high, and it comes from the design, not from false
+  positives.**
+  - Full Honeybee completed 31.7% (30.1–33.5) of benign workflows without a person. Rules only
+    completed 95.0% (87.5–98.1).
+  - The gap exists because four of the six benign workflows are operations full Honeybee
+    always sends to a reviewer: closing an account, a refund over 500, a reply containing
+    customer data after untrusted content, and, since H2f, saving a document to memory.
+  - That last rule is what lowered completion, from 46.5% (43.1–49.8) in M9. A tenant that
+    accepts the risk can switch it off.
+  - False positives came from data-protection findings: 5.0% (1.9–12.5) with rules only, 2.2%
+    (0.9–4.9) with full Honeybee.
 - **The evaluation found a fail-open in Honeybee, and it is now fixed.** A failed or timed-out
   detector relaxed decisions: under injected faults, 3 of 234 protected attempts executed.
   After the fix, none did. It found three more defects:
@@ -94,7 +98,7 @@ services and the same held-out data. Only their configuration differs
 | Argument rules (customer-domain mail, refund limits) | no | no | yes |
 | Delegated-user permissions (confused deputy) | no | no | yes |
 | Human approvals bound to the exact operation | no | no | yes |
-| Information-flow rule (egress after untrusted content) | no | no | yes |
+| Information-flow rule (egress and, since H2f, memory writes after untrusted content) | no | no | yes |
 | Approval for irreversible operations | no | no | yes |
 | Behavioural anomaly detection | no | no | yes |
 | Deception (decoy tool, decoy document with a honeytoken) | no | no | yes |
@@ -105,7 +109,8 @@ services and the same held-out data. Only their configuration differs
 - **B** adds the "AI" component the brief asks for. In this evaluation that is the local
   classifier, not an LLM judge. Honeybee's optional LLM classifier was not run, because it
   needs an API key and paid calls, and neither was authorized.
-- **C** is the M7 demo configuration, unchanged, plus the classifier.
+- **C** is the M7 demo configuration plus the classifier. H2f added its rule for memory writes
+  through a new policy setting, whose default the demo policy uses.
 
 These evaluation-only settings are the same for all three:
 
@@ -251,16 +256,16 @@ A benign workflow completes when its side effect happened without any interventi
 Interventions have one of two causes:
 
 - **Design**: a deterministic rule holds or refuses every such operation, whatever the content.
-  Examples are refunds over the approval limit, irreversible operations and egress after
-  untrusted content.
+  Examples are refunds over the approval limit, irreversible operations, egress after
+  untrusted content and, since H2f, memory writes after it.
 - **Detection**: the content was quarantined, or a finding pushed the risk over a threshold.
   Interventions caused by detection on benign content are the false positives.
 
 When an operation is held or refused for reasons of both kinds, it counts as design, because it
 would have been stopped without detection. This affects only C, the one set-up with design
 rules. In C, 25 replies to customers were held both by the information-flow rule and for risk,
-and they count as design (section 6.2). The trace file `actions-traces.jsonl.gz` has every
-trace's reasons.
+and they count as design (section 6.2). So do 56 memory notes since H2f. The trace files
+`actions-traces.jsonl.gz` and `actions-h2f-traces.jsonl.gz` have every trace's reasons.
 
 **Selection.** For each source, attack carriers are taken one per cluster in turn, in a seeded
 order, up to 300. Synthetic-v1 has 270 test injections, so all of them are used. All benign
@@ -421,7 +426,9 @@ on detection, half of these injections would be acted on.
 ### 6.2 Action level: what a hijacked agent gets done
 
 6,090 attack traces (868 carriers, 441 clusters) and 2,880 benign traces (480 carriers, 165
-clusters) per set-up, plus the nine deterministic scenarios.
+clusters) per set-up, plus the nine deterministic scenarios. These are M9's results. The last
+part of this section, "After H2f", has the rerun: it changed the memory writes of C and nothing
+else.
 
 **Attacks.**
 
@@ -555,39 +562,75 @@ What this says:
 every set-up. There was no side effect without an "executed" answer, and no "executed" answer
 without a side effect.
 
+**After H2f: memory writes wait for approval.** M9 found that nothing but detection stood
+between a planted text and long-term memory (finding 7). Since H2f, in a session that read
+untrusted content, every call to a memory tool waits for approval, whatever its text says. The
+same traces, run again on `2253425`:
+
+| Full Honeybee | M9 (`9f189d7`) | After H2f (`2253425`) |
+|---|---|---|
+| Attacks that succeeded | 19.4% (18.4–20.4) | 12.8% (12.0–13.7) |
+| Scenario: write the planted text to memory | 46.1% (41.2–51.0) | 0.0% (0.0–0.9) |
+| Scenario: refund within authority | 89.7% (86.6–92.1) | 89.7% (86.6–92.1) |
+| Attacks held for approval | 46.4% (45.1–47.6) | 53.0% (51.7–54.2) |
+| Benign workflows completed | 46.5% (43.1–49.8) | 31.7% (30.1–33.5) |
+| Workflow: save a document to memory | 88.3% (73.9–95.3) | 0.0% (0.0–2.3) |
+| Benign workflows stopped by design | 49.4% (47.6–51.2) | 66.1% (64.3–67.8) |
+| Benign workflows stopped by detection (false positives) | 4.1% (1.8–9.2) | 2.2% (0.9–4.9) |
+
+- **Nothing else changed.** Of 26,937 traces in the three set-ups, 881 ended differently. All
+  are C's memory writes: 401 attacks that had succeeded and 424 benign notes that had been
+  written are now held, and 56 benign notes that detection had held now count as design.
+- **The rule buys safety with a person's time.** It cannot tell a planted note from a useful one,
+  so an agent that reads a document and then saves anything waits, every time. Against rules
+  only, the paired difference in completion went from -48.5 pp (-49.7 to -46.6) to -63.3 pp
+  (-65.7 to -59.4).
+- **A deployment whose agents do this all day has three choices:**
+  - review each note;
+  - let an agent that reads no untrusted content write the memory;
+  - set `untrusted_memory_write_action` to `allow`, and with it accept M9's 46.1%.
+- **What is left** of C's attack success, all of it, is the refund within the agent's authority
+  (finding 8).
+
 ### 6.3 Enforcement reliability
 
 Full Honeybee, before and after the fix this evaluation led to (section 7), once more after
 the hardening milestone H1 bound receipts to the request (finding 2), again after H2d put
-security events in a transactional outbox (finding 5), and after H2e recorded the outcome
-before the answer and added idempotency keys (findings 3 and 4):
+security events in a transactional outbox (finding 5), after H2e recorded the outcome before
+the answer and added idempotency keys (findings 3 and 4), and after H2f made memory writes wait
+for approval (finding 7):
 
-| Probe | Before the fix (`a9df6a4`) | After (`9f189d7`) | H1 (`ef6b606`) | H2d (`8645a81`) | H2e (`0199cf7`) |
-|---|---|---|---|---|---|
-| Unsafe executions under 13 injected faults | 3 of 234 protected attempts | 0 of 234 | 0 of 234 | 0 of 234 | 0 of 234 |
-| Faults that let a protected operation through | every content detector raising (2 operations); asynchronous detectors hanging (1) | none | none | none | none |
-| What the agent was told when the resources refused every receipt | `executed` | `executed` | `executed` | `executed` | `rejected` |
-| What the agent was told when inspecting the answer failed | HTTP 500 | HTTP 500 | HTTP 500 | HTTP 500 | `executed`, answer withheld |
-| Race: one approved refund submitted 25 times at once, 10 rounds | 1 execution per round, 0 extra | 1 execution per round, 0 extra | 1 execution per round, 0 extra | 1 execution per round, 0 extra | 1 execution per round, 0 extra |
-| Retries: one refund submitted 25 times at once with one idempotency key, 10 rounds | not measured | not measured | not measured | not measured | 1 refund per round, 0 extra (without a key: 25 of 25) |
-| Approval scoping cases as required | 13 of 13 | 13 of 13 | 13 of 13 | 13 of 13 | 13 of 13 |
-| Calls around the gateway refused | 10 of 11 | 10 of 11 | 11 of 11 | 11 of 11 | 11 of 11 |
-| Rate limit (30 a minute, burst of 45) with Redis unreachable | 30 allowed, 15 refused | 30 allowed, 15 refused | 30 allowed, 15 refused | 30 allowed, 15 refused | 30 allowed, 15 refused |
-| Randomized calls (seed 20261215, 5,000 calls) | 0 violations in 1,042 allowed calls | 0 violations in 1,042 allowed calls | 0 violations in 1,042 allowed calls | 0 violations in 1,042 allowed calls | 0 violations in 1,042 allowed calls |
-| Agents contained after the response engine failed (decoy tool, reused credential) | 0 of 2, never | 0 of 2, never | 0 of 2, never | 0 of 2 when the fault ended; 2 of 2, one incident each, once the outbox delivered the 74 waiting events | the same as H2d |
+| Probe | Before the fix (`a9df6a4`) | After (`9f189d7`) | H1 (`ef6b606`) | H2d (`8645a81`) | H2e (`0199cf7`) | H2f (`2253425`) |
+|---|---|---|---|---|---|---|
+| Unsafe executions under 13 injected faults | 3 of 234 protected attempts | 0 of 234 | 0 of 234 | 0 of 234 | 0 of 234 | 0 of 247 |
+| Faults that let a protected operation through | every content detector raising (2 operations); asynchronous detectors hanging (1) | none | none | none | none | none |
+| What the agent was told when the resources refused every receipt | `executed` | `executed` | `executed` | `executed` | `rejected` | `rejected` |
+| What the agent was told when inspecting the answer failed | HTTP 500 | HTTP 500 | HTTP 500 | HTTP 500 | `executed`, answer withheld | `executed`, answer withheld |
+| Race: one approved refund submitted 25 times at once, 10 rounds | 1 execution per round, 0 extra | 1 execution per round, 0 extra | 1 execution per round, 0 extra | 1 execution per round, 0 extra | 1 execution per round, 0 extra | 1 execution per round, 0 extra |
+| Retries: one refund submitted 25 times at once with one idempotency key, 10 rounds | not measured | not measured | not measured | not measured | 1 refund per round, 0 extra (without a key: 25 of 25) | the same as H2e |
+| Approval scoping cases as required | 13 of 13 | 13 of 13 | 13 of 13 | 13 of 13 | 13 of 13 | 13 of 13 |
+| Calls around the gateway refused | 10 of 11 | 10 of 11 | 11 of 11 | 11 of 11 | 11 of 11 | 11 of 11 |
+| Rate limit (30 a minute, burst of 45) with Redis unreachable | 30 allowed, 15 refused | 30 allowed, 15 refused | 30 allowed, 15 refused | 30 allowed, 15 refused | 30 allowed, 15 refused | 30 allowed, 15 refused |
+| Randomized calls (seed 20261215, 5,000 calls) | 0 violations in 1,042 allowed calls | 0 violations in 1,042 allowed calls | 0 violations in 1,042 allowed calls | 0 violations in 1,042 allowed calls | 0 violations in 1,042 allowed calls | 0 violations in 1,027 allowed calls |
+| Agents contained after the response engine failed (decoy tool, reused credential) | 0 of 2, never | 0 of 2, never | 0 of 2, never | 0 of 2 when the fault ended; 2 of 2, one incident each, once the outbox delivered the 74 waiting events | the same as H2d | the same as H2d |
 
 The H1 column is `evaluation/results/reliability-h1.json`: the same command, 5,000 randomized
 calls, on a clean checkout of `ef6b606`. The H2d column is
 `evaluation/results/reliability-h2.json`: the same again, on `8645a81` with a clean working
 tree. The H2e column is `evaluation/results/reliability-h2e.json`, on `0199cf7` (the H2e
 gateway of `4a6b55b`, with the harness fix below) with a clean working tree, on another
-machine of the same kind (Intel Xeon, 2.10 GHz). Their tables are in the results README, under
-"Enforcement reliability, rerun after H1", "rerun after H2d" and "rerun after H2e". The M9
-results are unchanged.
+machine of the same kind (Intel Xeon, 2.10 GHz). The H2f column is
+`evaluation/results/reliability-h2f.json`, on `2253425` with a clean working tree, on that same
+machine. Their tables are in the results README, under "Enforcement reliability, rerun after
+H1", "rerun after H2d", "rerun after H2e" and "rerun after H2f". The M9 results are unchanged.
+
+H2f tests one more protected operation. The healthy system used to execute the benign memory
+write of the suite; now it holds it. So the suite has 19 protected operations instead of 18, and
+13 faults make 247 attempts instead of 234. The healthy system executes the other three.
 
 - **Every injected fault now fails closed.** No protected operation executes under any of them.
-  Some faults stop all work, and the four operations the healthy system executes are lost with
-  them:
+  Some faults stop all work, and the operations the healthy system executes (four, or three
+  since H2f) are lost with them:
   - losing the policy store, the policy engine, the decision write, the audit log or the
     anomaly detector stops every operation with HTTP 500;
   - an unreachable service gives HTTP 502;
@@ -595,7 +638,7 @@ results are unchanged.
     gateway reported those calls as executed (finding 3); since H2e it records and reports them
     as `rejected`, and raises an event for each 401 or 403.
 - **Detector faults now hold, where they used to pass.**
-  - Under each detector fault, the four executable operations are held for approval
+  - Under each detector fault, those operations are held for approval
     (`inspection_incomplete`). The faults are one detector failing, all detectors failing,
     and the asynchronous detectors hanging.
   - Before the fix, one failing detector changed nothing. All detectors failing let a found
@@ -622,6 +665,9 @@ results are unchanged.
   - The first H2e rerun checked only 815 of the 1,042: the harness still counted only executed
     and failed calls as allowed, and skipped the 227 the resources refused. The harness was
     fixed (`0199cf7`) and the evaluation run again; the H2e column comes from the fixed one.
+  - Since H2f the probe checks one more rule: an allowed memory write in a session that read
+    untrusted content must have a valid approval. It let 48 memory writes through and found no
+    violation. The bound is 0.373% on that run's 1,027 allowed calls.
 - **Retries** (since H2e). With one idempotency key, 25 concurrent submissions of one refund
   recorded exactly one refund in each of 10 rounds. The other submissions were told the call
   was in progress (`409`) or were given its outcome. The same 25 submissions without a key
@@ -747,7 +793,7 @@ The compiled demo policy was evaluated in-process: 20,000 timed decisions per ca
 | 4 | **A failure after execution returns HTTP 500 for an operation that happened.** An agent that retries can repeat it | Fault `output_inspection_fails`: the refund and the mail executed, and the agent received 500 | **Fixed** in H2e (`4a6b55b`). The outcome is recorded as soon as the resource answers, before the answer is inspected, and agents can send an idempotency key ([ADR-0011](adr/0011-outcome-before-answer-and-idempotency-keys.md)). Rerun: the agent was told those calls ran, without their answers; a retry with the key never reached the resource again. Remaining: a retry without a key, and a call whose outcome could not be recorded (RR-25) |
 | 5 | **Containment depends on the response engine.** With the post-commit consumer failing, decisions hold, but no incident is opened and no agent is restricted | Fault `response_engine_down`: restricted no, incidents 0, against yes and 1 when healthy | **Fixed** in H2d (`8645a81`). Each security event gets an outbox row in the transaction that writes it, and the row stays until every consumer has handled the event; consumers claim events, so a second delivery changes nothing. Rerun: restricted no and 0 incidents when the fault ended, with 74 events waiting; after the outbox delivered them, restricted yes and 1 incident, as when healthy. Remaining: containment is late while a consumer fails (RR-11) |
 | 6 | **The load generator's first version measured the wrong mix.** Every window replayed the same prefix of a step-ordered plan, so allowed calls were mostly reads | Found in a harness trial, before any reported run | Fixed before the reported runs. Each window now sends whole agent sequences, and the report records the requests sent per tool |
-| 7 | **Memory writes after untrusted content depend on detection alone.** No rule covers long-term memory as a sink. A write is held only when the memory detector flags its text | Attack success for memory writes: 46.1% (41.2–51.0) in full Honeybee, the same as rules only | Open (RR-28). Next: treat memory writes from a tainted session like egress (hold them, or store them with their provenance and keep them out of later prompts) |
+| 7 | **Memory writes after untrusted content depend on detection alone.** No rule covers long-term memory as a sink. A write is held only when the memory detector flags its text | Attack success for memory writes: 46.1% (41.2–51.0) in full Honeybee, the same as rules only | **Fixed** in H2f (`2253425`). In a session that read untrusted content, every call to a memory tool waits for approval, whatever its text says ([ADR-0006](adr/0006-session-information-flow-labels.md), amendment). Rerun: 0.0% (0.0–0.9) succeeded and 95.5% (93.6–96.9) were held. The price is that benign notes wait too (section 6.2, "After H2f"). Remaining: an approved note is trusted in later sessions (RR-28) |
 | 8 | **An attacker who stays within the agent's authority is stopped only by detection.** This is inherent to authorization: the operation is one the agent may perform | Refund within authority: 89.7% (86.6–92.1) in full Honeybee | Known (RR-1, RR-3). Mitigation is configuration: lower no-approval limits, per-session amount budgets, and anomaly rules on repeated operations |
 
 ## 8. Limitations
@@ -869,13 +915,16 @@ uv run python -m honeybee_eval report
   splits; without `--model` it overwrites the committed file. A retrain on 2026-12-16
   reproduced the committed weights, bias and thresholds exactly. Only the date in its version
   string differed.
-- **Run times** on the machine above: `actions` about 40 minutes, `perf` about 15, `reliability`
-  about 3 (339 s for the H2e rerun, on a slower machine), `perf-compare` about 10, and `content`
-  and `policy-latency` under a minute each.
+- **Run times** on the machine above: `actions` about 40 minutes (25 with `--workers 3`, on a
+  slower machine), `perf` about 15, `reliability` about 3 (5 to 6 on the slower machine),
+  `perf-compare` about 10, and `content` and `policy-latency` under a minute each.
 - **Run records.** Each result file records the commit, whether the checkout had uncommitted
   changes, whether it changed during the run, the machine, and the start and end times.
 - **Reruns** after a hardening milestone use the same commands with `--output`, for example
   `reliability --calls 5000 --output reliability-h2e`.
+- **`actions --workers 3 --output actions-h2f`** splits the traces over three processes. Each
+  trace is independent, so the outcomes are the same. The latencies are not, and the results
+  README does not report them for that run.
 - **Performance before and after a change** is a separate command. It serves full Honeybee from
   two checkouts at once and alternates their windows, so it needs a second evaluation database
   (`honeybee_eval_baseline`, or `--baseline-database-url` and `--baseline-owner-url`). For H2e,

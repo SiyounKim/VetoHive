@@ -70,6 +70,10 @@ finding 7; RR-28).
 
 - An agent that reads documents and keeps notes about them needs a person for each note, or a
   second agent or session whose input is trusted.
+- Measured on M9's traces ([evaluation.md](../evaluation.md#62-action-level-what-a-hijacked-agent-gets-done),
+  "After H2f"): no planted text was written, where 46.1% had been. No benign note was written
+  without a person either, and the share of all benign workflows that complete without one fell
+  from 46.5% to 31.7%.
 - The rule depends on the tool's category. A memory tool registered under another category is
   not covered (RR-4). Like the egress rule, it relies on honest session ids (SA-4).
 - An approved note is trusted from then on. The reviewer sees its exact text, and the approval

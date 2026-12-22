@@ -385,7 +385,8 @@ def actions_rerun_section(
     out += table(("Pair", *pair), rows)
 
     out += ["", "### Benign workflows, both runs", ""]
-    out += beside("benign", (("completed", "Completed"), ("intervened_by_detection", "False positives")))
+    out += beside("benign", (("completed", "Completed"), ("intervened_by_design", "Stopped by design"),
+                             ("intervened_by_detection", "False positives")))  # fmt: skip
     out += ["", "Full Honeybee, by workflow:", ""]
     out += by_scenario("benign", (("completed", "Completed"), ("held", "Held for approval")))
     rows = [(p, *(diff(r["benign"]["paired"][p]["completed_overall"]) for r in (was, now))) for p in pairs]

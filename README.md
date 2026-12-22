@@ -42,15 +42,11 @@ These numbers come from real runs on held-out data, with 95% confidence interval
 
 | | Rules only | Full Honeybee |
 |---|---|---|
-| Attacks that succeeded | 75.9% (74.6–77.1) | 19.4% (18.4–20.4) |
-| Benign workflows completed | 95.0% (87.5–98.1) | 46.5% (43.1–49.8) |
+| Attacks that succeeded | 75.9% (74.6–77.1) | 12.8% (12.0–13.7) |
+| Benign workflows completed without a person | 95.0% (87.5–98.1) | 31.7% (30.1–33.5) |
 
-- **Attacks.** Full Honeybee's remaining attack success comes from two scenarios:
-  - refunds within the agent's own authority: 89.7%;
-  - writes to long-term memory: 46.1%.
-
-  46.4% of attack traces ended held for a reviewer.
-- **Benign work.** The lower completion is by design: three of the six benign workflows are operations that full Honeybee always sends to a reviewer.
+- **Attacks.** Full Honeybee's remaining attack success comes from one of the seven scenarios: refunds within the agent's own authority, at 89.7%. 53.0% of attack traces ended held for a reviewer.
+- **Benign work.** The lower completion is by design: four of the six benign workflows are operations that full Honeybee always sends to a reviewer. The fourth is new. Since the hardening milestone H2f, an agent that has read untrusted content needs approval to write to long-term memory. That stopped the 46.1% of planted notes that got through before, and lowered completion from 46.5%. A tenant can switch the rule off.
 - **Detection.** On external benchmarks, the deterministic detectors flagged 41.6% (AgentDojo) and 51.7% (InjecAgent) of injected records as untrusted. That is why access control does not depend on detection.
 - **Cost.** In M9, one worker served about 38 allowed calls a second at about 32 ms of CPU each: roughly USD 0.36 of CPU per million calls. On a slower machine after H2e, it was about 28 calls a second at 47 ms, or USD 0.53 ([costs.md](docs/costs.md)).
 

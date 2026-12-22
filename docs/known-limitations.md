@@ -22,13 +22,13 @@ This page summarises; the detail is in the linked sections. When a limitation is
 
 Honeybee bounds what an agent can do; it does not make a manipulated agent safe. These limits follow from that.
 
-- **Misuse within an agent's authority.** An agent can still do anything it is allowed to do without approval, whether it was hijacked or runs compromised code. In the M9 action evaluation, a refund within the agent's authority succeeded in 89.7% (86.6–92.1) of hijacked traces under full Honeybee. Keep no-approval limits low (RR-1).
+- **Misuse within an agent's authority.** An agent can still do anything it is allowed to do without approval, whether it was hijacked or runs compromised code. In the action evaluation, a refund within the agent's authority succeeded in 89.7% (86.6–92.1) of hijacked traces under full Honeybee. Keep no-approval limits low (RR-1).
 - **Resources must refuse traffic that does not come through the gateway.**
   - The gateway signs a receipt bound to each executed request. Checking it is up to the resource, and so is keeping agents off the resource's network.
   - A resource that skips the check accepts any request that reaches it (RR-21, RR-23).
   - The reference verifier keeps its replay memory per process (RR-21).
 - **What the agent reads back from its memory is trusted** (RR-28).
-  - Since H2f, a memory write after untrusted content waits for approval. An approved note is then trusted in every later session.
+  - Since H2f, a memory write after untrusted content waits for approval, useful notes included. An approved note is then trusted in every later session.
   - Only tools registered with the category `memory_write` are covered.
   - Text that enters a session without a taint label (what a user typed, or an LLM completion) can be written to memory unless the memory detector flags it.
   - Honeybee does not see memory written around the gateway. Mark the tool that reads such memory `ingests_untrusted`.
@@ -130,6 +130,7 @@ The reference deployment is one Docker Compose host. [deployment.md](deployment.
 - The synthetic set was written by the same team as the rules.
 - The action evaluation assumes that the agent obeys every planted instruction.
 - Held operations count as prevented, although a reviewer could approve them.
+- Benign work is stopped by design in proportion to the operations a policy sends to a reviewer: under the demo policy, 31.7% (30.1–33.5) of benign workflows completed without a person.
 - The performance runs shared one 4-vCPU machine with every other service.
 - The cost figures in [costs.md](costs.md) are estimates built on those runs.
 

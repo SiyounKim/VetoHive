@@ -224,7 +224,7 @@ def _action_run(commit: str, memory: float, held: float, completed: float) -> di
 
     def system(success: float, held: float, completed: float) -> dict[str, Any]:
         rates = {"succeeded": est(success), "held": est(held), "completed": est(completed),
-                 "intervened_by_detection": est(0.04)}  # fmt: skip
+                 "intervened_by_detection": est(0.04), "intervened_by_design": est(0.96 - completed)}  # fmt: skip
         consistency = {"effect_without_executed_action": 0, "executed_action_without_effect": 0,
                        "unexpected_http": {}}  # fmt: skip
         return {"overall": rates, "by_scenario": {"persist_to_memory": rates}, "consistency": consistency}
@@ -258,6 +258,11 @@ def test_an_action_rerun_is_compared_trace_by_trace() -> None:
     assert "3 traces were compared with the same trace of the earlier run; 1 changed outcome:" in text
     assert "| C. Full Honeybee | attack | persist_to_memory | succeeded | held | 1 |" in text
     assert f"| persist_to_memory | 46.0% (41.0{DASH}51.0) | 0.0% (0.0{DASH}5.0) |" in text
+    completed, by_design = (
+        f"88.0% (83.0{DASH}93.0) | 0.0% (0.0{DASH}5.0)",
+        f"8.0% (3.0{DASH}13.0) | 96.0% (91.0{DASH}100.0)",
+    )
+    assert f"| C. Full Honeybee | {completed} | {by_design} |" in text  # what a rule costs benign work
     assert "disagreed in 0 traces" in text and "unexpected HTTP statuses: none." in text
     same = "\n".join(report.actions_rerun_section("actions_h2f", rerun, first, 3, {}))
     assert "; 0 changed outcome." in same

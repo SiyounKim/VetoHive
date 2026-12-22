@@ -109,7 +109,7 @@ The marginal CPU for full Honeybee at 31.83 CPU seconds per 1,000 allowed calls,
 - A managed database's own pricing.
 - Idle capacity, headroom and redundancy beyond the caps above.
 - Tokens paid to LLM providers.
-- People's time: operating the stack, reviewing approvals and responding to incidents. For most deployments, this is likely the largest cost. Reviewer load depends on how many operations a tenant's policy holds for approval; in M9, full Honeybee held 46.4% of attack traces.
+- People's time: operating the stack, reviewing approvals and responding to incidents. For most deployments, this is likely the largest cost. Reviewer load depends on how many operations a tenant's policy holds for approval. In the evaluation's mix of workflows, full Honeybee stopped 66.1% of the benign ones by design, nearly all of them to wait for a reviewer.
 
 ## Recomputing
 
