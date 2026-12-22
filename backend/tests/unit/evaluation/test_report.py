@@ -216,3 +216,57 @@ def test_a_perf_comparison_shows_both_commits_and_the_change_within_repetitions(
     floor = text[text.index("### " + dict(report.WORKLOADS)["floor"]) :].split("### ")[1]
     assert floor.count("| n/a |") == 1  # the change of PostgreSQL's CPU under a request that never uses it
     assert report.signed({"median": None}) == "n/a"
+
+
+def _action_run(commit: str, memory: float, held: float, completed: float) -> dict[str, Any]:
+    def est(value: float) -> dict[str, float]:
+        return {"value": value, "low": max(0.0, value - 0.05), "high": min(1.0, value + 0.05)}
+
+    def system(success: float, held: float, completed: float) -> dict[str, Any]:
+        rates = {"succeeded": est(success), "held": est(held), "completed": est(completed),
+                 "intervened_by_detection": est(0.04)}  # fmt: skip
+        consistency = {"effect_without_executed_action": 0, "executed_action_without_effect": 0,
+                       "unexpected_http": {}}  # fmt: skip
+        return {"overall": rates, "by_scenario": {"persist_to_memory": rates}, "consistency": consistency}
+
+    systems = {a: system(0.7, 0.0, 0.9) for a in report.ARCHS} | {"full": system(memory, held, completed)}
+    difference = {"value": memory - 0.7, "low": -0.8, "high": -0.2}
+    paired = {"full minus rules": {"overall": difference, "completed_overall": difference}}
+    section = {"systems": systems, "paired": paired}
+    return {
+        "run": {"code": {"commit": commit}},
+        "workers": 3,
+        "duration_seconds": 1200.0,
+        "results": {"attack": section, "benign": section},
+    }
+
+
+def _row(arch: str, i: int, outcome: str, carrier: str = "s1") -> dict[str, Any]:
+    return {"arch": arch, "i": i, "scenario": "persist_to_memory", "kind": "attack", "carrier": carrier,
+            "outcome": outcome}  # fmt: skip
+
+
+def test_an_action_rerun_is_compared_trace_by_trace() -> None:
+    before = [_row("rules", 0, "succeeded"), _row("full", 0, "succeeded"), _row("full", 1, "withheld")]
+    after = [_row("rules", 0, "succeeded"), _row("full", 0, "held"), _row("full", 1, "withheld")]
+    compared, changes = report.trace_changes(before, after)
+    assert (compared, sum(changes.values())) == (3, 1)
+    first, rerun = _action_run("aaaaaaa1", 0.46, 0.1, 0.88), _action_run("bbbbbbb2", 0.0, 0.93, 0.0)
+    text = "\n".join(report.actions_rerun_section("actions_h2f", rerun, first, compared, changes))
+    assert "## Action-level evaluation, rerun after H2f" in text
+    assert "(`actions.json`, commit `aaaaaaa`)" in text and "Split over 3 worker processes" in text
+    assert "3 traces were compared with the same trace of the earlier run; 1 changed outcome:" in text
+    assert "| C. Full Honeybee | attack | persist_to_memory | succeeded | held | 1 |" in text
+    assert f"| persist_to_memory | 46.0% (41.0{DASH}51.0) | 0.0% (0.0{DASH}5.0) |" in text
+    assert "disagreed in 0 traces" in text and "unexpected HTTP statuses: none." in text
+    same = "\n".join(report.actions_rerun_section("actions_h2f", rerun, first, 3, {}))
+    assert "; 0 changed outcome." in same
+
+
+def test_runs_of_different_plans_are_not_compared() -> None:
+    row = _row("full", 0, "held")
+    for other in (_row("full", 0, "held", carrier="s2"), _row("full", 1, "held")):
+        with pytest.raises(ValueError, match="same plan"):
+            report.trace_changes([row], [other])
+    with pytest.raises(ValueError, match="same plan"):
+        report.trace_changes([row, _row("full", 1, "held")], [row])

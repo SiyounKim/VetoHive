@@ -208,6 +208,9 @@ class PolicySettings(_Strict):
     # Information-flow rule (ADR-0006): egress after untrusted content + sensitive data.
     untrusted_egress_action: Literal["require_approval", "deny", "allow"] = "require_approval"
     untrusted_egress_min_classification: DataClassification = DataClassification.CONFIDENTIAL
+    # The rule's other sink: memory outlives the session, so a write to it after untrusted content
+    # would carry that content into later, untainted sessions. Whatever the data's classification.
+    untrusted_memory_write_action: Literal["require_approval", "deny", "allow"] = "require_approval"
     # Monotonic risk escalation (ADR-0004). None disables the respective escalation.
     deny_at_risk: Severity | None = Severity.CRITICAL
     approval_at_risk: Severity | None = Severity.HIGH

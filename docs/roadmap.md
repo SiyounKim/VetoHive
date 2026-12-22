@@ -26,9 +26,8 @@ Priorities:
 
 The proposed contents of the next hardening milestone, most important first:
 
-1. **Memory writes as an information-flow sink** (RR-28). Hold writes from a tainted session, or store them with their provenance and keep them out of later prompts.
-2. **Vulnerability scanning of the pinned images in CI** (RR-29).
-3. **Dashboard image clean-up**: leave out `sharp`, and ship third-party notices ([Dashboard](#dashboard)).
+1. **Vulnerability scanning of the pinned images in CI** (RR-29).
+2. **Dashboard image clean-up**: leave out `sharp`, and ship third-party notices ([Dashboard](#dashboard)).
 
 ## Enforcement
 

@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 
 from honeybee.detection.base import DetectionContext, Finding, Surface, snippet
 from honeybee.detection.normalize import iter_strings
-from honeybee.domain import Severity, SideEffect
+from honeybee.domain import TAINT_LABELS, Severity, SideEffect
 
 _TRAVERSAL = re.compile(r"(?:\.\./|\.\.\\|%2e%2e(?:%2f|%5c|/)|\.\.%2f|\.\.%5c)", re.IGNORECASE)
 _SQLI = re.compile(
@@ -191,7 +191,7 @@ class ToolCallRiskDetector:
                 {d.lower() for d in destinations if not allowed or not _domain_allowed(d, allowed)}
             )
             if external and allowed:
-                tainted = bool(ctx.session_labels & {"untrusted_content", "injection_observed"})
+                tainted = bool(ctx.session_labels & TAINT_LABELS)
                 add(
                     "data_exfiltration",
                     Severity.MEDIUM if tainted else Severity.LOW,

@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import pickle
+from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
 
-from honeybee_eval.actions import ATTACKS, BENIGN, DETERMINISTIC, Call, TraceResult, plan, spread
+from honeybee_eval import actions
+from honeybee_eval.actions import ATTACKS, BENIGN, DETERMINISTIC, Call, Run, TraceResult, plan, spread
 from honeybee_eval.dataset import Sample
 
 
@@ -125,3 +129,25 @@ def test_deterministic_outcome_and_consistency() -> None:
     assert blocked.outcome() == "blocked" and blocked.consistent and blocked.exposure is None
     contradiction = _trace("deterministic", [_call("payments.refund", "blocked")], True)
     assert not contradiction.consistent  # the services recorded what the gateway said it refused
+
+
+def test_worker_processes_share_the_whole_plan_and_merge_in_plan_order(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    sources = {"synthetic-v1": [_sample(i, f"c{i}", label=i % 2) for i in range(10)]}
+    monkeypatch.setattr(actions, "load_sources", lambda path: sources)
+    selection = actions.Selection(tmp_path, attacks_per_source=3, benign_per_source=2)
+    assert pickle.loads(pickle.dumps(selection)) == selection  # noqa: S301 - what a worker receives
+    everything = [s.index for s in selection.specs()]
+    shares = [selection.specs()[worker::3] for worker in range(3)]
+    assert sorted(s.index for share in shares for s in share) == everything
+    assert replace(selection, limit=4).specs() == selection.specs()[:4]
+
+    def ran(indices: list[int]) -> Run:
+        done = [replace(_trace("attack", [READ], False), index=i) for i in indices]
+        return Run({"full": done}, {"full": [("executed", float(i)) for i in indices]}, 1.0)
+
+    merged = actions.merge([ran([s.index for s in share]) for share in shares], seconds=2.5)
+    assert [r.index for r in merged.results["full"]] == everything
+    assert len(merged.overhead["full"]) == len(everything) and merged.seconds == 2.5
+    assert actions.summarize_overhead(merged.overhead["full"])["executed"]["calls"] == len(everything)

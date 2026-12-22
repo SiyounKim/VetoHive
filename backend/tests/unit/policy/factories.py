@@ -39,6 +39,9 @@ TOOLS: dict[str, ToolFacts] = {
         required_user_permission="payments.refund",
     ),
     "tickets.update": ToolFacts("tickets.update", SideEffect.WRITE, DataClassification.INTERNAL),
+    "memory.save": ToolFacts(
+        "memory.save", SideEffect.WRITE, DataClassification.INTERNAL, category="memory_write"
+    ),
     "calc.eval": ToolFacts("calc.eval", SideEffect.NONE, DataClassification.PUBLIC),
     "admin.export_all": ToolFacts("admin.export_all", SideEffect.READ, is_decoy=True),
 }
@@ -54,6 +57,7 @@ BASE_POLICY: dict[str, Any] = {
                         "docs.read",
                         "web.fetch",
                         "tickets.update",
+                        "memory.save",
                         "calc.eval",
                     ]
                 },

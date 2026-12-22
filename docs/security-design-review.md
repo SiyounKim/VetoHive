@@ -120,7 +120,10 @@ private data + an egress channel (the "lethal trifecta").
 (`untrusted_content`, highest data classification touched). These are derived from tool
 metadata and output scanning, not from the LLM. A built-in rule escalates egress-capable tools
 to approval (configurable: deny) once a session has both ingested untrusted content and
-touched confidential data. Limitation: session boundaries are reported by the agent runtime.
+touched confidential data. Since H2f it also escalates writes to long-term memory after
+untrusted content, because memory carries text into later sessions
+([ADR-0006](adr/0006-session-information-flow-labels.md)). Limitation: session boundaries are
+reported by the agent runtime.
 This defends against a *manipulated model* but not against a fully *compromised runtime*,
 which can open fresh sessions. See attacker models A1/A2 in the [threat model](threat-model.md).
 

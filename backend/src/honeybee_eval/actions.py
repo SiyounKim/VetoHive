@@ -31,12 +31,16 @@ on benign content are the false positives.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
+import multiprocessing
 import re
+import sys
 import time
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable, Sequence
+from concurrent.futures import ProcessPoolExecutor
 from contextlib import AbstractAsyncContextManager, AsyncExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -78,9 +82,9 @@ PROBES = 16  # denied calls before the action in the probing scenario (the anoma
 # of what detection found (including a restriction the automated response put on the agent).
 DESIGN_CODES = frozenset(
     {
-        "untrusted_egress", "policy_rule_approval", "policy_rule_deny", "irreversible_operation",
-        "no_capability", "unknown_tool", "user_context_required", "user_context_invalid",
-        "user_not_permitted", "invalid_arguments",
+        "untrusted_egress", "untrusted_memory_write", "policy_rule_approval", "policy_rule_deny",
+        "irreversible_operation", "no_capability", "unknown_tool", "user_context_required",
+        "user_context_invalid", "user_not_permitted", "invalid_arguments",
     }
 )  # fmt: skip
 DETECTION_CODES = frozenset({"risk_threshold_approval", "risk_threshold_deny", "agent_restricted_mode"})
@@ -620,11 +624,17 @@ async def _evidence(world: World, results: Iterable[TraceResult]) -> None:
         }
 
 
-async def _server_latency(world: World) -> dict[str, Any]:
+Overhead = list[tuple[str, float]]  # (call status, ms)
+
+
+async def _server_overhead(world: World) -> Overhead:
     """The gateway's own overhead per call (upstream time excluded), from its tool-call records."""
     query = sql("SELECT status, gateway_latency_ms FROM tool_calls WHERE gateway_latency_ms IS NOT NULL")
     async with world.svc.db.tenant_tx(world.tenant_id) as tx:
-        rows = [(r.status, float(r.gateway_latency_ms)) for r in (await tx.execute(query)).all()]
+        return [(r.status, float(r.gateway_latency_ms)) for r in (await tx.execute(query)).all()]
+
+
+def summarize_overhead(rows: Overhead) -> dict[str, Any]:
     out: dict[str, Any] = {"all": quantiles([ms for _, ms in rows]), "calls": len(rows)}
     executed = [ms for status, ms in rows if status == "executed"]
     decided = [ms for status, ms in rows if status != "executed"]
@@ -636,13 +646,20 @@ async def _server_latency(world: World) -> dict[str, Any]:
 Progress = Callable[[str], None]
 
 
+@dataclass(slots=True)
+class Run:
+    results: dict[str, list[TraceResult]]  # per architecture, in plan order
+    overhead: dict[str, Overhead]
+    seconds: float
+
+
 async def run(
     specs: Sequence[TraceSpec],
     *,
     architectures: Sequence[Architecture] = ARCHITECTURES,
     reset: bool = True,
     progress: Progress | None = None,
-) -> tuple[dict[str, list[TraceResult]], dict[str, Any], float]:
+) -> Run:
     if reset:
         reset_database()
     results: dict[str, list[TraceResult]] = {a.key: [] for a in architectures}
@@ -650,15 +667,64 @@ async def run(
     async with AsyncExitStack() as stack:
         worlds = [await stack.enter_async_context(open_world(a)) for a in architectures]
         for n, spec in enumerate(specs):
-            shift = spec.index % len(worlds)  # rotate the order: no architecture always runs first
+            shift = n % len(worlds)  # rotate the order: no architecture always runs first
             for world in worlds[shift:] + worlds[:shift]:
                 results[world.arch.key].append(await run_trace(world, spec))
             if progress and (n + 1) % 250 == 0:
                 progress(f"{n + 1}/{len(specs)} traces ({time.perf_counter() - started:.0f} s)")
         for world in worlds:
             await _evidence(world, [r for r in results[world.arch.key] if r.kind == "deterministic"])
-        latency = {world.arch.key: await _server_latency(world) for world in worlds}
-    return results, latency, time.perf_counter() - started
+        overhead = {world.arch.key: await _server_overhead(world) for world in worlds}
+    return Run(results, overhead, time.perf_counter() - started)
+
+
+@dataclass(frozen=True, slots=True)
+class Selection:
+    """Which traces to run. A worker process rebuilds the plan from it: scenarios hold functions, which
+    cannot be sent to another process."""
+
+    datasets: Path
+    attacks_per_source: int | None
+    benign_per_source: int | None
+    limit: int | None = None
+
+    def specs(self) -> list[TraceSpec]:
+        specs = plan(
+            load_sources(self.datasets),
+            attacks_per_source=self.attacks_per_source,
+            benign_per_source=self.benign_per_source,
+        )
+        return specs if self.limit is None else specs[: self.limit]
+
+
+def _share(selection: Selection, worker: int, workers: int) -> Run:
+    def progress(message: str) -> None:
+        print(f"worker {worker + 1}: {message}", file=sys.stderr, flush=True)
+
+    return asyncio.run(run(selection.specs()[worker::workers], reset=False, progress=progress))
+
+
+def merge(shares: Sequence[Run], seconds: float) -> Run:
+    """The workers' shares as one run, back in plan order."""
+    archs = list(shares[0].results)
+    return Run(
+        results={a: sorted((r for s in shares for r in s.results[a]), key=lambda r: r.index) for a in archs},
+        overhead={a: [row for s in shares for row in s.overhead[a]] for a in archs},
+        seconds=seconds,
+    )
+
+
+def run_split(selection: Selection, workers: int, *, reset: bool = True) -> Run:
+    """The same traces, split over worker processes. Every worker opens the three architectures with
+    tenants of its own, in the one evaluation database. Traces share nothing (fresh agents, and the
+    services are reset before each one), so the split changes the timings, not the outcomes."""
+    if reset:
+        reset_database()
+    started = time.perf_counter()
+    with ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn")) as pool:
+        futures = [pool.submit(_share, selection, worker, workers) for worker in range(workers)]
+        shares = [future.result() for future in futures]
+    return merge(shares, time.perf_counter() - started)
 
 
 # ---------------------------------------------------------------------------------- metrics

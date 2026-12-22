@@ -27,7 +27,11 @@ Honeybee bounds what an agent can do; it does not make a manipulated agent safe.
   - The gateway signs a receipt bound to each executed request. Checking it is up to the resource, and so is keeping agents off the resource's network.
   - A resource that skips the check accepts any request that reaches it (RR-21, RR-23).
   - The reference verifier keeps its replay memory per process (RR-21).
-- **Long-term memory is not an information-flow sink.** A memory write from a session that read untrusted content is held only when the memory detector flags its text. In M9, 46.1% (41.2–51.0) of planted memory texts were written (RR-28).
+- **What the agent reads back from its memory is trusted** (RR-28).
+  - Since H2f, a memory write after untrusted content waits for approval. An approved note is then trusted in every later session.
+  - Only tools registered with the category `memory_write` are covered.
+  - Text that enters a session without a taint label (what a user typed, or an LLM completion) can be written to memory unless the memory detector flags it.
+  - Honeybee does not see memory written around the gateway. Mark the tool that reads such memory `ingests_untrusted`.
 - **The egress rule starts at confidential data.**
   - Untrusted content in a session holds outbound calls only when the session or the tool handles data at or above `untrusted_egress_min_classification` (default `confidential`).
   - INTERNAL data can still leave after an injection ([evaluation.md](evaluation.md#8-limitations)).

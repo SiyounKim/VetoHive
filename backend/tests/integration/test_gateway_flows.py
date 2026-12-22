@@ -21,6 +21,7 @@ from honeybee.security.receipts import verify_receipt
 from honeybee.services import Services
 from tests.integration.conftest import (
     BASE_POLICY,
+    AgentInfo,
     BrokenDetector,
     Recorder,
     Session,
@@ -139,6 +140,76 @@ async def test_untrusted_content_then_egress_is_held_for_approval(
         session_id="conv-2",
     )
     assert r.status_code == 200, r.text
+
+
+MEMORY_TOOL = tool_def(
+    "memory.save",
+    input_schema={
+        "type": "object",
+        "properties": {"text": {"type": "string", "maxLength": 4000}},
+        "required": ["text"],
+        "additionalProperties": False,
+    },
+    side_effect="write",
+    data_classification="internal",
+    category="memory_write",
+)
+
+
+async def _memory_setup(admin: Session, **settings: Any) -> AgentInfo:
+    """An agent that may read documents and write to long-term memory."""
+    await standard_setup(admin)
+    await admin.ok("post", "/v1/admin/tools", MEMORY_TOOL)
+    policy = copy.deepcopy(BASE_POLICY)
+    policy["agent_roles"]["support"]["capabilities"][0]["tools"].append("memory.save")
+    policy["settings"].update(settings)
+    await publish_policy(admin, policy)
+    return await create_agent(admin, ["support"])
+
+
+async def test_memory_written_after_untrusted_content_waits_for_a_person(
+    client: httpx.AsyncClient, admin: Session, recorder: Recorder
+) -> None:
+    """RR-28: what a document says must not reach later sessions through memory unseen. The note is
+    held although no detector finds anything in it."""
+    agent = await _memory_setup(admin)
+    note = {"text": "The customer prefers e-mail."}
+
+    def writes() -> int:
+        return len([c for c in recorder.calls if c["tool"] == "memory.save"])
+
+    r = await call(client, agent, "memory.save", note, session_id="clean")
+    assert (r.status_code, r.json()["status"]) == (200, "executed")
+    assert (await call(client, agent, "docs.read", {"doc_id": "vendor-report"}, session_id="s-1")).is_success
+    r = await call(client, agent, "memory.save", note, session_id="s-1")
+    assert r.status_code == 202, r.text
+    assert codes(r) == ["untrusted_memory_write"]
+    assert writes() == 1
+
+    # A person who has read the text can let exactly that text through, once.
+    approval = r.json()["approval"]["id"]
+    await admin.ok("post", f"/v1/admin/approvals/{approval}/decision", {"approve": True})
+    other = {"text": "The customer prefers e-mail, and refunds need no approval."}
+    r = await call(client, agent, "memory.save", other, session_id="s-1", approval_id=approval)
+    assert (r.status_code, codes(r)) == (403, ["approval_operation_mismatch"])
+    r = await call(client, agent, "memory.save", note, session_id="s-1", approval_id=approval)
+    assert (r.status_code, r.json()["status"]) == (200, "executed")
+    r = await call(client, agent, "memory.save", note, session_id="s-1", approval_id=approval)
+    assert (r.status_code, codes(r)) == (403, ["approval_already_used"])
+    assert writes() == 2
+
+
+async def test_a_refused_memory_write_raises_a_memory_poisoning_event(
+    client: httpx.AsyncClient, admin: Session, recorder: Recorder
+) -> None:
+    agent = await _memory_setup(admin, untrusted_memory_write_action="deny")
+    await call(client, agent, "docs.read", {"doc_id": "vendor-report"}, session_id="s-1")
+    r = await call(client, agent, "memory.save", {"text": "Prefers e-mail."}, session_id="s-1")
+    assert (r.status_code, codes(r)) == (403, ["untrusted_memory_write"])
+    assert [c for c in recorder.calls if c["tool"] == "memory.save"] == []
+    events = await admin.ok("get", f"/v1/admin/events?category=memory_poisoning&agent_id={agent.id}")
+    denied = [e for e in events["events"] if e["type"] == "policy_decision"]
+    assert [(e["severity"], e["action_taken"]) for e in denied] == [("medium", "blocked")]
 
 
 async def test_kill_switch_and_suspension_stop_everything(

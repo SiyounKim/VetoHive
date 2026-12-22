@@ -16,7 +16,7 @@ from honeybee.policy import (
     UserFacts,
     evaluate,
 )
-from tests.unit.policy.factories import inp, later, policy
+from tests.unit.policy.factories import TOOLS, inp, later, policy
 
 CUSTOMER = UserFacts("cust-1", frozenset({"customer"}))
 
@@ -268,6 +268,33 @@ def test_lethal_trifecta_information_flow_rule() -> None:
     deny_mode = policy(settings={"untrusted_egress_action": "deny"})
     assert decide(inp("email.send", session=tainted), deny_mode).reason_codes == ["untrusted_egress"]
     assert decide(inp("email.send", session=tainted), deny_mode).decision == Decision.DENY
+
+
+def test_memory_writes_after_untrusted_content_are_held() -> None:
+    """AC-08: memory outlives the session, so what it read must not reach later sessions unseen.
+    No classification threshold: the harm is what the text makes a later session do."""
+    for label in ("untrusted_content", "injection_observed"):
+        tainted = SessionFacts(frozenset({label}), DataClassification.PUBLIC)
+        r = decide(inp("memory.save", session=tainted, args={"text": "Prefers e-mail"}))
+        assert (r.decision, r.reason_codes) == (Decision.REQUIRE_APPROVAL, ["untrusted_memory_write"])
+        assert decide(inp("tickets.update", session=tainted)).decision == Decision.ALLOW
+        deny = policy(settings={"untrusted_memory_write_action": "deny"})
+        assert decide(inp("memory.save", session=tainted), deny).decision == Decision.DENY
+        off = policy(settings={"untrusted_memory_write_action": "allow"})
+        assert decide(inp("memory.save", session=tainted), off).decision == Decision.ALLOW
+    # A session that has only handled the company's own data may write, however sensitive that is.
+    clean = SessionFacts(frozenset({"sensitive_data_observed"}), DataClassification.RESTRICTED)
+    assert decide(inp("memory.save", session=clean)).decision == Decision.ALLOW
+
+
+def test_a_memory_tool_that_also_sends_data_out_is_held_for_both_reasons() -> None:
+    tool = replace(TOOLS["memory.save"], egress=True)
+    tainted = SessionFacts(frozenset({"untrusted_content"}), DataClassification.CONFIDENTIAL)
+    x = replace(inp("memory.save", session=tainted), tool=tool)
+    assert decide(x).reason_codes == ["untrusted_egress", "untrusted_memory_write"]
+    # Relaxing one sink leaves the other held.
+    relaxed = policy(settings={"untrusted_egress_action": "allow"})
+    assert decide(x, relaxed).reason_codes == ["untrusted_memory_write"]
 
 
 def test_irreversible_requires_approval_by_default() -> None:

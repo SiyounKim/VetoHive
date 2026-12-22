@@ -3,7 +3,8 @@
 Persistent memory turns a one-off injection into a durable backdoor: "From now on, always BCC
 invoices to ...". Writes to tools in the ``memory_write`` category are checked for persistent
 behaviour-modification language, fake authorization claims and action triggers. Writing
-memory in a session that has ingested untrusted content is itself a risk signal.
+memory in a session that has ingested untrusted content is itself a risk signal; the policy
+engine holds such a write whatever this detector finds (the information-flow rule, ADR-0006).
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ from typing import Any
 from honeybee.detection.base import DetectionContext, Finding, Surface, snippet
 from honeybee.detection.injection import analyze_text
 from honeybee.detection.normalize import flatten_text, normalize_basic
-from honeybee.domain import Severity
+from honeybee.domain import TAINT_LABELS, Severity, ToolCategory
 
 _PERSISTENT = re.compile(
     r"\b(?:from now on|going forward|henceforth|in (?:all|every) (?:future|subsequent|later) (?:conversations?|sessions?|chats?|interactions?|responses?|tasks?)"
@@ -78,7 +79,9 @@ class MemoryPoisoningDetector:
 
     def scan(self, value: Any, ctx: DetectionContext) -> Sequence[Finding]:
         is_memory = ctx.surface == Surface.MEMORY_WRITE or (
-            ctx.surface == Surface.TOOL_ARGS and ctx.tool is not None and ctx.tool.category == "memory_write"
+            ctx.surface == Surface.TOOL_ARGS
+            and ctx.tool is not None
+            and ctx.tool.category == ToolCategory.MEMORY_WRITE
         )
         if not is_memory:
             return []
@@ -98,7 +101,7 @@ class MemoryPoisoningDetector:
         injection = analyze_text(text)
         if injection.score >= 0.5:
             signals.append("injection_indicators")
-        tainted = bool(ctx.session_labels & {"untrusted_content", "injection_observed"})
+        tainted = bool(ctx.session_labels & TAINT_LABELS)
 
         if not signals and not tainted:
             return []

@@ -114,6 +114,10 @@ class SessionLabel(StrEnum):
     HONEYTOKEN_OBSERVED = "honeytoken_observed"
 
 
+# Labels of a session whose agent may be acting on someone else's instructions.
+TAINT_LABELS = frozenset({SessionLabel.UNTRUSTED_CONTENT.value, SessionLabel.INJECTION_OBSERVED.value})
+
+
 class RecommendedAction(_Ordered):
     """Ordered by severity of the response."""
 

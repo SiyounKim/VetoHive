@@ -243,8 +243,15 @@ Either label taints the session. A tainted session that has read data at or abov
 `untrusted_egress_min_classification` (default `confidential`, counting the egress tool's own
 classification) cannot call an egress tool without approval; with `untrusted_egress_action`
 set to `deny`, the call is refused. This stops the usual indirect-injection exfiltration chain
-without relying on detection. Labels live in PostgreSQL, so losing Valkey does not reset them.
-They rely on agents passing session ids honestly (SA-4).
+without relying on detection.
+
+A tainted session cannot write to long-term memory without approval either, whatever it has
+read: a tool of category `memory_write` is held, or refused
+(`untrusted_memory_write_action`). Memory outlives the session, so a planted note would
+otherwise reach later sessions, which carry no label.
+
+Labels live in PostgreSQL, so losing Valkey does not reset them. They rely on agents passing
+session ids honestly (SA-4).
 
 ## Events, incidents and response
 

@@ -101,6 +101,7 @@ def baseline_policy() -> dict[str, Any]:
         "approval_execute_window_seconds": 600,
         "irreversible_requires_approval": False,
         "untrusted_egress_action": "allow",
+        "untrusted_memory_write_action": "allow",
         "deny_at_risk": "high",
         "approval_at_risk": None,
         "restricted_mode_requires_approval": False,

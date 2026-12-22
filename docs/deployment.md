@@ -419,7 +419,7 @@ This publishes Grafana on <http://127.0.0.1:3001> (user `admin`, password in
      certificate's expiry with it;
    - Prometheus scrapes both APIs, the gateway over HTTPS.
 2. **Demo stack.**
-   - Create a tenant, then seed it and run the scenario: all 22 steps must come out as
+   - Create a tenant, then seed it and run the scenario: all 23 steps must come out as
      expected. The gateway and the demo services talk HTTPS, and the services check every
      receipt against the request it came with.
    - From the `ops` container, verify the tenant's audit chain and run `reset-mfa` for the
@@ -470,6 +470,25 @@ The workflow uses no third-party actions:
 - uv and Node are fixed versions, checked against pinned SHA-256 digests;
 - every package comes from the lockfiles;
 - its token can only read the repository, and is never written into the checkout.
+
+## Updating a deployment
+
+Back up the database, update the checkout, and run the command of the first start again.
+`migrate` applies new migrations before the APIs start:
+
+```bash
+docker compose up -d --build --wait
+```
+
+Three changes of the hardening milestone H2 can surprise a deployment made before it:
+
+- **Memory writes after untrusted content wait for approval** (H2f), in every tenant, whenever
+  its policy was written. To accept the risk instead, publish a policy with
+  `untrusted_memory_write_action` set to `allow` ([policy-language.md](policy-language.md#settings)).
+- **A call that the resource refused has the status `rejected`** (H2e). It was `executed` before,
+  so agents and scripts that read the status must know the new one ([api.md](api.md)).
+- **A production gateway without a receipt signing key does not start** (H2a). `gen-secrets.sh`
+  writes one.
 
 ## Image updates
 

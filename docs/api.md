@@ -367,6 +367,7 @@ The body of `POST /v1/admin/tools`:
 | `data_classification` | `public`, `internal`, `confidential` (default) or `restricted`: what the output may contain. Raises the session's classification |
 | `egress` | The tool sends data outside the organisation (e-mail, HTTP posts). Subject to the information-flow rule |
 | `ingests_untrusted` | The output contains third-party content (documents, web pages, e-mail). Taints the session |
+| `category` | A label (`general` by default) that policy conditions can use. One value has a meaning of its own: `memory_write`, for tools that store what the agent reads back in later sessions. Honeybee looks for planted instructions in their arguments, and holds them for approval in a session that read untrusted content |
 | `required_user_permission` | A user permission (from `user_roles`) the delegated end user must hold |
 | `resource_template` | How to name the resource from the arguments, for resource patterns, e.g. `customer:{customer_id}` |
 | `execution_mode` | `execute` (the gateway calls the resource) or `authorize_only` (the gateway returns a receipt) |

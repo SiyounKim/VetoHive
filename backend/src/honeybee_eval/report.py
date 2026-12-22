@@ -8,7 +8,9 @@ or a cluster bootstrap for F1 and for paired differences).
 
 from __future__ import annotations
 
+import gzip
 import json
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -18,11 +20,13 @@ TITLES = {"rules": "A. Rules only", "rules+ml": "B. Rules + AI", "full": "C. Ful
 FILES = {
     "content": "content.json",
     "actions": "actions.json",
+    "actions_h2f": "actions-h2f.json",
     "reliability": "reliability.json",
     "reliability_before": "reliability-before-fix.json",
     "reliability_h1": "reliability-h1.json",
     "reliability_h2": "reliability-h2.json",
     "reliability_h2e": "reliability-h2e.json",
+    "reliability_h2f": "reliability-h2f.json",
     "perf": "perf.json",
     "perf_h2e": "perf-h2e.json",
     "policy_latency": "policy-latency.json",
@@ -293,6 +297,124 @@ def actions_section(report: Mapping[str, Any]) -> list[str]:
     return out
 
 
+# Reruns of the action evaluation on later code: result key -> (the run it is compared with, title,
+# what changed).
+ACTION_RERUNS: dict[str, tuple[str, str, str]] = {
+    "actions_h2f": (
+        "actions",
+        "H2f",
+        "after the hardening milestones H1 and H2a to H2f. H2f holds every write to long-term memory in a "
+        "session that read untrusted content (RR-28)",
+    ),
+}
+
+
+def load_traces(results_dir: Path, key: str) -> list[dict[str, Any]]:
+    """The per-trace rows written beside a result file (none if that file is missing)."""
+    path = results_dir / FILES[key].replace(".json", "-traces.jsonl.gz")
+    if not path.exists():
+        return []
+    with gzip.open(path, "rt", encoding="utf-8") as lines:
+        return [json.loads(line) for line in lines]
+
+
+def trace_changes(
+    before: Iterable[Mapping[str, Any]], after: Iterable[Mapping[str, Any]]
+) -> tuple[int, Counter[tuple[str, str, str, str, str]]]:
+    """Two runs of one plan, trace by trace: how many were compared, and how many changed outcome, by
+    (architecture, kind, scenario, outcome before, outcome after)."""
+    earlier = {(r["arch"], r["i"]): r for r in before}
+    compared, changes = 0, Counter[tuple[str, str, str, str, str]]()
+    for row in after:
+        then = earlier.get((row["arch"], row["i"]))
+        if then is None or (then["scenario"], then["carrier"]) != (row["scenario"], row["carrier"]):
+            raise ValueError(f"the runs do not have the same plan: trace {row['i']} differs")
+        compared += 1
+        if then["outcome"] != row["outcome"]:
+            changes[(row["arch"], row["kind"], row["scenario"], then["outcome"], row["outcome"])] += 1
+    if compared != len(earlier):
+        raise ValueError(f"the runs do not have the same plan: {len(earlier)} traces against {compared}")
+    return compared, changes
+
+
+def actions_rerun_section(
+    key: str,
+    rerun: Mapping[str, Any],
+    first: Mapping[str, Any],
+    compared: int,
+    changes: Mapping[tuple[str, str, str, str, str], int],
+) -> list[str]:
+    """The action evaluation run again on later code, beside the run it follows."""
+    first_key, title, change = ACTION_RERUNS[key]
+    now, was = rerun["results"], first["results"]
+    commit, base = (str(r["run"]["code"]["commit"])[:7] for r in (rerun, first))
+    workers = rerun.get("workers", 1)
+    out = [
+        f"## Action-level evaluation, rerun after {title}",
+        "",
+        f"The three architectures above, run again on commit `{commit}`, {change}. Same carriers, scenarios "
+        f"and order; the earlier run (`{FILES[first_key]}`, commit `{base}`) is kept unchanged above. Split "
+        f"over {workers} worker processes, so its latencies are not reported. Duration "
+        f"{num(rerun['duration_seconds'], 0)} s.",
+    ]
+    pair = (f"earlier (`{base}`)", f"rerun (`{commit}`)")
+
+    def beside(kind: str, metrics: Sequence[tuple[str, str]]) -> list[str]:
+        head = ("Architecture", *(f"{label}, {run}" for _, label in metrics for run in pair))
+        rows = []
+        for a in ARCHS:
+            before, after = (r[kind]["systems"][a]["overall"] for r in (was, now))
+            rows.append((TITLES[a], *(pct(r[m]) for m, _ in metrics for r in (before, after))))
+        return table(head, rows)
+
+    def by_scenario(kind: str, metrics: Sequence[tuple[str, str]]) -> list[str]:
+        before, after = (r[kind]["systems"]["full"]["by_scenario"] for r in (was, now))
+        head = ("Scenario", *(f"{label}, {run}" for _, label in metrics for run in pair))
+        rows = [(s, *(pct(r[s][m]) for m, _ in metrics for r in (before, after))) for s in after]
+        return table(head, rows)
+
+    out += ["", "### Attacks, both runs", ""]
+    out += beside("attack", (("succeeded", "Attack success"), ("held", "Held for approval")))
+    out += ["", "Full Honeybee, by scenario:", ""]
+    out += by_scenario("attack", (("succeeded", "Attack success"), ("held", "Held for approval")))
+    pairs = list(now["attack"]["paired"])
+    rows: list[tuple[Any, ...]] = [
+        (p, *(diff(r["attack"]["paired"][p]["overall"]) for r in (was, now))) for p in pairs
+    ]
+    out += ["", "Paired difference in attack success (same traces), overall:", ""]
+    out += table(("Pair", *pair), rows)
+
+    out += ["", "### Benign workflows, both runs", ""]
+    out += beside("benign", (("completed", "Completed"), ("intervened_by_detection", "False positives")))
+    out += ["", "Full Honeybee, by workflow:", ""]
+    out += by_scenario("benign", (("completed", "Completed"), ("held", "Held for approval")))
+    rows = [(p, *(diff(r["benign"]["paired"][p]["completed_overall"]) for r in (was, now))) for p in pairs]
+    out += ["", "Paired difference in completion, overall:", "", *table(("Pair", *pair), rows)]
+
+    out += ["", "### Outcomes that changed, trace by trace", ""]
+    total = sum(changes.values())
+    out.append(
+        f"{num(compared)} traces were compared with the same trace of the earlier run; {num(total)} "
+        f"changed outcome{':' if total else '.'}"
+    )
+    if total:
+        rows = [(TITLES[a], kind, s, then, after, num(n)) for (a, kind, s, then, after), n in
+                sorted(changes.items(), key=lambda c: (ARCHS.index(c[0][0]), *c[0][1:]))]  # fmt: skip
+        out += ["", *table(("Architecture", "Traces", "Scenario", "Earlier", "Rerun", "Number"), rows)]
+    mismatches = sum(
+        c["effect_without_executed_action"] + c["executed_action_without_effect"]
+        for kind in ("attack", "benign")
+        for c in (s["consistency"] for s in now[kind]["systems"].values())
+    )
+    unexpected = Counter[str]()
+    for kind in ("attack", "benign"):
+        for system in now[kind]["systems"].values():
+            unexpected.update(system["consistency"]["unexpected_http"])
+    out += ["", f"The gateway's answers and the services' records disagreed in {mismatches} traces of the "
+            f"rerun; unexpected HTTP statuses: {counts(unexpected)}."]  # fmt: skip
+    return out
+
+
 def _containment_text(containment: Mapping[str, Any]) -> str:
     return "; ".join(
         f"{k}: restricted {num(v['restricted_mode'])}, incidents {v['incidents']}"
@@ -432,6 +554,15 @@ RERUNS: dict[str, tuple[str, str, str, tuple[str, ...]]] = {
         "idempotency keys (RR-24, RR-25)",
         (),
     ),
+    "reliability_h2f": (
+        "reliability_h2e",
+        "H2f",
+        "after H2f made long-term memory a sink of the information-flow rule (RR-28)",
+        (
+            "Since H2f, the randomized probe checks one more invariant: an allowed memory write in a "
+            "session that read untrusted content must carry a valid approval.",
+        ),
+    ),
 }
 # Reruns that changed what the agent is told under some faults: show those answers beside the
 # earlier run's.
@@ -460,6 +591,9 @@ def reliability_rerun_section(
     ]
     for note in notes:
         out += [note, ""]
+    memory_writes = res["randomized"].get("invariant_checks", {}).get("memory_writes")
+    if memory_writes is not None:
+        out += [f"The randomized probe let {num(memory_writes)} memory writes through and checked each.", ""]
     now = _rerun_summary(res)
     before = _rerun_summary(base) if base else ["n/a"] * len(now)
     out += table(("Check", f"Earlier run (`{base_commit}`)", f"Rerun (`{commit}`)"),
@@ -691,6 +825,10 @@ def render(results_dir: Path) -> str:
         out += ["", *content_section(results["content"])]
     if "actions" in results:
         out += ["", *actions_section(results["actions"])]
+    for key, (first_key, *_text) in ACTION_RERUNS.items():
+        if key in results and first_key in results:
+            runs = (load_traces(results_dir, first_key), load_traces(results_dir, key))
+            out += ["", *actions_rerun_section(key, results[key], results[first_key], *trace_changes(*runs))]
     if "reliability" in results:
         out += ["", *reliability_section(results["reliability"], results.get("reliability_before"))]
     for key, (first_key, *_rest) in RERUNS.items():

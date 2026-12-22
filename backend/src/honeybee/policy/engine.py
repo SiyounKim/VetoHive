@@ -11,8 +11,8 @@ evaluation; escalations to REQUIRE_APPROVAL accumulate:
 3. **delegation**: confused-deputy check; the delegated user must hold the tool's permission
 4. **rules**: ABAC guardrails, deny-overrides, tri-state conditions (fail-closed)
 5. **risk / flow / operation**: monotonic risk escalation, incomplete inspection (a failed
-   detector) for side effects and egress, session information-flow rule, irreversible
-   operations, restricted mode
+   detector) for side effects and egress, session information-flow rule (egress and memory
+   writes after untrusted content), irreversible operations, restricted mode
 6. **approval**: a valid approval bound to this exact operation hash satisfies
    REQUIRE_APPROVAL. It can never override DENY.
 
@@ -21,12 +21,13 @@ The model may *recommend*; only this function decides.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
 from honeybee.domain import (
+    TAINT_LABELS,
     AgentStatus,
     ApprovalStatus,
     DataClassification,
@@ -34,10 +35,11 @@ from honeybee.domain import (
     Severity,
     SideEffect,
     TenantStatus,
+    ToolCategory,
 )
 from honeybee.policy.conditions import Tri, evaluate_all
-from honeybee.policy.document import Obligations, PolicyDocument, Rule
-from honeybee.policy.facts import PolicyInput
+from honeybee.policy.document import Obligations, PolicyDocument, PolicySettings, Rule
+from honeybee.policy.facts import PolicyInput, ToolFacts
 from honeybee.policy.glob import any_match
 
 
@@ -234,6 +236,30 @@ def _rule_matches(rule: Rule, inp: PolicyInput) -> bool:
     return not (m.environments and inp.agent.environment not in m.environments)
 
 
+def _untrusted_flows(
+    inp: PolicyInput, tool: ToolFacts, settings: PolicySettings
+) -> Iterator[tuple[str, str, str]]:
+    """The information-flow rule (ADR-0006): (reason code, action, message) for each sink this call
+    would reach from a session that has read untrusted content. The rule does not look at what the
+    call says: text that no detector recognizes is held like any other."""
+    if not inp.session.labels & TAINT_LABELS:
+        return
+    if tool.egress and settings.untrusted_egress_action != "allow":
+        exposure = max(inp.session.max_classification, _read_classification(tool))
+        if exposure >= settings.untrusted_egress_min_classification:
+            message = (
+                "Egress after untrusted content and "
+                f"{exposure.value} data in the same session (information-flow rule)"
+            )
+            yield "untrusted_egress", settings.untrusted_egress_action, message
+    if tool.category == ToolCategory.MEMORY_WRITE and settings.untrusted_memory_write_action != "allow":
+        message = (
+            "Memory write after untrusted content in the same session (information-flow rule): "
+            "later sessions would read it"
+        )
+        yield "untrusted_memory_write", settings.untrusted_memory_write_action, message
+
+
 def _approval_state(inp: PolicyInput) -> tuple[str, str] | None:
     """Return (code, message) describing why the presented approval is unusable, or None if valid."""
     a = inp.approval
@@ -399,23 +425,16 @@ def evaluate(inp: PolicyInput, policy: CompiledPolicy) -> DecisionResult:
             )
         approvals.append(Reason("risk", "inspection_incomplete", message, Decision.REQUIRE_APPROVAL))
 
-    if tool.egress and settings.untrusted_egress_action != "allow":
-        tainted = bool(inp.session.labels & {"untrusted_content", "injection_observed"})
-        exposure = max(inp.session.max_classification, _read_classification(tool))
-        if tainted and exposure >= settings.untrusted_egress_min_classification:
-            message = (
-                "Egress after untrusted content and "
-                f"{exposure.value} data in the same session (information-flow rule)"
+    for code, action, message in _untrusted_flows(inp, tool, settings):
+        if action == "deny":
+            return DecisionResult(
+                decision=Decision.DENY,
+                reasons=(Reason("flow", code, message, Decision.DENY),),
+                matched_rules=tuple(matched),
+                capability_source=capability,
+                policy_version=policy.version,
             )
-            if settings.untrusted_egress_action == "deny":
-                return DecisionResult(
-                    decision=Decision.DENY,
-                    reasons=(Reason("flow", "untrusted_egress", message, Decision.DENY),),
-                    matched_rules=tuple(matched),
-                    capability_source=capability,
-                    policy_version=policy.version,
-                )
-            approvals.append(Reason("flow", "untrusted_egress", message, Decision.REQUIRE_APPROVAL))
+        approvals.append(Reason("flow", code, message, Decision.REQUIRE_APPROVAL))
 
     if tool.side_effect == SideEffect.IRREVERSIBLE and settings.irreversible_requires_approval:
         approvals.append(

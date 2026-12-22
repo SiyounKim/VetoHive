@@ -108,7 +108,7 @@ approval accumulate.
 | 2. Capability | An agent role or an unexpired, unrevoked grant covers the tool **and** the resource. **Nothing is allowed by default** | `no_capability` |
 | 3. Delegation | A user-context token, when present, is valid; a tool with `required_user_permission` (or an agent with `requires_user_context`) has a verified user who holds the permission through `user_roles` | `user_context_invalid`, `user_context_required`, `user_not_permitted` |
 | 4. Rules | Every matching rule is evaluated; any `deny` wins (deny-overrides), `require_approval` adds a reason, obligations are collected | `policy_rule_deny` |
-| 5. Risk, flow, operation | `deny_at_risk`, `approval_at_risk`, `incomplete_inspection_action`, the information-flow rule, irreversible operations, restricted mode ([Settings](#settings)) | `risk_threshold_deny`, `inspection_incomplete`, `untrusted_egress` |
+| 5. Risk, flow, operation | `deny_at_risk`, `approval_at_risk`, `incomplete_inspection_action`, the information-flow rule, irreversible operations, restricted mode ([Settings](#settings)) | `risk_threshold_deny`, `inspection_incomplete`, `untrusted_egress`, `untrusted_memory_write` |
 | 6. Approval | If approval is required, a valid approval for this exact operation hash allows the call once. An approval that does not fit (another operation, already used, denied, expired, cancelled) is a `deny` | `approval_operation_mismatch`, `approval_already_used`, `approval_denied`, `approval_expired`, `approval_cancelled` |
 
 Consequences worth stating plainly:
@@ -288,7 +288,8 @@ value wins).
 |---|---|---|
 | `irreversible_requires_approval` | `true` | Tools with `side_effect: irreversible` need approval |
 | `untrusted_egress_action` | `require_approval` | Information-flow rule ([ADR-0006](adr/0006-session-information-flow-labels.md)): an egress tool, in a session that read untrusted content, after data at or above `untrusted_egress_min_classification`. `require_approval`, `deny` or `allow` |
-| `untrusted_egress_min_classification` | `confidential` | The classification that triggers the information-flow rule |
+| `untrusted_egress_min_classification` | `confidential` | The classification from which the information-flow rule holds egress |
+| `untrusted_memory_write_action` | `require_approval` | The same rule for long-term memory: a tool of category `memory_write`, in a session that read untrusted content, whatever the data's classification. `require_approval`, `deny` or `allow` |
 | `deny_at_risk` | `critical` | Deny any call whose detected risk reaches this level; `null` turns it off |
 | `approval_at_risk` | `high` | At this detected risk, calls to any tool whose `side_effect` is not `none` (reads included) need approval; `null` turns it off |
 | `restricted_mode_requires_approval` | `true` | Agents in restricted mode need approval for `write` and `irreversible` calls |

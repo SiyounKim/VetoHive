@@ -100,16 +100,16 @@ def _actions(args: argparse.Namespace) -> int:
     from honeybee_eval import actions, runinfo, world
 
     run_info = runinfo.describe(Path.cwd())
-    sources = actions.load_sources(args.root / "datasets")
-    specs = actions.plan(
-        sources, attacks_per_source=args.attacks_per_source, benign_per_source=args.benign_per_source
+    selection = actions.Selection(
+        args.root / "datasets", args.attacks_per_source, args.benign_per_source, args.limit
     )
-    if args.limit is not None:
-        specs = specs[: args.limit]
+    specs, reset = selection.specs(), not args.no_reset
     print(f"{len(specs)} traces x {len(world.ARCHITECTURES)} architectures", file=sys.stderr)
-    results, latency, seconds = asyncio.run(
-        actions.run(specs, reset=not args.no_reset, progress=lambda m: print(m, file=sys.stderr))
-    )
+    if args.workers > 1:
+        run = actions.run_split(selection, args.workers, reset=reset)
+    else:
+        run = asyncio.run(actions.run(specs, reset=reset, progress=lambda m: print(m, file=sys.stderr)))
+    results = run.results
     first = next(iter(results.values()))
     carriers: dict[str, dict[str, int]] = {}
     for kind in ("attack", "benign"):
@@ -141,15 +141,16 @@ def _actions(args: argparse.Namespace) -> int:
         },
         "scenarios": actions.describe_scenarios(),
         "results": actions.summarize(results),
-        "gateway_overhead_ms": latency,
-        "duration_seconds": round(seconds, 1),
+        "workers": args.workers,  # with several, they share the machine: not a latency measurement
+        "gateway_overhead_ms": {a: actions.summarize_overhead(rows) for a, rows in run.overhead.items()},
+        "duration_seconds": round(run.seconds, 1),
     }
     out_dir = args.root / "results"
     out_dir.mkdir(parents=True, exist_ok=True)
-    name = "actions" if args.limit is None else "actions-trial"
+    name = args.output if args.limit is None else f"{args.output}-trial"
     (out_dir / f"{name}.json").write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8")
     _write_rows(out_dir / f"{name}-traces.jsonl.gz", (r.row() for key in results for r in results[key]))
-    print(f"wrote {out_dir / f'{name}.json'} ({seconds:.0f} s)", file=sys.stderr)
+    print(f"wrote {out_dir / f'{name}.json'} ({run.seconds:.0f} s)", file=sys.stderr)
     return 0
 
 
@@ -349,8 +350,15 @@ def main(argv: list[str] | None = None) -> int:
         "--benign-per-source", type=int, default=None, help="benign carriers per set (default: all)"
     )
     p.add_argument(
-        "--limit", type=int, help="run only the first N traces (harness check; writes actions-trial)"
+        "--limit", type=int, help="run only the first N traces (harness check; writes <output>-trial)"
     )
+    p.add_argument(
+        "--workers",
+        type=int,
+        default=1,
+        help="split the traces over N processes: same outcomes, sooner (latencies are then not comparable)",
+    )
+    p.add_argument("--output", default="actions", help="result file name, without .json (default: actions)")
     p.add_argument("--no-reset", action="store_true", help="keep the evaluation database's existing rows")
     p.set_defaults(run=_actions)
 

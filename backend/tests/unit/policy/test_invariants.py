@@ -13,6 +13,8 @@ I7 approvals never override deny, and are only usable for the exact operation ha
 I8 expired or revoked grants never change a decision
 I9 adding a deny rule never relaxes a decision
 I10 an incomplete inspection (a failed detector) never relaxes a decision
+I11 after untrusted content, a memory write runs only with an approval, unless the policy says
+    "allow" for that sink
 """
 
 from __future__ import annotations
@@ -108,6 +110,7 @@ def policies(draw: st.DrawFn) -> CompiledPolicy:
         "settings": {
             "irreversible_requires_approval": draw(st.booleans()),
             "untrusted_egress_action": draw(st.sampled_from(["require_approval", "deny", "allow"])),
+            "untrusted_memory_write_action": draw(st.sampled_from(["require_approval", "deny", "allow"])),
             "deny_at_risk": draw(st.sampled_from([None, "high", "critical"])),
             "approval_at_risk": draw(st.sampled_from([None, "medium", "high"])),
             "restricted_mode_requires_approval": draw(st.booleans()),
@@ -282,6 +285,25 @@ def test_i10_incomplete_inspection_never_relaxes(p: CompiledPolicy, x: PolicyInp
     complete = replace(x, risk=replace(x.risk, inspection_complete=True))
     incomplete = replace(x, risk=replace(x.risk, inspection_complete=False))
     assert rank(evaluate(incomplete, p).decision) >= rank(evaluate(complete, p).decision)
+
+
+@CFG
+@given(policies(), inputs(), st.sampled_from(["untrusted_content", "injection_observed"]))
+def test_i11_memory_writes_after_untrusted_content_need_approval(
+    p: CompiledPolicy, x: PolicyInput, label: str
+) -> None:
+    write = replace(
+        x,
+        tool=TOOLS["memory.save"],
+        tool_name="memory.save",
+        session=replace(x.session, labels=x.session.labels | {label}),
+    )
+    result = evaluate(write, p)
+    action = p.document.settings.untrusted_memory_write_action
+    if result.decision == Decision.ALLOW and action != "allow":
+        assert action == "require_approval" and result.approval_used is not None
+    if action == "deny":
+        assert result.decision == Decision.DENY
 
 
 def test_anti_monotone_risk_rules_are_rejected() -> None:

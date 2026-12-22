@@ -33,6 +33,7 @@ DENIAL_EVENTS: dict[str, tuple[str, Severity]] = {
     "approval_already_used": ("unauthorized_tool_use", Severity.HIGH),
     "approval_denied": ("unauthorized_tool_use", Severity.MEDIUM),
     "untrusted_egress": ("data_exfiltration", Severity.MEDIUM),
+    "untrusted_memory_write": ("memory_poisoning", Severity.MEDIUM),
     "risk_threshold_deny": ("unauthorized_tool_use", Severity.HIGH),
     "no_capability": ("unauthorized_tool_use", Severity.LOW),
     "unknown_tool": ("unauthorized_tool_use", Severity.LOW),
