@@ -16,6 +16,7 @@ whether the code changed during the run:
 - The content, action, reliability and performance runs ran at `9f189d7`.
 - The policy benchmark ran at `5bbb844`, which only adds the report generator and the
   benchmark.
+- Reruns after a hardening milestone ran at the commit named beside their results.
 - Every run had a clean checkout, and the code did not change while it ran.
 
 A unit test (`backend/tests/unit/evaluation/test_report.py`) fails if the README differs from
@@ -352,6 +353,17 @@ PostgreSQL) ÷ 3,600 × the price of a vCPU-hour.
 - The formula prices only the CPU the requests used, as if capacity were fully used. It
   leaves out memory, storage, network, idle capacity and LLM calls.
 
+**Before and after a change** (`perf-compare`). Runs made one after the other also measure how
+fast the machine happens to be at the time, so this comparison is paired:
+
+- Full Honeybee is served from two checkouts at once, each with its own database. Only one of
+  them gets requests at a time.
+- Each of the 8 repetitions runs every workload on both, back to back (12 s; 6 s for the floor
+  and for one connection). The one that goes first changes with every repetition.
+- The change is computed within each repetition. The tables give its median and range.
+- Denied calls and `GET /healthz` are controls: they never run the code that H2e changed for
+  executed calls, so how much they move shows the noise.
+
 **Policy decision latency** (`honeybee_eval/policy_latency.py`) evaluates the compiled demo
 policy in-process on seven fixed inputs, one for each decision path. Each input is first
 checked to reach its intended decision, then timed over 20,000 calls after a warm-up.
@@ -675,6 +687,33 @@ results are unchanged.
   - The rest of a call's CPU goes into the work behind it. These runs did not break that down
     further. A profile taken during development pointed at database round trips and the event
     loop, so fewer round trips per call is the first optimisation target.
+
+**What H2e costs.** H2e adds a database transaction to every executed call: the outcome is
+recorded before the answer is inspected ([ADR-0011](adr/0011-outcome-before-answer-and-idempotency-keys.md)).
+The commits before and after it (`f9abee3`, `aa17da2`) were compared in pairs (section 5.5).
+The changes, over 8 repetitions:
+
+| Workload | Calls/s | p50 | CPU per call (server + PostgreSQL) |
+|---|---|---|---|
+| Allowed, one connection | -7.8% (-9.3 to -3.7) | +8.1% (+3.6 to +10.0) | +6.5% (-1.8 to +14.5) |
+| Allowed, 16 connections | -3.7% (-16.6 to +21.5) | +2.2% (-17.8 to +19.6) | +4.5% (-14.4 to +21.0) |
+| Denied, 16 connections (control) | +5.2% (-5.0 to +23.2) | -5.3% (-23.4 to +4.3) | -3.2% (-16.7 to +5.1) |
+| `GET /healthz`, 16 connections (control) | -7.6% (-25.6 to +18.8) | +9.8% (-20.5 to +49.0) | +8.8% (-12.5 to +34.3) |
+
+- **One call at a time, H2e adds about 8% to latency:** the median p50 went from 50.2 to
+  52.6 ms, and it rose in all eight repetitions.
+- **At 16 connections, any change is smaller than the noise.** The controls moved as much as
+  the allowed calls did.
+- **What this does not show.** Both controls ran at 16 connections. The one-connection result
+  therefore rests on all eight repetitions agreeing, and a constant difference between the two
+  servers would look the same. The result is for H2e as a whole, not for the transaction alone.
+- **The absolute figures do not compare with the table above.** They come from later code on
+  another machine (Intel Xeon, 2.10 GHz), where `GET /healthz` reached about half the rate. One
+  worker served 28.1 (24.6–32.8) allowed calls a second there after H2e, at 47.47 (41.02–53.93)
+  CPU seconds per 1,000.
+- **An earlier attempt was discarded.** It ran the two commits one after the other, and between
+  the runs the `GET /healthz` rate fell by more than a fifth: the machine had slowed down. That
+  is why the comparison is paired.
 
 ### 6.5 Policy decision latency
 

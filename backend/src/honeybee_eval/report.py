@@ -648,7 +648,10 @@ def perf_compare_section(key: str, report: Mapping[str, Any]) -> list[str]:
         measures = ("requests_per_second", "latency_ms_p50", "latency_ms_p95", "latency_ms_p99",
                     "server_cpu_seconds_per_1k", "postgres_cpu_seconds_per_1k",
                     "gateway_cpu_seconds_per_1k", "gateway_cpu_seconds_per_1k")  # fmt: skip
-        rows.append(("Change within a repetition", *(signed(change[m]) for m in measures), ""))
+        # `/healthz` never touches PostgreSQL: a percentage of its background CPU says nothing.
+        idle = {"postgres_cpu_seconds_per_1k"} if workload == "floor" else set()
+        cells = ("n/a" if m in idle else signed(change[m]) for m in measures)
+        rows.append(("Change within a repetition", *cells, ""))
         out += ["", f"### {label}", "", *table(("Commit", *PERF_HEAD), rows)]
     out += ["", f"Duration {num(report['duration_seconds'], 0)} s."]
     return out

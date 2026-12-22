@@ -104,6 +104,8 @@ has a draft header field for it (draft-ietf-httpapi-idempotency-key-header).
 - **A tool redefined between a call and its retry** changes the operation hash, so the retry
   gets `422`.
 - **One more database transaction per executed call** (phase D2). The audit entry moved to
-  D2, so the per-tenant audit serialization (RR-10) is unchanged.
+  D2, so the per-tenant audit serialization (RR-10) is unchanged. Measured with one call at a
+  time, H2e adds about 8% to an executed call's latency; with 16 connections, any change was
+  smaller than the noise ([evaluation.md](../evaluation.md#64-performance-and-cost)).
 - A resource that answers 2xx without performing a call, or 4xx after performing it, is
   believed: the gateway records what the resource says.

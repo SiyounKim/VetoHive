@@ -213,4 +213,6 @@ def test_a_perf_comparison_shows_both_commits_and_the_change_within_repetitions(
     assert f"| H2d (`dddd123`) | 38.0 (37.0{DASH}39.0) |" in text
     assert f"| H2e (`eeee567`) | 36.0 (35.0{DASH}37.0) |" in text
     assert text.count("| Change within a repetition | -5.3% (-6.0 to +1.0) |") == len(report.WORKLOADS)
+    floor = text[text.index("### " + dict(report.WORKLOADS)["floor"]) :].split("### ")[1]
+    assert floor.count("| n/a |") == 1  # the change of PostgreSQL's CPU under a request that never uses it
     assert report.signed({"median": None}) == "n/a"

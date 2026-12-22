@@ -52,7 +52,7 @@ These numbers come from real runs on held-out data, with 95% confidence interval
   46.4% of attack traces ended held for a reviewer.
 - **Benign work.** The lower completion is by design: three of the six benign workflows are operations that full Honeybee always sends to a reviewer.
 - **Detection.** On external benchmarks, the deterministic detectors flagged 41.6% (AgentDojo) and 51.7% (InjecAgent) of injected records as untrusted. That is why access control does not depend on detection.
-- **Cost.** One worker serves about 38 allowed calls a second at about 32 ms of CPU each: roughly USD 0.36 of CPU per million calls ([costs.md](docs/costs.md)).
+- **Cost.** In M9, one worker served about 38 allowed calls a second at about 32 ms of CPU each: roughly USD 0.36 of CPU per million calls. On a slower machine after H2e, it was about 28 calls a second at 47 ms, or USD 0.53 ([costs.md](docs/costs.md)).
 
 ## Quick start
 

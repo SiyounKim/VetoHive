@@ -43,6 +43,7 @@ The M9 performance runs measured the CPU that 1,000 tool calls use, in the API s
   - One worker saturated at about 38 allowed calls a second under full Honeybee.
   - Three workers side by side served about 106 a second.
   - Each worker peaked at 143–148 MB of memory.
+- **Later code on a slower machine costs more.** After the hardening work up to H2e, one worker on a 2.10 GHz Xeon served about 28 allowed calls a second at about 47 CPU seconds per 1,000: USD 0.53 per million. How much of the difference is the machine and how much the code was not separated; H2e alone adds about 8% to latency one call at a time ([evaluation.md](evaluation.md#64-performance-and-cost)). For a cautious estimate, multiply the CPU figures on this page by 1.5.
 
 ## Fixed footprint of the reference deployment
 
