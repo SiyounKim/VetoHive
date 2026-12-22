@@ -80,7 +80,11 @@ Honeybee bounds what an agent can do; it does not make a manipulated agent safe.
   - TOTP can be phished: a proxy that relays the password and the code in real time gets a session. WebAuthn, which would prevent this, is not supported.
   - Someone who knows the password can guess codes at about 480 a day, roughly a 0.14 % chance a day. Every five wrong codes lock the account and raise a high-severity event, but nothing caps consecutive failures.
   - There are no recovery codes. A user who loses the device needs an administrator, or the operator's `honeybee reset-mfa`, and after a reset the password alone signs in until the user enrols again.
-- **Passwords cannot be changed.** The administrator who creates a user chooses the password and keeps knowing it; there is no change or reset flow (RR-7).
+- **A temporary password belongs to whoever uses it first** ([ADR-0012](adr/0012-temporary-passwords.md), RR-7).
+  - An administrator chooses it and passes it on. Until the user has replaced it, anyone who reads it can take the account. It expires after seven days by default.
+  - An administrator can reset another user's password and second factor, and then sign in as that user. The user is signed out, and each reset raises an event.
+  - Honeybee sends no e-mail, so a user cannot reset a forgotten password alone.
+- **New passwords are not checked against breached ones.** An offline estimate refuses those that are easy to guess. Its word lists are English.
 - **Sign-in throttling needs a trusted proxy.**
   - Without one, all sign-ins share one per-IP bucket.
   - Anyone who knows a tenant slug and an e-mail address can lock that account for 15 minutes (RR-22).

@@ -109,10 +109,9 @@ secrets never reach the audit log, events or logs.
   Roadmap: a hard cap that keeps the account locked until an administrator acts.
 - **A reset is a social-engineering target.** After a reset the password alone signs in until
   the user enrols again. The administrator must confirm who is asking, out of band.
-- **Passwords cannot be changed yet.** The administrator who creates a user chooses the
-  password and keeps knowing it. With a second factor that knowledge alone no longer signs in;
-  using it would take a reset, which raises an event and ends the user's sessions. Roadmap:
-  password change, required at first sign-in.
+- **Passwords could not be changed** when this was written: the administrator who created a user
+  kept knowing the password. Since H3b a password that someone else chose has to be replaced at the
+  first sign-in ([ADR-0012](0012-temporary-passwords.md)).
 - A user who loses the device and every administrator's help needs the operator's CLI.
 - The server's clock must be within about 30 seconds of real time; the containers use the
   host's clock.

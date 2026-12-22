@@ -11,7 +11,6 @@ from honeybee.clock import FixedClock
 from honeybee.security.delegation import issue_user_context_token
 from honeybee.services import Services
 from tests.integration.conftest import (
-    USER_PASSWORD,
     AgentInfo,
     Recorder,
     Session,
@@ -20,7 +19,7 @@ from tests.integration.conftest import (
     codes,
     create_agent,
     delegation_secret,
-    login,
+    new_user,
     standard_setup,
 )
 
@@ -223,15 +222,9 @@ async def test_separation_of_duties_blocks_self_approval(
 ) -> None:
     """The person on whose behalf the agent acts cannot approve their own request."""
     email = f"approver@{tenant.slug}.example"
-    await admin.ok(
-        "post",
-        "/v1/admin/users",
-        {"email": email, "display_name": "Approver", "password": USER_PASSWORD, "roles": ["approver"],
-         "external_subject": "mgr-1"},
-    )  # fmt: skip
+    approver = await new_user(admin, services, tenant, email, ["approver"], external_subject="mgr-1")
     agent, token = await _setup(admin, clock, subject="mgr-1")
     approval_id = (await _request(client, agent, token)).json()["approval"]["id"]
-    approver = await login(services, tenant.slug, email, USER_PASSWORD)
     try:
         r = await approver.post(f"/v1/admin/approvals/{approval_id}/decision", {"approve": True})
         assert r.status_code == 403

@@ -1,7 +1,7 @@
 import { createHmac, randomBytes } from "node:crypto";
-import type { APIRequestContext, Page } from "@playwright/test";
 import { E2E, NOT_CONFIGURED, configured } from "./env";
 import { expect, expectAccessible, settled, test } from "./fixtures";
+import { adminWrite, changePassword, passwordStep } from "./users";
 
 test.skip(!E2E.configured, NOT_CONFIGURED);
 
@@ -29,42 +29,26 @@ function totp(secret: string, step: number): string {
 
 const stepNow = () => Math.floor(Date.now() / 30_000);
 
-async function adminWrite(request: APIRequestContext, method: "post" | "patch", path: string, data?: unknown) {
-  const me = await request.get("/v1/auth/me");
-  expect(me.ok()).toBe(true);
-  const { csrf_token } = (await me.json()) as { csrf_token: string };
-  const response = await request[method](path, { data: data ?? {}, headers: { "X-CSRF-Token": csrf_token } });
-  expect(response.ok(), `${method.toUpperCase()} ${path}: ${response.status()}`).toBe(true);
-  return (await response.json()) as Record<string, unknown>;
-}
-
-async function passwordStep(page: Page, tenant: string, email: string, password: string) {
-  await page.goto("/login");
-  await page.getByLabel("Organization").fill(tenant);
-  await page.getByLabel("Email").fill(email);
-  await page.getByLabel("Password").fill(password);
-  await page.getByRole("button", { name: "Sign in" }).click();
-}
-
 test("a user turns on two-factor sign-in, signs in with a code, and an administrator resets it", async ({ page, browser }) => {
   const env = configured();
   const email = `mfa-e2e-${Date.now()}@example.com`;
-  const password = randomBytes(18).toString("base64url");
+  const [temporary, password] = [randomBytes(18).toString("base64url"), randomBytes(18).toString("base64url")];
   const created = await adminWrite(page.request, "post", "/v1/admin/users", {
     email,
     display_name: "MFA end-to-end test user",
-    password,
+    password: temporary,
     roles: ["viewer"],
   });
 
   const context = await browser.newContext();
   const user = await context.newPage();
   try {
-    // Set up: the key is shown once, as a QR code (a data: image the CSP allows) and as text.
-    await passwordStep(user, env.tenant, email, password);
-    await settled(user, "Overview");
-    await user.getByRole("link", { name: "Account security" }).click();
+    await passwordStep(user, env.tenant, email, temporary);
     await settled(user, "Account security");
+    await changePassword(user, temporary, password);
+    await expect(user.getByRole("status")).toContainText("Your password is changed.");
+
+    // Set up: the key is shown once, as a QR code (a data: image the CSP allows) and as text.
     await user.getByRole("button", { name: "Set up two-factor authentication" }).click();
     await expect(user.getByRole("img", { name: "QR code with the key for your authenticator app" })).toBeVisible();
     const secret = ((await user.locator("code").first().textContent()) ?? "").replace(/\s/g, "");

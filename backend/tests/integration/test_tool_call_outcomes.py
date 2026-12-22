@@ -96,7 +96,7 @@ async def http_admin(http_services: Services, owner_database: Database) -> Async
 
     slug = unique_slug("outcome")
     await provision_tenant(owner_database, http_services.audit, slug=slug, name="Outcomes",
-                           admin_email=f"admin@{slug}.example", admin_password=ADMIN_PASSWORD)  # fmt: skip
+                           admin_email=f"admin@{slug}.example", admin_password=ADMIN_PASSWORD, temporary_password_hours=None)  # fmt: skip
     s = await login(http_services, slug, f"admin@{slug}.example", ADMIN_PASSWORD)
     yield s
     await s.client.aclose()

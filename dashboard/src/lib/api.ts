@@ -20,6 +20,7 @@ export type Query = Record<string, QueryValue>;
 
 let csrfToken: string | null = null;
 const unauthorizedListeners = new Set<() => void>();
+const heldBackListeners = new Set<() => void>();
 
 export function setCsrfToken(token: string | null): void {
   csrfToken = token;
@@ -28,6 +29,12 @@ export function setCsrfToken(token: string | null): void {
 export function onUnauthorized(listener: () => void): () => void {
   unauthorizedListeners.add(listener);
   return () => unauthorizedListeners.delete(listener);
+}
+
+/** The API has started to hold this session back, until its user changes something (lib/account.ts). */
+export function onHeldBack(listener: () => void): () => void {
+  heldBackListeners.add(listener);
+  return () => heldBackListeners.delete(listener);
 }
 
 /** Encodes every interpolated value as one path segment: ids can never add or climb segments. */
@@ -99,6 +106,9 @@ async function request<T>(method: Method, path: string, body?: unknown, signal?:
     // A wrong password or code is not a lost session: only other 401s sign the console out.
     if (response.status === 401 && path !== "/v1/auth/login" && path !== "/v1/auth/login/code") {
       unauthorizedListeners.forEach((listener) => listener());
+    }
+    if (error.code === "password_change_required" || error.code === "mfa_required") {
+      heldBackListeners.forEach((listener) => listener());
     }
     throw error;
   }

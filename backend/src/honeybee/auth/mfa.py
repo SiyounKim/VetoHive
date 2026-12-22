@@ -23,12 +23,16 @@ from datetime import datetime
 
 import segno
 from sqlalchemy import func, select, update
-from sqlalchemy.ext.asyncio import AsyncSession
 
+from honeybee.auth.credentials import (
+    CredentialError,
+    audit_own_change,
+    own_user,
+    revoke_sessions,
+    weakened_event,
+)
 from honeybee.auth.users import LoginFailedError, LoginResult, UserPrincipal, record_failure, start_session
 from honeybee.db.models import Tenant, User, UserSession
-from honeybee.domain import Severity
-from honeybee.events import EventContext, make_event, store
 from honeybee.security import totp
 from honeybee.security.passwords import verify_password
 from honeybee.security.tokens import sha256_hex
@@ -36,16 +40,6 @@ from honeybee.services import Services
 
 ISSUER = "Honeybee"
 FACTOR = "totp"
-
-
-class MfaError(Exception):
-    """A refused change, with the HTTP status and error code the API answers with."""
-
-    def __init__(self, status: int, code: str, message: str) -> None:
-        super().__init__(message)
-        self.status = status
-        self.code = code
-        self.message = message
 
 
 class ChallengeInvalidError(Exception):
@@ -82,68 +76,6 @@ def clear_factor(user: User) -> None:
     user.totp_last_step = None
     user.mfa_challenge_hash = None
     user.mfa_challenge_expires_at = None
-
-
-async def revoke_sessions(
-    tx: AsyncSession, user_id: uuid.UUID, *, now: datetime, keep: uuid.UUID | None = None
-) -> int:
-    """Ends the user's live sessions, except ``keep``. Returns how many were ended."""
-    stmt = (
-        update(UserSession)
-        .where(UserSession.user_id == user_id, UserSession.revoked_at.is_(None))
-        .values(revoked_at=now)
-        .returning(UserSession.id)
-    )
-    if keep is not None:
-        stmt = stmt.where(UserSession.id != keep)
-    return len((await tx.execute(stmt)).all())
-
-
-async def weakened_event(
-    tx: AsyncSession, *, tenant_id: uuid.UUID, now: datetime, subject: str, title: str, description: str
-) -> None:
-    ctx = EventContext(tenant_id=tenant_id, occurred_at=now, user_subject=subject)
-    await store(
-        tx,
-        [
-            make_event(
-                ctx,
-                event_type="authentication",
-                category="authentication_weakened",
-                severity=Severity.MEDIUM,
-                title=title,
-                description=description,
-            )
-        ],
-    )
-
-
-async def _audit(
-    services: Services,
-    tx: AsyncSession,
-    principal: UserPrincipal,
-    action: str,
-    *,
-    now: datetime,
-    details: dict[str, object] | None = None,
-) -> None:
-    await services.audit.append(
-        tx,
-        tenant_id=principal.tenant_id,
-        actor_type="user",
-        actor_id=principal.actor_id,
-        action=action,
-        target_type="user",
-        target_id=str(principal.user_id),
-        occurred_at=now,
-        details=details,
-    )
-
-
-async def _own_user(tx: AsyncSession, principal: UserPrincipal) -> User:
-    user = await tx.get(User, principal.user_id, with_for_update=True)
-    assert user is not None  # the session resolved, so the user exists in this tenant
-    return user
 
 
 async def complete_login(
@@ -195,15 +127,15 @@ async def begin_setup(services: Services, principal: UserPrincipal) -> Enrolment
     now = services.clock.now()
     secret = totp.new_secret()
     async with services.db.tenant_tx(principal.tenant_id) as tx:
-        user = await _own_user(tx, principal)
+        user = await own_user(tx, principal)
         if user.totp_enabled_at is not None:
-            raise MfaError(409, "mfa_already_enabled", "Two-factor authentication is already on")
+            raise CredentialError(409, "mfa_already_enabled", "Two-factor authentication is already on")
         tenant = await tx.get(Tenant, principal.tenant_id)
         assert tenant is not None
         context = secret_context(user.tenant_id, user.id)
         user.totp_secret_enc = services.keyring.encrypt(secret, context=context)
         user.totp_last_step = None
-        await _audit(services, tx, principal, "auth.mfa.setup", now=now)
+        await audit_own_change(services, tx, principal, "auth.mfa.setup", now=now)
         account = f"{tenant.slug}/{user.email}"
     uri = totp.provisioning_uri(secret, account=account, issuer=ISSUER)
     return Enrolment(secret, uri, segno.make_qr(uri, error="m").svg_data_uri(scale=5, border=2))
@@ -218,11 +150,11 @@ async def enable(
     reauth_failed = False
     revoked = 0
     async with services.db.tenant_tx(principal.tenant_id) as tx:
-        user = await _own_user(tx, principal)
+        user = await own_user(tx, principal)
         if user.totp_enabled_at is not None:
-            raise MfaError(409, "mfa_already_enabled", "Two-factor authentication is already on")
+            raise CredentialError(409, "mfa_already_enabled", "Two-factor authentication is already on")
         if user.totp_secret_enc is None:
-            raise MfaError(409, "mfa_not_set_up", "Start the set-up first")
+            raise CredentialError(409, "mfa_not_set_up", "Start the set-up first")
         locked = user.locked_until is not None and user.locked_until > now
         if locked or not verify_password(user.password_hash, password):
             await record_failure(services, tx, user, now=now, ip=ip, locked=locked, action="auth.mfa.enable")
@@ -230,17 +162,19 @@ async def enable(
         elif not _accept_code(services, user, code, now=now):
             # The user holds the secret, so a wrong code here is a typo or a clock that is off,
             # not a guess: it is rate limited but does not count toward the lockout.
-            raise MfaError(422, "invalid_code", "The code does not match: check the device clock")
+            raise CredentialError(422, "invalid_code", "The code does not match: check the device clock")
         else:
             user.totp_enabled_at = now
             session = await tx.get(UserSession, principal.session_id, with_for_update=True)
             assert session is not None
             session.mfa_verified = True
             revoked = await revoke_sessions(tx, user.id, now=now, keep=principal.session_id)
-            await _audit(services, tx, principal, "auth.mfa.enable", now=now,
+            await audit_own_change(services, tx, principal, "auth.mfa.enable", now=now,
                          details={"factor": FACTOR, "sessions_revoked": revoked})  # fmt: skip
     if reauth_failed:
-        raise MfaError(403, "reauthentication_failed", "Wrong password, or the account is temporarily locked")
+        raise CredentialError(
+            403, "reauthentication_failed", "Wrong password, or the account is temporarily locked"
+        )
     return revoked
 
 
@@ -251,13 +185,13 @@ async def disable(
     now = services.clock.now()
     failed = False
     async with services.db.tenant_tx(principal.tenant_id) as tx:
-        user = await _own_user(tx, principal)
+        user = await own_user(tx, principal)
         if user.totp_enabled_at is None:
-            raise MfaError(409, "mfa_not_enabled", "Two-factor authentication is off")
+            raise CredentialError(409, "mfa_not_enabled", "Two-factor authentication is off")
         tenant = await tx.get(Tenant, principal.tenant_id)
         assert tenant is not None
         if tenant.mfa_required:
-            raise MfaError(
+            raise CredentialError(
                 409, "mfa_required_by_tenant", "Your organization requires two-factor authentication"
             )
         locked = user.locked_until is not None and user.locked_until > now
@@ -274,11 +208,15 @@ async def disable(
             await tx.execute(
                 update(UserSession).where(UserSession.user_id == user.id).values(mfa_verified=False)
             )
-            await _audit(services, tx, principal, "auth.mfa.disable", now=now, details={"factor": FACTOR})
+            await audit_own_change(
+                services, tx, principal, "auth.mfa.disable", now=now, details={"factor": FACTOR}
+            )
             await weakened_event(
                 tx, tenant_id=principal.tenant_id, now=now, subject=user.email,
                 title="Two-factor authentication turned off",
                 description="The user turned off their own second factor.",
             )  # fmt: skip
     if failed:
-        raise MfaError(403, "reauthentication_failed", "Wrong password or code, or the account is locked")
+        raise CredentialError(
+            403, "reauthentication_failed", "Wrong password or code, or the account is locked"
+        )

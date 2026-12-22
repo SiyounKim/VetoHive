@@ -6,7 +6,7 @@ import { createContext, useContext, useEffect, useMemo, type ReactNode } from "r
 import { useApi } from "@/lib/use-api";
 import type { Approval, Tenant } from "@/lib/types";
 import { fmtDateTime } from "@/lib/format";
-import { ACCOUNT_PATH, heldBackFrom } from "@/lib/mfa";
+import { ACCOUNT_PATH, heldBackFrom, requiredStep, type RequiredStep } from "@/lib/account";
 import { useAuth } from "./auth";
 import { Icon, StatusGlyph } from "./icons";
 import { DisplaySettings } from "./theme";
@@ -56,6 +56,17 @@ const NAV: { section: string; items: NavItem[] }[] = [
   },
 ];
 
+const STEP_BANNER: Record<RequiredStep, { title: string; text: string }> = {
+  password: {
+    title: "Choose your own password",
+    text: "whoever set up your account knows the current one. Change it to use the console.",
+  },
+  second_factor: {
+    title: "Two-factor authentication required",
+    text: "your organization requires it. Set it up to use the console.",
+  },
+};
+
 // Lets pages refresh what the shell shows (the kill-switch banner, the pending-approvals count)
 // right after an action, instead of waiting for the next poll.
 const ShellContext = createContext<{ refreshTenant: () => void; refreshApprovals: () => void }>({
@@ -80,16 +91,15 @@ export function Shell({ children }: { children: ReactNode }) {
   const { user, can, logout } = useAuth();
   const pathname = usePathname();
   const router = useRouter();
-  // The tenant requires a second factor this session has not passed: only the account page works.
-  const setupRequired = user.mfa.setup_required;
-  const heldBack = heldBackFrom(pathname, setupRequired);
+  const step = requiredStep(user); // while there is one, only the account page works
+  const heldBack = heldBackFrom(pathname, step);
   useEffect(() => {
     if (heldBack) router.replace(ACCOUNT_PATH);
   }, [heldBack, router]);
-  const visible = (item: NavItem) => (item.permission === null ? true : !setupRequired && can(item.permission));
-  const tenant = useApi<Tenant>(!setupRequired && can("metrics:read") ? "/v1/admin/tenant" : null, undefined, { refreshMs: 30_000 });
+  const visible = (item: NavItem) => (item.permission === null ? true : !step && can(item.permission));
+  const tenant = useApi<Tenant>(!step && can("metrics:read") ? "/v1/admin/tenant" : null, undefined, { refreshMs: 30_000 });
   const pending = useApi<{ approvals: Approval[] }>(
-    !setupRequired && can("approvals:read") ? "/v1/admin/approvals" : null,
+    !step && can("approvals:read") ? "/v1/admin/approvals" : null,
     { status: "pending", limit: 200 },
     { refreshMs: 20_000 },
   );
@@ -177,11 +187,11 @@ export function Shell({ children }: { children: ReactNode }) {
             Sign out
           </Button>
         </header>
-        {setupRequired && (
-          <div role="region" aria-label="Two-factor authentication required" className="flex flex-wrap items-center gap-2 border-b border-line bg-raised px-6 py-2 text-sm text-ink">
+        {step && (
+          <div role="region" aria-label={STEP_BANNER[step].title} className="flex flex-wrap items-center gap-2 border-b border-line bg-raised px-6 py-2 text-sm text-ink">
             <StatusGlyph tone="warning" className="h-4 w-4" />
-            <strong className="font-semibold">Two-factor authentication required:</strong>
-            <span>your organization requires it. Set it up to use the console.</span>
+            <strong className="font-semibold">{STEP_BANNER[step].title}:</strong>
+            <span>{STEP_BANNER[step].text}</span>
           </div>
         )}
         <main id="main" tabIndex={-1} className="mx-auto max-w-[1400px] px-6 py-6 outline-none">

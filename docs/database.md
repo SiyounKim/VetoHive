@@ -153,6 +153,7 @@ what they point to and so writes stay cheap: `security_events.tool_call_id`,
 | `0008_event_outbox` | `event_outbox` (with its row-level security), the `security_events_outbox` trigger that fills it, and the two `hb_auth` functions its worker uses |
 | `0009_tool_call_outcomes` | The `rejected` status, `tool_calls.upstream_status`, `tool_calls.idempotency_key_sha256` and its unique index `uq_tool_calls_agent_idempotency_key` |
 | `0010_agent_exposures` | `agent_exposures` (with its row-level security). It starts empty: what an agent took in before the migration counts only in the session that took it in |
+| `0011_password_change` | `users.password_change_required` and `users.password_expires_at`. Every existing user has to choose a new password; the old ones still sign in and do not expire |
 
 Apply them with `honeybee migrate` (the Compose `migrate` service runs it as `honeybee_owner`
 before the API starts). Each migration has a downgrade; downgrading `0002` removes the
@@ -257,6 +258,8 @@ Dashboard users: the tenant's security team, not the end users agents act for.
 | `email` | varchar(320) | no |  |
 | `display_name` | varchar(200) | no |  |
 | `password_hash` | text | no | Argon2id |
+| `password_change_required` | boolean | no | Someone other than the user chose the password: the API refuses every admin route until the user replaces it ([ADR-0012](adr/0012-temporary-passwords.md)). Defaults to true |
+| `password_expires_at` | timestamptz | yes | When a temporary password stops working; null for the user's own, and for the passwords from before migration 0011 |
 | `roles` | text[] | no | Dashboard roles ([api.md](api.md#role-permissions)) |
 | `status` | varchar(16) | no |  |
 | `external_subject` | varchar(256) | yes | The person's subject in delegation tokens, used to refuse self-approval |

@@ -22,11 +22,18 @@ permission on every request, so a hand-crafted request gets the same answer as a
 | | Audit log | The hash-chained audit trail, with on-demand chain verification | `audit:read` |
 | Analyze | Usage and cost | Tool calls and LLM tokens per UTC day, estimated LLM cost by agent and by model | `metrics:read` |
 | | Detection | Findings by source (detectors and deterministic controls), why tool calls were denied, LLM proxy outcomes, and the share of analyst-labelled findings that were confirmed, with a 95% Wilson interval | `metrics:read` |
-| Administer | Users | Create users, change roles, disable or enable accounts, see who has a second factor and reset a lost one | `users:manage` |
+| Administer | Users | Create users with a temporary password, change roles, disable or enable accounts, reset a forgotten password, see who has a second factor and reset a lost one | `users:manage` |
 | | Tenant | Organization details, the tenant-wide kill switch, the two-factor requirement, and how long each kind of record is kept (retention windows) | `metrics:read`, `tenant:kill_switch`, `tenant:manage`; `audit:read` to see the retention windows |
-| | Account security | Turn the user's own second factor on (QR code or key, then the password and a code) or off | any signed-in user |
+| | Account security | Change the user's own password; turn their second factor on (QR code or key, then the password and a code) or off | any signed-in user |
 
 While the kill switch is engaged, every page shows a banner with the reason.
+
+**First sign-in.** A user signs in with the temporary password an administrator gave them and sees
+only Account security, with a banner, until they have chosen their own. The API refuses every admin
+route to such a session (`403 password_change_required`), so here too the dashboard's hold is a
+convenience ([ADR-0012](adr/0012-temporary-passwords.md)). When a session that is already open starts
+to be held back, for example because an administrator has just required a second factor, the first
+refused request takes the user to the same page.
 
 **Two-factor sign-in.** For a user with a second factor, sign-in asks for the code from the
 authenticator app after the password. While the tenant requires a second factor, a user
@@ -73,6 +80,7 @@ flowchart LR
 | Untrusted text | Agent justifications, tool arguments, evidence and documents are shown in a dashed *untrusted* frame. They are never turned into links |
 | Invisible characters | Bidi overrides (Trojan Source), zero-width characters, tag characters (ASCII smuggling), variation selectors and C0/C1 controls are shown as visible `⟨U+…⟩` markers, with a count. Untrusted blocks are laid out left-to-right and bidi-isolated |
 | Approver manipulation | The approval header shows the risk level and the number of manipulation signals the detectors found in the justification, so pressure ("CEO says skip review") is flagged next to the request |
+| Temporary passwords | A new user's password can be generated: 20 random characters (99 bits) from the browser's cryptographic generator, without look-alikes. It is readable while the administrator sets it and once afterwards, because they have to pass it on, and it is kept only in the page's memory. Fields for one's own password are masked and marked for password managers |
 | Second factor | The secret is shown once, as a QR code drawn on the server (an SVG data URI, allowed by `img-src data:`) and as a key, and kept only in the page's memory. The sign-in challenge is held in memory too, never stored. Codes are typed with `autocomplete="one-time-code"` |
 | CSRF | State-changing requests carry `X-CSRF-Token`. The token comes from `/v1/auth/me` and is held in memory only, never in storage or cookies. The cookie is `SameSite=Strict` |
 | Open redirect | The `next` parameter on the sign-in page accepts same-origin paths only. Absolute URLs, `//host`, backslashes, control characters, `/login` and `/v1/…` all fall back to `/` |
@@ -175,7 +183,10 @@ It checks:
 - audit chain verification, the kill switch banner, the sign-in page's headers and error
   wording, and the post-login redirect;
 - two-factor sign-in, end to end: a new user turns it on from the QR code's key, signs in with
-  a code (a wrong code is refused), and an administrator's reset signs them out.
+  a code (a wrong code is refused), and an administrator's reset signs them out;
+- a first sign-in, end to end: an administrator creates a user with a generated password, the user
+  can do nothing before replacing it, a common password is refused, and a reset signs the user out
+  and starts over.
 
 The kill-switch test runs last because it cancels pending approvals.
 
@@ -225,7 +236,8 @@ repository's own code, and is not part of the built server.
 
 - No single sign-on, no WebAuthn and no recovery codes (RR-7). Sign-in is tenant slug, e-mail
   and password, with lockout and throttling, then a TOTP code where the user has one.
-- Users cannot change their password.
+- No reset link for a forgotten password: Honeybee sends no e-mail, so an administrator sets a
+  temporary one.
 - English only. Times are shown in UTC only.
 - The UI polls every 15–30 seconds, pausing while the tab is hidden. It does not stream.
 - Without a trusted reverse proxy, all sign-ins share one per-IP throttle bucket (RR-22).

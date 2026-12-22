@@ -2,7 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
-import { api, ApiError, onUnauthorized, setCsrfToken } from "@/lib/api";
+import { api, ApiError, onHeldBack, onUnauthorized, setCsrfToken } from "@/lib/api";
 import { can } from "@/lib/perms";
 import type { Me, Session } from "@/lib/types";
 import { Button } from "./ui";
@@ -11,7 +11,7 @@ interface AuthValue {
   user: Me;
   can: (permission: string) => boolean;
   logout: () => Promise<void>;
-  /** Reload the user, for example after their second factor changed. */
+  /** Reload the user, for example after their password or second factor changed. */
   refresh: () => Promise<void>;
 }
 
@@ -69,6 +69,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setCsrfToken(session.csrf_token);
     setUser(session.user);
   }, []);
+
+  // For example, an administrator has just required a second factor: the reloaded user says so, and
+  // the shell opens the account page. Several requests can be refused at once; one reload will do.
+  useEffect(() => {
+    let reloading = false;
+    return onHeldBack(() => {
+      if (reloading) return;
+      reloading = true;
+      void refresh()
+        .catch(() => {})
+        .finally(() => {
+          reloading = false;
+        });
+    });
+  }, [refresh]);
 
   const logout = useCallback(async () => {
     try {

@@ -341,7 +341,7 @@ async def open_world(
     password = secrets.token_urlsafe(18)
     tenant = await provision_tenant(
         owner_db, svc.audit, slug=slug, name=f"Evaluation tenant ({arch.title})", admin_email=admin_email,
-        admin_password=password, clock=svc.clock,
+        admin_password=password, temporary_password_hours=None, clock=svc.clock,
     )  # fmt: skip
     app = create_app(settings, svc)
     try:

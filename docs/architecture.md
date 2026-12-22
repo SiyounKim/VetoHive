@@ -110,14 +110,14 @@ Shared pieces:
 
 | Package | What it holds |
 |---|---|
-| `honeybee/auth/` | Agent API keys, dashboard users and sessions, the TOTP second factor (`mfa.py`, [ADR-0010](adr/0010-totp-second-factor.md)), role-based access control |
-| `honeybee/security/` | AES-256-GCM encryption, keyed hashes, user-context (delegation) tokens, decision receipts, password hashing, TOTP codes (RFC 6238) |
+| `honeybee/auth/` | Agent API keys, dashboard users and sessions, their passwords (`passwords.py`, [ADR-0012](adr/0012-temporary-passwords.md)) and the TOTP second factor (`mfa.py`, [ADR-0010](adr/0010-totp-second-factor.md)), role-based access control |
+| `honeybee/security/` | AES-256-GCM encryption, keyed hashes, user-context (delegation) tokens, decision receipts, password strength and hashing, TOTP codes (RFC 6238) |
 | `honeybee/db/` | Models and tenant-scoped transactions under row-level security |
 | `honeybee/audit.py` | The per-tenant HMAC chain |
 | `honeybee/ratelimit.py` | Rate limits in Valkey, with an in-process fallback |
 | `honeybee/egress.py` | Outbound HTTP pinned to a checked address, for connectors and webhooks |
 | `honeybee/telemetry.py`, `metrics.py`, `logs.py` | Traces, Prometheus metrics and logs, all without content |
-| `honeybee/cli.py` | `serve`, `migrate`, `create-tenant`, `verify-audit`, `prune`, `reset-mfa`, `gen-secrets` |
+| `honeybee/cli.py` | `serve`, `migrate`, `create-tenant`, `verify-audit`, `prune`, `reset-password`, `reset-mfa`, `gen-secrets` |
 | `honeybee/retention.py` | Retention windows and the pruning run |
 
 Two packages sit beside the product: `honeybee_demo` (synthetic protected services, the demo

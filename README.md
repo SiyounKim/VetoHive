@@ -66,7 +66,7 @@ docker compose up -d --build --wait
 docker compose run --rm ops create-tenant --slug acme --name "Acme" --admin-email admin@acme.example --admin-password-file /run/secrets/tenant_admin_password
 ```
 
-Then sign in at <http://127.0.0.1:3000> with organisation `acme`, that e-mail address, and the password in `deploy/secrets/tenant_admin_password`. Everything listens on 127.0.0.1 only.
+Then sign in at <http://127.0.0.1:3000> with organisation `acme`, that e-mail address, and the password in `deploy/secrets/tenant_admin_password`. The console asks you to choose your own password first. Everything listens on 127.0.0.1 only.
 
 - [deployment.md](docs/deployment.md) covers agents, resources, TLS and the observability overlay.
 - [demo-scenario.md](docs/demo-scenario.md) runs the synthetic Acme Retail attack scenario end to end.

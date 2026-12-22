@@ -4,10 +4,11 @@ import { useState, type FormEvent } from "react";
 import { useAuth } from "@/components/auth";
 import { StateBadge, StatusBadge } from "@/components/badges";
 import { ConfirmDialog } from "@/components/dialog";
-import { Button, Card, Chips, ErrorBanner, Field, Input, Loading, Notice, PageHeader, Refetch, Table, Td } from "@/components/ui";
+import { Button, Card, Chips, ErrorBanner, Field, Input, Loading, Mono, Notice, PageHeader, Refetch, Table, Td } from "@/components/ui";
 import { api, apiPath } from "@/lib/api";
 import { useApi } from "@/lib/use-api";
-import { fmtRelative, humanize } from "@/lib/format";
+import { fmtDateTime, fmtRelative, humanize } from "@/lib/format";
+import { generatePassword, passwordNote } from "@/lib/password";
 import { ROLES, type User } from "@/lib/types";
 
 const ROLE_HELP: Record<(typeof ROLES)[number], string> = {
@@ -41,7 +42,35 @@ function RolePicker({ value, onChange }: { value: string[]; onChange: (roles: st
   );
 }
 
-function CreateUser({ onCreated }: { onCreated: (u: User) => void }) {
+/** Readable on purpose: the administrator has to pass it on. */
+function TemporaryPassword({ value, onChange }: { value: string; onChange: (password: string) => void }) {
+  return (
+    <div className="flex flex-col items-start gap-2">
+      <Field
+        label="Temporary password"
+        hint="Pass it on over a channel you trust. It expires, and the user has to choose their own at the next sign-in."
+        className="w-full"
+      >
+        <Input
+          required
+          minLength={12}
+          maxLength={1024}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          autoComplete="off"
+          autoCapitalize="none"
+          spellCheck={false}
+          className="font-mono"
+        />
+      </Field>
+      <Button size="sm" onClick={() => onChange(generatePassword())}>
+        Generate a password
+      </Button>
+    </div>
+  );
+}
+
+function CreateUser({ onCreated }: { onCreated: (u: User, password: string) => void }) {
   const [email, setEmail] = useState("");
   const [name, setName] = useState("");
   const [password, setPassword] = useState("");
@@ -59,7 +88,7 @@ function CreateUser({ onCreated }: { onCreated: (u: User) => void }) {
       setName("");
       setPassword("");
       setRoles(["viewer"]);
-      onCreated(user);
+      onCreated(user, password);
     } catch (err) {
       setError(err);
     } finally {
@@ -76,9 +105,7 @@ function CreateUser({ onCreated }: { onCreated: (u: User) => void }) {
         <Field label="Display name">
           <Input required maxLength={200} value={name} onChange={(e) => setName(e.target.value)} autoComplete="off" />
         </Field>
-        <Field label="Initial password" hint="At least 12 characters; common and weak passwords are refused. Share it out of band.">
-          <Input type="password" required minLength={12} maxLength={1024} value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" />
-        </Field>
+        <TemporaryPassword value={password} onChange={setPassword} />
         <RolePicker value={roles} onChange={setRoles} />
         <ErrorBanner error={error} title="Could not add the user" />
         <Button type="submit" variant="primary" disabled={busy || roles.length === 0}>
@@ -92,26 +119,42 @@ function CreateUser({ onCreated }: { onCreated: (u: User) => void }) {
 type Pending =
   | { kind: "roles"; user: User }
   | { kind: "status"; user: User; to: "active" | "disabled" }
+  | { kind: "password_reset"; user: User }
   | { kind: "mfa_reset"; user: User };
+
+interface Done {
+  text: string;
+  /** Shown once, so that the administrator can pass it on. Kept in this page's memory only. */
+  password?: string;
+}
+
+function handedOver(user: User, password: string): Done {
+  return { text: `${user.email} can sign in with this password until ${fmtDateTime(user.password_expires_at)}. It is not shown again:`, password };
+}
 
 export default function UsersPage() {
   const { user: me } = useAuth();
   const { data, error, loading, reload } = useApi<{ users: User[] }>("/v1/admin/users");
   const [pending, setPending] = useState<Pending | null>(null);
   const [roles, setRoles] = useState<string[]>([]);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [password, setPassword] = useState("");
+  const [notice, setNotice] = useState<Done | null>(null);
 
   async function perform() {
     if (!pending) return;
     if (pending.kind === "roles") {
       await api.patch(apiPath`/v1/admin/users/${pending.user.id}`, { roles });
-      setNotice(`Roles updated for ${pending.user.email}.`);
+      setNotice({ text: `Roles updated for ${pending.user.email}.` });
     } else if (pending.kind === "status") {
       await api.patch(apiPath`/v1/admin/users/${pending.user.id}`, { status: pending.to });
-      setNotice(`${pending.user.email} is ${pending.to}.`);
+      setNotice({ text: `${pending.user.email} is ${pending.to}.` });
+    } else if (pending.kind === "password_reset") {
+      const user = await api.post<User>(apiPath`/v1/admin/users/${pending.user.id}/password/reset`, { password });
+      setNotice(handedOver(user, password));
+      setPassword("");
     } else {
       await api.post(apiPath`/v1/admin/users/${pending.user.id}/mfa/reset`);
-      setNotice(`${pending.user.email} has no second factor now and was signed out.`);
+      setNotice({ text: `${pending.user.email} has no second factor now and was signed out.` });
     }
     reload();
   }
@@ -122,7 +165,17 @@ export default function UsersPage() {
         title="Users"
         description="People who can sign in to this console. Roles separate duties: approvers cannot change policy, policy authors cannot activate it."
       />
-      {notice && <Notice tone="success">{notice}</Notice>}
+      {notice && (
+        <Notice tone="success">
+          {notice.text}
+          {notice.password && (
+            <>
+              {" "}
+              <Mono>{notice.password}</Mono>
+            </>
+          )}
+        </Notice>
+      )}
       <ErrorBanner error={error} title="Could not load users" />
       <div className="grid gap-4 2xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
         <div>
@@ -146,6 +199,7 @@ export default function UsersPage() {
                           <StateBadge state={u.status} />
                           {u.locked && <StateBadge state="suspended" label="Locked out" />}
                         </span>
+                        {u.password_change_required && <div className="mt-1 text-xs text-ink-2">{passwordNote(u)}</div>}
                       </Td>
                       <Td className="whitespace-nowrap">
                         {u.mfa_enabled ? <StatusBadge tone="good" label="On" /> : <span className="text-ink-2">Off</span>}
@@ -170,6 +224,15 @@ export default function UsersPage() {
                             >
                               {u.status === "active" ? "Disable…" : "Enable…"}
                             </Button>
+                            <Button
+                              size="sm"
+                              onClick={() => {
+                                setPassword(generatePassword());
+                                setPending({ kind: "password_reset", user: u });
+                              }}
+                            >
+                              Reset password…
+                            </Button>
                             {u.mfa_enabled && (
                               <Button size="sm" onClick={() => setPending({ kind: "mfa_reset", user: u })}>
                                 Reset two-factor…
@@ -186,8 +249,8 @@ export default function UsersPage() {
           )}
         </div>
         <CreateUser
-          onCreated={(u) => {
-            setNotice(`${u.email} can now sign in.`);
+          onCreated={(u, temporary) => {
+            setNotice(handedOver(u, temporary));
             reload();
           }}
         />
@@ -199,25 +262,36 @@ export default function UsersPage() {
             ? `Roles for ${pending.user.email}`
             : pending?.kind === "status"
               ? `${pending.to === "disabled" ? "Disable" : "Enable"} ${pending.user.email}?`
-              : pending?.kind === "mfa_reset"
-                ? `Reset two-factor authentication for ${pending.user.email}?`
-                : ""
+              : pending?.kind === "password_reset"
+                ? `Reset the password of ${pending.user.email}?`
+                : pending?.kind === "mfa_reset"
+                  ? `Reset two-factor authentication for ${pending.user.email}?`
+                  : ""
         }
         confirmLabel={
           pending?.kind === "roles"
             ? "Save roles"
-            : pending?.kind === "mfa_reset"
+            : pending?.kind === "password_reset" || pending?.kind === "mfa_reset"
               ? "Reset"
               : pending?.kind === "status" && pending.to === "disabled"
                 ? "Disable"
                 : "Enable"
         }
-        variant={(pending?.kind === "status" && pending.to === "disabled") || pending?.kind === "mfa_reset" ? "danger" : "primary"}
+        variant={pending?.kind === "roles" || (pending?.kind === "status" && pending.to === "active") ? "primary" : "danger"}
         onConfirm={perform}
         onClose={() => setPending(null)}
       >
         {pending?.kind === "roles" && <RolePicker value={roles} onChange={setRoles} />}
         {pending?.kind === "status" && pending.to === "disabled" && "The user is signed out and cannot sign in until re-enabled."}
+        {pending?.kind === "password_reset" && (
+          <div className="flex flex-col gap-3">
+            <p>
+              For a forgotten password. The user is signed out, a lockout ends, and a second factor stays on. Confirm who is asking
+              before you reset. Security analysts see an event.
+            </p>
+            <TemporaryPassword value={password} onChange={setPassword} />
+          </div>
+        )}
         {pending?.kind === "mfa_reset" &&
           "For a lost device. The user is signed out, signs in next time with their password alone and, if the tenant requires it, sets up a new second factor. Confirm who is asking before you reset: anyone who knows the password can then sign in. Security analysts see an event."}
       </ConfirmDialog>

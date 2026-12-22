@@ -122,6 +122,7 @@ async def demo(database: Database, owner_database: Database) -> AsyncIterator[De
             name="Acme Retail (synthetic)",
             admin_email=f"admin@{slug}.example",
             admin_password=ADMIN_PASSWORD,
+            temporary_password_hours=None,
             clock=svc.clock,
         )
         return slug

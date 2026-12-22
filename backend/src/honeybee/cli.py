@@ -5,6 +5,8 @@
 * ``create-tenant``  provision a tenant and its first administrator
 * ``verify-audit``   recompute a tenant's audit HMAC chain
 * ``prune``          delete records older than each tenant's retention windows (RR-36)
+* ``reset-password`` give a dashboard user a temporary password (break-glass)
+* ``reset-mfa``      remove a dashboard user's second factor (break-glass)
 * ``gen-secrets``    print fresh random keys for a production environment file
 """
 
@@ -74,6 +76,17 @@ def cmd_migrate(_: argparse.Namespace) -> None:
     print("migrations applied")
 
 
+def _new_password(path: str | None, *, prompt: str, option: str) -> str:
+    """From a file or the terminal, never from the command line, where other processes can see it."""
+    if path:
+        with open(path, encoding="utf-8") as fh:
+            return fh.read().strip()
+    try:
+        return getpass.getpass(f"{prompt} (min 12 chars): ")
+    except EOFError:  # no terminal, e.g. `docker compose run -T`
+        sys.exit(f"no terminal to read the password from; pass {option}")
+
+
 async def _create_tenant(args: argparse.Namespace, password: str) -> None:
     from honeybee.audit import AuditLogger
     from honeybee.bootstrap import provision_tenant
@@ -89,26 +102,31 @@ async def _create_tenant(args: argparse.Namespace, password: str) -> None:
             name=args.name,
             admin_email=args.admin_email,
             admin_password=password,
+            temporary_password_hours=None if args.no_password_change else settings.temporary_password_hours,
             plan=args.plan,
         )
     finally:
         await db.dispose()
     print(f"tenant {args.slug} created: id={result.tenant_id} admin_user={result.admin_user_id}")
+    if not args.no_password_change:
+        print(
+            "the administrator has to choose their own password at the first sign-in, "
+            f"within {settings.temporary_password_hours} hours"
+        )
 
 
 def cmd_create_tenant(args: argparse.Namespace) -> None:
     from sqlalchemy.exc import IntegrityError
 
-    if args.admin_password_file:
-        with open(args.admin_password_file, encoding="utf-8") as fh:
-            password = fh.read().strip()
-    else:
-        try:
-            password = getpass.getpass("Administrator password (min 12 chars): ")
-        except EOFError:  # no terminal, e.g. `docker compose run -T`
-            sys.exit("no terminal to read the password from; pass --admin-password-file")
+    from honeybee.security.passwords import WeakPasswordError
+
+    password = _new_password(
+        args.admin_password_file, prompt="Administrator password", option="--admin-password-file"
+    )
     try:
         asyncio.run(_create_tenant(args, password))
+    except WeakPasswordError as exc:
+        sys.exit(f"create-tenant: {exc}")
     except IntegrityError:
         sys.exit(f"tenant {args.slug!r} already exists; nothing was changed")
 
@@ -170,13 +188,76 @@ def cmd_prune(args: argparse.Namespace) -> None:
     sys.exit(asyncio.run(_prune(args)))
 
 
+async def _reset_password(tenant_id: uuid.UUID, email: str, password: str) -> dict[str, object] | None:
+    from datetime import UTC, datetime
+
+    from sqlalchemy import select
+
+    from honeybee.audit import AuditLogger
+    from honeybee.auth.passwords import set_temporary_password
+    from honeybee.db.models import User
+    from honeybee.db.session import Database
+    from honeybee.security.passwords import hash_password
+
+    settings = get_settings()
+    # The application role is enough: row-level security confines the change to this tenant.
+    db = Database(settings.database_url.get_secret_value(), pool_size=1, max_overflow=0)
+    audit = AuditLogger({1: settings.audit_hmac_key.get_secret_value().encode()})
+    now = datetime.now(UTC)
+    try:
+        async with db.tenant_tx(tenant_id) as tx:
+            user = (
+                await tx.execute(select(User).where(User.email == email.strip().lower()).with_for_update())
+            ).scalar_one_or_none()
+            if user is None:
+                return None
+            password_hash = hash_password(password, context=(user.email, user.display_name))
+            revoked = await set_temporary_password(
+                tx, user, password_hash, now=now, hours=settings.temporary_password_hours,
+                title="Password reset from the CLI",
+                description="An operator set a temporary password with honeybee reset-password.",
+            )  # fmt: skip
+            assert user.password_expires_at is not None
+            expires_at = user.password_expires_at.isoformat()
+            await audit.append(
+                tx,
+                tenant_id=tenant_id,
+                actor_type="system",
+                actor_id="system:cli",
+                action="user.password.reset",
+                target_type="user",
+                target_id=str(user.id),
+                occurred_at=now,
+                details={"expires_at": expires_at, "sessions_revoked": revoked},
+            )
+            return {"user_id": str(user.id), "expires_at": expires_at, "sessions_revoked": revoked}
+    finally:
+        await db.dispose()
+
+
+def cmd_reset_password(args: argparse.Namespace) -> None:
+    import json
+
+    from honeybee.security.passwords import WeakPasswordError
+
+    password = _new_password(args.password_file, prompt="Temporary password", option="--password-file")
+    try:
+        result = asyncio.run(_reset_password(uuid.UUID(args.tenant_id), args.email, password))
+    except WeakPasswordError as exc:
+        sys.exit(f"reset-password: {exc}")
+    if result is None:
+        sys.exit(f"reset-password: no user {args.email!r} in tenant {args.tenant_id}; nothing was changed")
+    print(json.dumps(result, sort_keys=True))
+
+
 async def _reset_mfa(tenant_id: uuid.UUID, email: str) -> dict[str, object] | None:
     from datetime import UTC, datetime
 
     from sqlalchemy import select
 
     from honeybee.audit import AuditLogger
-    from honeybee.auth.mfa import clear_factor, revoke_sessions, weakened_event
+    from honeybee.auth.credentials import revoke_sessions, weakened_event
+    from honeybee.auth.mfa import clear_factor
     from honeybee.db.models import User
     from honeybee.db.session import Database
 
@@ -260,6 +341,11 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--name", required=True)
     p.add_argument("--admin-email", required=True)
     p.add_argument("--admin-password-file", help="read the password from a file instead of prompting")
+    p.add_argument(
+        "--no-password-change",
+        action="store_true",
+        help="the administrator chose this password: do not ask for a new one at the first sign-in",
+    )
     p.add_argument("--plan", default="trial")
     p.set_defaults(func=cmd_create_tenant)
 
@@ -272,6 +358,12 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--limit", type=int, default=50_000, help="most rows of each kind per tenant and run")
     p.add_argument("--dry-run", action="store_true", help="count what would be deleted, delete nothing")
     p.set_defaults(func=cmd_prune)
+
+    p = sub.add_parser("reset-password", help="give a dashboard user a temporary password (break-glass)")
+    p.add_argument("--tenant-id", required=True)
+    p.add_argument("--email", required=True)
+    p.add_argument("--password-file", help="read the password from a file instead of prompting")
+    p.set_defaults(func=cmd_reset_password)
 
     p = sub.add_parser("reset-mfa", help="remove a dashboard user's second factor (break-glass)")
     p.add_argument("--tenant-id", required=True)

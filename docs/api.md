@@ -302,10 +302,11 @@ JSON-RPC 2.0 over the MCP Streamable HTTP transport, with JSON responses (no eve
 
 | Route | Credential | Purpose |
 |---|---|---|
-| `POST /v1/auth/login` | public | `{"tenant", "email", "password"}`. For a user without a second factor, sets the `hb_session` cookie and returns `csrf_token` and the user. For a user with one, sets no cookie and returns `{"code_required": true, "factor": "totp", "challenge", "expires_in": 300}` for the next route. Five failures lock the account for 15 minutes; sign-ins are also limited per client address (T29, T65) |
+| `POST /v1/auth/login` | public | `{"tenant", "email", "password"}`. For a user without a second factor, sets the `hb_session` cookie and returns `csrf_token` and the user. For a user with one, sets no cookie and returns `{"code_required": true, "factor": "totp", "challenge", "expires_in": 300}` for the next route. Five failures lock the account for 15 minutes; sign-ins are also limited per client address (T29, T65). A temporary password that was not replaced in time is `401 password_expired`; anything else that is wrong is `401 invalid_credentials` |
 | `POST /v1/auth/login/code` | public | `{"tenant", "challenge", "code"}`: the challenge from the password step and a code from the user's authenticator app. Signs in like a password-only sign-in. A wrong code counts toward the same lockout as a wrong password (`401 invalid_credentials`), and five wrong codes raise a high-severity event. An unknown, expired or used challenge, or one for another tenant, is `401 challenge_invalid`: start again with the password. Limited per client address and per challenge |
 | `POST /v1/auth/logout` | session | Revokes the session server-side and clears the cookie |
-| `GET /v1/auth/me` | session | The signed-in user, with `mfa` (`enabled`, `verified`, `required`, `setup_required`), and a fresh `csrf_token` |
+| `GET /v1/auth/me` | session | The signed-in user, with `password_change_required` and `mfa` (`enabled`, `verified`, `required`, `setup_required`), and a fresh `csrf_token` |
+| `POST /v1/auth/password` | session | `{"current_password", "new_password"}`: replaces the user's own password and signs out their other sessions (`sessions_revoked`). A wrong current password is `403 reauthentication_failed` and counts toward the lockout. The new one is refused if it is easy to guess (`422 weak_password`, with the reason) or the same as the current one (`422 password_unchanged`). At most 10 calls a minute per user |
 | `POST /v1/auth/mfa/setup` | session | A new TOTP secret for the signed-in user: `secret` (base32), `otpauth_uri` and `qr_svg` (an SVG data URI). Shown once, and nothing changes until `/v1/auth/mfa/enable`; calling again replaces it. `409 mfa_already_enabled` if the user already has a second factor |
 | `POST /v1/auth/mfa/enable` | session | `{"password", "code"}`: turns the second factor on when the password and a code from the new secret match. The current session counts as verified and the user's other sessions are signed out (`sessions_revoked`). A wrong password is `403 reauthentication_failed` and counts toward the lockout; a wrong code is `422 invalid_code` |
 | `POST /v1/auth/mfa/disable` | session | `{"password", "code"}`: turns the user's own second factor off. Both must match, and a wrong one counts toward the lockout (`403 reauthentication_failed`). Refused with `409 mfa_required_by_tenant` while the tenant requires a second factor. Raises a medium `authentication_weakened` event |
@@ -315,6 +316,14 @@ early or late for clock drift. A code is accepted once: after a sign-in with the
 step, that code and every earlier one are refused. The secret is stored encrypted, bound to
 the tenant and user ([database.md](database.md#users)). The `/v1/auth/mfa/*` routes share a
 limit of 10 calls a minute per user.
+
+**Passwords that someone else chose.** While `password_change_required` is true, a session reaches
+only the `/v1/auth/*` routes: every `/v1/admin/*` route answers `403 password_change_required` until
+the user has replaced the password. That is the case after an administrator created the user or reset
+the password, after `honeybee create-tenant` and `reset-password`, and for every user who existed
+before H3. A new password needs 12 characters, 6 different ones, and to be hard to guess for someone
+who knows the user's name and e-mail address. Design and residual risks:
+[ADR-0012](adr/0012-temporary-passwords.md).
 
 While the tenant requires a second factor (`PUT /v1/admin/tenant/mfa`), a session without a
 verified one reaches only the `/v1/auth/*` routes: every `/v1/admin/*` route answers
@@ -333,9 +342,10 @@ Tenant configuration: agents, keys, grants, tools, connector secrets, policies, 
 | `POST /v1/admin/tenant/delegation-secret` | `tenant:manage` | Create or rotate the HS256 secret the customer's backend signs user-context tokens with. Shown once; tokens signed with the previous secret stop working |
 | `GET /v1/admin/retention` | `audit:read` | How many days each kind of record is kept (`windows`), the `defaults` and `bounds`, who changed them last, and what the last pruning run deleted (`last_pruned`) ([database.md](database.md#retention)) |
 | `PUT /v1/admin/retention` | `tenant:manage` | Set every window at once (`decisions_days`, `events_days`, `incidents_days`, `llm_requests_days`, `usage_days`, `audit_days`, `sign_ins_days`). A window outside its bounds is a 422. Audited with the old and new windows and which ones got shorter. Records are deleted later, by `honeybee prune` |
-| `GET /v1/admin/users` | `users:manage` | Dashboard users, with whether each has a second factor (`mfa_enabled`) |
-| `POST /v1/admin/users` | `users:manage` | Create a user with roles |
+| `GET /v1/admin/users` | `users:manage` | Dashboard users, with whether each has a second factor (`mfa_enabled`) and whether they still have to replace their password (`password_change_required`, `password_expires_at`) |
+| `POST /v1/admin/users` | `users:manage` | Create a user with roles and a temporary password, which expires (`password_expires_at`) and which the user has to replace at the first sign-in. `422 weak_password` if it is easy to guess |
 | `PATCH /v1/admin/users/{user_id}` | `users:manage` | Change roles, name or status. A disabled user's sessions stop working at once. Administrators cannot disable themselves or drop their own `admin` role |
+| `POST /v1/admin/users/{user_id}/password/reset` | `users:manage` | `{"password"}`: give a user another temporary password, for a forgotten one; returns the user. Signs out their sessions and lifts a lockout; a second factor stays on. Not for one's own account (`409 self_reset`). Raises a medium `authentication_weakened` event. Audited, with how many sessions ended |
 | `POST /v1/admin/users/{user_id}/mfa/reset` | `users:manage` | Remove a user's second factor, for a lost device, and sign out their sessions; returns the user. Until they set one up again the password alone signs them in, so confirm who is asking first. Not for one's own account (`409 self_reset`); `409 mfa_not_enabled` if there is nothing to remove. Raises a medium `authentication_weakened` event if the factor was on (not for an unfinished set-up). Audited, with how many sessions ended |
 | `GET /v1/admin/agents` | `agents:read` | Agents |
 | `POST /v1/admin/agents` | `agents:write` | Register an agent: slug, roles, environment, labels, limits |

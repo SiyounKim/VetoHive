@@ -376,6 +376,7 @@ async def test_the_worker_finds_due_tenants_without_reading_their_rows(
         name="Other Corp (synthetic)",
         admin_email="admin@other.example",
         admin_password=ADMIN_PASSWORD,
+        temporary_password_hours=None,
         clock=services.clock,
     )
     monkeypatch.setattr(services.db, "on_committed_events", None)

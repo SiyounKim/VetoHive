@@ -25,6 +25,8 @@ export interface Me {
   display_name: string;
   roles: string[];
   permissions: string[];
+  /** Someone else chose the password: the API answers 403 to all but the auth routes until it is changed. */
+  password_change_required: boolean;
   mfa: MfaState;
 }
 
@@ -439,6 +441,9 @@ export interface User {
   external_subject: string | null;
   last_login_at: string | null;
   locked: boolean;
+  password_change_required: boolean;
+  /** When a temporary password stops working; null for one that does not expire. */
+  password_expires_at: string | null;
   mfa_enabled: boolean;
   created_at: string;
 }

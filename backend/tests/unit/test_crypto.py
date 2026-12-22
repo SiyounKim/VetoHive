@@ -17,7 +17,12 @@ from honeybee.security.delegation import (
     issue_user_context_token,
     verify_user_context_token,
 )
-from honeybee.security.passwords import WeakPasswordError, hash_password, verify_password
+from honeybee.security.passwords import (
+    WeakPasswordError,
+    hash_password,
+    validate_password_strength,
+    verify_password,
+)
 from honeybee.security.receipts import ReceiptSigner, RequestBinding, verify_receipt
 from honeybee.security.tokens import generate_api_key, keyed_hash, parse_api_key, verify_keyed_hash
 
@@ -62,11 +67,43 @@ def test_api_key_format_and_keyed_hash() -> None:
         assert parse_api_key(bad) is None
 
 
-def test_password_policy_and_verification() -> None:
-    with pytest.raises(WeakPasswordError):
-        hash_password("short")
-    with pytest.raises(WeakPasswordError):
-        hash_password("aaaaaaaaaaaaaaaa")
+@pytest.mark.parametrize(
+    ("password", "why"),
+    [
+        ("short-one", "at least 12 characters"),
+        ("aaaabbbbccccdddd", "repeats too few characters"),
+        ("x7" * 513, "too long"),
+        ("password1234", "very common password"),
+        ("Password2026!", "similar to a commonly used password"),
+        ("qwertyuiop12", "similar to a commonly used password"),
+        ("abcdefghijkl", "Sequences"),
+        ("P@ssw0rd!P@ssw0rd!", "Repeats"),
+        ("Honeybee2026!", "too easy to guess"),  # the product's own name
+        ("riley.rep-2026", "too easy to guess"),  # the user's own name and address
+        ("acme-retail-2026", "too easy to guess"),
+    ],
+)
+def test_passwords_that_are_easy_to_guess_are_refused(password: str, why: str) -> None:
+    with pytest.raises(WeakPasswordError, match=why):
+        hash_password(password, context=("riley.rep@acme-retail.example", "Riley Rep"))
+
+
+@pytest.mark.parametrize(
+    "password",
+    ["correct horse battery staple", "tomato bicycle seven", "8f3a9c1d77b2", "나는 매일 아침 커피를 마신다"],
+)
+def test_passphrases_and_random_passwords_need_no_special_characters(password: str) -> None:
+    validate_password_strength(password, context=("riley.rep@acme-retail.example", "Riley Rep"))
+
+
+def test_a_password_written_to_slow_the_check_down_is_answered_quickly() -> None:
+    # 72 of these characters take zxcvbn seconds; the check looks at the first 32 (a third of a second).
+    started = time.perf_counter()
+    validate_password_strength("4@8({[<3690!|7105$+%2" * 48)
+    assert time.perf_counter() - started < 5
+
+
+def test_password_verification() -> None:
     h = hash_password("correct horse battery staple")
     assert h.startswith("$argon2id$")
     assert verify_password(h, "correct horse battery staple")

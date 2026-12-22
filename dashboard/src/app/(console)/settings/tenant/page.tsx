@@ -9,7 +9,7 @@ import { Button, Card, ErrorBanner, Input, KeyValues, Loading, Notice, PageHeade
 import { api } from "@/lib/api";
 import { useApi } from "@/lib/use-api";
 import { fmtDateTime, fmtInt } from "@/lib/format";
-import { ACCOUNT_PATH } from "@/lib/mfa";
+import { ACCOUNT_PATH } from "@/lib/account";
 import { RETENTION_KINDS, type Retention, type RetentionKind, type RetentionWindows, type Tenant } from "@/lib/types";
 
 const RETENTION_LABELS: Record<RetentionKind, [string, string]> = {

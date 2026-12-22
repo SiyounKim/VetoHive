@@ -113,14 +113,16 @@ Generate the secrets once, then select the overlay:
 export COMPOSE_FILE=compose.yaml:compose.demo.yaml
 ```
 
-Start the stack and create the tenant. The admin password comes from the secret file:
+Start the stack and create the tenant. The admin password comes from the secret file. The seed signs
+in with it, so `--no-password-change` keeps the console from asking for another one at the first
+sign-in:
 
 ```bash
 docker compose up -d --build --wait
 ```
 
 ```bash
-docker compose run --rm ops create-tenant --slug acme-demo --name "Acme Retail (synthetic)" --admin-email admin@acme-retail.example --admin-password-file /run/secrets/tenant_admin_password
+docker compose run --rm ops create-tenant --slug acme-demo --name "Acme Retail (synthetic)" --admin-email admin@acme-retail.example --admin-password-file /run/secrets/tenant_admin_password --no-password-change
 ```
 
 Seed the tenant over the admin API, then run the scenario. `demo-run` prints each step and
@@ -187,14 +189,14 @@ export DEMO_ADMIN_TOKEN="$(cat ~/.honeybee-demo/operator.token)"
 ```
 
 Create the schema and a tenant. The admin password is read from a file, never from the
-command line:
+command line. The seed signs in with it, hence `--no-password-change`:
 
 ```bash
 uv run honeybee migrate
 ```
 
 ```bash
-uv run honeybee create-tenant --slug acme-demo --name "Acme Retail (synthetic)" --admin-email admin@acme-retail.example --admin-password-file ~/.honeybee-demo/admin.password
+uv run honeybee create-tenant --slug acme-demo --name "Acme Retail (synthetic)" --admin-email admin@acme-retail.example --admin-password-file ~/.honeybee-demo/admin.password --no-password-change
 ```
 
 Start Honeybee and the services, each in its own terminal:

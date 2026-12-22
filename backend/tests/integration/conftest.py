@@ -27,7 +27,8 @@ from honeybee.services import Services
 from tests.conftest import TEST_DB_OWNER_URL, TEST_DB_URL, unique_slug
 
 ADMIN_PASSWORD = "correct-horse-battery-staple-42"
-USER_PASSWORD = "another-long-passphrase-77"
+TEMPORARY_PASSWORD = "handed-over-on-paper-58"  # chosen by the administrator who creates a user
+USER_PASSWORD = "another-long-passphrase-77"  # chosen by the user at the first sign-in
 
 # Synthetic data only (no real customer data anywhere in the test suite).
 LEAKY_RECORD = {
@@ -169,6 +170,7 @@ async def tenant(owner_database: Database, services: Services) -> TenantInfo:
         name="Acme Corp (synthetic)",
         admin_email=email,
         admin_password=ADMIN_PASSWORD,
+        temporary_password_hours=None,
         clock=services.clock,
     )
     return TenantInfo(result.tenant_id, slug, email, result.admin_user_id)
@@ -213,15 +215,21 @@ async def login(services: Services, tenant_slug: str, email: str, password: str)
     return Session(c, body["csrf_token"], body["user"])
 
 
+async def new_user(
+    admin: Session, services: Services, tenant: TenantInfo, email: str, roles: list[str], **extra: Any
+) -> Session:
+    """Create a dashboard user, who signs in with the temporary password and chooses USER_PASSWORD."""
+    body = {"email": email, "display_name": roles[0], "password": TEMPORARY_PASSWORD, "roles": roles, **extra}
+    await admin.ok("post", "/v1/admin/users", body)
+    s = await login(services, tenant.slug, email, TEMPORARY_PASSWORD)
+    passwords = {"current_password": TEMPORARY_PASSWORD, "new_password": USER_PASSWORD}
+    await s.ok("post", "/v1/auth/password", passwords)
+    return s
+
+
 async def role_session(admin: Session, services: Services, tenant: TenantInfo, role: str) -> Session:
-    """Create a dashboard user with one role and log them in."""
-    email = f"{role}@{tenant.slug}.example"
-    await admin.ok(
-        "post",
-        "/v1/admin/users",
-        {"email": email, "display_name": role, "password": USER_PASSWORD, "roles": [role]},
-    )
-    return await login(services, tenant.slug, email, USER_PASSWORD)
+    """Create a dashboard user with one role and sign them in."""
+    return await new_user(admin, services, tenant, f"{role}@{tenant.slug}.example", [role])
 
 
 @pytest.fixture

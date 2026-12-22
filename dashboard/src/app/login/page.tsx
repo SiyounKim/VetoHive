@@ -58,6 +58,7 @@ function LoginForm() {
       } else signedIn(response);
     } catch (err) {
       if (err instanceof ApiError && err.status === 429) setError("Too many sign-in attempts. Wait a minute and try again.");
+      else if (err instanceof ApiError && err.code === "password_expired") setError("This temporary password has expired. Ask an administrator for a new one.");
       else if (err instanceof ApiError && (err.status === 401 || err.status === 422)) setError("Invalid credentials, or the account is temporarily locked.");
       else setError("The sign-in service is unavailable.");
       setPassword("");

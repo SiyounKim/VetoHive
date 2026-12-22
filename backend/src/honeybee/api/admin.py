@@ -22,7 +22,9 @@ from honeybee.api.deps import get_services, require
 from honeybee.api.errors import ApiError
 from honeybee.audit import last_prune_entry
 from honeybee.auth.agents import AGENT_SCOPES, DEFAULT_KEY_SCOPES, new_key_material
-from honeybee.auth.mfa import clear_factor, revoke_sessions, weakened_event
+from honeybee.auth.credentials import CredentialError, revoke_sessions, weakened_event
+from honeybee.auth.mfa import clear_factor
+from honeybee.auth.passwords import hash_new_password, set_temporary_password
 from honeybee.auth.rbac import ALL_ROLES
 from honeybee.auth.users import UserPrincipal
 from honeybee.db.models import (
@@ -70,7 +72,6 @@ from honeybee.policy.facts import (
     UserFacts,
 )
 from honeybee.retention import RetentionWindows
-from honeybee.security.passwords import WeakPasswordError, hash_password, validate_password_strength
 from honeybee.security.tokens import sha256_hex
 from honeybee.services import Services, random_secret
 
@@ -337,6 +338,9 @@ def _user_view(u: User, now: datetime) -> dict[str, Any]:
         "last_login_at": _iso(u.last_login_at),
         # A lockout ends by itself; locked_until is only cleared at the next successful sign-in.
         "locked": u.locked_until is not None and u.locked_until > now,
+        # Someone else chose the password, and it stops working at password_expires_at.
+        "password_change_required": u.password_change_required,
+        "password_expires_at": _iso(u.password_expires_at),
         "mfa_enabled": u.totp_enabled_at is not None,
         "created_at": _iso(u.created_at),
     }
@@ -355,6 +359,17 @@ class UserUpdate(_In):
     roles: list[str] | None = Field(default=None, min_length=1, max_length=10)
     status: Literal["active", "disabled"] | None = None
     external_subject: str | None = Field(default=None, max_length=256)
+
+
+class PasswordResetBody(_In):
+    password: str = Field(min_length=12, max_length=1024)
+
+
+async def _temporary_hash(password: str, email: str, display_name: str) -> str:
+    try:
+        return await hash_new_password(password, context=(email, display_name))
+    except CredentialError as exc:
+        raise ApiError(exc.status, exc.code, exc.message) from exc
 
 
 def _check_roles(roles: list[str]) -> list[str]:
@@ -377,18 +392,20 @@ async def list_users(request: Request, p: UserPrincipal = Depends(require("users
 async def create_user(
     body: UserCreate, request: Request, p: UserPrincipal = Depends(require("users:manage"))
 ) -> dict[str, Any]:
+    """The password is temporary: the user has to choose their own at the first sign-in, within
+    ``HONEYBEE_TEMPORARY_PASSWORD_HOURS``."""
     services = get_services(request)
-    try:
-        validate_password_strength(body.password)
-    except WeakPasswordError as exc:
-        raise ApiError(422, "weak_password", str(exc)) from exc
     roles = _check_roles(body.roles)
+    password_hash = await _temporary_hash(body.password, body.email, body.display_name)
+    valid_for = timedelta(hours=services.settings.temporary_password_hours)
     user = User(
         id=uuid.uuid4(),
         tenant_id=p.tenant_id,
         email=body.email.strip().lower(),
         display_name=body.display_name,
-        password_hash=hash_password(body.password),
+        password_hash=password_hash,
+        password_change_required=True,
+        password_expires_at=services.clock.now() + valid_for,
         roles=roles,
         external_subject=body.external_subject,
     )
@@ -436,6 +453,35 @@ async def update_user(
             services, tx, p, "user.update", target_type="user", target_id=str(user.id), details=changes
         )
     return _user_view(user, services.clock.now())
+
+
+@router.post("/users/{user_id}/password/reset")
+async def reset_user_password(
+    user_id: uuid.UUID,
+    body: PasswordResetBody,
+    request: Request,
+    p: UserPrincipal = Depends(require("users:manage")),
+) -> dict[str, Any]:
+    """Give another user a temporary password (a forgotten one), end their sessions and lift a
+    lockout. They have to choose their own at the next sign-in. A second factor stays on."""
+    services = get_services(request)
+    if user_id == p.user_id:
+        raise ApiError(409, "self_reset", "Change your own password from your account")
+    now = services.clock.now()
+    async with services.db.tenant_tx(p.tenant_id) as tx:
+        user = await tx.get(User, user_id, with_for_update=True)
+        if user is None:
+            raise ApiError(404, "not_found", "User not found")
+        password_hash = await _temporary_hash(body.password, user.email, user.display_name)
+        revoked = await set_temporary_password(
+            tx, user, password_hash, now=now, hours=services.settings.temporary_password_hours,
+            title="Password reset by an administrator",
+            description=f"{p.email} set a temporary password for this user.",
+        )  # fmt: skip
+        expires_at = _iso(user.password_expires_at)
+        await _audit(services, tx, p, "user.password.reset", target_type="user", target_id=str(user.id),
+                     details={"expires_at": expires_at, "sessions_revoked": revoked})  # fmt: skip
+    return _user_view(user, now)
 
 
 @router.post("/users/{user_id}/mfa/reset")

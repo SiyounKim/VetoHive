@@ -24,13 +24,12 @@ Priorities:
 
 ## Next: hardening
 
-The hardening milestone H2 is done ([milestones.md](milestones.md#h2-contents)). H3 is under way. Done so far: labels that outlive the session, so that an agent cannot shed them by opening a new one (H3a, RR-5). What is left of it, the most important first:
+The hardening milestone H2 is done ([milestones.md](milestones.md#h2-contents)). H3 is under way. Done so far: labels that outlive the session, so that an agent cannot shed them by opening a new one (H3a, RR-5), and passwords that only their user knows, chosen at the first sign-in (H3b, RR-7). What is left of it, the most important first:
 
-1. **Password change, required at first sign-in** (RR-7): today the administrator who creates a user chooses the password, and it cannot be changed.
-2. **A job for calls left `executing`** past the connector timeout (RR-25): it marks them as unknown and raises an event, so an operator reconciles them with the resource.
-3. **Webhook notifications sent from the event outbox** rather than an in-memory queue (RR-12), so a restart or a full queue no longer loses them.
-4. **Two-person approval** for operations a tenant marks critical (RR-9).
-5. **Python from upstream in the API image** (RR-29), instead of Debian's 3.13.5, so its security fixes arrive when Python releases them.
+1. **A job for calls left `executing`** past the connector timeout (RR-25): it marks them as unknown and raises an event, so an operator reconciles them with the resource.
+2. **Webhook notifications sent from the event outbox** rather than an in-memory queue (RR-12), so a restart or a full queue no longer loses them.
+3. **Two-person approval** for operations a tenant marks critical (RR-9).
+4. **Python from upstream in the API image** (RR-29), instead of Debian's 3.13.5, so its security fixes arrive when Python releases them.
 
 ## Enforcement
 

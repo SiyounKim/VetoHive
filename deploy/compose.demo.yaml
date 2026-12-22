@@ -5,7 +5,8 @@
 #   export COMPOSE_FILE=compose.yaml:compose.demo.yaml      # Windows: use ; between the files
 #   docker compose up -d --build --wait
 #   docker compose run --rm ops create-tenant --slug acme-demo --name "Acme Retail (synthetic)" \
-#     --admin-email admin@acme-retail.example --admin-password-file /run/secrets/tenant_admin_password
+#     --admin-email admin@acme-retail.example --admin-password-file /run/secrets/tenant_admin_password \
+#     --no-password-change                   # demo-seed signs in with the password in the file
 #   docker compose run --rm demo-seed
 #   docker compose run --rm demo-run         # prints each step; non-zero exit if any outcome differs
 #   docker compose run --rm netcheck         # what an agent container can and cannot reach

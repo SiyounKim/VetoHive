@@ -30,6 +30,7 @@ from sqlalchemy import (
     false,
     func,
     text,
+    true,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -127,6 +128,10 @@ class User(Base):
     email: Mapped[str] = mapped_column(String(320))
     display_name: Mapped[str] = mapped_column(String(200))
     password_hash: Mapped[str] = mapped_column(Text)
+    # Someone else chose the password, whoever created the account or reset it, and so knows it. Its
+    # owner has to choose another before the API lets them do anything else, and before it expires.
+    password_change_required: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
+    password_expires_at: Mapped[datetime | None]
     roles: Mapped[list[str]] = mapped_column(default=list)
     status: Mapped[str] = mapped_column(String(16), default="active")
     # Optional link to the end-user subject used in delegation tokens (separation of duties).

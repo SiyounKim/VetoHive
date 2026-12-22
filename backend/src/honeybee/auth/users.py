@@ -1,6 +1,8 @@
 """Dashboard user authentication: password login, server-side sessions, CSRF, lockout.
 
-* Passwords: Argon2id. Unknown tenants/users still run a dummy verification (timing).
+* Passwords: Argon2id. Unknown tenants/users still run a dummy verification (timing). One that
+  someone other than its owner chose signs in to a session that can only replace it, until it
+  expires (``honeybee.auth.passwords``, ADR-0012).
 * Lockout after ``login_max_failures`` consecutive failures for ``login_lockout_minutes``; the
   response does not reveal whether an account exists or is locked.
 * Sessions: random 256-bit token in an HttpOnly, SameSite=Strict cookie; only its SHA-256 is
@@ -27,7 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from honeybee.db.models import Tenant, User, UserSession
 from honeybee.domain import Severity
 from honeybee.events import EventContext, make_event, store
-from honeybee.security.passwords import hash_password, needs_rehash, verify_password
+from honeybee.security.passwords import needs_rehash, rehash_password, verify_password
 from honeybee.security.tokens import generate_session_token, keyed_hash, sha256_hex
 from honeybee.services import Services
 
@@ -46,6 +48,8 @@ class UserPrincipal:
     external_subject: str | None
     session_id: uuid.UUID
     csrf_hash: str
+    # Someone else chose the password: only the auth routes are open until the user replaces it.
+    password_change_required: bool
     mfa_enabled: bool = False
     # The session passed the second factor, and the user still has it.
     mfa_verified: bool = False
@@ -84,6 +88,11 @@ class LoginFailedError(Exception):
     pass
 
 
+class PasswordExpiredError(LoginFailedError):
+    """The right password, but a temporary one that was not replaced in time. Nobody can use it any
+    more, so saying so gives nothing away."""
+
+
 def csrf_token_for(services: Services, session_token: str) -> str:
     """Synchronizer token bound to the session; recomputable server-side, unguessable without
     the session cookie (which scripts cannot read: HttpOnly)."""
@@ -103,6 +112,7 @@ async def login(
         raise LoginFailedError
 
     result: LoginResult | CodeChallenge | None = None
+    expired = False
     async with services.db.tenant_tx(tenant_id) as tx:
         user = (
             await tx.execute(select(User).where(User.email == email.strip().lower()).with_for_update())
@@ -114,9 +124,21 @@ async def login(
         ok = verify_password(user.password_hash, password)
         if locked or not ok:
             await record_failure(services, tx, user, now=now, ip=ip, locked=locked)
+        elif user.password_expires_at is not None and user.password_expires_at <= now:
+            expired = True
+            await services.audit.append(
+                tx,
+                tenant_id=tenant_id,
+                actor_type="user",
+                actor_id=f"user:{user.id}",
+                action="auth.login",
+                outcome="failure",
+                occurred_at=now,
+                details={"ip": ip, "reason": "password_expired"},
+            )
         else:
             if needs_rehash(user.password_hash):
-                user.password_hash = hash_password(password)
+                user.password_hash = rehash_password(password)
             if user.totp_enabled_at is not None:
                 result = await _issue_challenge(services, tx, user, now=now, ip=ip)
             else:
@@ -128,7 +150,7 @@ async def login(
                 )  # fmt: skip
     if result is None:  # failure state was committed above; report a generic failure
         services.metrics.auth_failures.labels("user_login").inc()
-        raise LoginFailedError
+        raise PasswordExpiredError if expired else LoginFailedError
     return result
 
 
@@ -273,6 +295,7 @@ async def start_session(
         external_subject=user.external_subject,
         session_id=session.id,
         csrf_hash=session.csrf_token_hash,
+        password_change_required=user.password_change_required,
         mfa_enabled=user.totp_enabled_at is not None,
         mfa_verified=factor is not None,
         mfa_required=mfa_required,
@@ -321,6 +344,7 @@ async def resolve_session(services: Services, token: str) -> UserPrincipal | Non
             external_subject=user.external_subject,
             session_id=session.id,
             csrf_hash=session.csrf_token_hash,
+            password_change_required=user.password_change_required,
             mfa_enabled=user.totp_enabled_at is not None,
             # A factor reset by an administrator stops counting even if a session was missed.
             mfa_verified=session.mfa_verified and user.totp_enabled_at is not None,

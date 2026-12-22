@@ -4,6 +4,7 @@ import { useState, type FormEvent } from "react";
 import { useAuth } from "@/components/auth";
 import { StatusBadge } from "@/components/badges";
 import { Button, Card, ErrorBanner, Field, Input, KeyValues, Mono, Notice, PageHeader } from "@/components/ui";
+import { requiredStep } from "@/lib/account";
 import { api } from "@/lib/api";
 import { formatSecret, isCompleteCode, normalizeCode } from "@/lib/mfa";
 import type { MfaEnrolment } from "@/lib/types";
@@ -28,6 +29,62 @@ function PasswordField({ value, onChange }: { value: string; onChange: (v: strin
     <Field label="Your password">
       <Input type="password" autoComplete="current-password" required maxLength={1024} value={value} onChange={(e) => onChange(e.target.value)} />
     </Field>
+  );
+}
+
+function signedOut(others: number): string {
+  return others ? ` ${others} other session${others === 1 ? " was" : "s were"} signed out.` : "";
+}
+
+function ChangePassword({ onDone }: { onDone: (message: string) => void }) {
+  const { user, refresh } = useAuth();
+  const [current, setCurrent] = useState("");
+  const [next, setNext] = useState("");
+  const [repeat, setRepeat] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+
+  async function change(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await api.post<{ changed: boolean; sessions_revoked: number }>("/v1/auth/password", {
+        current_password: current,
+        new_password: next,
+      });
+      setCurrent("");
+      setNext("");
+      setRepeat("");
+      await refresh();
+      onDone(`Your password is changed.${signedOut(result.sessions_revoked)}`);
+    } catch (err) {
+      setError(err);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form onSubmit={change} className="flex flex-col gap-4">
+      {/* Tells a password manager which entry to update. */}
+      <input type="email" autoComplete="username" value={user.email} readOnly className="hidden" />
+      <Field label="Current password" hint={user.password_change_required ? "The one you signed in with." : undefined}>
+        <Input type="password" autoComplete="current-password" required maxLength={1024} value={current} onChange={(e) => setCurrent(e.target.value)} />
+      </Field>
+      <Field label="New password" hint="At least 12 characters and hard to guess, for example a few uncommon words. Use it nowhere else.">
+        <Input type="password" autoComplete="new-password" required minLength={12} maxLength={1024} value={next} onChange={(e) => setNext(e.target.value)} />
+      </Field>
+      <Field label="Repeat the new password" hint={repeat && repeat !== next ? "Does not match the new password yet." : undefined}>
+        <Input type="password" autoComplete="new-password" required maxLength={1024} value={repeat} onChange={(e) => setRepeat(e.target.value)} />
+      </Field>
+      <ErrorBanner error={error} title="Not changed" />
+      <div>
+        <Button type="submit" variant="primary" disabled={busy || !current || !next || repeat !== next}>
+          {busy ? "Changing…" : "Change password"}
+        </Button>
+      </div>
+    </form>
   );
 }
 
@@ -63,10 +120,7 @@ function TurnOn({ onDone }: { onDone: (message: string) => void }) {
       });
       setEnrolment(null);
       await refresh();
-      const others = result.sessions_revoked;
-      onDone(
-        `Two-factor authentication is on.${others ? ` ${others} other session${others === 1 ? " was" : "s were"} signed out.` : ""}`,
-      );
+      onDone(`Two-factor authentication is on.${signedOut(result.sessions_revoked)}`);
     } catch (err) {
       setError(err);
     } finally {
@@ -169,34 +223,42 @@ function TurnOff({ onDone }: { onDone: (message: string) => void }) {
   );
 }
 
+function SecondFactor({ onDone }: { onDone: (message: string) => void }) {
+  const { user } = useAuth();
+  const { enabled, required } = user.mfa;
+  return (
+    <Card
+      title="Two-factor authentication"
+      actions={enabled ? <StatusBadge tone="good" label="On" /> : <StatusBadge tone={required ? "warning" : "neutral"} label="Off" />}
+    >
+      {required && !enabled && (
+        <p className="mb-3 text-sm font-medium text-ink">Your organization requires a second factor. Set it up to use the console.</p>
+      )}
+      {!enabled && <TurnOn onDone={onDone} />}
+      {enabled && !required && <TurnOff onDone={onDone} />}
+      {enabled && required && (
+        <p className="text-sm text-ink-2">
+          Your organization requires two-factor authentication, so it cannot be turned off here. If you lose the device, an
+          administrator can reset it from Users.
+        </p>
+      )}
+    </Card>
+  );
+}
+
 export default function AccountPage() {
   const { user } = useAuth();
   const [notice, setNotice] = useState<string | null>(null);
-  const { enabled, required } = user.mfa;
 
   return (
     <>
       <PageHeader title="Account security" description="How you sign in to this console." />
       {notice && <Notice tone="success">{notice}</Notice>}
-      <div className="grid gap-4 xl:grid-cols-2">
-        <Card
-          title="Two-factor authentication"
-          actions={
-            enabled ? <StatusBadge tone="good" label="On" /> : <StatusBadge tone={required ? "warning" : "neutral"} label="Off" />
-          }
-        >
-          {required && !enabled && (
-            <p className="mb-3 text-sm font-medium text-ink">Your organization requires a second factor. Set it up to use the console.</p>
-          )}
-          {!enabled && <TurnOn onDone={setNotice} />}
-          {enabled && !required && <TurnOff onDone={setNotice} />}
-          {enabled && required && (
-            <p className="text-sm text-ink-2">
-              Your organization requires two-factor authentication, so it cannot be turned off here. If you lose the device, an
-              administrator can reset it from Users.
-            </p>
-          )}
+      <div className="grid items-start gap-4 xl:grid-cols-2">
+        <Card title="Password">
+          <ChangePassword onDone={setNotice} />
         </Card>
+        {requiredStep(user) !== "password" && <SecondFactor onDone={setNotice} />}
         <Card title="Signed in as">
           <KeyValues
             items={[

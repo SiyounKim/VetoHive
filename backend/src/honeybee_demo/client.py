@@ -51,6 +51,10 @@ class AdminSession:
             raise _fail(method, path, response)
         return response.json()
 
+    async def choose_password(self, current: str, new: str) -> None:
+        """At a first sign-in: an administrator chose the password, so the API asks for another."""
+        await self.ok("POST", "/v1/auth/password", {"current_password": current, "new_password": new})
+
     async def logout(self) -> None:
         await self.request("POST", "/v1/auth/logout")
 

@@ -195,7 +195,7 @@ async def test_a_challenge_expires_belongs_to_its_tenant_and_is_used_once(
     secret = await enable_mfa(admin, ADMIN_PASSWORD, clock)
     other_slug = unique_slug("other")
     await provision_tenant(owner_database, services.audit, slug=other_slug, name="Other (synthetic)",
-                           admin_email=f"admin@{other_slug}.example", admin_password=ADMIN_PASSWORD,
+                           admin_email=f"admin@{other_slug}.example", admin_password=ADMIN_PASSWORD, temporary_password_hours=None,
                            clock=services.clock)  # fmt: skip
 
     async def challenge() -> str:

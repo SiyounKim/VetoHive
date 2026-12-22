@@ -66,6 +66,7 @@ production secrets; `deploy/gen-secrets.sh` writes them as files for Compose.
 | `HONEYBEE_SESSION_ABSOLUTE_HOURS` | `12` | Session ends this long after sign-in, whatever the activity |
 | `HONEYBEE_LOGIN_MAX_FAILURES` | `5` | Failed sign-ins before the account locks: wrong passwords and wrong second-factor codes count alike |
 | `HONEYBEE_LOGIN_LOCKOUT_MINUTES` | `15` | How long the lock lasts |
+| `HONEYBEE_TEMPORARY_PASSWORD_HOURS` | `168` | How long a password that someone other than the user chose keeps working (a new user, a reset, `create-tenant`), 1 to 2,160. The user has to replace it at the first sign-in ([ADR-0012](adr/0012-temporary-passwords.md)) |
 | `HONEYBEE_CORS_ORIGINS` | none | Browser origins allowed to call the API with credentials. Not needed when the dashboard calls the API from its server, as in the reference deployment |
 | `HONEYBEE_TRUSTED_PROXY_COUNT` | `0` | How many reverse proxies in front of the API overwrite `X-Forwarded-For`. `0` ignores the header (T65, RR-22) |
 

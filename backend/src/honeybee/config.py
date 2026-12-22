@@ -83,6 +83,8 @@ class Settings(BaseSettings):
     session_absolute_hours: int = 12
     login_max_failures: int = 5
     login_lockout_minutes: int = 15
+    # How long a dashboard password that someone other than its owner chose keeps working (ADR-0012).
+    temporary_password_hours: int = Field(default=7 * 24, ge=1, le=90 * 24)
     cors_origins: list[str] = Field(default_factory=list)
 
     # --- Gateway ----------------------------------------------------------------------

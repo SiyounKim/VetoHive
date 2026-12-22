@@ -316,14 +316,15 @@ retry 90 check prometheus-targets  # before the demo, so its first events are an
 
 step "Demo: tenant, seed and the enterprise demo scenario"
 created=$(docker compose run --rm -T ops create-tenant --slug "$DEMO_TENANT" --name "Acme Retail (synthetic)" \
-  --admin-email "$DEMO_ADMIN_EMAIL" --admin-password-file /run/secrets/tenant_admin_password)
+  --admin-email "$DEMO_ADMIN_EMAIL" --admin-password-file /run/secrets/tenant_admin_password \
+  --no-password-change)  # demo-seed signs in with the password in the file
 echo "$created"
 demo_tenant_id=$(printf '%s\n' "$created" | sed -n 's/^tenant .* created: id=\([0-9a-f-]*\) .*/\1/p')
 [ -n "$demo_tenant_id" ] || { echo "  no tenant id in the create-tenant output" >&2; exit 1; }
 docker compose run --rm -T demo-seed
 docker compose run --rm -T demo-run
 
-step "Operator commands: audit chain and break-glass second-factor reset"
+step "Operator commands: audit chain and break-glass resets"
 # Exit status 2 if the chain does not verify.
 docker compose run --rm -T ops verify-audit --tenant-id "$demo_tenant_id"
 # reset-mfa connects as the application role, under row-level security. The administrator has
@@ -333,6 +334,14 @@ echo "  $reset"
 case "$reset" in
   *'"reset": false'*) ;;
   *) echo "  unexpected reset-mfa output" >&2; exit 1 ;;
+esac
+# The administrator's password becomes temporary. Nothing below signs in as this administrator.
+reset=$(docker compose run --rm -T ops reset-password --tenant-id "$demo_tenant_id" \
+  --email "$DEMO_ADMIN_EMAIL" --password-file /run/secrets/tenant_admin_password)
+echo "  $reset"
+case "$reset" in
+  *'"expires_at": "20'*) ;;
+  *) echo "  unexpected reset-password output" >&2; exit 1 ;;
 esac
 
 step "Network segmentation: what an agent container can reach"
@@ -365,7 +374,8 @@ if [ "${SMOKE_E2E:-0}" != 1 ]; then
 else
   e2e_tenant=acme-e2e
   docker compose run --rm -T ops create-tenant --slug "$e2e_tenant" --name "Acme Retail (synthetic, e2e)" \
-    --admin-email "admin@$e2e_tenant.example" --admin-password-file /run/secrets/tenant_admin_password
+    --admin-email "admin@$e2e_tenant.example" --admin-password-file /run/secrets/tenant_admin_password \
+    --no-password-change
   DEMO_TENANT=$e2e_tenant DEMO_ADMIN_EMAIL="admin@$e2e_tenant.example" docker compose run --rm -T demo-seed
   # One scenario run gives every detail page data (an incident, events, tool calls).
   DEMO_TENANT=$e2e_tenant docker compose run --rm -T demo-run | tail -n 1

@@ -150,60 +150,143 @@ def test_prune_reports_each_tenant_as_json_and_refuses_a_zero_limit(tmp_path: Pa
     assert "--limit must be at least 1" in zero.stderr
 
 
-def test_reset_mfa_removes_a_users_factor_and_keeps_the_audit_chain_intact(tmp_path: Path) -> None:
+def _sql(statement: str, **params: object) -> list[tuple[object, ...]]:
+    """As the schema owner, in the tenant that ``params`` names."""
     import asyncio
 
     from sqlalchemy import text
     from sqlalchemy.ext.asyncio import create_async_engine
 
-    password = tmp_path / "admin.password"
-    password.write_text("correct-horse-battery-2026\n", encoding="utf-8")
-    slug = unique_slug("cli")
-    email = f"admin@{slug}.example"
-    args = ["create-tenant", "--slug", slug, "--name", "CLI test", "--admin-email", email,
-            "--admin-password-file", str(password)]  # fmt: skip
-    created = _cli(args, {"HONEYBEE_ENV": "development", "HONEYBEE_DATABASE_OWNER_URL": TEST_DB_OWNER_URL})
-    assert created.returncode == 0, created.stderr
-    found = re.search(r"id=([0-9a-f-]{36})", created.stdout)
-    assert found is not None, created.stdout
-    tenant_id = found.group(1)
-
-    async def sql(statement: str) -> list[tuple[object, ...]]:
+    async def run() -> list[tuple[object, ...]]:
         engine = create_async_engine(TEST_DB_OWNER_URL)
         try:
             async with engine.begin() as conn:
                 # Row-level security applies to the owner too (FORCE): name the tenant first.
                 await conn.execute(
-                    text("SELECT set_config('app.tenant_id', :tenant, true)"), {"tenant": tenant_id}
+                    text("SELECT set_config('app.tenant_id', :tenant, true)"), {"tenant": params["tenant"]}
                 )
-                result = await conn.execute(text(statement), {"tenant": tenant_id, "email": email})
+                result = await conn.execute(text(statement), params)
                 return [tuple(row) for row in result] if result.returns_rows else []
         finally:
             await engine.dispose()
 
+    return asyncio.run(run())
+
+
+def _create_tenant(password: Path, *options: str) -> tuple[str, str, str]:
+    """The new tenant's id, its administrator's e-mail address, and what the command printed."""
+    slug = unique_slug("cli")
+    email = f"admin@{slug}.example"
+    args = ["create-tenant", "--slug", slug, "--name", "CLI test", "--admin-email", email,
+            "--admin-password-file", str(password), *options]  # fmt: skip
+    created = _cli(args, {"HONEYBEE_ENV": "development", "HONEYBEE_DATABASE_OWNER_URL": TEST_DB_OWNER_URL})
+    assert created.returncode == 0, created.stderr
+    found = re.search(r"id=([0-9a-f-]{36})", created.stdout)
+    assert found is not None, created.stdout
+    return found.group(1), email, created.stdout
+
+
+PASSWORD_STATE = (
+    "SELECT password_change_required, password_expires_at - now() BETWEEN interval '1 minute' AND "
+    "interval '7 days', password_hash FROM users WHERE tenant_id = :tenant AND email = :email"
+)
+
+
+def test_the_first_administrators_password_is_temporary_unless_they_chose_it(tmp_path: Path) -> None:
+    password = tmp_path / "admin.password"
+    password.write_text("correct-horse-battery-2026\n", encoding="utf-8")
+    tenant, email, printed = _create_tenant(password)
+    assert "has to choose their own password at the first sign-in, within 168 hours" in printed
+    [(required, expires, _)] = _sql(PASSWORD_STATE, tenant=tenant, email=email)
+    assert (required, expires) == (True, True)
+
+    tenant, email, printed = _create_tenant(password, "--no-password-change")
+    assert "choose" not in printed
+    [(required, expires, _)] = _sql(PASSWORD_STATE, tenant=tenant, email=email)
+    assert (required, expires) == (False, None)
+
+    password.write_text("password1234\n", encoding="utf-8")
+    args = ["create-tenant", "--slug", unique_slug("cli"), "--name", "CLI test",
+            "--admin-email", "a@b.example", "--admin-password-file", str(password)]  # fmt: skip
+    weak = _cli(args, {"HONEYBEE_ENV": "development", "HONEYBEE_DATABASE_OWNER_URL": TEST_DB_OWNER_URL})
+    assert weak.returncode != 0
+    assert "create-tenant: The password is too easy to guess. This is a very common password." in weak.stderr
+    assert "Traceback" not in weak.stderr
+
+
+def test_reset_password_gives_a_temporary_one_and_keeps_the_audit_chain_intact(tmp_path: Path) -> None:
+    password = tmp_path / "admin.password"
+    password.write_text("correct-horse-battery-2026\n", encoding="utf-8")
+    tenant, email, _ = _create_tenant(password, "--no-password-change")
+    names = {"tenant": tenant, "email": email}
+    [(_, _, before)] = _sql(PASSWORD_STATE, **names)
+    # A lockout and a live session, as if someone had been guessing and someone else were signed in.
+    _sql("UPDATE users SET failed_login_count = 3, locked_until = now() + interval '10 minutes' "
+         "WHERE tenant_id = :tenant AND email = :email", **names)  # fmt: skip
+    _sql("INSERT INTO user_sessions (id, tenant_id, user_id, token_hash, csrf_token_hash, expires_at) "
+         "SELECT gen_random_uuid(), tenant_id, id, md5(random()::text), md5(random()::text), "
+         "now() + interval '1 hour' FROM users WHERE tenant_id = :tenant AND email = :email", **names)  # fmt: skip
+
+    env = {"HONEYBEE_ENV": "development", "HONEYBEE_DATABASE_URL": TEST_DB_URL}
+    slip = tmp_path / "temporary.password"
+    slip.write_text("a-second-slip-of-paper-63\n", encoding="utf-8")
+    args = ["reset-password", "--tenant-id", tenant, "--email", email.upper()]
+    reset = _cli([*args, "--password-file", str(slip)], env)
+    assert reset.returncode == 0, reset.stderr
+    assert json.loads(reset.stdout)["sessions_revoked"] == 1
+    assert "slip-of-paper" not in reset.stdout + reset.stderr
+    [(required, expires, after)] = _sql(PASSWORD_STATE, **names)
+    assert (required, expires, after != before) == (True, True, True)
+    [row] = _sql("SELECT failed_login_count, locked_until FROM users "
+                 "WHERE tenant_id = :tenant AND email = :email", **names)  # fmt: skip
+    assert row == (0, None)
+    [(events,)] = _sql("SELECT count(*) FROM security_events WHERE tenant_id = :tenant "
+                       "AND category = 'authentication_weakened' AND user_subject = :email", **names)  # fmt: skip
+    assert events == 1
+    assert _cli(["verify-audit", "--tenant-id", tenant], env).returncode == 0
+
+    unknown = _cli(["reset-password", "--tenant-id", tenant, "--email", "nobody@x.example",
+                    "--password-file", str(slip)], env)  # fmt: skip
+    assert unknown.returncode != 0
+    assert "nothing was changed" in unknown.stderr
+    no_terminal = _cli(args, env)
+    assert no_terminal.returncode != 0
+    assert "no terminal to read the password from; pass --password-file" in no_terminal.stderr
+    slip.write_text("password1234\n", encoding="utf-8")
+    weak = _cli([*args, "--password-file", str(slip)], env)
+    assert weak.returncode != 0
+    assert "reset-password: The password is too easy to guess." in weak.stderr
+    assert "Traceback" not in weak.stderr + unknown.stderr + no_terminal.stderr
+
+
+def test_reset_mfa_removes_a_users_factor_and_keeps_the_audit_chain_intact(tmp_path: Path) -> None:
+    password = tmp_path / "admin.password"
+    password.write_text("correct-horse-battery-2026\n", encoding="utf-8")
+    tenant_id, email, _ = _create_tenant(password)
+    names = {"tenant": tenant_id, "email": email}
     # The administrator has a factor and a live session (as if their device were lost).
-    asyncio.run(sql("UPDATE users SET totp_secret_enc = 'v1:ciphertext', totp_enabled_at = now(), "
-                    "totp_last_step = 1 WHERE tenant_id = :tenant AND email = :email"))  # fmt: skip
-    asyncio.run(sql("INSERT INTO user_sessions (id, tenant_id, user_id, token_hash, csrf_token_hash, expires_at, "
-                    "mfa_verified) SELECT gen_random_uuid(), tenant_id, id, md5(random()::text), "
-                    "md5(random()::text), now() + interval '1 hour', true FROM users "
-                    "WHERE tenant_id = :tenant AND email = :email"))  # fmt: skip
+    _sql("UPDATE users SET totp_secret_enc = 'v1:ciphertext', totp_enabled_at = now(), "
+         "totp_last_step = 1 WHERE tenant_id = :tenant AND email = :email", **names)  # fmt: skip
+    _sql("INSERT INTO user_sessions (id, tenant_id, user_id, token_hash, csrf_token_hash, expires_at, "
+         "mfa_verified) SELECT gen_random_uuid(), tenant_id, id, md5(random()::text), "
+         "md5(random()::text), now() + interval '1 hour', true FROM users "
+         "WHERE tenant_id = :tenant AND email = :email", **names)  # fmt: skip
 
     env = {"HONEYBEE_ENV": "development", "HONEYBEE_DATABASE_URL": TEST_DB_URL}
     reset = _cli(["reset-mfa", "--tenant-id", tenant_id, "--email", email.upper()], env)
     assert reset.returncode == 0, reset.stderr
     report = json.loads(reset.stdout)
     assert (report["reset"], report["sessions_revoked"]) == (True, 1)
-    [row] = asyncio.run(sql("SELECT totp_secret_enc, totp_enabled_at, totp_last_step FROM users "
-                            "WHERE tenant_id = :tenant AND email = :email"))  # fmt: skip
+    [row] = _sql("SELECT totp_secret_enc, totp_enabled_at, totp_last_step FROM users "
+                 "WHERE tenant_id = :tenant AND email = :email", **names)  # fmt: skip
     assert row == (None, None, None)
-    [(live,)] = asyncio.run(
-        sql("SELECT count(*) FROM user_sessions WHERE tenant_id = :tenant AND revoked_at IS NULL")
+    [(live,)] = _sql(
+        "SELECT count(*) FROM user_sessions WHERE tenant_id = :tenant AND revoked_at IS NULL", **names
     )
     assert live == 0
-    [(category, actor)] = asyncio.run(sql(
+    [(category, actor)] = _sql(
         "SELECT e.category, a.actor_id FROM security_events e, audit_log a WHERE e.tenant_id = :tenant "
-        "AND a.tenant_id = :tenant AND a.action = 'user.mfa.reset'"))  # fmt: skip
+        "AND a.tenant_id = :tenant AND a.action = 'user.mfa.reset'", **names)  # fmt: skip
     assert (category, actor) == ("authentication_weakened", "system:cli")
     intact = _cli(["verify-audit", "--tenant-id", tenant_id], env)
     assert intact.returncode == 0 and "'ok': True" in intact.stdout, intact.stdout + intact.stderr

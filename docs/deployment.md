@@ -94,7 +94,10 @@ docker compose run --rm ops create-tenant --slug acme --name "Acme" --admin-emai
 ```
 
 Sign in at <http://127.0.0.1:3000> with organization `acme`, that e-mail address, and the
-password in `deploy/secrets/tenant_admin_password`.
+password in `deploy/secrets/tenant_admin_password`. The console then asks for a new one, which only
+the administrator knows. The password from the file stops working once it is replaced, and after
+seven days in any case. If the administrator chose the password in the file, add
+`--no-password-change` ([ADR-0012](adr/0012-temporary-passwords.md)).
 
 The API runs in production mode, so its session cookie is `Secure`. Chromium accepts it on
 `http://127.0.0.1` and `http://localhost` (checked with Playwright's Chromium; other browsers
@@ -150,9 +153,26 @@ docker compose run --rm ops prune
   `17 3 * * * cd /srv/honeybee/deploy && docker compose run --rm ops prune >> /var/log/honeybee-prune.log 2>&1`
   (adjust the path), and alert when it fails.
 
-### Lost second factors
+### Lost passwords and second factors
 
-Users turn the second factor on themselves, on the dashboard's Account security page, and a
+**A forgotten password.** An administrator with `users:manage` sets a temporary one on the Users
+page and passes it on; the user has to replace it at the next sign-in
+([ADR-0012](adr/0012-temporary-passwords.md)). Confirm out of band that the request comes from the
+user. When no administrator can sign in, the operator does it from the `ops` container:
+
+```bash
+docker compose run --rm ops reset-password --tenant-id <tenant id> --email admin@acme.example
+```
+
+- It asks for the temporary password on the terminal. A script can pass `--password-file` instead,
+  with a file that is mounted into the container.
+- It ends the user's sessions, lifts a lockout, keeps a second factor, raises an
+  `authentication_weakened` event and writes a `user.password.reset` audit entry with the actor
+  `system:cli`.
+- It prints `{"expires_at": …, "sessions_revoked": …, "user_id": …}`. A password that is easy to
+  guess, or an unknown e-mail address, exits with an error and changes nothing.
+
+**A lost second factor.** Users turn the second factor on themselves, on the dashboard's Account security page, and a
 tenant can require it ([ADR-0010](adr/0010-totp-second-factor.md)). There are no recovery
 codes. When a user loses the device, an administrator with `users:manage` resets it on the
 Users page. Before resetting, confirm out of band that the request comes from the user: until
@@ -422,8 +442,9 @@ This publishes Grafana on <http://127.0.0.1:3001> (user `admin`, password in
    - Create a tenant, then seed it and run the scenario: all 24 steps must come out as
      expected. The gateway and the demo services talk HTTPS, and the services check every
      receipt against the request it came with.
-   - From the `ops` container, verify the tenant's audit chain and run `reset-mfa` for the
-     administrator, who has no second factor, so nothing changes.
+   - From the `ops` container, verify the tenant's audit chain, run `reset-mfa` for the
+     administrator, who has no second factor, so nothing changes, and give them a temporary
+     password with `reset-password`.
    - Run `netcheck`: the gateway only, and no raw sockets.
 3. **Alert rules.**
    - Prometheus loads every rule in the rules file (14 today), all healthy, and their
@@ -499,6 +520,13 @@ Changes of the milestone H3:
   `label_carryover_minutes`
   ([policy-language.md](policy-language.md#information-flow-across-sessions)). What agents read
   before the update does not count in other sessions.
+- **Every dashboard user has to choose a new password** (H3b), because whoever created the account
+  knows the current one. Open sessions are asked at their next request; the current password still
+  signs in and does not expire. A script that signs in to the admin API is held back too, until its
+  user has a new password. New users get a temporary password that expires after seven days
+  (`HONEYBEE_TEMPORARY_PASSWORD_HOURS`), and passwords that are easy to guess are refused.
+- **`create-tenant` marks the administrator's password as temporary** (H3b). Scripts that sign in
+  with it need `--no-password-change`.
 
 ## Image updates
 

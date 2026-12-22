@@ -1,8 +1,9 @@
 """Dashboard authentication endpoints: sign-in (password, then a TOTP code where the user has
-one), sign-out, the current user, and the user's own second factor.
+one), sign-out, the current user, and the user's own password and second factor.
 
-These routes take ``user_principal``, not ``require``, so a session that the tenant's MFA
-requirement holds back can still reach them to set up a second factor.
+These routes take ``user_principal``, not ``require``, so a session that is held back, by a
+password that someone else chose or by the tenant's MFA requirement, can still reach them to
+choose a password or set up a second factor.
 """
 
 from __future__ import annotations
@@ -15,12 +16,15 @@ from pydantic import BaseModel, ConfigDict, Field
 from honeybee.api.deps import client_ip, get_services, user_principal
 from honeybee.api.errors import ApiError
 from honeybee.auth import mfa
+from honeybee.auth.credentials import CredentialError
+from honeybee.auth.passwords import change_password
 from honeybee.auth.rbac import permissions_for
 from honeybee.auth.users import (
     SESSION_COOKIE,
     CodeChallenge,
     LoginFailedError,
     LoginResult,
+    PasswordExpiredError,
     UserPrincipal,
     csrf_token_for,
     login,
@@ -50,6 +54,11 @@ class CodeLoginBody(_In):
     code: str = Field(min_length=6, max_length=16)
 
 
+class PasswordBody(_In):
+    current_password: str = Field(min_length=1, max_length=1024)
+    new_password: str = Field(min_length=1, max_length=1024)
+
+
 class MfaEnableBody(_In):
     password: str = Field(min_length=1, max_length=1024)
     code: str = Field(min_length=6, max_length=16)
@@ -68,6 +77,7 @@ def _me(p: UserPrincipal) -> dict[str, Any]:
         "display_name": p.display_name,
         "roles": sorted(p.roles),
         "permissions": sorted(permissions_for(p.roles)),
+        "password_change_required": p.password_change_required,
         "mfa": {
             "enabled": p.mfa_enabled,
             "verified": p.mfa_verified,
@@ -117,6 +127,10 @@ async def do_login(body: LoginBody, request: Request, response: Response) -> dic
             ip=ip,
             user_agent=request.headers.get("user-agent"),
         )
+    except PasswordExpiredError as exc:
+        raise ApiError(
+            401, "password_expired", "This temporary password has expired: ask an administrator for a new one"
+        ) from exc
     except LoginFailedError as exc:
         raise ApiError(
             401, "invalid_credentials", "Invalid credentials or account temporarily locked"
@@ -173,6 +187,23 @@ async def me(request: Request, principal: UserPrincipal = Depends(user_principal
     return {"csrf_token": csrf_token_for(get_services(request), token), "user": _me(principal)}
 
 
+@router.post("/password")
+async def do_change_password(
+    body: PasswordBody, request: Request, principal: UserPrincipal = Depends(user_principal)
+) -> dict[str, Any]:
+    """Replaces the user's own password, after checking the current one, and ends their other
+    sessions."""
+    services = get_services(request)
+    await _limit(services, ((f"password:user:{principal.user_id}", 10),), "Too many attempts")
+    try:
+        revoked = await change_password(
+            services, principal, current=body.current_password, new=body.new_password, ip=client_ip(request)
+        )
+    except CredentialError as exc:
+        raise ApiError(exc.status, exc.code, exc.message) from exc
+    return {"changed": True, "sessions_revoked": revoked}
+
+
 async def _mfa_limit(services: Services, principal: UserPrincipal) -> None:
     await _limit(services, ((f"mfa:user:{principal.user_id}", 10),), "Too many attempts")
 
@@ -184,7 +215,7 @@ async def mfa_setup(request: Request, principal: UserPrincipal = Depends(user_pr
     await _mfa_limit(services, principal)
     try:
         enrolment = await mfa.begin_setup(services, principal)
-    except mfa.MfaError as exc:
+    except CredentialError as exc:
         raise ApiError(exc.status, exc.code, exc.message) from exc
     return {
         "factor": mfa.FACTOR,
@@ -206,7 +237,7 @@ async def mfa_enable(
         revoked = await mfa.enable(
             services, principal, password=body.password, code=body.code, ip=client_ip(request)
         )
-    except mfa.MfaError as exc:
+    except CredentialError as exc:
         raise ApiError(exc.status, exc.code, exc.message) from exc
     return {"enabled": True, "sessions_revoked": revoked}
 
@@ -220,6 +251,6 @@ async def mfa_disable(
     await _mfa_limit(services, principal)
     try:
         await mfa.disable(services, principal, password=body.password, code=body.code, ip=client_ip(request))
-    except mfa.MfaError as exc:
+    except CredentialError as exc:
         raise ApiError(exc.status, exc.code, exc.message) from exc
     return {"enabled": False}

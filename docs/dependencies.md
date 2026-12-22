@@ -18,7 +18,7 @@ This is an engineering inventory, not legal advice. Have it reviewed before you 
 
 | Where | What ships | Licences found | Needs attention |
 |---|---|---|---|
-| API image (`backend/Dockerfile`) | 62 Python packages: the runtime dependencies and the `otel` extra, as installed on Linux | MIT, MIT-0, BSD-2-Clause, BSD-3-Clause, Apache-2.0, PSF-2.0, MPL-2.0 | `certifi` is MPL-2.0 |
+| API image (`backend/Dockerfile`) | 63 Python packages: the runtime dependencies and the `otel` extra, as installed on Linux | MIT, MIT-0, BSD-2-Clause, BSD-3-Clause, Apache-2.0, PSF-2.0, MPL-2.0 | `certifi` is MPL-2.0 |
 | Dashboard image (`dashboard/Dockerfile`) | 7 npm packages in the Next.js standalone server, and what Next.js compiles into its own package | MIT, Apache-2.0; compiled into Next.js also ISC, BSD and Blue Oak | None |
 | Base images and third-party services | distroless, PostgreSQL, Valkey, Prometheus, Grafana, Jaeger | See [deployment.md](deployment.md#image-licences) | Grafana is AGPL-3.0 |
 | Development and CI tools | Nothing; they are not in any image | MIT, Apache-2.0, MPL-2.0 | None for distribution |
@@ -105,6 +105,7 @@ The table lists every package that installs on Linux. "Direct" means `backend/py
 | `uvloop` | MIT OR Apache-2.0 | uvicorn (`standard` extra) |
 | `watchfiles` | MIT | uvicorn (`standard` extra) |
 | `websockets` | BSD-3-Clause | uvicorn (`standard` extra) |
+| `zxcvbn` | MIT | direct. Estimates how easily a new dashboard password is guessed, offline; pure Python with its word lists, no dependencies |
 
 Several packages are compiled wheels that contain vendored code:
 

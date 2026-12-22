@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api, onUnauthorized } from "@/lib/api";
-import { ACCOUNT_PATH, formatSecret, heldBackFrom, isCodeChallenge, isCompleteCode, normalizeCode } from "@/lib/mfa";
+import { formatSecret, isCodeChallenge, isCompleteCode, normalizeCode } from "@/lib/mfa";
 import type { LoginResponse } from "@/lib/types";
 
 describe("sign-in responses", () => {
@@ -15,6 +15,7 @@ describe("sign-in responses", () => {
         display_name: "A",
         roles: [],
         permissions: [],
+        password_change_required: false,
         mfa: { enabled: false, verified: false, required: false, setup_required: false },
       },
     } satisfies LoginResponse;
@@ -42,15 +43,6 @@ describe("formatSecret", () => {
   it("groups the key in fours for typing by hand", () => {
     expect(formatSecret("JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP")).toBe("JBSW Y3DP EHPK 3PXP JBSW Y3DP EHPK 3PXP");
     expect(formatSecret("ABCDEF")).toBe("ABCD EF");
-  });
-});
-
-describe("heldBackFrom (tenant requires a second factor)", () => {
-  it("sends a held-back session to the account page only", () => {
-    expect(heldBackFrom("/", true)).toBe(true);
-    expect(heldBackFrom("/settings/tenant", true)).toBe(true);
-    expect(heldBackFrom(ACCOUNT_PATH, true)).toBe(false);
-    expect(heldBackFrom("/", false)).toBe(false);
   });
 });
 

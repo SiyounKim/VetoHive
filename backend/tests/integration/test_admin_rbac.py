@@ -70,7 +70,7 @@ async def test_cross_tenant_isolation_through_the_api(
     agent = await create_agent(admin, ["support"])
     other_slug = unique_slug("other")
     await provision_tenant(owner_database, services.audit, slug=other_slug, name="Other",
-                           admin_email="root@other.example", admin_password=ADMIN_PASSWORD)  # fmt: skip
+                           admin_email="root@other.example", admin_password=ADMIN_PASSWORD, temporary_password_hours=None)  # fmt: skip
     other = await login(services, other_slug, "root@other.example", ADMIN_PASSWORD)
     try:
         assert (await other.get(f"/v1/admin/agents/{agent.id}")).status_code == 404

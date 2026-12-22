@@ -309,11 +309,11 @@ async def seed(
     notes: list[str] = []
     domain = admin_email.rsplit("@", 1)[1]
     soc_email = f"soc.analyst@{domain}"
-    soc_password = secrets.token_urlsafe(18)
+    temporary, soc_password = secrets.token_urlsafe(18), secrets.token_urlsafe(18)
     await admin.ok(
         "POST",
         "/v1/admin/users",
-        {"email": soc_email, "display_name": "SOC analyst (demo)", "password": soc_password,
+        {"email": soc_email, "display_name": "SOC analyst (demo)", "password": temporary,
          "roles": ["security_analyst", "approver"]},
     )  # fmt: skip
     await admin.ok("PUT", f"/v1/admin/connector-secrets/{SERVICES_SECRET}", {"value": services_token})
@@ -351,6 +351,9 @@ async def seed(
     if deception:
         await _seed_deception(admin, services, services_admin_token, seeded)
     await admin.logout()
+    soc = await AdminSession.login(api, tenant, soc_email, temporary)  # the analyst's first sign-in
+    await soc.choose_password(temporary, soc_password)
+    await soc.logout()
     return seeded
 
 

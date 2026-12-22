@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
+from datetime import timedelta
 
 from honeybee.audit import AuditLogger
 from honeybee.clock import Clock, SystemClock
@@ -32,13 +33,18 @@ async def provision_tenant(
     name: str,
     admin_email: str,
     admin_password: str,
+    temporary_password_hours: int | None,
     admin_name: str = "Administrator",
     plan: str = "trial",
     clock: Clock | None = None,
 ) -> ProvisionedTenant:
+    """``temporary_password_hours``: how long the administrator has to replace the password at their
+    first sign-in; ``None`` if they chose it themselves (``honeybee.auth.passwords``)."""
     now = (clock or SystemClock()).now()
     tenant_id, user_id = uuid.uuid4(), uuid.uuid4()
-    password_hash = hash_password(admin_password)  # validates strength first
+    password_hash = hash_password(admin_password, context=(admin_email, admin_name, slug, name))
+    hours = temporary_password_hours
+    password_expires_at = None if hours is None else now + timedelta(hours=hours)
     async with owner_db.tenant_tx(tenant_id) as tx:
         tx.add(Tenant(id=tenant_id, slug=slug, name=name, plan=plan, status="active"))
         await tx.flush()
@@ -49,6 +55,8 @@ async def provision_tenant(
                 email=admin_email.strip().lower(),
                 display_name=admin_name,
                 password_hash=password_hash,
+                password_change_required=password_expires_at is not None,
+                password_expires_at=password_expires_at,
                 roles=["admin"],
             )
         )
