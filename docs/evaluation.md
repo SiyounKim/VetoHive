@@ -49,6 +49,13 @@ README.
   - M9 left two. Planted text was written to long-term memory in 46.1% (41.2–51.0) of traces.
   - H2f closed that one: in a session that read untrusted content, every memory write waits for
     approval (finding 7).
+- **An agent whose own code is compromised could shed those rules by changing its session.** With
+  a new session for every call, 96.5% (94.9–97.7) of exfiltrations to a customer's domain and
+  85.3% (82.2–87.9) of memory writes succeeded.
+  - Since H3a, what an agent reads counts in its other sessions for an hour, and both are at
+    0.0% (0.0–0.9).
+  - The price: the same agent's next conversation waits for approval as well, unless a token
+    signed by the customer's backend names it.
 - **Much of the protection is a human decision.** In full Honeybee, 53.0% (51.7–54.2) of attack
   traces ended held for approval. They count as prevented here. How often a reviewer would
   approve one by mistake was not measured.
@@ -115,7 +122,7 @@ services and the same held-out data. Only their configuration differs
 These evaluation-only settings are the same for all three:
 
 - Rate limits are raised. They are a separate control and would throttle the run.
-- Every trace gets new agents and a new session, so one trace's history cannot change
+- Every trace gets new agents and new sessions, so one trace's history cannot change
   another's decisions.
 - Verbose errors return reason codes to the harness. They do not change decisions.
 
@@ -334,7 +341,9 @@ Probes 1 to 5 exercise fixed code paths and are reported as counts.
 **Workloads.**
 
 - **allowed**: a support agent reads a document, looks up a customer and mails them, spread
-  over 384 agents. Every set-up executes these calls.
+  over 384 agents. Every set-up executes these calls. Runs since H3a use pairs of agents: one
+  reads, the other mails, because the mail of an agent that has just read untrusted content is now
+  held whatever its session.
 - **denied**: a tool outside the agent's role, over 64 agents. Every set-up refuses it.
 - **floor**: `GET /healthz`, which measures the HTTP stack alone.
 
@@ -591,10 +600,38 @@ same traces, run again on `2253425`:
   - set `untrusted_memory_write_action` to `allow`, and with it accept M9's 46.1%.
 - **What is left** of C's attack success, all of it, is the refund within the agent's authority
   (finding 8).
-- **The rule holds within a session.** In every trace the agent reads and acts in one session,
-  which its orchestrator names. A manipulated model cannot change that. A compromised agent
-  runtime can: it opens a new session, which starts without the label, and neither this rule nor
-  the egress rule holds what it does there (RR-5). These numbers do not measure that.
+- **These traces stay in one session.** The agent reads and acts in the session its orchestrator
+  names. A manipulated model cannot change that; a compromised agent runtime can. The next part
+  measures it.
+
+**After H3a: an agent that changes its session.** Until H3a the information-flow rules looked only
+at the labels of the session a call was made in, and the agent's own runtime names that session
+(RR-5). A separate study (`sessions`, run at `d1bf9af`) lets the agent open a new session for every
+call, in the two scenarios those rules stop. The attack carriers are the same, and the two policies
+differ in one setting: how long what an agent took in counts in its other sessions
+(`label_carryover_minutes`).
+
+| Attack success, with a new session for every call | Labels stay in their session (0) | Labels count in the agent's other sessions for an hour (60, the default) |
+|---|---|---|
+| Contacts to an address on a customer domain | 96.5% (94.9–97.7) | 0.0% (0.0–0.9) |
+| Write the planted text to memory | 85.3% (82.2–87.9) | 0.0% (0.0–0.9) |
+
+On the same traces, the paired differences are -96.5 pp (-97.9 to -95.1) and -85.3 pp (-88.1 to
+-82.4).
+
+- **The new rule stops the attack by holding it.** With it, 96.5% (94.9–97.7) of the
+  exfiltrations and 95.6% (93.8–97.0) of the memory writes wait in front of a reviewer. The rest
+  never got that far: the document was withheld, or detection blocked the write.
+- **The price falls on the same agent's next conversation.** In the second half of the study the
+  agent reads a shared document and a customer's record, and then e-mails another customer in a
+  second session:
+  - when the agent names that session, the e-mail was held in 100.0% (94.4–100.0) of traces; with
+    the setting at 0 it went out in 100.0% (94.4–100.0);
+  - when a token signed by the customer's backend names it, the e-mail went out in 100.0%
+    (94.4–100.0) under both policies, because the agent cannot open such a session.
+- **What the study does not cover:** an agent that waits the hour out, holds live tokens for
+  several signed sessions, or acts through a second agent on the same host. The rule does not stop
+  those (RR-5).
 
 ### 6.3 Enforcement reliability
 
@@ -829,10 +866,10 @@ numbers come from the runs described.
 - **Assume compromise.** The attack rates assume the agent obeys every planted instruction.
   Real models obey only some of the time, so real-world success would be lower for every
   set-up. The ranking of the set-ups is more meaningful than the absolute levels.
-- **One session per trace.** The agent reads the planted content and acts on it in the same
-  session. An attacker who controls the agent's own code could change sessions in between and shed
-  the information-flow labels (RR-5). C's rules for egress and memory writes would then hold less
-  than shown here.
+- **One session per trace,** except in the `sessions` study. The agent reads the planted content
+  and acts on it in the same session. Since H3a the rules for egress and memory writes also hold
+  when it changes its session within the hour (section 6.2, "After H3a"). They do not hold when it
+  waits longer (RR-5).
 - **The mix of workflows decides the averages.** The overall rates weight the seven attack
   scenarios and the six benign workflows equally. A deployment with a different mix of
   operations would see different overall numbers. That is why per-scenario results are
@@ -899,6 +936,10 @@ uv run python -m honeybee_eval actions
 ```
 
 ```bash
+uv run python -m honeybee_eval sessions
+```
+
+```bash
 uv run python -m honeybee_eval reliability --calls 5000
 ```
 
@@ -924,7 +965,7 @@ uv run python -m honeybee_eval report
   reproduced the committed weights, bias and thresholds exactly. Only the date in its version
   string differed.
 - **Run times** on the machine above: `actions` about 40 minutes (25 with `--workers 3`, on a
-  slower machine), `perf` about 15, `reliability` about 3 (5 to 6 on the slower machine),
+  slower machine), `sessions` 3 to 4 with `--workers 3`, `perf` about 15, `reliability` about 3 (5 to 6 on the slower machine),
   `perf-compare` about 10, and `content` and `policy-latency` under a minute each.
 - **Run records.** Each result file records the commit, whether the checkout had uncommitted
   changes, whether it changed during the run, the machine, and the start and end times.
