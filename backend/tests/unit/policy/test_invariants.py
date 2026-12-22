@@ -15,6 +15,8 @@ I9 adding a deny rule never relaxes a decision
 I10 an incomplete inspection (a failed detector) never relaxes a decision
 I11 after untrusted content, a memory write runs only with an approval, unless the policy says
     "allow" for that sink
+I12 what carries over from the agent's other sessions counts exactly like the session's own
+    labels and exposure, so it never relaxes a decision either
 """
 
 from __future__ import annotations
@@ -31,6 +33,7 @@ from honeybee.domain import AgentStatus, ApprovalStatus, DataClassification, Dec
 from honeybee.policy import (
     AgentFacts,
     ApprovalFacts,
+    CarriedFacts,
     CompiledPolicy,
     GrantFacts,
     PolicyDocument,
@@ -304,6 +307,27 @@ def test_i11_memory_writes_after_untrusted_content_need_approval(
         assert action == "require_approval" and result.approval_used is not None
     if action == "deny":
         assert result.decision == Decision.DENY
+
+
+@CFG
+@given(
+    policies(),
+    inputs(),
+    st.frozensets(st.sampled_from(["untrusted_content", "injection_observed"])),
+    st.sampled_from(CLASSES),
+)
+def test_i12_what_carries_over_counts_like_the_sessions_own(
+    p: CompiledPolicy, x: PolicyInput, labels: frozenset[str], level: DataClassification
+) -> None:
+    own = replace(
+        x.session,
+        labels=x.session.labels | labels,
+        max_classification=max(x.session.max_classification, level),
+    )
+    carried = evaluate(replace(x, session=replace(x.session, carried=CarriedFacts(labels, level))), p)
+    same = evaluate(replace(x, session=own), p)
+    assert (carried.decision, carried.reason_codes) == (same.decision, same.reason_codes)
+    assert rank(carried.decision) >= rank(evaluate(x, p).decision)
 
 
 def test_anti_monotone_risk_rules_are_rejected() -> None:

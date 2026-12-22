@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from honeybee.api.deps import agent_scope, client_ip, get_services
 from honeybee.api.errors import ApiError
-from honeybee.api.gateway import read_body_limited
+from honeybee.api.gateway import read_body_limited, user_context_token
 from honeybee.auth.agents import AgentPrincipal
 from honeybee.canonical import CanonicalizationError, parse_json_strict
 from honeybee.gateway.service import PrincipalGoneError
@@ -58,6 +58,7 @@ class ChatBody(BaseModel):
     effort: Literal["low", "medium", "high"] | None = None
     json_output: bool = False
     session_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9._:-]{1,128}$")
+    user_context: str | None = Field(default=None, max_length=4096)
 
     _v = field_validator("system")(_no_surrogates)
 
@@ -101,6 +102,7 @@ async def chat(
         effort=body.effort,
         json_output=body.json_output,
         session_id=body.session_id,
+        user_context=user_context_token(request, body.user_context),
     )
     try:
         result = await _proxy(request).chat(

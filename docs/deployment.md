@@ -419,7 +419,7 @@ This publishes Grafana on <http://127.0.0.1:3001> (user `admin`, password in
      certificate's expiry with it;
    - Prometheus scrapes both APIs, the gateway over HTTPS.
 2. **Demo stack.**
-   - Create a tenant, then seed it and run the scenario: all 23 steps must come out as
+   - Create a tenant, then seed it and run the scenario: all 24 steps must come out as
      expected. The gateway and the demo services talk HTTPS, and the services check every
      receipt against the request it came with.
    - From the `ops` container, verify the tenant's audit chain and run `reset-mfa` for the
@@ -490,6 +490,15 @@ Three changes of the hardening milestone H2 can surprise a deployment made befor
   so agents and scripts that read the status must know the new one ([api.md](api.md)).
 - **A production gateway without a receipt signing key does not start** (H2a). `gen-secrets.sh`
   writes one.
+
+Changes of the milestone H3:
+
+- **What an agent reads counts in its other sessions for an hour** (H3a), in every tenant,
+  whenever its policy was written. An agent that names its own sessions and serves several people
+  can then wait for approvals in all of them. Sign the session ids in your backend, or set
+  `label_carryover_minutes`
+  ([policy-language.md](policy-language.md#information-flow-across-sessions)). What agents read
+  before the update does not count in other sessions.
 
 ## Image updates
 

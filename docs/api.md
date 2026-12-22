@@ -46,7 +46,7 @@ the deception routes are not mounted at all.
 |---|---|---|
 | Agent | `Authorization: Bearer hb_ak_…` API key. The key carries scopes, chosen when it is created: `gateway:call`, `gateway:read`, `llm:proxy`, `mcp` (default `gateway:call` and `gateway:read`) | keyed hash (HMAC-SHA256 with a pepper) compared in constant time; the key's agent must exist, the key must not be expired or revoked |
 | Person (dashboard) | `hb_session` cookie (HttpOnly, SameSite=Strict, `Secure` in production) and, on `POST`, `PUT`, `PATCH` and `DELETE`, the `X-CSRF-Token` header returned by sign-in | server-side session with idle (30 min) and absolute (12 h) timeouts; the permission named per route below, through the person's roles |
-| End user an agent acts for | `X-Honeybee-User-Context` header (or the `user_context` body field): an HS256 token signed by the customer's backend with the tenant's delegation secret, bound to the agent (`agt`), at most 15 minutes long. An optional `sid` claim names the session, and the agent cannot change it | the gateway; never taken from arguments or model output (T02 in [threat-model.md](threat-model.md)) |
+| End user an agent acts for | `X-Honeybee-User-Context` header (or the `user_context` body field): an HS256 token signed by the customer's backend with the tenant's delegation secret, bound to the agent (`agt`), at most 15 minutes long. An optional `sid` claim names the session, and the agent cannot change it. A session named this way is judged on its own labels ([policy-language.md](policy-language.md#information-flow-across-sessions)) | the gateway; never taken from arguments or model output (T02 in [threat-model.md](threat-model.md)) |
 | Prometheus | `Authorization: Bearer <metrics token>` | constant-time comparison |
 
 The tenant is always derived from the credential. A tenant id in a body, query or header is
@@ -153,7 +153,7 @@ With `HONEYBEE_ENV=production`:
 |---|---|
 | `tool` | Registered tool name: lowercase dotted segments, at most 128 characters |
 | `arguments` | Object, validated against the tool's JSON Schema |
-| `session_id` | Optional, 1 to 128 of `A-Z a-z 0-9 . _ : -`. Calls with the same id share information-flow labels (ADR-0006), and an agent's calls without one share its default session. The `sid` claim of a user token takes precedence |
+| `session_id` | Optional, 1 to 128 of `A-Z a-z 0-9 . _ : -`. Calls with the same id share information-flow labels, and an agent's calls without one share its default session. For a time window, what the agent took in through its other sessions counts as well ([policy-language.md](policy-language.md#information-flow-across-sessions)). The `sid` claim of a user token takes precedence |
 | `approval_id` | Set when retrying a call a person approved. Valid only for the exact operation (tenant, agent, delegated user, tool, tool definition and canonical arguments: the operation hash), once, before `execute_before`, and only if the call is still allowed when it is evaluated again |
 | `justification` | Optional, at most 2,000 characters. Shown to approvers as untrusted text |
 | `user_context` | Alternative to the `X-Honeybee-User-Context` header (the header wins) |
@@ -249,23 +249,26 @@ policy and is denied. Without a key, a retry is a new call with a new `tool_call
   "temperature": null,
   "effort": null,
   "json_output": false,
-  "session_id": "conversation-42"
+  "session_id": "conversation-42",
+  "user_context": null
 }
 ```
 
 `provider` is one of `openai`, `anthropic`, `gemini`, `local`, `mock`; a provider works only
 when the operator configured it. `provider:model` must match the tenant policy's
 `llm.allowed_models`. The deployment, not the caller, decides where each provider's requests
-go.
+go. `session_id` and the user token (the `X-Honeybee-User-Context` header, or `user_context`)
+work as for tool calls: a `sid` claim names the session, so a prompt shares the labels of the
+tool calls made for the same user.
 
 On success (`200`) the body has `status` (`completed` or `quarantined`), `provider`, `model`,
 `content`, `finish_reason`, `quarantined`, `usage` (`input_tokens`, `output_tokens`,
 `cost_usd`, from the tenant's own `llm.pricing`) and `redactions` (`prompt`, `completion`). A
 quarantined completion has `content` withheld and a `quarantine.reason`.
 
-Refusals use the error envelope: `403` (tenant or agent inactive, kill switch, LLM proxy
-disabled, missing role, model not allowed, session classification too high for the
-provider, prompt blocked as an attack), `413` (prompt too long), `422` (`max_tokens` above the
+Refusals use the error envelope: `403` (tenant or agent inactive, kill switch, invalid user
+token, LLM proxy disabled, missing role, model not allowed, session classification too high for
+the provider, prompt blocked as an attack), `413` (prompt too long), `422` (`max_tokens` above the
 policy cap, too many messages),
 `429` (rate limit, with `Retry-After`, or daily token budget), `503` (provider not configured, or the prompt could not be fully inspected), `502` or `504` (provider error or timeout).
 Prompts and completions are never stored; `llm_requests` keeps SHA-256 digests
@@ -354,7 +357,7 @@ Tenant configuration: agents, keys, grants, tools, connector secrets, policies, 
 | `POST /v1/admin/policies` | `policies:write` | Create a draft version ([policy-language.md](policy-language.md)) |
 | `GET /v1/admin/policies/{version}` | `policies:read` | One version and its document |
 | `POST /v1/admin/policies/{version}/activate` | `policies:activate` | Make a version active (administrators only, separate from writing, T09) |
-| `POST /v1/admin/policies/simulate` | `policies:simulate` | Evaluate a draft document (or a stored version) for one hypothetical call: agent, tool, arguments, delegated user, session labels and risk. Nothing is executed or activated |
+| `POST /v1/admin/policies/simulate` | `policies:simulate` | Evaluate a draft document (or a stored version) for one hypothetical call: agent, tool, arguments, delegated user, risk, and the session labels and classification that count, carried over or not. Nothing is executed or activated |
 
 ### Tool registration
 
@@ -393,7 +396,7 @@ Investigation, approvals and reporting for the dashboard and the SOC.
 | `GET /v1/admin/tool-calls` | `tool_calls:read` | Decision log; filters `agent_id`, `decision`, `status`, `tool` |
 | `GET /v1/admin/tool-calls/{call_id}` | `tool_calls:read` | One decision: reasons, rule ids, risk, redacted arguments, latency |
 | `GET /v1/admin/llm-requests` | `llm_requests:read` | LLM proxy log; filters `agent_id`, `outcome`, `provider` |
-| `GET /v1/admin/agents/{agent_id}/sessions` | `agents:read` | An agent's information-flow sessions and their labels |
+| `GET /v1/admin/agents/{agent_id}/sessions` | `agents:read` | An agent's information-flow sessions and their labels, and `carried_over`: which labels and classifications count in its other sessions now, each with `until`, under the active policy's window (`window_minutes`, `signed_sessions`) |
 | `GET /v1/admin/audit` | `audit:read` | The tamper-evident audit log; filters `action`, `actor_id` |
 | `GET /v1/admin/audit/verify` | `audit:read` | Recompute the tenant's HMAC chain up to the stored chain head, from one snapshot: `ok`, entries checked, the first sequence number checked (`first_seq`, above 1 once pruning has deleted the oldest entries) and the first failing one (`failed_seq`) if any |
 | `GET /v1/admin/overview` | `metrics:read` | Dashboard counters for the last `hours` |

@@ -211,6 +211,12 @@ class PolicySettings(_Strict):
     # The rule's other sink: memory outlives the session, so a write to it after untrusted content
     # would carry that content into later, untainted sessions. Whatever the data's classification.
     untrusted_memory_write_action: Literal["require_approval", "deny", "allow"] = "require_approval"
+    # What an agent took in through any of its sessions counts in the others for this long, so that
+    # opening a new session does not shed it (honeybee.policy.flow). 0: labels stay in their session.
+    label_carryover_minutes: int = Field(default=60, ge=0, le=7 * 24 * 60)
+    # A session named by a signed user token (``sid``) is judged on its own, because the agent cannot
+    # open one. True: what the agent took in elsewhere counts there too.
+    label_carryover_signed_sessions: bool = False
     # Monotonic risk escalation (ADR-0004). None disables the respective escalation.
     deny_at_risk: Severity | None = Severity.CRITICAL
     approval_at_risk: Severity | None = Severity.HIGH

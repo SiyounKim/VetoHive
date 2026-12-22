@@ -33,7 +33,6 @@ from typing import Any
 
 from opentelemetry.trace import Span
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from honeybee.canonical import CanonicalizationError, canonicalize, operation_hash, sha256_canonical
 from honeybee.db.models import (
@@ -71,11 +70,13 @@ from honeybee.gateway.state import (
     behavior_snapshot,
     effective_status,
     find_reusable_approval,
+    load_agent,
     lock_session,
     meter_usage,
     pending_count,
-    raise_session,
+    session_by_id,
     session_facts,
+    take_in,
 )
 from honeybee.gateway.toolschema import render_resource, validate_arguments
 from honeybee.jsonutil import bounded, scrub
@@ -90,6 +91,7 @@ from honeybee.policy.facts import (
     ToolFacts,
     UserFacts,
 )
+from honeybee.policy.flow import Exposure, carried_over
 from honeybee.security.crypto import DecryptionError
 from honeybee.security.delegation import DelegationError, verify_user_context_token
 from honeybee.security.receipts import RequestBinding
@@ -149,6 +151,7 @@ class _Loaded:
     user: UserFacts | None
     user_error: str | None
     session_external_id: str
+    session_signed: bool  # named by the user token's ``sid``, not by the agent
     bound: BoundCall | None = None  # the call this request's idempotency key is bound to
 
 
@@ -463,13 +466,17 @@ class GatewayService:
 
     async def _load(self, principal: Any, call: ToolCallInput, args: dict[str, Any] | None) -> _Loaded:
         async with self.s.db.tenant_tx(principal.tenant_id) as tx:
-            tenant = await tx.get(Tenant, principal.tenant_id)
-            agent = await tx.get(Agent, principal.agent_id)
-            tool = (await tx.execute(select(Tool).where(Tool.name == call.tool))).scalar_one_or_none()
-            if tenant is None or agent is None:
+            found = await load_agent(tx, tenant_id=principal.tenant_id, agent_id=principal.agent_id)
+            if found is None:
                 raise PrincipalGoneError
-            user, user_error, sid = self._user_context(tenant, agent, call.user_context)
+            tenant, agent, exposure = found
+            tool = (await tx.execute(select(Tool).where(Tool.name == call.tool))).scalar_one_or_none()
+            policy = await self.s.policies.active(tx, principal.tenant_id)
+            user, user_error, sid = self.user_context(tenant, agent, call.user_context)
             external = sid or call.session_id or DEFAULT_SESSION
+            carried = carried_over(
+                exposure, policy.document.settings, signed=sid is not None, now=self.s.clock.now()
+            )
             labels_row = (
                 await tx.execute(
                     select(AgentSession.labels).where(
@@ -485,16 +492,18 @@ class GatewayService:
             tool_hash=tool.definition_hash if tool else None,
             tool_facts=tool_facts(tool) if tool else None,
             allowed_domains=frozenset(tool.egress_allowed_domains or []) if tool else frozenset(),
-            labels=frozenset(labels_row or []),
+            labels=frozenset(labels_row or []) | carried.labels,
             user=user,
             user_error=user_error,
             session_external_id=external,
+            session_signed=sid is not None,
             bound=bound,
         )
 
-    def _user_context(
+    def user_context(
         self, tenant: Tenant, agent: Agent, token: str | None
     ) -> tuple[UserFacts | None, str | None, str | None]:
+        """The user a signed token names, why the token was rejected, and the session it names."""
         if not token:
             return None, None, None
         if not tenant.delegation_secret_enc:
@@ -533,10 +542,10 @@ class GatewayService:
         now = s.clock.now()
         tid = principal.tenant_id
         async with s.db.tenant_tx(tid) as tx:
-            tenant = await tx.get(Tenant, tid)
-            agent = await tx.get(Agent, principal.agent_id)
-            if tenant is None or agent is None:
+            found = await load_agent(tx, tenant_id=tid, agent_id=principal.agent_id)
+            if found is None:
                 raise PrincipalGoneError
+            tenant, agent, exposure = found
             tool = (await tx.execute(select(Tool).where(Tool.name == call.tool))).scalar_one_or_none()
             user = loaded.user
             op_hash = _operation_hash(
@@ -572,6 +581,7 @@ class GatewayService:
             session = await lock_session(
                 tx, tenant_id=tid, agent_id=agent.id, external_id=loaded.session_external_id, now=now
             )
+            carried = carried_over(exposure, policy.document.settings, signed=loaded.session_signed, now=now)
             approval_row: Approval | None = None
             approval_input = None
             if call.approval_id is not None:
@@ -627,7 +637,7 @@ class GatewayService:
                     )
                     for g in grants
                 ),
-                session=session_facts(session),
+                session=session_facts(session, carried),
                 risk=full_risk.to_facts(),
                 approval=approval_input,
                 source_ip=source_ip,
@@ -723,14 +733,13 @@ class GatewayService:
             session.last_seen_at = now
             if decision == Decision.DENY:
                 session.denied_count += 1
+            taken_in = {"injection_observed"} if _injection_seen(full_risk) else set()
+            reads: DataClassification | None = None
             if decision == Decision.ALLOW and tool is not None:
-                raise_session(
-                    session,
-                    labels={"untrusted_content"} if tool.ingests_untrusted else set(),
-                    classification=_read_classification(tool),
-                )
-            if _injection_seen(full_risk):
-                raise_session(session, labels={"injection_observed"}, classification=None)
+                reads = _read_classification(tool)
+                if tool.ingests_untrusted:
+                    taken_in.add("untrusted_content")
+            await take_in(tx, session, exposure, labels=taken_in, classification=reads, now=now)
 
             # ---- events
             ectx = EventContext(
@@ -801,7 +810,7 @@ class GatewayService:
                 },
             )
             connector = dict(tool.connector or {}) if tool else {}
-            labels_after = frozenset(session.labels or [])
+            labels_after = frozenset(session.labels or []) | carried.labels
             session_id = session.id
             tool_snapshot = tool_facts(tool) if tool else None
 
@@ -817,6 +826,7 @@ class GatewayService:
             user=user,
             session_id=session_id,
             labels=labels_after,
+            exposure=exposure,
         )
         decided.response = self._decision_response(
             decided, tool_call_id, approval_out, approval_limited, principal
@@ -1107,14 +1117,15 @@ class GatewayService:
             row.gateway_latency_ms = round((overhead + time.perf_counter() - record_start) * 1000, 3)
             row.output_findings_count = len(processed.risk.findings)
             row.output_quarantined = processed.quarantined
-            session = await _session_by_id(tx, d.session_id)
+            session = await session_by_id(tx, d.session_id)
             if session is not None:
                 labels: set[str] = set()
                 if _injection_seen(processed.risk):
                     labels.add("injection_observed")
                 if processed.risk.detector_errors:
                     labels.add("untrusted_content")  # not fully inspected, so not trusted (W15)
-                raise_session(session, labels=labels, classification=_exposure_from_findings(processed.risk))
+                found = _exposure_from_findings(processed.risk)
+                await take_in(tx, session, d.exposure, labels=labels, classification=found, now=now)
             ectx = self._event_context(principal, d, tool_call_id, now)
             events = []
             if processed.risk.detector_errors:
@@ -1245,12 +1256,8 @@ class _Decided:
     user: UserFacts | None
     session_id: uuid.UUID
     labels: frozenset[str]
+    exposure: Exposure  # of the agent, as the decision found it
     response: GatewayResult | None = None
-
-
-async def _session_by_id(tx: AsyncSession, session_id: uuid.UUID) -> AgentSession | None:
-    stmt = select(AgentSession).where(AgentSession.id == session_id).with_for_update()
-    return (await tx.execute(stmt)).scalar_one_or_none()
 
 
 def approval_view(row: Approval, now: datetime) -> dict[str, Any]:

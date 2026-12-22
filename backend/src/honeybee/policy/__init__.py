@@ -5,6 +5,7 @@ from honeybee.policy.engine import CompiledPolicy, DecisionResult, Reason, evalu
 from honeybee.policy.facts import (
     AgentFacts,
     ApprovalFacts,
+    CarriedFacts,
     GrantFacts,
     PolicyInput,
     RiskFacts,
@@ -18,6 +19,7 @@ __all__ = [
     "DEFAULT_POLICY",
     "AgentFacts",
     "ApprovalFacts",
+    "CarriedFacts",
     "CompiledPolicy",
     "DecisionResult",
     "GrantFacts",

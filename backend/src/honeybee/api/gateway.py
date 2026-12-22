@@ -62,6 +62,14 @@ async def read_body_limited(request: Request, max_bytes: int) -> bytes:
     return bytes(body)
 
 
+def user_context_token(request: Request, in_body: str | None) -> str | None:
+    """The signed user token of a request: the header, or the ``user_context`` body field."""
+    token = request.headers.get(USER_CONTEXT_HEADER) or in_body
+    if token is not None and len(token) > 4096:
+        raise ApiError(400, "invalid_user_context", "User context token too large")
+    return token
+
+
 def _gateway(request: Request) -> GatewayService:
     gw: GatewayService = request.app.state.gateway
     return gw
@@ -86,9 +94,7 @@ async def tool_call(
     except ValidationError as exc:
         details = [{"loc": [str(p) for p in e["loc"]], "type": e["type"]} for e in exc.errors()[:20]]
         raise ApiError(422, "validation_error", "Invalid tool-call request", details=details) from exc
-    token = request.headers.get(USER_CONTEXT_HEADER) or body.user_context
-    if token is not None and len(token) > 4096:
-        raise ApiError(400, "invalid_user_context", "User context token too large")
+    token = user_context_token(request, body.user_context)
     try:
         key = parse_key(request.headers.get(IDEMPOTENCY_HEADER))
     except IdempotencyKeyError as exc:

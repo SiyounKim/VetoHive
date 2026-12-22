@@ -9,18 +9,45 @@ import { Button, Card, Chips, EmptyState, ErrorBanner, KeyValues, Loading, Mono,
 import { api, apiPath } from "@/lib/api";
 import { useApi } from "@/lib/use-api";
 import { fmtDateTime, fmtInt, fmtRelative } from "@/lib/format";
-import type { AgentDetail, AgentKey, AgentSession, Grant, ToolCall } from "@/lib/types";
+import type { AgentDetail, AgentKey, AgentSessions, CarriedOver, Grant, ToolCall } from "@/lib/types";
 
 type Pending =
   | { kind: "suspend" | "reactivate" }
   | { kind: "revoke-key"; key: AgentKey }
   | { kind: "revoke-grant"; grant: Grant };
 
+/** Why a call in a session that looks clean can still be held: labels outlive their session. */
+function CarriedOverNote({ carried }: { carried: CarriedOver }) {
+  if (carried.window_minutes === 0) {
+    return <p className="mt-3 text-sm text-ink-2">The policy keeps labels in the session that raised them.</p>;
+  }
+  const items = [...carried.labels, ...carried.classifications.map((c) => ({ ...c, name: `${c.name} data` }))];
+  const scope = carried.signed_sessions ? "all of this agent's sessions" : "every session this agent names itself";
+  return (
+    <div className="mt-3 text-sm text-ink-2">
+      {items.length === 0 ? (
+        <p>Nothing from earlier sessions counts in new ones now.</p>
+      ) : (
+        <>
+          <p>Also counts in {scope}:</p>
+          <ul className="mt-1 space-y-1">
+            {items.map((item) => (
+              <li key={item.name}>
+                <Mono>{item.name}</Mono> until {fmtDateTime(item.until)}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </div>
+  );
+}
+
 export default function AgentDetailPage() {
   const { id } = useParams<{ id: string }>();
   const { can } = useAuth();
   const agent = useApi<AgentDetail>(apiPath`/v1/admin/agents/${id}`);
-  const sessions = useApi<{ sessions: AgentSession[] }>(apiPath`/v1/admin/agents/${id}/sessions`, { limit: 20 });
+  const sessions = useApi<AgentSessions>(apiPath`/v1/admin/agents/${id}/sessions`, { limit: 20 });
   const calls = useApi<{ tool_calls: ToolCall[] }>(can("tool_calls:read") ? "/v1/admin/tool-calls" : null, { agent_id: id, limit: 15 });
   const [pending, setPending] = useState<Pending | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -185,6 +212,7 @@ export default function AgentDetailPage() {
               ))}
             </Table>
           )}
+          {sessions.data && sessions.data.sessions.length > 0 && <CarriedOverNote carried={sessions.data.carried_over} />}
         </Card>
         {calls.data && (
           <Card title="Recent tool calls" actions={<TextLink href={`/tool-calls?agent_id=${a.id}`}>All calls</TextLink>}>

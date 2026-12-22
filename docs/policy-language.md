@@ -230,8 +230,8 @@ attribute in one of these namespaces:
 | `tool.egress`, `tool.ingests_untrusted` | Booleans |
 | `resource.id` | The resource string, or missing |
 | `args.<name>` | The call's arguments, after canonicalization; nested objects with dots |
-| `session.labels` | For example `untrusted_content`, `injection_observed` |
-| `session.max_classification` | Highest classification the session has read |
+| `session.labels` | For example `untrusted_content`, `injection_observed`: the session's own, and what [carries over](#information-flow-across-sessions) from the agent's other sessions |
+| `session.max_classification` | Highest classification the session has read, or that carries over |
 | `session.tool_call_count`, `session.denied_count` | Integers |
 | `risk.score` | Number from 0 to 1 |
 | `risk.level` | `info` < `low` < `medium` < `high` < `critical` |
@@ -290,6 +290,8 @@ value wins).
 | `untrusted_egress_action` | `require_approval` | Information-flow rule ([ADR-0006](adr/0006-session-information-flow-labels.md)): an egress tool, in a session that read untrusted content, after data at or above `untrusted_egress_min_classification`. `require_approval`, `deny` or `allow` |
 | `untrusted_egress_min_classification` | `confidential` | The classification from which the information-flow rule holds egress |
 | `untrusted_memory_write_action` | `require_approval` | The same rule for long-term memory: a tool of category `memory_write`, in a session that read untrusted content, whatever the data's classification. `require_approval`, `deny` or `allow` |
+| `label_carryover_minutes` | `60` | How long what an agent took in through one session counts in its other sessions too ([below](#information-flow-across-sessions)); 0 to 10,080. With `0` it counts only in the session that took it in, which an agent leaves by opening another |
+| `label_carryover_signed_sessions` | `false` | Whether it also counts in sessions that a signed user token names |
 | `deny_at_risk` | `critical` | Deny any call whose detected risk reaches this level; `null` turns it off |
 | `approval_at_risk` | `high` | At this detected risk, calls to any tool whose `side_effect` is not `none` (reads included) need approval; `null` turns it off |
 | `restricted_mode_requires_approval` | `true` | Agents in restricted mode need approval for `write` and `irreversible` calls |
@@ -301,6 +303,34 @@ value wins).
 | `allow_self_approval` | `false` | Let a person approve a request made on their own behalf |
 | `auto_suspension_limit` | `3` | Circuit breaker: automatic suspensions allowed per window before further ones become proposals for a person (0 to 1,000) |
 | `auto_suspension_window_minutes` | `60` | The circuit breaker's window (1 to 1,440) |
+
+### Information flow across sessions
+
+An agent's runtime sends the session id, so a compromised one can open a new session whenever it
+likes. What an agent took in (untrusted content, an injection, data of a classification)
+therefore counts beyond the session that took it in
+([ADR-0006](adr/0006-session-information-flow-labels.md)):
+
+| Who names the session | What counts in it |
+|---|---|
+| The agent: `session_id`, an MCP session, or none | Its own labels and classification, and what the agent took in through any of its sessions in the last `label_carryover_minutes` |
+| Your backend, with `sid` in the user token it signs | Its own only, unless `label_carryover_signed_sessions` is `true` |
+
+This holds for the information-flow rules, for conditions on `session.labels` and
+`session.max_classification`, and for the LLM proxy's `provider_max_classification`.
+
+- **Sign the session ids of an agent that serves several people.** If the agent names them
+  itself, one conversation that reads untrusted content and confidential data holds its mail in
+  every other conversation for an hour. With a signed `sid`, each is judged on its own
+  ([api.md](api.md#credentials)).
+- **Agents without users can have signed sessions too.** The scheduler that starts the job signs
+  a token with the job as its subject. The agent itself must never hold the delegation secret
+  (SA-3).
+- **Send a session id.** All calls without one share the agent's default session, whose own
+  labels never end.
+- **The simulator takes what counts.** `session_labels` and `session_max_classification` in
+  `POST /v1/admin/policies/simulate` stand for the result, wherever it comes from.
+- **The agent's page in the dashboard shows** what counts in its other sessions, and until when.
 
 ## LLM proxy
 

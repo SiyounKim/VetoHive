@@ -10,12 +10,33 @@ from sqlalchemy import and_, distinct, exists, func, literal, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from honeybee.db.models import AgentSession, Approval, ToolCall, UsageDaily
+from honeybee.db.models import Agent, AgentExposure, AgentSession, Approval, Tenant, ToolCall, UsageDaily
 from honeybee.detection.anomaly import BehaviorSnapshot
-from honeybee.domain import ApprovalStatus, DataClassification
-from honeybee.policy.facts import ApprovalFacts, SessionFacts
+from honeybee.domain import ApprovalStatus, DataClassification, SessionLabel
+from honeybee.policy.facts import ApprovalFacts, CarriedFacts, SessionFacts
+from honeybee.policy.flow import Exposure
 
 DEFAULT_SESSION = "__default__"
+
+# Transactions that need several of these rows take them in one order, so that concurrent requests
+# of an agent never wait for each other in a circle: the call's own row, the session, the agent's
+# exposure, the agent's daily usage, and last the tenant's audit chain.
+
+
+async def load_agent(
+    tx: AsyncSession, *, tenant_id: uuid.UUID, agent_id: uuid.UUID
+) -> tuple[Tenant, Agent, Exposure] | None:
+    """The tenant, the agent and what the agent took in lately, in one round trip."""
+    row = (
+        await tx.execute(
+            select(Tenant, Agent, AgentExposure)
+            .join(Agent, Agent.tenant_id == Tenant.id)
+            .outerjoin(AgentExposure, AgentExposure.agent_id == Agent.id)
+            .where(Tenant.id == tenant_id, Agent.id == agent_id)
+        )
+    ).one_or_none()
+    return None if row is None else (row[0], row[1], exposure_facts(row[2]))
+
 
 # ---------------------------------------------------------------------------------------
 # Sessions (ADR-0006): labels and max classification only ever grow.
@@ -52,31 +73,82 @@ async def lock_session(
     return row
 
 
-def session_facts(row: AgentSession) -> SessionFacts:
+async def session_by_id(tx: AsyncSession, session_id: uuid.UUID) -> AgentSession | None:
+    """The session, locked: its labels are about to be raised."""
+    stmt = select(AgentSession).where(AgentSession.id == session_id).with_for_update()
+    return (await tx.execute(stmt)).scalar_one_or_none()
+
+
+def session_facts(row: AgentSession, carried: CarriedFacts) -> SessionFacts:
     return SessionFacts(
         labels=frozenset(row.labels or []),
         max_classification=DataClassification(row.max_classification),
         tool_call_count=row.tool_call_count,
         denied_count=row.denied_count,
+        carried=carried,
     )
 
 
-def raise_session(
-    row: AgentSession,
+_LABEL_TIMES = {
+    SessionLabel.UNTRUSTED_CONTENT.value: AgentExposure.untrusted_content_at,
+    SessionLabel.INJECTION_OBSERVED.value: AgentExposure.injection_observed_at,
+}
+_READ_TIMES = {
+    DataClassification.INTERNAL: AgentExposure.internal_read_at,
+    DataClassification.CONFIDENTIAL: AgentExposure.confidential_read_at,
+    DataClassification.RESTRICTED: AgentExposure.restricted_read_at,
+}
+
+
+def exposure_facts(row: AgentExposure | None) -> Exposure:
+    if row is None:
+        return Exposure()
+    labels = {name: getattr(row, column.key) for name, column in _LABEL_TIMES.items()}
+    reads = {level: getattr(row, column.key) for level, column in _READ_TIMES.items()}
+    return Exposure(
+        labels={name: at for name, at in labels.items() if at is not None},
+        classifications={level: at for level, at in reads.items() if at is not None},
+    )
+
+
+async def take_in(
+    tx: AsyncSession,
+    session: AgentSession,
+    known: Exposure,
     *,
     labels: set[str] | frozenset[str] = frozenset(),
-    classification: DataClassification | None,
-) -> bool:
-    """Monotonically add labels / raise classification. Returns True when something changed."""
-    changed = False
-    current = set(row.labels or [])
-    if not set(labels) <= current:
-        row.labels = sorted(current | set(labels))
-        changed = True
-    if classification is not None and classification > DataClassification(row.max_classification):
-        row.max_classification = classification.value
-        changed = True
-    return changed
+    classification: DataClassification | None = None,
+    now: datetime,
+) -> None:
+    """The agent takes in untrusted content (``labels``) or data of a classification: raise its
+    session's labels, which only ever grow, and note the time for its other sessions.
+
+    ``known`` is what the caller loaded in this request (:func:`load_agent`). Times are rounded up
+    to the minute, so a busy agent writes its exposure at most once a minute for each kind, and
+    what it took in counts for at least the policy's window.
+    """
+    current = set(session.labels or [])
+    if not labels <= current:
+        session.labels = sorted(current | labels)
+    if classification is not None and classification > DataClassification(session.max_classification):
+        session.max_classification = classification.value
+
+    seen = [(_LABEL_TIMES[name], known.labels.get(name)) for name in sorted(labels)]
+    if classification in _READ_TIMES:
+        seen.append((_READ_TIMES[classification], known.classifications.get(classification)))
+    due = [column for column, at in seen if at is None or at < now]
+    if not due:
+        return
+    until = now.replace(second=0, microsecond=0) + timedelta(minutes=1)
+    stmt = pg_insert(AgentExposure).values(
+        agent_id=session.agent_id, tenant_id=session.tenant_id, **{column.key: until for column in due}
+    )
+    await tx.execute(
+        stmt.on_conflict_do_update(
+            index_elements=["agent_id"],
+            set_={column.key: func.greatest(column, getattr(stmt.excluded, column.key)) for column in due},
+        )
+    )
 
 
 # ---------------------------------------------------------------------------------------

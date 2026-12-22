@@ -46,7 +46,7 @@ and names how it is verified. Status values come from actual test runs recorded 
 | SR-10 | Risk signals can only escalate decisions (monotonicity) | W3, T13 | `test_invariants.py` |
 | SR-11 | Irreversible operations require human approval by default | W6 | `test_engine.py` |
 | SR-12 | Approvals: bound to an operation hash, time-limited, single-use (atomic), re-evaluated at execution, never override deny, no self-approval, capped per agent | W6, T20–T23 | `test_approvals.py` |
-| SR-13 | Session information-flow control: egress after untrusted ingestion + confidential access requires approval (configurable to deny), and so does any write to long-term memory after untrusted ingestion | W7 | `test_engine.py`, `test_invariants.py` (I11), `test_gateway_flows.py` |
+| SR-13 | Session information-flow control: egress after untrusted ingestion + confidential access requires approval (configurable to deny), and so does any write to long-term memory after untrusted ingestion. What an agent took in through one session counts in its others for a time window | W7 | `test_engine.py`, `test_flow.py`, `test_invariants.py` (I11, I12), `test_gateway_flows.py`, `test_label_carryover.py` |
 | SR-14 | Agents never receive resource credentials; connector targets are administrator-fixed; path parameters are encoded | W1, T16 | `test_connectors.py` |
 | SR-15 | Decisions are recorded before execution; if recording fails the operation is not executed | W15, T26 | `test_gateway_flows.py` |
 | SR-16 | Per-agent and per-tenant rate limits; per-agent and per-tenant daily LLM token budgets reserved before the provider call | W17, T07, T37 | `test_rate_limit.py`, `test_llm_proxy.py` |

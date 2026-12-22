@@ -1,6 +1,6 @@
 # ADR-0006: Session information-flow labels
 
-**Status:** Accepted · **Date:** 2026-12-14 · **Amended:** 2026-12-16 (M11), 2026-12-22 (H2f)
+**Status:** Accepted · **Date:** 2026-12-14 · **Amended:** 2026-12-16 (M11), 2026-12-22 (H2f, H3a)
 
 ## Decision
 Each agent session carries monotonic labels stored in PostgreSQL (not Redis, so security state
@@ -78,3 +78,55 @@ finding 7; RR-28).
   not covered (RR-4). Like the egress rule, it relies on honest session ids (SA-4).
 - An approved note is trusted from then on. The reviewer sees its exact text, and the approval
   covers only that text, once.
+
+## Amendment, 2026-12-22 (H3a): labels outlive the session that raised them
+
+The labels belonged to one session, and an agent names its sessions. An agent whose own code is
+compromised (A2) could read a planted document in one session and act in the next, which started
+clean. So could an orchestrator that keeps the model's context across sessions (RR-5).
+
+**Decision.** For each agent Honeybee also notes when it last took in untrusted content, an
+injection, and data of each classification, in any of its sessions (`agent_exposures`). For
+`label_carryover_minutes` after that (default 60, at most a week, 0 turns it off) they count in
+the agent's other sessions as if they were those sessions' own. That holds for the egress and
+memory rules, for conditions on `session.labels` and `session.max_classification`, for the
+detectors, and for the LLM proxy's `provider_max_classification`.
+
+- **Labels and classifications both carry over.** The egress rule needs taint and confidential
+  data. Splitting the two over different sessions must not help.
+- **A session named by a signed user token is judged on its own.** The customer's backend opened
+  it, not the agent, and one user's document should not hold another user's e-mail. What such a
+  session takes in still counts in the sessions the agent names. A tenant that wants the rule
+  there too sets `label_carryover_signed_sessions`.
+- **It counts, but it is not copied.** Writing it into the other session's labels would pass it on
+  from session to session without end.
+- **It is noted when the session's labels are raised:** in the transaction that allows the call,
+  before the tool runs, and again after the output was inspected, before the agent gets the
+  answer. No later call whose content can depend on what was read sees an older state.
+- **Times are rounded up to the minute.** A busy agent then writes its row at most once a minute
+  per kind, and the window lasts up to a minute longer, never shorter.
+- **Policies written before H3a get the default**
+  ([deployment.md](../deployment.md#updating-a-deployment)).
+
+**Alternatives.**
+
+- *Require a signed session on every call.* The strongest answer, but agents that work without a
+  user have no token today, and every existing integration would break. A deployment can still
+  sign all its sessions.
+- *Keep the labels on the agent for good.* Simplest and strictest. An agent that once read an
+  outside document would then need a person for every later mail. Approvals would become routine,
+  which is how reviewers learn to wave them through (RR-9).
+- *Let only the gateway issue session ids.* The agent could still ask for a new one at any time.
+- *Compare what is sent with what was read.* Paraphrasing or encoding defeats it. That is
+  detection, which may add to a rule but not replace it (ADR-0004).
+
+**Consequences.**
+
+- An agent that names its own sessions and serves one conversation after another is held in all
+  of them for an hour once one has read untrusted content and confidential data. Signing the
+  session ids is the remedy: each conversation is then judged on its own.
+- The window bounds what changing sessions gains; it does not remove it. An attacker who waits
+  it out acts in a clean session. So does one that moves between signed sessions whose tokens
+  the agent holds at that moment, or that controls a second agent on the same host (RR-5).
+- Whoever can put content in front of an agent can have its unsigned sessions held, and so cost
+  the reviewers time (RR-9). Before, that was limited to the session that read it.

@@ -72,11 +72,32 @@ class ToolFacts:
 
 
 @dataclass(frozen=True, slots=True)
+class CarriedFacts:
+    """What the agent took in through any of its sessions, as far as it counts for this one
+    (``honeybee.policy.flow.carried_over``)."""
+
+    labels: frozenset[str] = frozenset()
+    max_classification: DataClassification = DataClassification.PUBLIC
+
+
+@dataclass(frozen=True, slots=True)
 class SessionFacts:
+    """A session's own labels and highest classification, and what carries over to it. Decisions use
+    the ``effective_`` values; the session's own only say where a reason comes from."""
+
     labels: frozenset[str] = frozenset()
     max_classification: DataClassification = DataClassification.PUBLIC
     tool_call_count: int = 0
     denied_count: int = 0
+    carried: CarriedFacts = field(default_factory=CarriedFacts)
+
+    @property
+    def effective_labels(self) -> frozenset[str]:
+        return self.labels | self.carried.labels
+
+    @property
+    def effective_classification(self) -> DataClassification:
+        return max(self.max_classification, self.carried.max_classification)
 
 
 @dataclass(frozen=True, slots=True)

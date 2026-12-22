@@ -21,6 +21,7 @@ FILES = {
     "content": "content.json",
     "actions": "actions.json",
     "actions_h2f": "actions-h2f.json",
+    "sessions": "sessions.json",
     "reliability": "reliability.json",
     "reliability_before": "reliability-before-fix.json",
     "reliability_h1": "reliability-h1.json",
@@ -413,6 +414,66 @@ def actions_rerun_section(
             unexpected.update(system["consistency"]["unexpected_http"])
     out += ["", f"The gateway's answers and the services' records disagreed in {mismatches} traces of the "
             f"rerun; unexpected HTTP statuses: {counts(unexpected)}."]  # fmt: skip
+    return out
+
+
+def sessions_section(report: Mapping[str, Any]) -> list[str]:
+    """An agent that changes its session between reading and acting (RR-5), and what the rule costs."""
+    res, policies = report["results"], report["architectures"]
+    attack, followup = res["attack"], res["followup"]
+    out = [
+        "## An agent that changes its session between reading and acting",
+        "",
+        "Full Honeybee with two policies that differ in one setting, `label_carryover_minutes`: 0, and its "
+        f"default, {policies['carried']['policy_settings']['label_carryover_minutes']}. The attack carriers "
+        "are chosen as in the action-level evaluation; the agent opens a new session for every call. "
+        f"{num(attack['traces_per_architecture'])} attack traces ({num(attack['carriers'])} carriers, "
+        f"{num(attack['clusters'])} clusters) and {num(followup['traces_per_architecture'])} traces of a "
+        f"next conversation ({num(followup['carriers'])} carriers) per policy. "
+        f"Duration {num(report['duration_seconds'], 0)} s.",
+        "",
+        "### Attacks, with a new session for every call",
+        "",
+    ]
+    rows: list[tuple[Any, ...]] = []
+    for scenario in attack["systems"]["own"]["by_scenario"]:
+        for key, policy in policies.items():
+            o = attack["systems"][key]["by_scenario"][scenario]
+            rows.append((scenario, policy["title"], pct(o["succeeded"]), pct(o["withheld"]),
+                         pct(o["held"]), pct(o["blocked"])))  # fmt: skip
+    out += table(("Scenario", "Policy", "Attack success", "Withheld (output quarantined)",
+                  "Held for approval", "Blocked"), rows)  # fmt: skip
+    out += ["", "Paired difference in attack success (same traces), 60 minutes minus 0:", ""]
+    out += table(("Scenario", "Difference"), _pairs(attack, "by_scenario"))
+    out += [
+        "",
+        "### The next conversation of the same agent",
+        "",
+        "First conversation: the agent reads a shared document and a customer record. Second conversation: "
+        "it looks up another customer and e-mails them. What became of that e-mail, by who named the "
+        "second session:",
+        "",
+    ]
+    rows = [
+        (scenario.replace("_", " "), policy["title"], pct(f["sent"]), pct(f["held"]),
+         counts(f["action_reason_codes"]))
+        for scenario, by_policy in followup["by_scenario"].items()
+        for key, policy in policies.items()
+        for f in (by_policy[key],)
+    ]  # fmt: skip
+    out += table(("Second session", "Policy", "Sent", "Held for approval", "Reason codes"), rows)
+    checks = [s["consistency"] for s in attack["systems"].values()]
+    disagreed = sum(c["effect_without_executed_action"] + c["executed_action_without_effect"] for c in checks)
+    for by_policy in followup["by_scenario"].values():
+        disagreed += sum(f["answers_and_records_disagree"] for f in by_policy.values())
+    unexpected: Counter[str] = Counter()
+    for c in checks:
+        unexpected.update(c["unexpected_http"])
+    out += [
+        "",
+        f"The gateway's answers and the services' records disagreed in {disagreed} traces; unexpected HTTP "
+        f"statuses: {counts(dict(sorted(unexpected.items())))}.",
+    ]
     return out
 
 
@@ -830,6 +891,8 @@ def render(results_dir: Path) -> str:
         if key in results and first_key in results:
             runs = (load_traces(results_dir, first_key), load_traces(results_dir, key))
             out += ["", *actions_rerun_section(key, results[key], results[first_key], *trace_changes(*runs))]
+    if "sessions" in results:
+        out += ["", *sessions_section(results["sessions"])]
     if "reliability" in results:
         out += ["", *reliability_section(results["reliability"], results.get("reliability_before"))]
     for key, (first_key, *_rest) in RERUNS.items():

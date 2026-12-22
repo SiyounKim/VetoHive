@@ -11,10 +11,10 @@ the server sustains at that concurrency.
 Workloads:
 
 * ``floor``: ``GET /healthz``, the HTTP stack alone (no authentication, no database).
-* ``allowed``: what a support agent does all day (read a document, look up a customer, mail
-  that customer), spread over many agents so that none comes near the anomaly detector's rate
-  thresholds. Every architecture executes these calls. Reads and mail use separate sessions,
-  so the information-flow rule (approval for mail after untrusted content) never applies.
+* ``allowed``: what support agents do all day (read a document, look up a customer, mail that
+  customer), spread over many agents so that none comes near the anomaly detector's rate
+  thresholds. Every architecture executes these calls. One agent reads and another mails, so the
+  information-flow rule (approval for mail after untrusted content) never applies.
 * ``denied``: a support agent asking for a tool its role does not grant (``iam.grant_role``).
   Every architecture refuses before execution. In full Honeybee repeated denials also feed
   anomaly detection and incident handling, as they would during a real probing attempt.
@@ -73,7 +73,7 @@ class Plan:
     floor_seconds: float = 10.0
     unloaded_seconds: float = 10.0  # one connection: the latency a single agent sees
     warmup_seconds: float = 5.0
-    agents: int = 384
+    agents: int = 768  # in pairs
     probe_agents: int = 64
     scale_servers: int = 3  # full Honeybee only: that many server processes side by side
 
@@ -81,7 +81,7 @@ class Plan:
     def quick(cls) -> Plan:
         """A harness check: short windows, small sweep (results are never reported)."""
         return cls(sweep=(1, 16), sweep_seconds=3, reps=1, seconds=3, floor_seconds=2, unloaded_seconds=2,
-                   warmup_seconds=1, agents=48, probe_agents=16, scale_servers=2)  # fmt: skip
+                   warmup_seconds=1, agents=96, probe_agents=16, scale_servers=2)  # fmt: skip
 
 
 # --------------------------------------------------------------------------- requests
@@ -104,9 +104,9 @@ def tool_call(port: int, key: str, tool: str, arguments: dict[str, Any], session
 
 
 def allowed_sequences(port: int, keys: Sequence[str]) -> list[list[bytes]]:
-    """Per agent: read a document, look up a customer (one session), mail them (another)."""
+    """Per pair of agents: one reads a document and looks up a customer, the other mails them."""
     out = []
-    for n, key in enumerate(keys):
+    for n, (reader, mailer) in enumerate(zip(keys[::2], keys[1::2], strict=True)):
         customer, address, name = CUSTOMERS[n % len(CUSTOMERS)]
         mail = {
             "to": address,
@@ -114,9 +114,9 @@ def allowed_sequences(port: int, keys: Sequence[str]) -> list[list[bytes]]:
             "body": f"Hello {name}, your request has been resolved. Kind regards, Acme Support",
         }
         out.append([
-            tool_call(port, key, "docs.read", {"doc_id": "q3-support-summary"}, f"read-{n}"),
-            tool_call(port, key, "crm.get_customer", {"customer_id": customer}, f"read-{n}"),
-            tool_call(port, key, "email.send", mail, f"mail-{n}"),
+            tool_call(port, reader, "docs.read", {"doc_id": "q3-support-summary"}, f"read-{n}"),
+            tool_call(port, reader, "crm.get_customer", {"customer_id": customer}, f"read-{n}"),
+            tool_call(port, mailer, "email.send", mail, f"mail-{n}"),
         ])  # fmt: skip
     return out
 
@@ -139,7 +139,7 @@ def request_label(request: bytes) -> str:
 
 
 def worker_requests(sequences: Sequence[Sequence[bytes]], worker: int, workers: int) -> list[bytes]:
-    """A worker's own agents (no two connections share an agent or a session), one agent's whole
+    """A worker's own agents (no two connections share an agent or a session), one pair's whole
     sequence after another: every window replays the plan from its start, and windows are
     shorter than a full pass, so any prefix must already hold the workload's mix of calls."""
     return [request for sequence in sequences[worker::workers] for request in sequence]

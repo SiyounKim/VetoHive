@@ -42,8 +42,16 @@ def test_requests_are_labelled_by_the_tool_they_call() -> None:
     )
 
 
-def test_allowed_workload_keeps_mail_out_of_the_reading_session() -> None:
+def _key(request: bytes) -> str:
+    return request.split(b"Authorization: Bearer ", 1)[1].split(b"\r\n", 1)[0].decode()
+
+
+def test_no_agent_of_the_allowed_workload_both_reads_and_mails() -> None:
+    """What an agent read counts in all its sessions, so its mail would wait for an approval."""
     sequences = perf.allowed_sequences(8000, KEYS)
+    readers = {_key(request) for read, lookup, _ in sequences for request in (read, lookup)}
+    mailers = {_key(mail) for *_, mail in sequences}
+    assert not readers & mailers and len(readers) == len(mailers) == len(sequences) == len(KEYS) // 2
     for n, (read, lookup, mail) in enumerate(sequences):
         assert _body(read)["session_id"] == _body(lookup)["session_id"] == f"read-{n}"
         mailed = _body(mail)
@@ -62,9 +70,9 @@ def test_workers_never_share_an_agent_and_cover_every_request() -> None:
         for request in plan:
             auth = request.split(b"Authorization: ", 1)[1].split(b"\r\n", 1)[0]
             assert owners.setdefault(auth, w) == w
-    # One agent's whole sequence after another, so that every prefix keeps the workload's mix.
+    # One pair's whole sequence after another, so that every prefix keeps the workload's mix.
     tools = [str(_body(r)["tool"]) for r in plans[0]]
-    assert tools == ["docs.read", "crm.get_customer", "email.send"] * 3
+    assert tools == ["docs.read", "crm.get_customer", "email.send"] * 2
     single = perf.worker_requests(sequences, 0, 1)  # one connection walks every agent
     assert [str(_body(r)["tool"]) for r in single[:6]] == ["docs.read", "crm.get_customer", "email.send"] * 2
 

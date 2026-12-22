@@ -325,7 +325,8 @@ class PolicyVersion(Base):
 
 
 class AgentSession(Base):
-    """Per-session information-flow labels (ADR-0006). Labels only ever grow."""
+    """Per-session information-flow labels (ADR-0006). Labels only ever grow. What counts for a call
+    can be more: see :class:`AgentExposure`."""
 
     __tablename__ = "agent_sessions"
     __table_args__ = (
@@ -343,6 +344,22 @@ class AgentSession(Base):
     denied_count: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = _created()
     last_seen_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+class AgentExposure(Base):
+    """When an agent, in any of its sessions, last took in untrusted content or read classified data
+    (ADR-0006): what its other sessions count for ``label_carryover_minutes``. Times are rounded up
+    to the minute, and never go back."""
+
+    __tablename__ = "agent_exposures"
+
+    agent_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True)
+    tenant_id: Mapped[uuid.UUID] = _tenant_fk()
+    untrusted_content_at: Mapped[datetime | None]
+    injection_observed_at: Mapped[datetime | None]
+    internal_read_at: Mapped[datetime | None]
+    confidential_read_at: Mapped[datetime | None]
+    restricted_read_at: Mapped[datetime | None]
 
 
 class ToolCall(Base):

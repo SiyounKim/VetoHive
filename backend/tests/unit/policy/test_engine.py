@@ -9,6 +9,7 @@ import pytest
 from honeybee.domain import AgentStatus, ApprovalStatus, DataClassification, Decision, Severity
 from honeybee.policy import (
     ApprovalFacts,
+    CarriedFacts,
     GrantFacts,
     RiskFacts,
     SessionFacts,
@@ -295,6 +296,32 @@ def test_a_memory_tool_that_also_sends_data_out_is_held_for_both_reasons() -> No
     # Relaxing one sink leaves the other held.
     relaxed = policy(settings={"untrusted_egress_action": "allow"})
     assert decide(x, relaxed).reason_codes == ["untrusted_memory_write"]
+
+
+def test_a_reason_says_whether_it_comes_from_this_session_or_another() -> None:
+    """The reviewer has to know where to look: at this session, or at the agent's others."""
+    untrusted = frozenset({"untrusted_content"})
+    confidential, restricted = DataClassification.CONFIDENTIAL, DataClassification.RESTRICTED
+    here, elsewhere = "in the same session", "through this agent's sessions in the last 60 minutes"
+
+    def message(tool: str, session: SessionFacts) -> str:
+        r = decide(inp(tool, session=session))
+        assert r.decision == Decision.REQUIRE_APPROVAL
+        (reason,) = r.reasons
+        return reason.message
+
+    carried = CarriedFacts(untrusted, restricted)
+    own = SessionFacts(untrusted, confidential, carried=carried)
+    assert f"confidential data {here}" in message("email.send", own)  # not the other session's level
+    assert here in message("memory.save", own)
+    for session in (
+        SessionFacts(carried=carried),
+        SessionFacts(untrusted, carried=carried),  # own taint, but the data came from elsewhere
+        SessionFacts(max_classification=confidential, carried=carried),  # and the other way round
+    ):
+        assert f"restricted data {elsewhere}" in message("email.send", session)
+    assert elsewhere in message("memory.save", SessionFacts(carried=carried))
+    assert here in message("memory.save", SessionFacts(untrusted, carried=carried))
 
 
 def test_irreversible_requires_approval_by_default() -> None:

@@ -34,10 +34,11 @@ from honeybee.db.models import (
     ToolCall,
     UsageDaily,
 )
-from honeybee.domain import ApprovalStatus, Severity
+from honeybee.domain import ApprovalStatus, DataClassification, Severity
 from honeybee.events import export_event, to_cef
 from honeybee.gateway.service import approval_view
-from honeybee.gateway.state import effective_status
+from honeybee.gateway.state import effective_status, load_agent
+from honeybee.policy.flow import Exposure, counting
 from honeybee.services import Services
 from honeybee.stats import wilson_interval
 
@@ -546,9 +547,13 @@ async def list_sessions(
     limit: int = Query(50, ge=1, le=200),
     p: UserPrincipal = Depends(require("agents:read")),
 ) -> dict[str, Any]:
-    """Information-flow state per agent session (ADR-0006)."""
+    """Information-flow state per agent session, and what counts in the agent's other sessions
+    besides their own labels (ADR-0006)."""
     services = get_services(request)
+    now = services.clock.now()
     async with services.db.tenant_tx(p.tenant_id) as tx:
+        found = await load_agent(tx, tenant_id=p.tenant_id, agent_id=agent_id)
+        settings = (await services.policies.active(tx, p.tenant_id)).document.settings
         rows = (
             (
                 await tx.execute(
@@ -561,6 +566,14 @@ async def list_sessions(
             .scalars()
             .all()
         )
+    exposure = found[2] if found else Exposure()
+    labels = counting(exposure.labels, settings, now)
+    reads = counting(exposure.classifications, settings, now)
+    levels: list[DataClassification] = []
+    for level in sorted(reads, reverse=True):  # the highest counts: a lower one matters if it outlasts it
+        if not levels or reads[level] > reads[levels[-1]]:
+            levels.append(level)
+
     return {
         "sessions": [
             {
@@ -574,7 +587,13 @@ async def list_sessions(
                 "last_seen_at": _iso(s.last_seen_at),
             }
             for s in rows
-        ]
+        ],
+        "carried_over": {
+            "window_minutes": settings.label_carryover_minutes,
+            "signed_sessions": settings.label_carryover_signed_sessions,
+            "labels": [{"name": name, "until": _iso(labels[name])} for name in sorted(labels)],
+            "classifications": [{"name": level.value, "until": _iso(reads[level])} for level in levels],
+        },
     }
 
 

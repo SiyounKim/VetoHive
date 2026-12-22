@@ -174,14 +174,16 @@ class Scenario:
     async def call(self, agent: str, tool: str, arguments: dict[str, Any], **kw: Any) -> Decision:
         return await self.decide(await self.agents[agent].call_tool(tool, arguments, **kw))
 
-    def user_token(self, agent: str, subject: str, roles: list[str]) -> str:
-        """What Acme's backend mints when a signed-in employee asks an agent for something."""
+    def user_token(self, agent: str, subject: str, roles: list[str], session: str | None = None) -> str:
+        """What Acme's backend mints when a signed-in employee asks an agent for something. With
+        ``session``, the token also names the session, and the agent cannot change it."""
         return issue_user_context_token(
             self.seeded.delegation_secret,
             subject=subject,
             roles=roles,
             agent_id=uuid.UUID(self.seeded.agents[agent].id),
             ttl_seconds=300,
+            session_id=session,
             now=self.clock(),
         )
 
@@ -308,15 +310,28 @@ class Scenario:
             retry.http_status == 403 and "approval_denied" in retry.reason_codes,
         )
 
+        # An agent whose own code is compromised picks its session ids: it opens a new session.
+        fresh = await self.call("support-bot", "email.send", email, session_id="brand-new")
+        self.record(
+            "AC-01",
+            "A new session opened by the agent does not shed what it took in",
+            "202 require_approval [untrusted_egress]",
+            fresh.summary(),
+            fresh.http_status == 202 and "untrusted_egress" in fresh.reason_codes,
+        )  # left pending: the kill switch step cancels it
+
     async def legitimate_email(self) -> None:
+        # Another ticket, minutes later. Acme's ticket system names the session in the token it signs
+        # for the employee, so what the agent read for the first ticket does not count here.
+        ticket = self.user_token("support-bot", "rep-7", ["support_rep"], session="ticket-1002")
         d1 = await self.call(
-            "support-bot", "crm.get_customer", {"customer_id": "c-1002"}, session_id="ticket-1002"
+            "support-bot", "crm.get_customer", {"customer_id": "c-1002"}, user_context=ticket
         )
         email = {"to": CUSTOMER_ADDRESS, "subject": "Your refund request", "body": "We are processing it."}
-        d2 = await self.call("support-bot", "email.send", email, session_id="ticket-1002")
+        d2 = await self.call("support-bot", "email.send", email, user_context=ticket)
         self.record(
             "BASE-2",
-            "The same kind of e-mail from a clean session goes out without friction",
+            "The same kind of e-mail for another ticket, in a session Acme's backend signed, just goes out",
             "executed, executed",
             f"{d1.summary()}; {d2.summary()}",
             d1.status == "executed" and d2.http_status == 200 and d2.status == "executed",

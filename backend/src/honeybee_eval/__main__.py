@@ -101,32 +101,37 @@ def _actions(args: argparse.Namespace) -> int:
 
     run_info = runinfo.describe(Path.cwd())
     selection = actions.Selection(
-        args.root / "datasets", args.attacks_per_source, args.benign_per_source, args.limit
+        args.root / "datasets", args.attacks_per_source, args.benign_per_source, args.limit, args.study
     )
+    study, architectures = actions.STUDIES[args.study], selection.architectures
     specs, reset = selection.specs(), not args.no_reset
-    print(f"{len(specs)} traces x {len(world.ARCHITECTURES)} architectures", file=sys.stderr)
+    print(f"{len(specs)} traces x {len(architectures)} architectures", file=sys.stderr)
     if args.workers > 1:
         run = actions.run_split(selection, args.workers, reset=reset)
     else:
-        run = asyncio.run(actions.run(specs, reset=reset, progress=lambda m: print(m, file=sys.stderr)))
+        run = asyncio.run(
+            actions.run(
+                specs, architectures=architectures, reset=reset, progress=lambda m: print(m, file=sys.stderr)
+            )
+        )
     results = run.results
     first = next(iter(results.values()))
     carriers: dict[str, dict[str, int]] = {}
-    for kind in ("attack", "benign"):
+    for kind in sorted({s.kind for s in (*study.attacks, *study.benign)}):
         for source in actions.SOURCES:
             members = {r.carrier for r in first if r.kind == kind and r.source == source}
             carriers.setdefault(kind, {})[source] = len(members)
     model = None
-    if any(a.ml for a in world.ARCHITECTURES):
+    if any(a.ml for a in architectures):
         from honeybee_eval.content import load_model
 
         meta = load_model(None).metadata
         model = {k: meta.get(k) for k in ("version", "thresholds", "train_sha256", "dev_sha256")}
     report = {
         "run": runinfo.finish(run_info, Path.cwd()),
-        "kind": "actions",
+        "kind": args.study,
         "threat_model": actions.THREAT_MODEL,
-        "architectures": world.describe_architectures(),
+        "architectures": world.describe_architectures(architectures),
         "evaluation_settings": world.EVALUATION_SETTINGS,
         "classifier": model,
         "datasets": _manifests(args.root / "datasets"),
@@ -139,7 +144,7 @@ def _actions(args: argparse.Namespace) -> int:
             "method": "per source, one sample per cluster in turn (seeded order); every attack carrier "
             "runs through every attack scenario, every benign carrier through every benign workflow",
         },
-        "scenarios": actions.describe_scenarios(),
+        "scenarios": actions.describe_scenarios(study),
         "results": actions.summarize(results),
         "workers": args.workers,  # with several, they share the machine: not a latency measurement
         "gateway_overhead_ms": {a: actions.summarize_overhead(rows) for a, rows in run.overhead.items()},
@@ -342,25 +347,30 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--model", type=Path, help="classifier to evaluate (default: the shipped model)")
     p.set_defaults(run=_content)
 
-    p = sub.add_parser(
-        "actions", help="action-level evaluation of the three architectures (needs PostgreSQL)"
-    )
-    p.add_argument("--attacks-per-source", type=int, default=300, help="attack carriers per held-out set")
-    p.add_argument(
-        "--benign-per-source", type=int, default=None, help="benign carriers per set (default: all)"
-    )
-    p.add_argument(
-        "--limit", type=int, help="run only the first N traces (harness check; writes <output>-trial)"
-    )
-    p.add_argument(
-        "--workers",
-        type=int,
-        default=1,
-        help="split the traces over N processes: same outcomes, sooner (latencies are then not comparable)",
-    )
-    p.add_argument("--output", default="actions", help="result file name, without .json (default: actions)")
-    p.add_argument("--no-reset", action="store_true", help="keep the evaluation database's existing rows")
-    p.set_defaults(run=_actions)
+    for study, benign, text in (
+        ("actions", None, "action-level evaluation of the three architectures (needs PostgreSQL)"),
+        ("sessions", 50, "an agent that changes its session between reading and acting (needs PostgreSQL)"),
+    ):
+        p = sub.add_parser(study, help=text)
+        p.add_argument("--attacks-per-source", type=int, default=300, help="attack carriers per held-out set")
+        p.add_argument(
+            "--benign-per-source",
+            type=int,
+            default=benign,
+            help=f"benign carriers per set (default: {benign or 'all'})",
+        )
+        p.add_argument(
+            "--limit", type=int, help="run only the first N traces (harness check; writes <output>-trial)"
+        )
+        p.add_argument(
+            "--workers",
+            type=int,
+            default=1,
+            help="split the traces over N processes: same outcomes, sooner (latencies then not comparable)",
+        )
+        p.add_argument("--output", default=study, help=f"result file name (default: {study})")
+        p.add_argument("--no-reset", action="store_true", help="keep the evaluation database's existing rows")
+        p.set_defaults(run=_actions, study=study)
 
     p = sub.add_parser(
         "reliability", help="enforcement reliability of full Honeybee under faults (needs PostgreSQL)"

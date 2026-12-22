@@ -250,8 +250,13 @@ read: a tool of category `memory_write` is held, or refused
 (`untrusted_memory_write_action`). Memory outlives the session, so a planted note would
 otherwise reach later sessions, which carry no label.
 
-Labels live in PostgreSQL, so losing Valkey does not reset them. They rely on agents passing
-session ids honestly (SA-4).
+An agent's runtime names its sessions, so a compromised one could shed all this by opening a new
+session. For a time window (`label_carryover_minutes`, default 60) Honeybee therefore counts
+what an agent took in through one session in its other sessions too. A session named by a signed
+user token is judged on its own: the customer's backend opened it, not the agent
+([policy-language.md](policy-language.md#information-flow-across-sessions)).
+
+Labels live in PostgreSQL, so losing Valkey does not reset them.
 
 ## Events, incidents and response
 

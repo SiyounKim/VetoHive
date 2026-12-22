@@ -131,14 +131,10 @@ async def test_untrusted_content_then_egress_is_held_for_approval(
     assert {"untrusted_content", "injection_observed"} <= set(conv["labels"])
     assert conv["max_classification"] == "restricted"  # a credential appeared in tool output
 
-    # A clean session is unaffected: internal email to the allowed domain goes through.
-    r = await call(
-        client,
-        agent,
-        "email.send",
-        {"to": "colleague@acme.example", "subject": "hi", "body": "lunch?"},
-        session_id="conv-2",
-    )
+    # An agent that took in no untrusted content is unaffected: internal email goes through. (What
+    # holds in this agent's other sessions: test_label_carryover.py.)
+    mail = {"to": "colleague@acme.example", "subject": "hi", "body": "lunch?"}
+    r = await call(client, await create_agent(admin, ["support"]), "email.send", mail, session_id="conv-1")
     assert r.status_code == 200, r.text
 
 
@@ -557,5 +553,8 @@ async def test_a_failed_detector_holds_side_effects_and_taints_what_reads_return
     assert {e["severity"] for e in events} == {"low"}
     assert len(events) == 3  # the mail's inspection, the read's inspection and its output's
 
-    r = await call(client, agent, "email.send", mail, session_id="s-1")  # the detector is back
+    # The detector is back, but what this agent read uninspected still counts, in its other sessions too.
+    r = await call(client, agent, "email.send", mail, session_id="s-1")
+    assert (r.status_code, codes(r)) == (202, ["untrusted_egress"])
+    r = await call(client, await create_agent(admin, ["support"]), "email.send", mail, session_id="s-1")
     assert r.status_code == 200, r.text

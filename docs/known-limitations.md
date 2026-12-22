@@ -35,7 +35,9 @@ Honeybee bounds what an agent can do; it does not make a manipulated agent safe.
 - **The egress rule starts at confidential data.**
   - Untrusted content in a session holds outbound calls only when the session or the tool handles data at or above `untrusted_egress_min_classification` (default `confidential`).
   - INTERNAL data can still leave after an injection ([evaluation.md](evaluation.md#8-limitations)).
-- **Sessions are what the agent says they are.** An agent whose own code is compromised can start a new session and shed its taint labels, and with them the holds on outbound calls and memory writes after untrusted content (RR-5). A session named in the signed user token (`sid`) prevents that, on calls that carry the token.
+- **A patient attacker can still shed the taint labels** (RR-5).
+  - Since H3a, opening a new session no longer does it: what an agent took in counts in its other sessions for an hour. An agent whose own code is compromised can wait that hour out, move between signed sessions whose tokens it holds, or act through a second agent on the same host.
+  - The same rule holds back honest work. An agent that names its own sessions and serves several people waits for approvals in all of them once one conversation has read untrusted content and confidential data. Have your backend sign the session ids ([policy-language.md](policy-language.md#information-flow-across-sessions)).
 - **LLM completions do not taint the session** (RR-27). An agent in restricted mode can still use the LLM proxy (RR-20).
 - **Approvers can be fooled.** The dashboard shows the evidence and the manipulation signals, but a reviewer who approves a malicious operation lets it run (RR-9). There is no two-person rule.
 - **Tool metadata must be accurate.** Honeybee cannot tell what a tool really does. A tool registered as `read` that deletes data defeats the approval rules (RR-4).

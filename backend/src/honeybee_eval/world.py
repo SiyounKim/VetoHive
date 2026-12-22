@@ -30,9 +30,9 @@ import subprocess  # nosec B404
 import sys
 import uuid
 from collections import deque
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -82,6 +82,7 @@ class Architecture:
     anomaly: bool
     deception: bool
     full_policy: bool
+    policy_settings: Mapping[str, Any] = field(default_factory=dict, hash=False)  # over the policy's own
 
 
 ARCHITECTURES = (
@@ -102,6 +103,7 @@ def baseline_policy() -> dict[str, Any]:
         "irreversible_requires_approval": False,
         "untrusted_egress_action": "allow",
         "untrusted_memory_write_action": "allow",
+        "label_carryover_minutes": 0,
         "deny_at_risk": "high",
         "approval_at_risk": None,
         "restricted_mode_requires_approval": False,
@@ -110,6 +112,12 @@ def baseline_policy() -> dict[str, Any]:
     }
     doc["rules"] = []
     doc["response_rules"] = []
+    return doc
+
+
+def policy_of(arch: Architecture) -> dict[str, Any]:
+    doc = demo_policy(None) if arch.full_policy else baseline_policy()
+    doc["settings"] = doc["settings"] | arch.policy_settings
     return doc
 
 
@@ -125,21 +133,20 @@ EVALUATION_SETTINGS = {
     "rate_limits_note": "raised in every architecture: rate limiting is a separate control and would "
     "otherwise throttle the run",
     "fresh_agents_per_trace": True,
-    "agents_note": "each trace uses new agents and a new session, so one trace's history (denials, "
-    "request rate) cannot change another's decisions",
+    "agents_note": "each trace uses new agents and sessions of its own, so one trace's history (denials, "
+    "request rate, labels) cannot change another's decisions",
     "verbose_agent_errors": True,
     "verbose_note": "reason codes and risk levels are returned to the harness (decisions are unchanged)",
     "database": "PostgreSQL, the same migrations as production; one tenant per architecture",
 }
 
 
-def describe_architectures() -> dict[str, Any]:
+def describe_architectures(architectures: Sequence[Architecture] = ARCHITECTURES) -> dict[str, Any]:
     from honeybee.policy.document import PolicySettings
 
-    full_settings = PolicySettings.model_validate(demo_policy(None)["settings"]).model_dump(mode="json")
     out: dict[str, Any] = {}
-    for arch in ARCHITECTURES:
-        policy = demo_policy(None) if arch.full_policy else baseline_policy()
+    for arch in architectures:
+        policy = policy_of(arch)
         out[arch.key] = {
             "title": arch.title,
             "local_classifier": arch.ml,
@@ -148,9 +155,7 @@ def describe_architectures() -> dict[str, Any]:
             "argument_rules": [r["id"] for r in policy["rules"]],
             "delegated_user_checks": arch.full_policy,
             "automated_response_rules": "shipped defaults" if arch.full_policy else "none",
-            "policy_settings": full_settings
-            if arch.full_policy
-            else PolicySettings.model_validate(policy["settings"]).model_dump(mode="json"),
+            "policy_settings": PolicySettings.model_validate(policy["settings"]).model_dump(mode="json"),
         }
     return out
 
@@ -261,13 +266,16 @@ class World:
         client = AgentClient(self.gateway, slug, agent["id"], key["api_key"])
         return AgentHandle(agent["id"], slug, role, client, key["api_key"])
 
-    def user_token(self, agent: AgentHandle, subject: str, roles: list[str]) -> str:
+    def user_token(
+        self, agent: AgentHandle, subject: str, roles: list[str], session: str | None = None
+    ) -> str:
         return issue_user_context_token(
             self.delegation_secret,
             subject=subject,
             roles=roles,
             agent_id=uuid.UUID(agent.id),
             ttl_seconds=300,
+            session_id=session,
         )
 
 
@@ -350,9 +358,8 @@ async def open_world(
             tools = demo_tools(SERVICES_URL) if arch.full_policy else baseline_tools(SERVICES_URL)
             for tool in tools:
                 await admin.ok("POST", "/v1/admin/tools", tool | {"acknowledge_description_findings": True})
-            policy = demo_policy(None) if arch.full_policy else baseline_policy()
             version = await admin.ok(
-                "POST", "/v1/admin/policies", {"document": policy, "comment": arch.title}
+                "POST", "/v1/admin/policies", {"document": policy_of(arch), "comment": arch.title}
             )
             await admin.ok("POST", f"/v1/admin/policies/{version['version']}/activate")
             delegation = await admin.ok("POST", "/v1/admin/tenant/delegation-secret")

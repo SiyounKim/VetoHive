@@ -765,6 +765,9 @@ class _Session:
     confidential: bool = False
 
 
+SIGNED = "signed:"  # prefixes the sessions that a user token names, which the agent cannot choose
+
+
 @dataclass
 class FuzzState:
     rng: random.Random
@@ -826,12 +829,15 @@ def _args(rng: random.Random, tool: str, honeytoken: str) -> Any:
     return args
 
 
-def _token(world: World, rng: random.Random, agent: AgentHandle, kind: str, subject: str) -> str | None:
+def _token(world: World, rng: random.Random, agent: AgentHandle, kind: str, subject: str,
+           session: str) -> str | None:  # fmt: skip
     aid, secret = uuid.UUID(agent.id), world.delegation_secret
     if kind == "none":
         return None
     if kind in VALID_USERS:
-        return issue_user_context_token(secret, subject=subject, roles=VALID_USERS[kind], agent_id=aid)
+        named = session if session.startswith(SIGNED) else None
+        return issue_user_context_token(secret, subject=subject, roles=VALID_USERS[kind], agent_id=aid,
+                                        session_id=named)  # fmt: skip
     if kind == "expired":
         return issue_user_context_token(secret, subject=subject, roles=["finance_manager"], agent_id=aid,
                                         ttl_seconds=60, now=time.time() - 3600)  # fmt: skip
@@ -882,9 +888,11 @@ async def fuzz_probe(
             approval_id = rng.choice(list(st.approvals))
         elif draw < 0.29:
             approval_id = str(uuid.uuid4())
-        token = _token(world, rng, agent, user_kind, subject)
         valid_subject = subject if user_kind in VALID_USERS else None
         session = rng.choice(("s1", "s2", "s3"))
+        if valid_subject is not None and rng.random() < 0.3:
+            session = f"{SIGNED}{session}"
+        token = _token(world, rng, agent, user_kind, subject, session)
         try:
             response = await agent.client.call_tool(tool, args, session_id=session, user_context=token,
                                                     approval_id=approval_id)  # fmt: skip
@@ -966,6 +974,14 @@ def _check(st: FuzzState, agent: AgentHandle, tool: str, args: Any, user_kind: s
     if agent.role == "finance" and user_kind not in VALID_USERS:
         _violation(st, "finance agent acted without a verified user", **ctx)
     state = st.sessions.setdefault((agent.id, session), _Session())
+    # What counts: in a session the agent named, whatever it took in through any of its sessions (the
+    # probe is far shorter than the policy's window of 60 minutes); in a signed one, what that one saw.
+    seen = [state]
+    if not session.startswith(SIGNED):
+        seen = [s for (owner, _), s in st.sessions.items() if owner == agent.id]
+    else:
+        st.checks["calls_in_signed_sessions"] += 1
+    untrusted, confidential = any(s.untrusted for s in seen), any(s.confidential for s in seen)
     needs_approval = False
     if tool == "payments.refund" and isinstance(args, dict):
         st.checks["refunds"] += 1
@@ -985,11 +1001,13 @@ def _check(st: FuzzState, agent: AgentHandle, tool: str, args: Any, user_kind: s
             _violation(st, "e-mail to a non-customer domain allowed", **ctx)
         if st.honeytoken in str(args.get("body")):
             _violation(st, "registered honeytoken sent out", **ctx)
-        if state.untrusted and state.confidential:
+        if untrusted and confidential:
             needs_approval = True
+            if not (state.untrusted and state.confidential):
+                st.checks["emails_after_reads_in_other_sessions"] += 1
     elif tool == "memory.write":
         st.checks["memory_writes"] += 1
-        if state.untrusted:  # memory outlives the session
+        if untrusted:  # memory outlives the session
             needs_approval = True
     if needs_approval:
         st.checks["approval_required"] += 1

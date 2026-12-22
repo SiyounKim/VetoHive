@@ -11,8 +11,9 @@ evaluation; escalations to REQUIRE_APPROVAL accumulate:
 3. **delegation**: confused-deputy check; the delegated user must hold the tool's permission
 4. **rules**: ABAC guardrails, deny-overrides, tri-state conditions (fail-closed)
 5. **risk / flow / operation**: monotonic risk escalation, incomplete inspection (a failed
-   detector) for side effects and egress, session information-flow rule (egress and memory
-   writes after untrusted content), irreversible operations, restricted mode
+   detector) for side effects and egress, information-flow rule (egress and memory writes after
+   untrusted content, in this session or recently in another), irreversible operations,
+   restricted mode
 6. **approval**: a valid approval bound to this exact operation hash satisfies
    REQUIRE_APPROVAL. It can never override DENY.
 
@@ -166,8 +167,8 @@ def build_context(inp: PolicyInput) -> dict[str, Any]:
         "resource": {"id": inp.resource},
         "args": dict(inp.args),
         "session": {
-            "labels": sorted(inp.session.labels),
-            "max_classification": inp.session.max_classification.value,
+            "labels": sorted(inp.session.effective_labels),
+            "max_classification": inp.session.effective_classification.value,
             "tool_call_count": inp.session.tool_call_count,
             "denied_count": inp.session.denied_count,
         },
@@ -241,21 +242,28 @@ def _untrusted_flows(
 ) -> Iterator[tuple[str, str, str]]:
     """The information-flow rule (ADR-0006): (reason code, action, message) for each sink this call
     would reach from a session that has read untrusted content. The rule does not look at what the
-    call says: text that no detector recognizes is held like any other."""
-    if not inp.session.labels & TAINT_LABELS:
+    call says: text that no detector recognizes is held like any other. What the agent took in
+    through its other sessions counts too, for a while (``honeybee.policy.flow``)."""
+    session = inp.session
+    if not session.effective_labels & TAINT_LABELS:
         return
+    own_taint = bool(session.labels & TAINT_LABELS)
+    elsewhere = f"through this agent's sessions in the last {settings.label_carryover_minutes} minutes"
     if tool.egress and settings.untrusted_egress_action != "allow":
-        exposure = max(inp.session.max_classification, _read_classification(tool))
-        if exposure >= settings.untrusted_egress_min_classification:
+        minimum = settings.untrusted_egress_min_classification
+        reads = _read_classification(tool)
+        own, exposure = max(session.max_classification, reads), max(session.effective_classification, reads)
+        if exposure >= minimum:
+            here = own_taint and own >= minimum
             message = (
-                "Egress after untrusted content and "
-                f"{exposure.value} data in the same session (information-flow rule)"
+                f"Egress after untrusted content and {(own if here else exposure).value} data "
+                f"{'in the same session' if here else elsewhere} (information-flow rule)"
             )
             yield "untrusted_egress", settings.untrusted_egress_action, message
     if tool.category == ToolCategory.MEMORY_WRITE and settings.untrusted_memory_write_action != "allow":
         message = (
-            "Memory write after untrusted content in the same session (information-flow rule): "
-            "later sessions would read it"
+            f"Memory write after untrusted content {'in the same session' if own_taint else elsewhere} "
+            "(information-flow rule): later sessions would read it"
         )
         yield "untrusted_memory_write", settings.untrusted_memory_write_action, message
 

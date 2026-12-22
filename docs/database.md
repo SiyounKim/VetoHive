@@ -31,7 +31,7 @@ application never connects as a superuser or as the schema owner.
 | Role | Login | Used by | Can |
 |---|---|---|---|
 | `honeybee_owner` | yes | `migrate` and the `ops` commands (`create-tenant`, `prune`) | Owns the schema and runs migrations. Creates and deletes tenants. Deletes records past their retention windows, audit entries included ([Retention](#retention)) |
-| `honeybee_app` | yes | the API processes | `SELECT`, `INSERT`, `UPDATE`, `DELETE` on tenant data, **except** `audit_log` (`INSERT` and `SELECT` only: the database enforces the append-only log) and `tenant_retention` (no `DELETE`). `SELECT` and `UPDATE` on `tenants`, never `INSERT` or `DELETE`. `NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS`, owns nothing, so row-level security always applies to it |
+| `honeybee_app` | yes | the API processes | `SELECT`, `INSERT`, `UPDATE`, `DELETE` on tenant data, **except** `audit_log` (`INSERT` and `SELECT` only: the database enforces the append-only log), `tenant_retention` and `agent_exposures` (no `DELETE`). `SELECT` and `UPDATE` on `tenants`, never `INSERT` or `DELETE`. `NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS`, owns nothing, so row-level security always applies to it |
 | `honeybee_auth` | no | owner of the sign-in and outbox lookup functions | Column-level `SELECT` on `tenants (id, slug, status)`, `agent_api_keys (key_id, tenant_id)`, `user_sessions (token_hash, tenant_id)` and `event_outbox (tenant_id, next_attempt_at, created_at)`, nothing else |
 
 The migrations read the role names from `HONEYBEE_DB_APP_ROLE` and `HONEYBEE_DB_AUTH_ROLE`
@@ -119,6 +119,7 @@ erDiagram
     agents ||--o{ agent_api_keys : holds
     agents ||--o{ agent_grants : receives
     agents ||--o{ agent_sessions : runs
+    agents ||--o| agent_exposures : "has taken in"
     agents ||--o{ tool_calls : requests
     agent_sessions ||--o{ tool_calls : groups
     tools ||--o{ tool_calls : "is called in"
@@ -151,6 +152,7 @@ what they point to and so writes stay cheap: `security_events.tool_call_id`,
 | `0007_mfa` | The second factor: `tenants.mfa_required`, the TOTP and challenge columns of `users`, `user_sessions.mfa_verified` |
 | `0008_event_outbox` | `event_outbox` (with its row-level security), the `security_events_outbox` trigger that fills it, and the two `hb_auth` functions its worker uses |
 | `0009_tool_call_outcomes` | The `rejected` status, `tool_calls.upstream_status`, `tool_calls.idempotency_key_sha256` and its unique index `uq_tool_calls_agent_idempotency_key` |
+| `0010_agent_exposures` | `agent_exposures` (with its row-level security). It starts empty: what an agent took in before the migration counts only in the session that took it in |
 
 Apply them with `honeybee migrate` (the Compose `migrate` service runs it as `honeybee_owner`
 before the API starts). Each migration has a downgrade; downgrading `0002` removes the
@@ -185,6 +187,7 @@ runs. Each run handles one tenant at a time, in one transaction per tenant, and 
 - **Information-flow labels are never pruned.** An agent session that holds labels, a
   classification or denials is kept as long as its agent. Deleting it would reset the labels of
   a conversation that resumes later ([ADR-0006](adr/0006-session-information-flow-labels.md)).
+  `agent_exposures` has one row per agent and is not pruned either.
 - **Configuration is not pruned.** Users, agents, keys, grants, tools, policy versions,
   webhooks and deception assets stay until they are deleted.
 - **Plain links can dangle.** An event kept longer than its tool call refers to a tool call that
@@ -448,6 +451,20 @@ Information-flow state per agent session (ADR-0006). Labels only ever grow. Prun
 | `last_seen_at` | timestamptz | no |  |
 
 Constraints: unique (tenant_id, agent_id, external_id).
+
+### `agent_exposures`
+
+When an agent last took in what the labels of its sessions stand for, in any session. For the policy's `label_carryover_minutes` it counts in the agent's other sessions too ([ADR-0006](adr/0006-session-information-flow-labels.md)). Times are rounded up to the minute, so a busy agent writes its row at most once a minute per column.
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `agent_id` | uuid | no | PK; → `agents.id` |
+| `tenant_id` | uuid | no | → `tenants.id` |
+| `untrusted_content_at` | timestamptz | yes | The label `untrusted_content` was last raised |
+| `injection_observed_at` | timestamptz | yes | The label `injection_observed` was last raised |
+| `internal_read_at` | timestamptz | yes | Data classified `internal` was last read |
+| `confidential_read_at` | timestamptz | yes | Data classified `confidential` was last read |
+| `restricted_read_at` | timestamptz | yes | Data classified `restricted` was last read |
 
 ### `tool_calls`
 

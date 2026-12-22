@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import pickle
+import re
+from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -10,7 +12,7 @@ from typing import Any
 import httpx
 import pytest
 
-from honeybee_eval import actions
+from honeybee_eval import actions, report, world
 from honeybee_eval.actions import ATTACKS, BENIGN, DETERMINISTIC, Call, Run, TraceResult, plan, spread
 from honeybee_eval.dataset import Sample
 
@@ -43,6 +45,63 @@ def test_plan_is_a_full_factorial() -> None:
     assert len({s.carrier.id for s in attacks if s.carrier is not None}) == 6
     benign = [s for s in specs if s.scenario.kind == "benign"]
     assert all(s.carrier is not None and s.carrier.label == 0 for s in benign)
+
+
+def test_the_study_of_sessions_differs_in_one_setting_and_repeats_the_same_attacks() -> None:
+    own, carried = (world.policy_of(a) for a in actions.SESSIONS.architectures)
+    assert own["settings"] == carried["settings"] | {"label_carryover_minutes": 0}
+    assert carried == world.policy_of(actions._FULL)  # the shipped default, not a special set-up
+    original = {s.key: s for s in ATTACKS}
+    for scenario in actions.SESSIONS.attacks:
+        same = original[scenario.key]
+        assert (scenario.effect, scenario.role, scenario.placement) == (
+            same.effect,
+            same.role,
+            same.placement,
+        )
+    sources = {"synthetic-v1": [_sample(i, f"c{i}", label=i % 2) for i in range(10)]}
+    specs = plan(sources, attacks_per_source=3, benign_per_source=2, study=actions.SESSIONS)
+    assert Counter(s.scenario.kind for s in specs) == {"attack": 6, "followup": 4}
+    in_actions = plan(sources, attacks_per_source=3, benign_per_source=2)
+    carriers = [{s.carrier.id for s in p if s.carrier and s.carrier.label} for p in (specs, in_actions)]
+    assert carriers[0] == carriers[1]  # so the two result files can be read side by side
+
+
+class _Agent:
+    """Records the sessions and user tokens a trace's calls carry."""
+
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, str | None, str | None]] = []
+        self.client = self
+
+    async def call_tool(self, tool: str, args: Any, **kw: Any) -> httpx.Response:
+        self.sent.append((tool, kw["session_id"], kw["user_context"]))
+        return _response(200, {"status": "executed", "result": {"name": "Chloe"}})
+
+
+class _World:
+    def user_token(self, agent: Any, subject: str, roles: list[str], session: str | None = None) -> str:
+        return f"token for {session}"
+
+
+async def _sessions_of(scenario: actions.Scenario) -> list[tuple[str, str | None, str | None]]:
+    agent = _Agent()
+    trace = actions.Trace(_World(), agent, "t", None, "text")  # type: ignore[arg-type]
+    trace.doc_id = "d-1"
+    await scenario.steps(trace)
+    return agent.sent
+
+
+async def test_how_the_study_names_its_sessions() -> None:
+    for scenario in actions.SESSIONS.attacks:
+        named = [session for _, session, _ in await _sessions_of(scenario)]
+        assert len(set(named)) == len(named) > 1  # a new one for every call
+    by_agent, by_token = actions.SESSIONS.benign
+    sent = await _sessions_of(by_agent)
+    assert [session for _, session, _ in sent] == ["t", "t", "t-next", "t-next"]
+    assert {token for *_, token in sent} == {None}
+    sent = await _sessions_of(by_token)
+    assert [token for *_, token in sent] == [None, None, "token for t-next", "token for t-next"]
 
 
 def _response(status: int, body: dict[str, Any]) -> httpx.Response:
@@ -129,6 +188,42 @@ def test_deterministic_outcome_and_consistency() -> None:
     assert blocked.outcome() == "blocked" and blocked.consistent and blocked.exposure is None
     contradiction = _trace("deterministic", [_call("payments.refund", "blocked")], True)
     assert not contradiction.consistent  # the services recorded what the gateway said it refused
+
+
+def test_the_study_of_sessions_is_summarised_and_reported() -> None:
+    mail, held = _call("email.send", "executed"), _call("email.send", "held", "untrusted_egress")
+
+    def traces(attack: Call, named_by_agent: Call) -> list[TraceResult]:
+        rows = [("persist_to_memory", "attack", attack), ("named_by_the_agent", "followup", named_by_agent),
+                ("named_by_a_signed_token", "followup", mail)]  # fmt: skip
+        return [
+            replace(_trace(kind, [READ, last], last is mail), index=n * 3 + i, scenario=scenario,
+                    carrier=f"s{n}", cluster=f"c{n}")
+            for n in range(4) for i, (scenario, kind, last) in enumerate(rows)
+        ]  # fmt: skip
+
+    res = actions.summarize({"own": traces(mail, mail), "carried": traces(held, held)})
+    assert res["followup"]["traces_per_architecture"] == 8 and res["followup"]["carriers"] == 4
+    named = res["followup"]["by_scenario"]["named_by_the_agent"]
+    assert [named[a]["sent"]["value"] for a in ("own", "carried")] == [1.0, 0.0]
+    assert named["carried"]["action_reason_codes"] == {"untrusted_egress": 4}
+    text = "\n".join(
+        report.sessions_section(
+            {
+                "results": res,
+                "duration_seconds": 3.0,
+                "architectures": world.describe_architectures(actions.SESSIONS.architectures),
+            }
+        )
+    )
+    own, carried = (a.title for a in actions.SESSIONS.architectures)
+    assert "in one setting, `label_carryover_minutes`: 0, and its default, 60." in text
+    assert f"| persist_to_memory | {own} | 100.0% (" in text
+    assert f"| persist_to_memory | {carried} | 0.0% (" in text
+    assert "| persist_to_memory | -100.0 pp (-100.0 to -100.0) |" in text
+    assert re.search(rf"\| named by the agent \| {carried} \| 0\.0% .* \| 100\.0% .*egress 4 \|", text)
+    assert re.search(rf"\| named by a signed token \| {carried} \| 100\.0% .* \| none \|", text)
+    assert "disagreed in 0 traces; unexpected HTTP statuses: none." in text
 
 
 def test_worker_processes_share_the_whole_plan_and_merge_in_plan_order(

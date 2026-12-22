@@ -2,7 +2,8 @@
 
 Phases (each database phase is a short tenant-scoped transaction):
 
-A. **Load** (read-only): tenant, agent, active policy, session classification. Requests the
+A. **Load** (read-only): tenant, agent, active policy, session classification (with what the
+   agent took in through its other sessions lately: ``honeybee.policy.flow``). Requests the
    policy refuses outright stop here, before any scanning cost is spent (they are still
    recorded in phase C).
 B. **Inspect** (no transaction): redact credentials (always) and policy-selected data types from
@@ -44,10 +45,19 @@ from honeybee.domain import AgentStatus, DataClassification, Severity, TenantSta
 from honeybee.events import EventContext, event_from_denial, events_from_findings, make_event, store
 from honeybee.gateway.output import ALWAYS_REDACT, DATA_CATEGORIES
 from honeybee.gateway.service import INJECTION_CATEGORIES, GatewayResult, GatewayService, PrincipalGoneError
-from honeybee.gateway.state import DEFAULT_SESSION, lock_session, meter_usage, raise_session
+from honeybee.gateway.state import (
+    DEFAULT_SESSION,
+    load_agent,
+    lock_session,
+    meter_usage,
+    session_by_id,
+    session_facts,
+    take_in,
+)
 from honeybee.llm.base import ChatMessage, ChatRequest, ChatResponse, Effort, ProviderError, estimate_tokens
 from honeybee.metrics import label
 from honeybee.policy.document import IncompleteInspectionAction, LLMPolicy
+from honeybee.policy.flow import Exposure, carried_over
 from honeybee.policy.glob import any_match
 from honeybee.services import Services
 from honeybee.telemetry import mark_error, phase, span
@@ -70,6 +80,7 @@ class LLMCallInput:
     effort: Effort | None = None
     json_output: bool = False
     session_id: str | None = None
+    user_context: str | None = None  # a signed user token, as for tool calls: it can name the session
 
     @property
     def prompt_chars(self) -> int:
@@ -100,6 +111,7 @@ def authorize(
     provider_available: bool,
     session_classification: DataClassification,
     attack_level: Severity | None,
+    user_context_error: str | None = None,
     inspection_complete: bool = True,
     incomplete_inspection_action: IncompleteInspectionAction = "require_approval",
 ) -> Verdict:
@@ -119,6 +131,8 @@ def authorize(
         return Verdict("llm_disabled", "The tenant policy does not enable the LLM proxy", 403, "denied")
     if llm.agent_roles and not set(llm.agent_roles) & set(agent.roles or []):
         return Verdict("llm_role_missing", "Agent holds no role that may use the LLM proxy", 403, "denied")
+    if user_context_error is not None:  # never degrades to "no user", as for tool calls
+        return Verdict("user_context_invalid", f"User context rejected: {user_context_error}", 403, "denied")
     if not any_match(llm.allowed_models, f"{call.provider}:{call.model}"):
         return Verdict("model_not_allowed", "Model is not allowed by the tenant policy", 403, "denied")
     if call.max_tokens > llm.max_tokens_cap:
@@ -136,8 +150,8 @@ def authorize(
     if limit is not None and session_classification > limit:
         return Verdict(
             "classification_exceeds_provider_limit",
-            f"This session has handled {session_classification.value} data; the policy allows at most "
-            f"{limit.value} for this provider",
+            f"This session, or a recent one of this agent, has handled {session_classification.value} "
+            f"data; the policy allows at most {limit.value} for this provider",
             403,
             "denied",
         )
@@ -191,6 +205,25 @@ class _Reservation:
         return self.input_tokens + self.output_tokens
 
 
+@dataclass(frozen=True, slots=True)
+class _SessionName:
+    """Which session a request belongs to, and whether the agent or a signed user token named it."""
+
+    external: str
+    signed: bool
+    user: str | None
+    user_error: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class _Held:
+    """What the record phase needs from the decision."""
+
+    session_id: uuid.UUID
+    exposure: Exposure
+    user: str | None
+
+
 @dataclass(slots=True)
 class _Inspected:
     system: str | None
@@ -239,47 +272,57 @@ class LLMProxyService:
         current.set_attribute("honeybee.llm_request.id", str(request_uuid))
         if self.s.llm.get(call.provider) is not None:  # configured names only: never agent text
             current.set_attribute("honeybee.llm.provider", call.provider)
-        external = call.session_id or DEFAULT_SESSION
 
         # ---- A: load
         with phase(tracer, metrics, "llm", "load"):
             async with self.s.db.tenant_tx(principal.tenant_id) as tx:
-                tenant = await tx.get(Tenant, principal.tenant_id)
-                agent = await tx.get(Agent, principal.agent_id)
-                if tenant is None or agent is None:
+                found = await load_agent(tx, tenant_id=principal.tenant_id, agent_id=principal.agent_id)
+                if found is None:
                     raise PrincipalGoneError
+                tenant, agent, exposure = found
                 policy = await self.s.policies.active(tx, principal.tenant_id)
+                user, user_error, sid = self.gateway.user_context(tenant, agent, call.user_context)
+                named = _SessionName(
+                    external=sid or call.session_id or DEFAULT_SESSION,
+                    signed=sid is not None,
+                    user=user.subject if user else None,
+                    user_error=user_error,
+                )
+                carried = carried_over(
+                    exposure, policy.document.settings, signed=named.signed, now=self.s.clock.now()
+                )
                 row = (
                     await tx.execute(
                         select(AgentSession.labels, AgentSession.max_classification).where(
-                            AgentSession.agent_id == agent.id, AgentSession.external_id == external
+                            AgentSession.agent_id == agent.id, AgentSession.external_id == named.external
                         )
                     )
                 ).one_or_none()
-                labels = frozenset(row[0] or []) if row else frozenset()
-                classification = DataClassification(row[1]) if row else DataClassification.PUBLIC
+                own = DataClassification(row[1]) if row else DataClassification.PUBLIC
+                labels = frozenset(row[0] or [] if row else []) | carried.labels
                 pre = authorize(
                     tenant=tenant,
                     agent=agent,
                     llm=policy.document.llm,
                     call=call,
                     provider_available=self.s.llm.get(call.provider) is not None,
-                    session_classification=classification,
+                    session_classification=max(own, carried.max_classification),
                     attack_level=None,
+                    user_context_error=named.user_error,
                 )
 
         # ---- B: inspect (skipped when the request is refused anyway)
         llm = policy.document.llm
         with phase(tracer, metrics, "llm", "inspect"):
             if pre.allowed:
-                inspected = await self._inspect(principal, call, llm, external, labels)
+                inspected = await self._inspect(principal, call, llm, named.external, labels)
             else:
                 inspected = _Inspected(call.system, call.messages, {}, RiskAssessment())
 
         # ---- C: decide, reserve, record
         with phase(tracer, metrics, "llm", "decide"):
-            verdict, reserved, session_id = await self._decide(
-                principal, call, inspected, request_uuid, external, source_ip, started
+            verdict, reserved, held = await self._decide(
+                principal, call, inspected, request_uuid, named, source_ip, started
             )
         current.set_attribute("honeybee.decision", "allow" if verdict.allowed else "deny")
         current.set_attribute("honeybee.decision.reasons", [label(verdict.code)])
@@ -323,7 +366,7 @@ class LLMProxyService:
         # ---- E: record
         with phase(tracer, metrics, "llm", "record"):
             return await self._record(
-                principal, call, llm, inspected, request_uuid, session_id, reserved, response, error, started
+                principal, call, llm, inspected, request_uuid, held, reserved, response, error, started
             )
 
     # ------------------------------------------------------------------ phase B
@@ -396,33 +439,40 @@ class LLMProxyService:
         call: LLMCallInput,
         inspected: _Inspected,
         request_uuid: uuid.UUID,
-        external: str,
+        named: _SessionName,
         source_ip: str | None,
         started: float,
-    ) -> tuple[Verdict, _Reservation, uuid.UUID]:
+    ) -> tuple[Verdict, _Reservation, _Held]:
         s = self.s
         now = s.clock.now()
         tid = principal.tenant_id
         attack = attack_risk(inspected.risk)
         async with s.db.tenant_tx(tid) as tx:
-            tenant = await tx.get(Tenant, tid)
-            agent = await tx.get(Agent, principal.agent_id)
-            if tenant is None or agent is None:
+            found = await load_agent(tx, tenant_id=tid, agent_id=principal.agent_id)
+            if found is None:
                 raise PrincipalGoneError
+            tenant, agent, exposure = found
             policy = await s.policies.active(tx, tid)
             llm = policy.document.llm
-            session = await lock_session(tx, tenant_id=tid, agent_id=agent.id, external_id=external, now=now)
+            session = await lock_session(
+                tx, tenant_id=tid, agent_id=agent.id, external_id=named.external, now=now
+            )
+            carried = carried_over(exposure, policy.document.settings, signed=named.signed, now=now)
             verdict = authorize(
                 tenant=tenant,
                 agent=agent,
                 llm=llm,
                 call=call,
                 provider_available=s.llm.get(call.provider) is not None,
-                session_classification=DataClassification(session.max_classification),
+                session_classification=session_facts(session, carried).effective_classification,
                 attack_level=attack.level if attack.findings else None,
+                user_context_error=named.user_error,
                 inspection_complete=not inspected.risk.detector_errors,
                 incomplete_inspection_action=policy.document.settings.incomplete_inspection_action,
             )
+            # Before the budget: see the order of locks in honeybee.gateway.state.
+            if injection_seen(inspected.risk.findings):
+                await take_in(tx, session, exposure, labels={"injection_observed"}, now=now)
             reserved = _Reservation()
             if verdict.allowed:
                 wanted = _Reservation(inspected.estimated_input, call.max_tokens)
@@ -456,15 +506,12 @@ class LLMProxyService:
             )
             await tx.flush()
 
-            session.last_seen_at = now
-            if injection_seen(inspected.risk.findings):
-                raise_session(session, labels={"injection_observed"}, classification=None)
-
             ectx = EventContext(
                 tenant_id=tid,
                 occurred_at=now,
                 agent_id=agent.id,
                 session_id=session.id,
+                user_subject=named.user,
                 extra={"llm_request_id": str(request_uuid), "model": f"{call.provider}:{call.model}"[:160]},
             )
             action = {"prompt_risk_threshold": "blocked"}.get(verdict.code) or (
@@ -522,12 +569,13 @@ class LLMProxyService:
                     "reserved_tokens": reserved.total,
                     "risk_level": inspected.risk.level.value,
                     "prompt_redactions": inspected.redactions,
+                    "user": named.user,
                     "source_ip": source_ip,
                     "key_id": principal.key_id,
                 },
             )
-            session_id = session.id
-        return verdict, reserved, session_id
+            held = _Held(session.id, exposure, named.user)
+        return verdict, reserved, held
 
     async def _reserve(
         self, tx: Any, *, tenant_id: uuid.UUID, agent: Agent, llm: LLMPolicy, day: Any, wanted: _Reservation
@@ -597,7 +645,7 @@ class LLMProxyService:
         llm: LLMPolicy,
         inspected: _Inspected,
         request_uuid: uuid.UUID,
-        session_id: uuid.UUID,
+        held: _Held,
         reserved: _Reservation,
         response: ChatResponse | None,
         error: ProviderError | None,
@@ -656,6 +704,10 @@ class LLMProxyService:
             row.findings_count = len(inspected.risk.findings) + len(completion_risk.findings)
             row.redactions_count = sum(inspected.redactions.values()) + sum(completion_redactions.values())
             row.risk_level = max(inspected.risk.level, completion_risk.level).value
+            if injection_seen(completion_risk.findings):  # before the usage row: see the order of locks
+                session = await session_by_id(tx, held.session_id)
+                if session is not None:
+                    await take_in(tx, session, held.exposure, labels={"injection_observed"}, now=now)
             await meter_usage(
                 tx,
                 tenant_id=tid,
@@ -667,18 +719,12 @@ class LLMProxyService:
             )
             events = []
             if response is not None and completion_risk.findings:
-                session = (
-                    await tx.execute(
-                        select(AgentSession).where(AgentSession.id == session_id).with_for_update()
-                    )
-                ).scalar_one_or_none()
-                if session is not None and injection_seen(completion_risk.findings):
-                    raise_session(session, labels={"injection_observed"}, classification=None)
                 ectx = EventContext(
                     tenant_id=tid,
                     occurred_at=now,
                     agent_id=principal.agent_id,
-                    session_id=session_id,
+                    session_id=held.session_id,
+                    user_subject=held.user,
                     extra={
                         "llm_request_id": str(request_uuid),
                         "model": f"{call.provider}:{call.model}"[:160],

@@ -163,6 +163,19 @@ export interface AgentSession {
   last_seen_at: string;
 }
 
+/** What an agent took in through any session and still counts in its others (ADR-0006). */
+export interface CarriedOver {
+  window_minutes: number;
+  signed_sessions: boolean;
+  labels: { name: string; until: string }[];
+  classifications: { name: string; until: string }[];
+}
+
+export interface AgentSessions {
+  sessions: AgentSession[];
+  carried_over: CarriedOver;
+}
+
 export type ApprovalStatus = "pending" | "approved" | "denied" | "expired" | "consumed" | "cancelled";
 
 export interface Approval {
