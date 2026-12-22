@@ -33,7 +33,7 @@ pytestmark = pytest.mark.db
 CANARY = "zqcanary7"  # appears in no identifier, code, template or route
 TRACE_ID = "4bf92f3577b34da6a3ce929d0e0e4736"
 PARENT_ID = "00f067aa0ba902b7"
-PHASES = ["rate_limit", "load", "inspect", "decide", "execute", "record"]
+PHASES = ["rate_limit", "load", "inspect", "decide", "execute", "settle", "record"]
 KEYS = "/v1/gateway/receipt-keys"  # public and unauthenticated, like a probe, but traced
 
 
@@ -271,7 +271,15 @@ async def test_metrics_use_route_templates_and_bounded_labels(
         phase: sample(services, "honeybee_phase_seconds_count", {"pipeline": "tool_call", "phase": phase})
         for phase in PHASES
     }
-    assert phases == {"rate_limit": 2, "load": 2, "inspect": 2, "decide": 2, "execute": 1, "record": 1}
+    assert phases == {
+        "rate_limit": 2,
+        "load": 2,
+        "inspect": 2,
+        "decide": 2,
+        "execute": 1,
+        "settle": 1,
+        "record": 1,
+    }
     reasons = "honeybee_decision_reasons_total"
     assert sample(services, reasons, {"decision": "deny", "reason": "no_capability"}) == 1
     assert sample(services, reasons, {"decision": "allow", "reason": "allowed"}) == 1
@@ -298,6 +306,10 @@ async def test_series_the_alert_rules_watch_exist_from_startup(client: httpx.Asy
         'honeybee_detector_errors_total{detector="prompt_injection_rules"} 0.0',
         'honeybee_event_consumer_failures_total{consumer="response"} 0.0',
         'honeybee_event_consumer_failures_total{consumer="webhooks"} 0.0',
+        'honeybee_upstream_refusals_total{status="401"} 0.0',
+        'honeybee_upstream_refusals_total{status="403"} 0.0',
+        'honeybee_tool_output_withheld_total{reason="unreadable"} 0.0',
+        'honeybee_tool_output_withheld_total{reason="inspection_failed"} 0.0',
     ):
         assert line in exposition, line
 

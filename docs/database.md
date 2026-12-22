@@ -150,6 +150,7 @@ what they point to and so writes stay cheap: `security_events.tool_call_id`,
 | `0006_retention` | `tenant_retention` (with its row-level security and bounds) and the `ix_audit_log_checkpoints` index |
 | `0007_mfa` | The second factor: `tenants.mfa_required`, the TOTP and challenge columns of `users`, `user_sessions.mfa_verified` |
 | `0008_event_outbox` | `event_outbox` (with its row-level security), the `security_events_outbox` trigger that fills it, and the two `hb_auth` functions its worker uses |
+| `0009_tool_call_outcomes` | The `rejected` status, `tool_calls.upstream_status`, `tool_calls.idempotency_key_sha256` and its unique index `uq_tool_calls_agent_idempotency_key` |
 
 Apply them with `honeybee migrate` (the Compose `migrate` service runs it as `honeybee_owner`
 before the API starts). Each migration has a downgrade; downgrading `0002` removes the
@@ -450,7 +451,7 @@ Constraints: unique (tenant_id, agent_id, external_id).
 
 ### `tool_calls`
 
-The decision log: one row per gateway request, written before anything executes. Arguments are stored redacted, with a SHA-256 of the canonical original.
+The decision log: one row per gateway request, written before anything executes. Arguments are stored redacted, with a SHA-256 of the canonical original. What the resource answered is written in its own transaction as soon as it answers, before the answer is inspected (RR-25).
 
 | Column | Type | Null | Notes |
 |---|---|---|---|
@@ -476,8 +477,10 @@ The decision log: one row per gateway request, written before anything executes.
 | `risk_level` | varchar(16) | no |  |
 | `findings_count` | integer | no |  |
 | `approval_id` | uuid | yes |  |
-| `status` | varchar(20) | no | `denied`, `pending_approval`, `executing`, `executed`, `failed`, `authorized` |
-| `error_code` | varchar(64) | yes |  |
+| `status` | varchar(20) | no | `denied`, `pending_approval`, `executing`, `executed`, `rejected` (the resource answered 3xx or 4xx), `failed`, `authorized` |
+| `error_code` | varchar(64) | yes | Why a call failed, was rejected or ran without an answer for the agent |
+| `upstream_status` | smallint | yes | The resource's HTTP status, when it answered |
+| `idempotency_key_sha256` | varchar(64) | yes | SHA-256 of the agent's idempotency key, on a call the policy let through ([api.md](api.md#idempotency)); the key itself is not stored |
 | `output_sha256` | varchar(64) | yes | Digest of the resource's answer; the answer itself is not stored |
 | `output_findings_count` | integer | no |  |
 | `output_quarantined` | boolean | no | Output withheld from the agent |
@@ -485,6 +488,8 @@ The decision log: one row per gateway request, written before anything executes.
 | `upstream_latency_ms` | float | yes |  |
 | `created_at` | timestamptz | no |  |
 | `completed_at` | timestamptz | yes |  |
+
+Constraints: `uq_tool_calls_agent_idempotency_key`: unique (agent_id, idempotency_key_sha256) where idempotency_key_sha256 IS NOT NULL.
 
 ### `approvals`
 

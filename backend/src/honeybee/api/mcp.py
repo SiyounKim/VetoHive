@@ -32,6 +32,8 @@ from honeybee.api.errors import ApiError
 from honeybee.api.gateway import TOOL_NAME, USER_CONTEXT_HEADER, read_body_limited, visible_tools
 from honeybee.auth.agents import AgentPrincipal
 from honeybee.canonical import CanonicalizationError, parse_json_strict
+from honeybee.gateway.idempotency import MCP_META as IDEMPOTENCY_META
+from honeybee.gateway.idempotency import IdempotencyKeyError, parse_key
 from honeybee.gateway.service import GatewayService, PrincipalGoneError, ToolCallInput
 from honeybee.services import Services
 
@@ -269,6 +271,13 @@ async def _tools_call(
     token = request.headers.get(USER_CONTEXT_HEADER)
     if token is not None and len(token) > 4096:
         raise _RpcError(INVALID_PARAMS, "User context token too large")
+    key_raw = meta.get(IDEMPOTENCY_META)
+    if key_raw is not None and not isinstance(key_raw, str):
+        raise _RpcError(INVALID_PARAMS, f"_meta.{IDEMPOTENCY_META} must be a string")
+    try:
+        key = parse_key(key_raw)
+    except IdempotencyKeyError as exc:
+        raise _RpcError(INVALID_PARAMS, f"_meta.{IDEMPOTENCY_META}: {exc}") from exc
 
     gateway: GatewayService = request.app.state.gateway
     call = ToolCallInput(
@@ -278,6 +287,7 @@ async def _tools_call(
         user_context=token,
         approval_id=approval_id,
         justification=justification,
+        idempotency_key=key,
     )
     try:
         outcome = await gateway.call_tool(
@@ -289,12 +299,41 @@ async def _tools_call(
     status = outcome.http_status
     meta_out = {
         f"honeybee/{k}": body[k]
-        for k in ("tool_call_id", "decision", "status", "content_trust", "quarantined", "redactions")
+        for k in (
+            "tool_call_id",
+            "decision",
+            "status",
+            "content_trust",
+            "quarantined",
+            "redactions",
+            "replayed",
+        )
         if k in body
     }
+    raw_error = body.get("error")
+    error: dict[str, Any] = raw_error if isinstance(raw_error, dict) else {}
+    if "upstream_status" in error:
+        meta_out["honeybee/upstream_status"] = error["upstream_status"]
     if status == 429 and "tool_call_id" not in body:  # rate limited before any decision
         retry = int(outcome.headers.get("Retry-After", "1"))
         raise _RpcError(RATE_LIMITED, "Rate limit exceeded", http_status=429, data={"retry_after": retry})
+    if status == 200 and body.get("status") in ("executed", "authorized") and "notice" in body:
+        # An idempotent replay: it ran (or was authorized) before; its answer is not kept.
+        return {
+            "content": [{"type": "text", "text": str(body["notice"])}],
+            "isError": False,
+            "_meta": meta_out,
+        }
+    if status == 200 and body.get("status") == "executed" and "result" not in body:
+        # It ran, but inspecting its answer failed, so the answer is withheld. The model must
+        # still learn that it ran, so it does not try again.
+        text = str(error.get("message") or "The call was executed.")
+        return {"content": [{"type": "text", "text": text}], "isError": False, "_meta": meta_out}
+    if status == 200 and body.get("status") == "rejected":
+        text = f"Rejected by the protected resource. {error.get('code')}: {error.get('message')}"
+        if "result" in body:  # inspected like any tool output
+            text += f" Its answer: {_text(body['result'])}"
+        return {"content": [{"type": "text", "text": text}], "isError": True, "_meta": meta_out}
     if status == 200 and body.get("status") == "executed":
         result = body.get("result")
         response: dict[str, Any] = {"content": [{"type": "text", "text": _text(result)}], "isError": False}

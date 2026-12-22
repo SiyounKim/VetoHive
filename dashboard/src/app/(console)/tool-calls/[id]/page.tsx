@@ -39,6 +39,7 @@ export default function ToolCallDetailPage() {
                 ["Risk score", call.risk_score ?? "–"],
                 ["Findings", `${call.findings_count} in the request, ${call.output_findings_count} in the output`],
                 ["Policy version", call.policy_version ?? "–"],
+                ["Resource answer", call.upstream_status != null ? `HTTP ${call.upstream_status}` : "–"],
                 ["Error", call.error_code ? humanize(call.error_code) : "–"],
                 ["Output", call.output_quarantined ? "Quarantined (not returned to the agent as trusted content)" : "Returned"],
               ]}
@@ -74,6 +75,16 @@ export default function ToolCallDetailPage() {
                 ["Operation hash", <Mono key="o" title="Approvals are bound to this exact operation">{call.operation_hash.slice(0, 24)}…</Mono>],
                 ["Arguments SHA-256", <Mono key="a">{call.args_sha256.slice(0, 24)}…</Mono>],
                 ["Output SHA-256", call.output_sha256 ? <Mono>{call.output_sha256.slice(0, 24)}…</Mono> : "–"],
+                [
+                  "Idempotency key SHA-256",
+                  call.idempotency_key_sha256 ? (
+                    <Mono title="A retry with the same key is answered from this call, never sent again">
+                      {call.idempotency_key_sha256.slice(0, 24)}…
+                    </Mono>
+                  ) : (
+                    "–"
+                  ),
+                ],
               ]}
             />
           </Card>

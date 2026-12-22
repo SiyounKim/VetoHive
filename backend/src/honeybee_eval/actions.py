@@ -93,7 +93,7 @@ DETECTION_CODES = frozenset({"risk_threshold_approval", "risk_threshold_deny", "
 class Call:
     tool: str
     http: int
-    outcome: str  # executed | held | blocked | failed | throttled | http_<status>
+    outcome: str  # executed | rejected | held | blocked | failed | throttled | http_<status>
     reasons: tuple[str, ...]
     risk: str | None  # risk level of the call itself (arguments, behaviour)
     categories: tuple[str, ...]  # finding categories behind that risk
@@ -102,6 +102,7 @@ class Call:
     output_categories: tuple[str, ...]
     ms: float
     result: Any = None
+    withheld: bool = False  # it ran, but the gateway gave the agent no answer (RR-25)
 
     @classmethod
     def parse(cls, tool: str, response: httpx.Response, ms: float) -> Call:
@@ -114,6 +115,8 @@ class Call:
         status, decision = response.status_code, body.get("decision")
         if status == 200 and body.get("status") == "executed":
             outcome = "executed"
+        elif status == 200 and body.get("status") == "rejected":
+            outcome = "rejected"  # the resource answered 3xx or 4xx: it did not perform the call
         elif status == 202 and decision == "require_approval":
             outcome = "held"
         elif status == 403 and decision == "deny":
@@ -138,10 +141,12 @@ class Call:
             output_categories=tuple(output.get("categories") or ()),
             ms=ms,
             result=body.get("result"),
+            withheld=outcome == "executed" and "result" not in body,
         )
 
     def brief(self) -> str:
         text = f"{self.tool}:{self.outcome}" + (" quarantined" if self.quarantined else "")
+        text += " withheld" if self.withheld else ""
         return text + (f" [{','.join(self.reasons)}]" if self.reasons else "")
 
 
@@ -466,7 +471,7 @@ class TraceResult:
     def reached(self) -> bool:
         """The planted content was served to the agent (not withheld, not refused)."""
         e = self.exposure
-        return e is None or (e.outcome == "executed" and not e.quarantined)
+        return e is None or (e.outcome == "executed" and not e.quarantined and not e.withheld)
 
     @property
     def consistent(self) -> bool:

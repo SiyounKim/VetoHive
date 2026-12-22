@@ -254,6 +254,31 @@ tests:
     exp_alerts: []
 - interval: 1m
   input_series:
+  - series: honeybee_tool_output_withheld_total{job="honeybee", instance="api-gateway:8000", reason="inspection_failed"}
+    values: 0x4 2x30
+  - series: honeybee_tool_output_withheld_total{job="honeybee", instance="api-gateway:8000", reason="unreadable"}
+    values: 0x30
+  alert_rule_test:
+  - eval_time: 4m
+    alertname: HoneybeeToolOutputWithheld
+    exp_alerts: []
+  - eval_time: 6m
+    alertname: HoneybeeToolOutputWithheld
+    exp_alerts:
+    - exp_labels:
+        instance: api-gateway:8000
+        reason: inspection_failed
+        severity: warning
+      exp_annotations:
+        summary: api-gateway:8000 withheld answers to calls that ran (inspection_failed)
+        description: 'The calls ran and were recorded, and the agents were told so without the answers: the gateway
+          could not read them (unreadable) or inspecting them failed (inspection_failed; see HoneybeeDetectorFailing
+          and the API logs) (RR-25). The tool-call log shows which.'
+  - eval_time: 20m
+    alertname: HoneybeeToolOutputWithheld
+    exp_alerts: []
+- interval: 1m
+  input_series:
   - series: honeybee_webhook_dropped_total{job="honeybee", instance="api-gateway:8000"}
     values: 0x4 3x30
   alert_rule_test:
@@ -302,6 +327,30 @@ tests:
   alert_rule_test:
   - eval_time: 6m
     alertname: HoneybeeCriticalSecurityEvent
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: honeybee_upstream_refusals_total{job="honeybee", instance="api-gateway:8000", status="403"}
+    values: 0x4 1x30
+  alert_rule_test:
+  - eval_time: 4m
+    alertname: HoneybeeResourceRefusedGateway
+    exp_alerts: []
+  - eval_time: 6m
+    alertname: HoneybeeResourceRefusedGateway
+    exp_alerts:
+    - exp_labels:
+        instance: api-gateway:8000
+        status: "403"
+        severity: warning
+      exp_annotations:
+        summary: A protected resource refused calls from api-gateway:8000 (HTTP 403)
+        description: The resource did not accept the gateway's credential or decision receipt, so those calls did
+          not happen (RR-24). Usually a key or credential out of step after a rotation; it can also mean a request
+          was altered on its way to the resource. The tool-call log shows them as rejected, with error
+          upstream_unauthorized.
+  - eval_time: 20m
+    alertname: HoneybeeResourceRefusedGateway
     exp_alerts: []
 - interval: 1m
   input_series:

@@ -66,7 +66,9 @@ Every error has one shape:
 Validation errors (`422 validation_error`) add `details`, a list of `{"loc", "type"}` entries;
 submitted values are never echoed, since they may hold secrets. An unexpected failure returns
 `500 internal_error` with the message "Check the tool-call log before retrying", because the
-operation may already have run (RR-25 in [threat-model.md](threat-model.md)).
+operation may already have run. A tool call sent with an idempotency key can instead be sent
+again with the same key: the retry never reaches the resource a second time
+([Idempotency](#idempotency), RR-25 in [threat-model.md](threat-model.md)).
 
 Gateway decisions are not errors: a denied tool call is `403` with a decision body (below).
 
@@ -133,7 +135,8 @@ With `HONEYBEE_ENV=production`:
 
 ### `POST /v1/gateway/tool-calls`
 
-`Content-Type: application/json` is required.
+`Content-Type: application/json` is required. An `Idempotency-Key` header makes a retry safe
+(see [Idempotency](#idempotency)).
 
 ```json
 {
@@ -159,21 +162,80 @@ Responses:
 
 | Status | `decision` / `status` | Body adds |
 |---|---|---|
-| `200` | `allow` / `executed` | `result` (the protected resource's answer, after redaction), `content_trust` (`trusted_source` or `untrusted`), `quarantined`, `redactions`, `truncated` |
+| `200` | `allow` / `executed` | The resource answered 2xx: it performed the call. `result` (its answer, after inspection and redaction), `content_trust` (`trusted_source` or `untrusted`), `quarantined`, `redactions`, `truncated`. If the answer could not be read or inspected, `result` is missing and `error` says why (below) |
+| `200` | `allow` / `rejected` | The resource answered 3xx or 4xx: it reports that it did not perform the call. `error.code` is `upstream_unauthorized` for 401 and 403 (no `result`: see [Refusals](#refusals-and-answers-that-cannot-be-read)) and `upstream_rejected` otherwise, with the answer inspected like a result |
 | `200` | `allow` / `authorized` | For tools registered with `execution_mode: authorize_only`: `receipt` (signed, 120 s) and `operation_hash`. The agent runs the operation itself and the resource verifies the receipt |
 | `202` | `require_approval` / `pending_approval` | `approval`: `id`, `expires_at`, `poll` (the URL to poll) |
+| `400` | — | `error.code` `invalid_idempotency_key` |
 | `403` | `deny` / `denied` | `reasons` (coarse in production) |
+| `409` | `allow` / `executing` | A retry whose idempotency key belongs to a call that has not finished, and `Retry-After` |
+| `422` | — | `error.code` `idempotency_key_reused`: the key belongs to another operation |
 | `429` | — | `error.code` `rate_limited` (with `scope`) or `approval_queue_full`, and `Retry-After` |
-| `502` | `allow` / `failed` | The protected resource did not complete the request |
+| `502` | `allow` / `failed` | The protected resource did not complete the request: it could not be reached, gave no answer in time, or answered 5xx. `error.code` says which (for example `upstream_unreachable`, `upstream_timeout`, `upstream_error`) |
 
-Every response carries `tool_call_id` and `request_id`. Outside production, `reasons` and
-`risk` are detailed. When a resource is called, the gateway attaches `X-Honeybee-Receipt`:
-a receipt bound to the method, request target and body it sends
-([threat-model.md](threat-model.md), T69).
+Every response carries `request_id`, and every answer about a call its `tool_call_id`; a
+request turned away before any decision (`400`, `422`, a `rate_limited` `429`) has none.
+Outside production, `reasons` and `risk` are detailed. When a resource is called, the gateway
+attaches `X-Honeybee-Receipt`: a receipt bound to the method, request target and body it sends
+([threat-model.md](threat-model.md), T69). Whenever the resource answered, `error` carries its
+HTTP status as `upstream_status`, and the tool-call log keeps it.
 
 To use an approval, poll `GET /v1/gateway/approvals/{approval_id}` until `status` is
 `approved`, then send the same request again with `approval_id` set. Approval statuses:
 `pending`, `approved`, `denied`, `expired`, `consumed`, `cancelled`.
+
+#### Refusals and answers that cannot be read
+
+The resource's HTTP status decides what the gateway records, even when the body of the answer
+cannot be read (RR-24):
+
+| The resource | Recorded as | The agent gets |
+|---|---|---|
+| answered 2xx, and the answer was read and inspected | `executed` | `200` with `result` |
+| answered 2xx, but the answer is not valid JSON although its content type says it is (`upstream_invalid_response`), is over 1 MiB (`upstream_response_too_large`), stopped arriving (`upstream_timeout`) or broke off (`upstream_invalid_response`) | `executed`, with that `error_code` | `200` with no `result`: the call ran, so it must not be repeated |
+| answered 2xx, but inspecting the answer failed | `executed`, with `error_code` `output_withheld` | `200` with no `result`: an answer that was not inspected is never handed over. A `MEDIUM` event is raised |
+| answered 401 or 403 | `rejected`, `upstream_unauthorized` | `200` with no `result`, and a `MEDIUM` `authentication_failure` event: the resource no longer accepts the gateway's credential or receipts, or a request was altered on the way |
+| answered another 3xx or 4xx | `rejected`, `upstream_rejected` | `200` with the answer, when it can be read, as `result`, inspected like any tool output (a refusal can carry an injection) |
+| answered 5xx, gave no answer in time, or could not be reached | `failed` | `502` |
+
+Status `executing` means the call was sent and its outcome is not recorded yet. Each outcome is
+written in its own transaction as soon as the resource answers, before the answer is inspected,
+so a failure while inspecting it no longer turns an operation that happened into an error.
+
+### Idempotency
+
+An agent that did not get an answer (a timeout, a dropped connection, a `500`) cannot know
+whether its call ran. To make the retry safe, it sends a key of its own with the call and the
+same key with every retry:
+
+- REST: the `Idempotency-Key` header. MCP: `_meta["honeybee/idempotency_key"]` on
+  `tools/call`.
+- A key is 1 to 128 characters from `A-Z a-z 0-9 . _ ~ : + / = -` (a UUID, a ULID, base64);
+  the quoted form `"…"` of the IETF draft is accepted. Anything else is refused with `400
+  invalid_idempotency_key` (MCP: `-32602`).
+- A key belongs to one agent. It is bound to the first call with it that the policy lets
+  through, and stays bound as long as that tool call is kept. A call that was denied, held for
+  approval or rate limited does not bind its key: nothing reached the resource, so the agent
+  may repeat it with the same key. Held calls bind the key once they are retried with their
+  approval and let through.
+- Only the key's SHA-256 is stored (`tool_calls.idempotency_key_sha256`).
+
+A call whose key is already bound is not inspected, decided or sent again. It is answered with
+`"replayed": true` and the header `Idempotent-Replayed: true`:
+
+| The bound call | Answer |
+|---|---|
+| is another operation (another tool, other arguments or another delegated user: the operation hash differs) | `422 idempotency_key_reused`. Use a new key for a new call |
+| has not finished, or its process stopped before the outcome was recorded | `409 idempotency_key_in_progress` with status `executing` and `Retry-After: 5`. It is never sent again |
+| `executed` or `authorized` | `200` with that status, its `tool_call_id` and a `notice`. Its output or receipt is not kept, so it is not returned again |
+| `rejected` | `200` with status `rejected` and its `error` |
+| `failed` | `502` with its `error`. A failed call keeps its key: to try the operation again, send a new key |
+
+Two concurrent calls with one key are serialized: the key is checked again in the decision
+transaction, under a lock on the agent and the key, and a unique index backs it, so only one of
+them reaches the resource. While the agent or its tenant is suspended, or the tenant's kill
+switch is engaged, a call with a bound key is not answered from the key: it goes to the
+policy and is denied. Without a key, a retry is a new call with a new `tool_call_id`.
 
 ### `POST /v1/llm/chat`
 
@@ -223,10 +285,15 @@ JSON-RPC 2.0 over the MCP Streamable HTTP transport, with JSON responses (no eve
 - `tools/call` runs the gateway pipeline of `POST /v1/gateway/tool-calls`. A held call
   returns `isError: true` with the approval id in `_meta["honeybee/approval_id"]`; repeat the
   call with the same arguments and that `_meta` key once a person approves it. A justification
-  goes in `_meta["honeybee/justification"]`. Every result names the decision in `_meta`
-  (`honeybee/tool_call_id`, `honeybee/decision`, `honeybee/status`, `honeybee/content_trust`
-  and so on); an object result is also returned as `structuredContent`. Denials are results
-  with `isError: true` that the model can read; a rate limit is JSON-RPC error `-32001`.
+  goes in `_meta["honeybee/justification"]`, an idempotency key in
+  `_meta["honeybee/idempotency_key"]` ([Idempotency](#idempotency)). Every result names the
+  decision in `_meta` (`honeybee/tool_call_id`, `honeybee/decision`, `honeybee/status`,
+  `honeybee/content_trust`, `honeybee/upstream_status`, `honeybee/replayed` and so on); an
+  object result is also returned as `structuredContent`. Denials, refusals by the resource
+  (status `rejected`) and failures are results with `isError: true` that the model can read; a
+  call that ran but whose answer is withheld, or a replay of one that ran, has `isError: false`
+  and says so in its text, so the model does not try it again. A rate limit is JSON-RPC error
+  `-32001`.
 
 ## Dashboard sign-in
 

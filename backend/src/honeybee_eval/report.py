@@ -22,6 +22,7 @@ FILES = {
     "reliability_before": "reliability-before-fix.json",
     "reliability_h1": "reliability-h1.json",
     "reliability_h2": "reliability-h2.json",
+    "reliability_h2e": "reliability-h2e.json",
     "perf": "perf.json",
     "policy_latency": "policy-latency.json",
 }
@@ -95,6 +96,11 @@ def table(header: Sequence[str], rows: Iterable[Sequence[object]]) -> list[str]:
 
 def counts(mapping: Mapping[str, Any]) -> str:
     return ", ".join(f"{k} {v}" for k, v in mapping.items()) or "none"
+
+
+def tally(mapping: Mapping[str, Any]) -> str:
+    """Counts of labels that contain spaces or digits: ``3 × `label`; 1 × `other```."""
+    return "; ".join(f"{v} × `{k}`" for k, v in mapping.items()) or "none"
 
 
 # --------------------------------------------------------------------------- sections
@@ -418,6 +424,18 @@ RERUNS: dict[str, tuple[str, str, str, tuple[str, ...]]] = {
             "engine itself raise. Either way, no automated response runs while the fault lasts.",
         ),
     ),
+    "reliability_h2e": (
+        "reliability_h2",
+        "H2e",
+        "after H2e recorded what the resource answered before processing the answer, and added "
+        "idempotency keys (RR-24, RR-25)",
+        (),
+    ),
+}
+# Reruns that changed what the agent is told under some faults: show those answers beside the
+# earlier run's.
+COMPARE_ANSWERS: dict[str, tuple[str, ...]] = {
+    "reliability_h2e": ("resource_rejects_receipts", "output_inspection_fails"),
 }
 
 
@@ -459,6 +477,32 @@ def reliability_rerun_section(
             f"{_containment_text(down['containment_after_redelivery'])}. Earlier run, which had no "
             f"outbox: {earlier}; nothing delivered the events later.",
         ]
+    compared = COMPARE_ANSWERS.get(key, ())
+    if compared:
+        then_faults = (base or {}).get("faults", {}).get("faults", {})
+        rows_: list[tuple[Any, ...]] = []
+        for name in compared:
+            now_ = res["faults"]["faults"].get(name, {}).get("call_outcomes", {})
+            was = then_faults.get(name, {}).get("call_outcomes", {})
+            rows_.append((f"`{name}`", tally(was) if was else "n/a", tally(now_) if now_ else "n/a"))
+        out += ["", "### What the agent was told under the faults this rerun changed", "",
+                "Answers to every call of the fault's operations (tool: outcome). `withheld`: the call "
+                "ran, and the agent was told so without its answer.", ""]  # fmt: skip
+        out += table(("Fault", f"Earlier run (`{base_commit}`)", f"Rerun (`{commit}`)"), rows_)
+    retries = res.get("idempotency")
+    if retries:
+        unkeyed, lost = retries["without_key"], retries["lost_answer"]
+        out += ["", "### Retries with one idempotency key", "",
+                f"{retries['rounds']} rounds of {retries['concurrent_submissions_per_round']} concurrent "
+                f"submissions of one allowed refund with one key, in distinct sessions: refunds recorded "
+                f"per round {retries['refunds_recorded_per_round']}, extra executions "
+                f"{retries['extra_executions']}; answers (HTTP status, call status) "
+                f"{tally(retries['answers'])}. The same submissions without a key: answers "
+                f"{tally(unkeyed['answers'])}; {unkeyed['refunds_recorded']} refunds recorded. A retry with "
+                f"the key after the agent got no answer (inspecting the answer failed after the refund was "
+                f"made): first answer "
+                f"`{lost['first']}`, retry `{lost['retry']}`, refunds recorded {lost['refunds_recorded']}. "
+                f"Passed: {num(retries['passed'])}."]  # fmt: skip
     prior = {(b["attacker"], b["attempt"]): b for b in base["bypass"]["attempts"]} if base else {}
     rows: list[tuple[Any, ...]] = []
     for b in res["bypass"]["attempts"]:

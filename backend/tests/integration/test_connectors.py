@@ -221,7 +221,9 @@ async def test_oversized_and_failing_upstreams_fail_safely(
     await _setup(http_admin, "https://api.partner.example/big", name="orders.big")
     agent = await create_agent(http_admin, ["ops"])
     r = await call(http_client, agent, "orders.big", {"order_id": "1"})
-    assert r.status_code == 502
+    # The resource answered 200, so the call ran; its oversized answer is withheld, never parsed.
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "executed" and "result" not in r.json()
     assert r.json()["error"]["code"] == "upstream_response_too_large"
     await _setup(http_admin, "https://api.partner.example/fail", name="orders.fail")
     r = await call(http_client, agent, "orders.fail", {"order_id": "1"})

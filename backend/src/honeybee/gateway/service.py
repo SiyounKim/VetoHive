@@ -10,10 +10,16 @@ C. **Decide** (write): reload state with row locks (session, approval) so the de
    decision, events, approval request, usage and an audit entry atomically.
 D. **Execute** (no transaction): only for ALLOW in ``execute`` mode. The gateway calls the
    resource with credentials the agent never sees.
-E. **Record** (write): scan and sanitize the output, update session labels, audit.
+D2. **Settle** (write): record what the resource answered (executed, rejected with its HTTP
+   status, or failed) and audit it, before any post-processing can fail (RR-25). A 401 or 403
+   from the resource raises an event (RR-24).
+E. **Record** (write): scan and sanitize the output, update session labels, raise events.
 
 Failure handling is fail-closed: an exception before the decision is committed yields no
-execution; detector failures are recorded and never treated as "safe".
+execution; detector failures are recorded and never treated as "safe". After the resource
+answered, a failure to inspect its answer withholds the answer, and the agent is still told
+what happened, never HTTP 500 for a call that ran. An idempotency key makes a retry safe
+(:mod:`honeybee.gateway.idempotency`).
 """
 
 from __future__ import annotations
@@ -55,8 +61,10 @@ from honeybee.domain import (
     TenantStatus,
 )
 from honeybee.events import EventContext, event_from_denial, events_from_findings, make_event, store
-from honeybee.gateway.connectors import ConnectorError, ExecutionContext
-from honeybee.gateway.output import process_output, scan_output
+from honeybee.gateway import idempotency
+from honeybee.gateway.connectors import Answer, ConnectorError, ExecutionContext
+from honeybee.gateway.idempotency import BoundCall
+from honeybee.gateway.output import output_digest, process_output, scan_output
 from honeybee.gateway.state import (
     DEFAULT_SESSION,
     approval_facts,
@@ -121,6 +129,7 @@ class ToolCallInput:
     user_context: str | None = None
     approval_id: uuid.UUID | None = None
     justification: str | None = None
+    idempotency_key: str | None = None  # checked by the API layer (idempotency.parse_key)
 
 
 @dataclass(slots=True)
@@ -140,6 +149,42 @@ class _Loaded:
     user: UserFacts | None
     user_error: str | None
     session_external_id: str
+    bound: BoundCall | None = None  # the call this request's idempotency key is bound to
+
+
+@dataclass(frozen=True, slots=True)
+class _Settled:
+    """What phase D2 recorded: the call's final status and what the resource answered."""
+
+    status: str  # executed | rejected | failed
+    error_code: str | None
+    upstream_status: int | None
+    output_sha256: str | None
+
+
+def _operation_hash(
+    tenant_id: uuid.UUID, agent_id: uuid.UUID, user: UserFacts | None, tool_name: str,
+    tool_hash: str | None, args: dict[str, Any],
+) -> str:  # fmt: skip
+    return operation_hash(
+        tenant_id=str(tenant_id),
+        agent_id=str(agent_id),
+        user_subject=user.subject if user else None,
+        tool_name=tool_name,
+        tool_definition_hash=tool_hash or "",
+        canonical_args=args,
+    )
+
+
+def _may_replay(tenant: Tenant, agent: Agent) -> bool:
+    """Whether a retry may be answered from its idempotency key. Not while the agent or its tenant
+    is stopped: the call then goes through the policy as a new one and is denied, so a stopped
+    agent learns nothing it would not learn from a denial."""
+    return (
+        tenant.status == TenantStatus.ACTIVE.value
+        and not tenant.kill_switch
+        and agent.status == AgentStatus.ACTIVE.value
+    )
 
 
 def tool_facts(tool: Tool) -> ToolFacts:
@@ -201,7 +246,7 @@ class GatewayService:
         with span(self.s.tracer, "gateway.tool_call", attributes) as current:
             result = await self._call_tool(principal, call, source_ip, current)
             current.set_attribute("honeybee.gateway.status", result.http_status)
-            final = result.body.get("status")  # executed or failed, once the resource answered
+            final = result.body.get("status")  # executed, rejected or failed, once the resource answered
             if isinstance(final, str):
                 current.set_attribute("honeybee.tool_call.status", label(final))
             return result
@@ -233,6 +278,11 @@ class GatewayService:
         if loaded.tool_facts is not None:  # registered tools only: an unknown name is agent text
             current.set_attribute("honeybee.tool.name", loaded.tool_facts.name)
             current.set_attribute("honeybee.tool.side_effect", loaded.tool_facts.side_effect.value)
+        if loaded.bound is not None:  # a retry: nothing is inspected, decided or sent again
+            op_hash = _operation_hash(
+                principal.tenant_id, principal.agent_id, loaded.user, call.tool, loaded.tool_hash, args
+            )
+            return self._replayed(current, loaded.bound, op_hash, started)
 
         with phase(s.tracer, s.metrics, "tool_call", "inspect") as inspect_span:  # phase B
             det_ctx = DetectionContext(
@@ -252,29 +302,86 @@ class GatewayService:
             decided = await self._decide(
                 principal, call, args, arg_errors, loaded, risk, det_ctx, tool_call_id, source_ip, started
             )
+        if isinstance(decided, tuple):  # the key was bound while this call was inspected
+            bound, op_hash = decided
+            return self._replayed(current, bound, op_hash, started)
         self._observe_decision(current, decided)
         if decided.response is not None:
             s.metrics.gateway_latency.observe(time.perf_counter() - started)
             return decided.response
 
-        overhead_before = time.perf_counter() - started
+        overhead = time.perf_counter() - started
         with phase(s.tracer, s.metrics, "tool_call", "execute") as execute_span:  # phase D
             upstream_start = time.perf_counter()
             try:
-                raw = await self._execute(principal, decided, tool_call_id)
+                answer: Answer | None = await self._execute(principal, decided, tool_call_id)
                 error: ConnectorError | None = None
             except ConnectorError as exc:
-                raw, error = None, exc
+                answer, error = None, exc
                 mark_error(execute_span, f"connector.{label(exc.code)}")
             upstream = time.perf_counter() - upstream_start
         s.metrics.upstream_latency.observe(upstream)
-        with phase(s.tracer, s.metrics, "tool_call", "record"):  # phase E
+        with phase(s.tracer, s.metrics, "tool_call", "settle"):  # phase D2, before any post-processing
+            settle_start = time.perf_counter()
+            settled = await self._settle(principal, decided, tool_call_id, answer, error, upstream, overhead)
+            overhead += time.perf_counter() - settle_start
+        if answer is None or answer.refused_authorization or answer.unreadable:  # nothing to read
+            s.metrics.gateway_latency.observe(overhead)
+            return self._unanswered(tool_call_id, settled, error)
+        with phase(s.tracer, s.metrics, "tool_call", "record") as record_span:  # phase E
             record_start = time.perf_counter()
-            result = await self._record(
-                principal, decided, tool_call_id, raw, error, upstream, overhead_before, record_start
-            )
-        s.metrics.gateway_latency.observe(overhead_before + time.perf_counter() - record_start)
+            try:
+                result = await self._record(
+                    principal, decided, tool_call_id, answer, settled, overhead, record_start
+                )
+            except Exception as exc:  # the call ran: say so, and withhold what was not inspected
+                log.exception("inspecting the answer to tool call %s failed: answer withheld", tool_call_id)
+                mark_error(record_span, f"output.{label(type(exc).__name__)}")
+                result = await self._withhold(principal, decided, tool_call_id, settled, exc)
+        s.metrics.gateway_latency.observe(overhead + time.perf_counter() - record_start)
         return result
+
+    def _replayed(self, current: Span, bound: BoundCall, op_hash: str, started: float) -> GatewayResult:
+        current.set_attribute("honeybee.tool_call.id", str(bound.id))
+        current.set_attribute("honeybee.idempotency.replayed", True)
+        self.s.metrics.gateway_latency.observe(time.perf_counter() - started)
+        return self._replay(bound, op_hash)
+
+    def _replay(self, bound: BoundCall, op_hash: str) -> GatewayResult:
+        """The answer to a call whose idempotency key is bound to an earlier call (see idempotency)."""
+        replays = self.s.metrics.idempotent_replays
+        if bound.operation_hash != op_hash:
+            replays.labels("key_reused").inc()
+            error = {
+                "code": "idempotency_key_reused",
+                "message": "This idempotency key belongs to another call: use a new key for a new call.",
+            }
+            return GatewayResult(422, {"error": error})
+        body: dict[str, Any] = {
+            "tool_call_id": str(bound.id),
+            "decision": "allow",
+            "status": bound.status,
+            "replayed": True,
+        }
+        headers = {"Idempotent-Replayed": "true"}
+        if bound.status == "executing":
+            replays.labels("in_progress").inc()
+            body["error"] = {
+                "code": "idempotency_key_in_progress",
+                "message": "The call with this idempotency key has not finished, or the resource's answer "
+                "to it was never recorded. It is not sent again.",
+            }
+            return GatewayResult(409, body, headers | {"Retry-After": "5"})
+        replays.labels("replayed").inc()
+        if bound.status in ("failed", "rejected"):
+            body["error"] = _error_body(bound.status, bound.error_code, bound.upstream_status, replay=True)
+            return GatewayResult(502 if bound.status == "failed" else 200, body, headers)
+        kept = "receipt" if bound.status == "authorized" else "output"
+        body["notice"] = (
+            f"This idempotency key belongs to a call that was {bound.status} (tool_call_id {bound.id}). "
+            f"Its {kept} is not kept, so it is not returned again."
+        )
+        return GatewayResult(200, body, headers)
 
     def _observe_decision(self, current: Span, decided: _Decided) -> None:
         decision = decided.decision.value
@@ -370,6 +477,9 @@ class GatewayService:
                     )
                 )
             ).scalar_one_or_none()
+            key = call.idempotency_key
+            replay = key is not None and _may_replay(tenant, agent)
+            bound = await idempotency.bound_call(tx, agent.id, key) if replay and key else None
         return _Loaded(
             arg_errors=validate_arguments(tool.input_schema, args) if tool and args is not None else [],
             tool_hash=tool.definition_hash if tool else None,
@@ -379,6 +489,7 @@ class GatewayService:
             user=user,
             user_error=user_error,
             session_external_id=external,
+            bound=bound,
         )
 
     def _user_context(
@@ -416,7 +527,8 @@ class GatewayService:
         tool_call_id: uuid.UUID,
         source_ip: str | None,
         started: float,
-    ) -> _Decided:
+    ) -> _Decided | tuple[BoundCall, str]:
+        """The decision, or (bound call, operation hash) if the call's idempotency key is taken."""
         s = self.s
         now = s.clock.now()
         tid = principal.tenant_id
@@ -426,6 +538,15 @@ class GatewayService:
             if tenant is None or agent is None:
                 raise PrincipalGoneError
             tool = (await tx.execute(select(Tool).where(Tool.name == call.tool))).scalar_one_or_none()
+            user = loaded.user
+            op_hash = _operation_hash(
+                tid, agent.id, user, call.tool, tool.definition_hash if tool else None, args
+            )
+            if call.idempotency_key is not None and _may_replay(tenant, agent):  # one decision at a time
+                await idempotency.lock(tx, agent.id, call.idempotency_key)
+                bound = await idempotency.bound_call(tx, agent.id, call.idempotency_key)
+                if bound is not None:
+                    return bound, op_hash
             errors = list(arg_errors)
             if tool is not None and tool.definition_hash != loaded.tool_hash:
                 errors.append("tool definition changed during the request; retry")
@@ -450,15 +571,6 @@ class GatewayService:
             )
             session = await lock_session(
                 tx, tenant_id=tid, agent_id=agent.id, external_id=loaded.session_external_id, now=now
-            )
-            user = loaded.user
-            op_hash = operation_hash(
-                tenant_id=str(tid),
-                agent_id=str(agent.id),
-                user_subject=user.subject if user else None,
-                tool_name=call.tool,
-                tool_definition_hash=tool.definition_hash if tool else "",
-                canonical_args=args,
             )
             approval_row: Approval | None = None
             approval_input = None
@@ -589,6 +701,12 @@ class GatewayService:
                     approval_out.id if approval_out else (approval_row.id if approval_row else None)
                 ),
                 status=status,
+                # bound only to a call let through: a denied or held call may be repeated with its key
+                idempotency_key_sha256=(
+                    idempotency.digest(call.idempotency_key)
+                    if call.idempotency_key is not None and decision == Decision.ALLOW
+                    else None
+                ),
                 created_at=now,
                 completed_at=now if status in ("denied", "pending_approval", "authorized") else None,
                 # decision overhead so far; executed calls overwrite it with the full overhead
@@ -800,7 +918,7 @@ class GatewayService:
             return GatewayResult(200, base)
         return None  # proceed to execution
 
-    async def _execute(self, principal: Any, d: _Decided, tool_call_id: uuid.UUID) -> Any:
+    async def _execute(self, principal: Any, d: _Decided, tool_call_id: uuid.UUID) -> Answer:
         assert d.tool is not None
         tid = principal.tenant_id
 
@@ -838,108 +956,73 @@ class GatewayService:
         )
         return await self.s.connectors.execute(d.connector, d.args, ctx, resolve_secret)
 
-    async def _record(
+    async def _settle(
         self,
         principal: Any,
         d: _Decided,
         tool_call_id: uuid.UUID,
-        raw: Any,
+        answer: Answer | None,
         error: ConnectorError | None,
         upstream_seconds: float,
-        overhead_before: float,
-        record_start: float,
-    ) -> GatewayResult:
+        overhead: float,
+    ) -> _Settled:
+        """Phase D2: record what the resource answered, before anything can fail on its content."""
         assert d.tool is not None
         s = self.s
         now = s.clock.now()
         tid = principal.tenant_id
-        processed = None
-        if error is None:
-            out_ctx = DetectionContext(
-                surface=Surface.TOOL_OUTPUT,
-                tool=d.tool,
-                session_labels=d.labels,
-                agent_id=str(principal.agent_id),
-                tenant_id=str(tid),
-            )
-            value, out_risk = await scan_output(raw, engine=s.detection, ctx=out_ctx)
-            for err in out_risk.detector_errors:
-                s.metrics.detector_errors.labels(label(err.split(":", 1)[0])).inc()
-            processed = process_output(value, obligations=d.result.obligations, risk=out_risk)
-
+        if answer is None:
+            assert error is not None
+            settled = _Settled("failed", error.code[:64], error.status, None)
+        else:
+            digest = None if answer.unreadable else output_digest(answer.payload) or None
+            if answer.rejected:
+                code = "upstream_unauthorized" if answer.refused_authorization else "upstream_rejected"
+                settled = _Settled("rejected", code, answer.status, digest)
+            else:  # it ran; an unreadable answer is recorded as why there is none to give
+                settled = _Settled("executed", answer.unreadable, answer.status, digest)
+                if answer.unreadable:
+                    s.metrics.output_withheld.labels("unreadable").inc()
         async with s.db.tenant_tx(tid) as tx:
             row = await tx.get(ToolCall, tool_call_id, with_for_update=True)
             assert row is not None
+            row.status = settled.status
+            row.error_code = settled.error_code
+            row.upstream_status = settled.upstream_status
+            row.output_sha256 = settled.output_sha256
             row.upstream_latency_ms = round(upstream_seconds * 1000, 3)
-            row.gateway_latency_ms = round((overhead_before + time.perf_counter() - record_start) * 1000, 3)
+            row.gateway_latency_ms = round(overhead * 1000, 3)  # phase E adds its own time
             row.completed_at = now
+            ectx = self._event_context(principal, d, tool_call_id, now)
             events = []
-            ectx = EventContext(
-                tenant_id=tid,
-                occurred_at=now,
-                agent_id=principal.agent_id,
-                session_id=d.session_id,
-                tool_call_id=tool_call_id,
-                user_subject=d.user.subject if d.user else None,
-                extra={"tool": d.tool.name},
-            )
-            if error is not None:
-                row.status = "failed"
-                row.error_code = error.code[:64]
-                outcome = "failed"
-                if error.code == "destination_not_allowed":
-                    events.append(
-                        make_event(
-                            ectx,
-                            event_type="connector",
-                            category="ssrf",
-                            severity=Severity.HIGH,
-                            title="Connector destination refused (non-public address)",
-                            description=error.detail[:500],
-                            action_taken="blocked",
-                        )
-                    )
-            else:
-                assert processed is not None
-                row.status = "executed"
-                row.output_sha256 = processed.sha256 or None
-                row.output_findings_count = len(processed.risk.findings)
-                row.output_quarantined = processed.quarantined
-                outcome = "executed"
-                session = await _session_by_id(tx, d.session_id)
-                if session is not None:
-                    labels: set[str] = set()
-                    if _injection_seen(processed.risk):
-                        labels.add("injection_observed")
-                    if processed.risk.detector_errors:
-                        labels.add("untrusted_content")  # not fully inspected, so not trusted (W15)
-                    raise_session(
-                        session, labels=labels, classification=_exposure_from_findings(processed.risk)
-                    )
-                if processed.risk.detector_errors:
-                    events.append(
-                        make_event(
-                            ectx,
-                            event_type="detector_error",
-                            category="policy_violation",
-                            severity=Severity.LOW,
-                            title="Detector failed during output inspection: output treated as untrusted",
-                            evidence={
-                                "errors": list(processed.risk.detector_errors),
-                                "surface": "tool_output",
-                            },
-                        )
-                    )
-                events.extend(
-                    events_from_findings(
+            if error is not None and error.code == "destination_not_allowed":
+                events.append(
+                    make_event(
                         ectx,
-                        processed.risk.findings,
-                        surface="tool_output",
-                        action_taken="quarantined"
-                        if processed.quarantined
-                        else "redacted"
-                        if processed.redactions
-                        else "observed",
+                        event_type="connector",
+                        category="ssrf",
+                        severity=Severity.HIGH,
+                        title="Connector destination refused (non-public address)",
+                        description=error.detail[:500],
+                        action_taken="blocked",
+                    )
+                )
+            if answer is not None and answer.refused_authorization:
+                s.metrics.upstream_refusals.labels(str(answer.status)).inc()
+                events.append(
+                    make_event(
+                        ectx,
+                        event_type="connector",
+                        category="authentication_failure",
+                        severity=Severity.MEDIUM,
+                        title="Protected resource refused the gateway's authorization "
+                        f"(HTTP {answer.status})",
+                        description="The resource did not accept the gateway's credential, decision receipt "
+                        "or authority for this call, so it reports that it did not perform it. Check its "
+                        "logs: a signing key it no longer trusts, a changed credential, its own rules for "
+                        "the delegated user, or a request altered between the gateway and the resource.",
+                        evidence={"upstream_status": answer.status},
+                        action_taken="observed",
                     )
                 )
             await store(tx, events)
@@ -951,48 +1034,202 @@ class GatewayService:
                 action="tool_call.execution",
                 target_type="tool",
                 target_id=d.tool.name,
-                outcome=outcome,
+                outcome=settled.status,
                 occurred_at=now,
                 details={
                     "tool_call_id": str(tool_call_id),
-                    "error": error.code if error else None,
-                    "output_sha256": processed.sha256 if processed else None,
-                    "output_findings": len(processed.risk.findings) if processed else 0,
-                    "quarantined": processed.quarantined if processed else False,
-                    "redactions": processed.redactions if processed else {},
+                    "error": settled.error_code,
+                    "upstream_status": settled.upstream_status,
+                    "output_sha256": settled.output_sha256,
                 },
             )
+        return settled
 
-        body: dict[str, Any] = {"tool_call_id": str(tool_call_id), "decision": "allow"}
-        if error is not None:
-            body["status"] = "failed"
-            body["error"] = {
-                "code": error.code,
-                "message": "The protected resource did not complete the request.",
-            }
-            return GatewayResult(502, body)
-        assert processed is not None
+    def _event_context(
+        self, principal: Any, d: _Decided, tool_call_id: uuid.UUID, now: datetime
+    ) -> EventContext:
+        assert d.tool is not None
+        return EventContext(
+            tenant_id=principal.tenant_id,
+            occurred_at=now,
+            agent_id=principal.agent_id,
+            session_id=d.session_id,
+            tool_call_id=tool_call_id,
+            user_subject=d.user.subject if d.user else None,
+            extra={"tool": d.tool.name},
+        )
+
+    def _unanswered(
+        self, tool_call_id: uuid.UUID, settled: _Settled, error: ConnectorError | None
+    ) -> GatewayResult:
+        """No answer for the agent: the call failed (502), the resource refused the gateway's
+        authorization, or the resource's answer could not be read."""
+        body: dict[str, Any] = {
+            "tool_call_id": str(tool_call_id),
+            "decision": "allow",
+            "status": settled.status,
+        }
+        body["error"] = _error_body(settled.status, settled.error_code, settled.upstream_status)
+        return GatewayResult(502 if error is not None else 200, body)
+
+    async def _record(
+        self,
+        principal: Any,
+        d: _Decided,
+        tool_call_id: uuid.UUID,
+        answer: Answer,
+        settled: _Settled,
+        overhead: float,
+        record_start: float,
+    ) -> GatewayResult:
+        """Phase E: inspect the resource's answer, label the session, and only then hand it over."""
+        assert d.tool is not None
+        s = self.s
+        tid = principal.tenant_id
+        out_ctx = DetectionContext(
+            surface=Surface.TOOL_OUTPUT,
+            tool=d.tool,
+            session_labels=d.labels,
+            agent_id=str(principal.agent_id),
+            tenant_id=str(tid),
+        )
+        value, out_risk = await scan_output(answer.payload, engine=s.detection, ctx=out_ctx)
+        for err in out_risk.detector_errors:
+            s.metrics.detector_errors.labels(label(err.split(":", 1)[0])).inc()
+        processed = process_output(
+            value, obligations=d.result.obligations, risk=out_risk, digest=settled.output_sha256 or ""
+        )
+
+        now = s.clock.now()
+        async with s.db.tenant_tx(tid) as tx:
+            row = await tx.get(ToolCall, tool_call_id, with_for_update=True)
+            assert row is not None
+            row.gateway_latency_ms = round((overhead + time.perf_counter() - record_start) * 1000, 3)
+            row.output_findings_count = len(processed.risk.findings)
+            row.output_quarantined = processed.quarantined
+            session = await _session_by_id(tx, d.session_id)
+            if session is not None:
+                labels: set[str] = set()
+                if _injection_seen(processed.risk):
+                    labels.add("injection_observed")
+                if processed.risk.detector_errors:
+                    labels.add("untrusted_content")  # not fully inspected, so not trusted (W15)
+                raise_session(session, labels=labels, classification=_exposure_from_findings(processed.risk))
+            ectx = self._event_context(principal, d, tool_call_id, now)
+            events = []
+            if processed.risk.detector_errors:
+                events.append(
+                    make_event(
+                        ectx,
+                        event_type="detector_error",
+                        category="policy_violation",
+                        severity=Severity.LOW,
+                        title="Detector failed during output inspection: output treated as untrusted",
+                        evidence={
+                            "errors": list(processed.risk.detector_errors),
+                            "surface": "tool_output",
+                        },
+                    )
+                )
+            events.extend(
+                events_from_findings(
+                    ectx,
+                    processed.risk.findings,
+                    surface="tool_output",
+                    action_taken="quarantined"
+                    if processed.quarantined
+                    else "redacted"
+                    if processed.redactions
+                    else "observed",
+                )
+            )
+            await store(tx, events)
+
         untrusted = (
             d.tool.ingests_untrusted
             or bool(processed.risk.detector_errors)
             or any(f.category in INJECTION_CATEGORIES for f in processed.risk.findings)
         )
-        body.update(
-            {
-                "status": "executed",
-                "result": processed.value,
-                "content_trust": "untrusted" if untrusted else "trusted_source",
-                "quarantined": processed.quarantined,
-                "redactions": processed.redactions,
-                "truncated": processed.truncated,
-            }
-        )
+        body: dict[str, Any] = {
+            "tool_call_id": str(tool_call_id),
+            "decision": "allow",
+            "status": settled.status,
+            "result": processed.value,
+            "content_trust": "untrusted" if untrusted else "trusted_source",
+            "quarantined": processed.quarantined,
+            "redactions": processed.redactions,
+            "truncated": processed.truncated,
+        }
+        if settled.status == "rejected":
+            body["error"] = _error_body(settled.status, settled.error_code, settled.upstream_status)
         if self._verbose() and processed.risk.findings:
             body["output_risk"] = {
                 "level": processed.risk.level.value,
                 "categories": sorted(processed.risk.categories),
             }
         return GatewayResult(200, body)
+
+    async def _withhold(
+        self, principal: Any, d: _Decided, tool_call_id: uuid.UUID, settled: _Settled, exc: Exception
+    ) -> GatewayResult:
+        """Inspecting the answer failed after the call ran: record that, tell the agent what happened."""
+        s = self.s
+        s.metrics.output_withheld.labels("inspection_failed").inc()
+        try:
+            now = s.clock.now()
+            async with s.db.tenant_tx(principal.tenant_id) as tx:
+                row = await tx.get(ToolCall, tool_call_id, with_for_update=True)
+                if row is not None:
+                    row.error_code = "output_withheld"
+                event = make_event(
+                    self._event_context(principal, d, tool_call_id, now),
+                    event_type="detector_error",
+                    category="policy_violation",
+                    severity=Severity.MEDIUM,
+                    title="Tool output could not be inspected: withheld from the agent",
+                    description="The call ran, and the gateway recorded its outcome, but inspecting the "
+                    "resource's answer failed. The agent was told the outcome without the answer.",
+                    evidence={"error": type(exc).__name__, "status": settled.status},
+                    action_taken="quarantined",
+                )
+                await store(tx, [event])
+        except Exception:  # the outcome is recorded (phase D2); this is only the detail
+            log.exception("could not record that the answer to tool call %s was withheld", tool_call_id)
+        body: dict[str, Any] = {
+            "tool_call_id": str(tool_call_id),
+            "decision": "allow",
+            "status": settled.status,
+        }
+        body["error"] = _error_body(settled.status, "output_withheld", settled.upstream_status)
+        return GatewayResult(200, body)
+
+
+_MESSAGES = {
+    "upstream_unauthorized": "The protected resource refused this call (HTTP {status}): it did not accept "
+    "the gateway's authorization for it, and reports that it did not perform it.",
+    "upstream_rejected": "The protected resource rejected this call (HTTP {status}) and reports that it "
+    "did not perform it.",
+    "output_withheld": "The call ran, but its answer could not be inspected, so it is withheld.",
+}
+_UNREADABLE = "The call ran (HTTP {status}), but the resource's answer could not be read, so there is none."
+_FAILED = "The protected resource did not complete the request."
+_REPLAYED = (
+    "This idempotency key belongs to an earlier call (the tool_call_id above); its answer is not kept. "
+)
+
+
+def _error_body(
+    status: str, code: str | None, upstream: int | None, *, replay: bool = False
+) -> dict[str, Any]:
+    """The ``error`` of an answer about a call the policy let through: what the resource did with it."""
+    if code is None:
+        code = {"failed": "upstream_error", "rejected": "upstream_rejected"}.get(status, "upstream_error")
+    template = _MESSAGES.get(code) or (_UNREADABLE if status == "executed" else _FAILED)
+    message = template.format(status=upstream if upstream is not None else "n/a")
+    error: dict[str, Any] = {"code": code, "message": (_REPLAYED if replay else "") + message}
+    if upstream is not None:
+        error["upstream_status"] = upstream
+    return error
 
 
 @dataclass(slots=True)

@@ -126,7 +126,7 @@ evaluation harness; [evaluation.md](evaluation.md)).
 
 ## A tool call, step by step
 
-`POST /v1/gateway/tool-calls` runs five phases (`honeybee/gateway/service.py`). Each
+`POST /v1/gateway/tool-calls` runs six phases (`honeybee/gateway/service.py`). Each
 database phase is a short transaction scoped to the tenant.
 
 ```mermaid
@@ -155,22 +155,28 @@ sequenceDiagram
   else allow
     GW->>CN: D. execute with the gateway's credential
     CN->>RS: HTTPS to the fixed target, receipt bound to this request
-    RS-->>CN: result (untrusted)
-    GW->>DT: E. scan the output
-    GW->>DB: record the result, raise session labels, events, audit entry
-    DB-->>EV: committed events
-    GW-->>AG: 200 with the redacted result, or quarantined
+    RS-->>CN: HTTP status and answer (untrusted)
+    GW->>DB: D2. record the outcome, HTTP status, output digest, audit entry
+    alt failed, refused (401 or 403), or an answer that cannot be read
+      GW-->>AG: 502, or 200 with the outcome and no result
+    else an answer to inspect
+      GW->>DT: E. scan the output
+      GW->>DB: raise session labels, record findings and events
+      DB-->>EV: committed events
+      GW-->>AG: 200 with the redacted result, or quarantined
+    end
   end
 ```
 
 | Phase | What happens | Fails how |
 |---|---|---|
 | Rate limit | Per-agent and per-tenant windows in Valkey; per-process limits if Valkey is lost | 429 |
-| A. Load | Arguments canonicalised (duplicate keys, depth, size and hidden characters refused) and validated against the tool's schema. Tenant, agent, tool and session labels loaded; the user-context token verified | Invalid input becomes a policy fact that denies |
+| A. Load | Arguments canonicalised (duplicate keys, depth, size and hidden characters refused) and validated against the tool's schema. Tenant, agent, tool and session labels loaded; the user-context token verified. A call whose idempotency key is bound to an earlier call of the agent is answered from that call, and nothing below runs ([api.md](api.md#idempotency)) | Invalid input becomes a policy fact that denies |
 | B. Inspect | Every detector runs on the arguments, with full-length scans past the detector window | A failing detector marks the inspection incomplete; it is never "safe" |
-| C. Decide | Session and approval rows locked; grants, behaviour and the operation hash added; the policy evaluated; decision, approval, events and audit entry committed together | Nothing runs unless this commit succeeds |
-| D. Execute | Allowed calls in `execute` mode only. The connector sends the request with the gateway's credential and a receipt bound to the method, target and body | 502 with the resource's error |
-| E. Record | The output is scanned, credentials and policy-listed types redacted, high-risk content quarantined, and session labels raised | — |
+| C. Decide | Session and approval rows locked; grants, behaviour and the operation hash added; the policy evaluated; decision, approval, events and audit entry committed together. An idempotency key is checked again under a lock on the agent and key, and bound only to an allowed call | Nothing runs unless this commit succeeds |
+| D. Execute | Allowed calls in `execute` mode only. The connector sends the request with the gateway's credential and a receipt bound to the method, target and body | No answer, or a 5xx: `failed`, 502 |
+| D2. Settle | As soon as the resource answers, before its content is touched, the outcome is committed: `executed` (2xx), `rejected` (3xx, 4xx) or `failed`, with the HTTP status, the SHA-256 of the answer and an audit entry. A 401 or 403 also raises an event | If this commit fails, the call stays `executing`: the agent gets 500, and a retry with its key 409 (RR-25) |
+| E. Record | The answer is scanned, credentials and policy-listed types redacted, high-risk content quarantined, and session labels raised. A refusal other than 401 or 403 is inspected the same way | If inspection fails, the answer is withheld: the agent is told the call ran, without it (`output_withheld`) |
 
 In `authorize_only` mode the gateway executes nothing: it returns a signed receipt, and the
 agent's own runtime calls the resource, which verifies the receipt. Receipts are Ed25519
@@ -399,7 +405,7 @@ arguments or outputs. The details are in [observability.md](observability.md):
 
 - `/metrics` needs a token;
 - incoming trace context is ignored unless trusted;
-- 12 alert rules have `promtool` tests, both firing and silent.
+- 14 alert rules have `promtool` tests, both firing and silent.
 
 ## Technology
 
@@ -430,3 +436,4 @@ Licences of the runtime dependencies and images are listed in
 | [ADR-0008](adr/0008-optional-isolated-deception-module.md) | Deception as an optional, isolated module | Accepted |
 | [ADR-0009](adr/0009-llm-proxy-and-mcp-endpoint.md) | Provider-independent LLM proxy and MCP endpoint | Accepted |
 | [ADR-0010](adr/0010-totp-second-factor.md) | TOTP second factor for dashboard sign-in | Accepted |
+| [ADR-0011](adr/0011-outcome-before-answer-and-idempotency-keys.md) | Record a tool call's outcome before inspecting the answer, and idempotency keys for retries | Accepted |

@@ -23,6 +23,7 @@ from sqlalchemy import (
     Index,
     Integer,
     MetaData,
+    SmallInteger,
     String,
     Text,
     UniqueConstraint,
@@ -352,12 +353,20 @@ class ToolCall(Base):
         _check_in("decision", ("allow", "deny", "require_approval"), "decision"),
         _check_in(
             "status",
-            ("denied", "pending_approval", "executing", "executed", "failed", "authorized"),
+            ("denied", "pending_approval", "executing", "executed", "failed", "authorized", "rejected"),
             "status",
         ),
         Index("ix_tool_calls_tenant_created", "tenant_id", "created_at"),
         Index("ix_tool_calls_agent_created", "agent_id", "created_at"),
         Index("ix_tool_calls_agent_tool", "agent_id", "tool_name"),
+        # One call let through per agent and idempotency key: a retry never reaches the resource twice.
+        Index(
+            "uq_tool_calls_agent_idempotency_key",
+            "agent_id",
+            "idempotency_key_sha256",
+            unique=True,
+            postgresql_where=text("idempotency_key_sha256 IS NOT NULL"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
@@ -384,6 +393,10 @@ class ToolCall(Base):
     approval_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     status: Mapped[str] = mapped_column(String(20))
     error_code: Mapped[str | None] = mapped_column(String(64))
+    # The HTTP status of the resource's answer (HTTP connectors only).
+    upstream_status: Mapped[int | None] = mapped_column(SmallInteger)
+    # Digest of the key the agent sent; only on calls let through (see the unique index above).
+    idempotency_key_sha256: Mapped[str | None] = mapped_column(String(64))
     output_sha256: Mapped[str | None] = mapped_column(String(64))
     output_findings_count: Mapped[int] = mapped_column(Integer, default=0)
     output_quarantined: Mapped[bool] = mapped_column(Boolean, default=False)

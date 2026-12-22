@@ -383,6 +383,8 @@ async def call(
     headers = dict(agent.headers)
     if "user_context" in extra:
         headers["X-Honeybee-User-Context"] = extra.pop("user_context")
+    if "idempotency_key" in extra:
+        headers["Idempotency-Key"] = extra.pop("idempotency_key")
     return await client.post(
         "/v1/gateway/tool-calls", json={"tool": tool, "arguments": arguments, **extra}, headers=headers
     )

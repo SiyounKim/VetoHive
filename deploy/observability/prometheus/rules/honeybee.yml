@@ -109,6 +109,17 @@ groups:
             retrying with backoff. Fix the failing consumer (see HoneybeeEventConsumerFailing and
             the API logs) and review recent high and critical events by hand meanwhile.
 
+      - alert: HoneybeeToolOutputWithheld
+        expr: sum by (instance, reason) (increase(honeybee_tool_output_withheld_total[10m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} withheld answers to calls that ran ({{ $labels.reason }})"
+          description: >-
+            The calls ran and were recorded, and the agents were told so without the answers: the
+            gateway could not read them (unreadable) or inspecting them failed (inspection_failed;
+            see HoneybeeDetectorFailing and the API logs) (RR-25). The tool-call log shows which.
+
       - alert: HoneybeeWebhookNotificationsDropped
         expr: sum by (instance) (increase(honeybee_webhook_dropped_total[15m])) > 0
         labels:
@@ -128,6 +139,18 @@ groups:
           description: >-
             For example a decoy or planted credential was used. Open the dashboard's incidents
             page; the automated response may already have restricted the agent.
+
+      - alert: HoneybeeResourceRefusedGateway
+        expr: sum by (instance, status) (increase(honeybee_upstream_refusals_total[10m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "A protected resource refused calls from {{ $labels.instance }} (HTTP {{ $labels.status }})"
+          description: >-
+            The resource did not accept the gateway's credential or decision receipt, so those
+            calls did not happen (RR-24). Usually a key or credential out of step after a rotation;
+            it can also mean a request was altered on its way to the resource. The tool-call log
+            shows them as rejected, with error upstream_unauthorized.
 
       - alert: HoneybeeAuthenticationFailuresHigh
         expr: sum by (kind) (rate(honeybee_auth_failures_total[5m])) > 1

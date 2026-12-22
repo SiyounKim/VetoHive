@@ -230,7 +230,7 @@ For the faults the evaluation injects, availability degrades and security does n
 risks remain:
 
 - Containment needs the response engine. While it is down, containment waits; since H2 the event outbox applies it once the engine works again (RR-11).
-- A failure after execution returns an error for an operation that happened (RR-25).
+- Until H2e, a failure after execution returned an error for an operation that happened. Since H2e the outcome is recorded before the answer is inspected, and a retry with an idempotency key is answered from the first call (RR-25, [ADR-0011](adr/0011-outcome-before-answer-and-idempotency-keys.md)).
 
 ## W16. The gateway is the new crown jewel
 

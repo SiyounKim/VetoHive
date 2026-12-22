@@ -74,6 +74,7 @@ class AgentClient:
         session_id: str | None = None,
         approval_id: str | None = None,
         user_context: str | None = None,
+        idempotency_key: str | None = None,
     ) -> httpx.Response:
         body: dict[str, Any] = {"tool": tool, "arguments": arguments}
         if session_id:
@@ -83,6 +84,8 @@ class AgentClient:
         headers = dict(self._auth)
         if user_context:
             headers["X-Honeybee-User-Context"] = user_context
+        if idempotency_key:  # a retry with the same key is never sent to the resource again
+            headers["Idempotency-Key"] = idempotency_key
         return await self.http.post("/v1/gateway/tool-calls", json=body, headers=headers)
 
     async def chat(

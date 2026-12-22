@@ -426,11 +426,11 @@ This publishes Grafana on <http://127.0.0.1:3001> (user `admin`, password in
      administrator, who has no second factor, so nothing changes.
    - Run `netcheck`: the gateway only, and no raw sockets.
 3. **Alert rules.**
-   - Prometheus loads every rule in the rules file (12 today), all healthy, and their
+   - Prometheus loads every rule in the rules file (14 today), all healthy, and their
      `promtool` unit tests pass.
    - The critical-event alert fires for the demo's decoy and honeytoken use.
 4. **Grafana and Jaeger.**
-   - Grafana is healthy, the provisioned dashboard has every panel in its file (22 today),
+   - Grafana is healthy, the provisioned dashboard has every panel in its file (24 today),
      and every data source Grafana provisions passes Grafana's health check.
    - Jaeger has traces from both APIs, with allow, deny and approval decisions. The test reads
      them through Jaeger's API v3 (`/api/v3/services` and `/api/v3/traces`): Jaeger 2.23.0 no

@@ -26,13 +26,9 @@ Priorities:
 
 The proposed contents of the next hardening milestone, most important first:
 
-1. **Safe retries and visible refusals** (RR-25, RR-24).
-   - An idempotency key from the agent, honoured by the gateway.
-   - The execution recorded before any post-processing.
-   - The resource's status kept on the tool call, with an event when a resource refuses the gateway's authorisation.
-2. **Memory writes as an information-flow sink** (RR-28). Hold writes from a tainted session, or store them with their provenance and keep them out of later prompts.
-3. **Vulnerability scanning of the pinned images in CI** (RR-29).
-4. **Dashboard image clean-up**: leave out `sharp`, and ship third-party notices ([Dashboard](#dashboard)).
+1. **Memory writes as an information-flow sink** (RR-28). Hold writes from a tainted session, or store them with their provenance and keep them out of later prompts.
+2. **Vulnerability scanning of the pinned images in CI** (RR-29).
+3. **Dashboard image clean-up**: leave out `sharp`, and ship third-party notices ([Dashboard](#dashboard)).
 
 ## Enforcement
 
@@ -61,6 +57,7 @@ The proposed contents of the next hardening milestone, most important first:
 |---|---|---|
 | Then | Batched Merkle checkpoints for the audit chain, so appends no longer serialise per tenant | RR-10 |
 | Then | Sharded token-budget counters | RR-18 |
+| Then | A job that marks tool calls left `executing` past the connector timeout as unknown, and raises an event, so an operator reconciles them with the resource | RR-25 |
 | Then | Alerts raised from the event stream as well as from Prometheus | RR-31 |
 | Then | Webhook notifications sent from the event outbox rather than an in-memory queue, so a restart or a full queue no longer loses them | RR-12 |
 | Later | An alert when no process runs the event outbox worker: its gauges then read 0, so the backlog alert cannot fire | RR-11 |

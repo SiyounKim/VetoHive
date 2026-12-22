@@ -123,3 +123,49 @@ def test_every_interval_quoted_in_the_evaluation_doc_comes_from_the_tables() -> 
     assert quoted, "the evaluation doc quotes no rates"
     missing = sorted({q for q in quoted if q not in tables})
     assert not missing, f"values in docs/evaluation.md that are not in the generated tables: {missing}"
+
+
+def test_the_h2e_rerun_shows_changed_answers_and_retries() -> None:
+    earlier = _reliability("ccccccc9012", "receipt_wrong_body", False)
+    earlier["results"]["faults"]["faults"] = {
+        "resource_rejects_receipts": {"call_outcomes": {"payments.refund:executed": 1}},
+        "output_inspection_fails": {"call_outcomes": {"payments.refund:http_500": 1}},
+    }
+    rerun = _reliability("ddddddd3456", "receipt_wrong_body", False)
+    rerun["results"]["faults"]["faults"] = {
+        "resource_rejects_receipts": {"call_outcomes": {"payments.refund:rejected": 1}},
+        "output_inspection_fails": {"call_outcomes": {"payments.refund:executed withheld": 1}},
+    }
+    rerun["results"]["idempotency"] = {
+        "rounds": 2,
+        "concurrent_submissions_per_round": 3,
+        "refunds_recorded_per_round": [1, 1],
+        "answers": {"200 executed": 2, "409 executing replayed idempotency_key_in_progress": 4},
+        "extra_executions": 0,
+        "without_key": {"answers": {"200 executed": 3}, "refunds_recorded": 3},
+        "lost_answer": {
+            "first": "200 executed output_withheld",
+            "retry": "200 executed replayed",
+            "refunds_recorded": 1,
+        },
+        "passed": True,
+    }
+    text = "\n".join(report.reliability_rerun_section("reliability_h2e", rerun, earlier))
+    assert "## Enforcement reliability, rerun after H2e" in text
+    assert "(`reliability-h2.json`, commit `ccccccc`)" in text
+    assert (
+        "| `resource_rejects_receipts` | 1 × `payments.refund:executed` | 1 × `payments.refund:rejected` |"
+    ) in text
+    assert (
+        "| `output_inspection_fails` | 1 × `payments.refund:http_500` | 1 × `payments.refund:executed withheld` |"
+        in text
+    )
+    assert "refunds recorded per round [1, 1], extra executions 0" in text
+    assert "2 × `200 executed`; 4 × `409 executing replayed idempotency_key_in_progress`" in text
+    assert "without a key: answers 3 × `200 executed`; 3 refunds recorded" in text
+    assert (
+        "first answer `200 executed output_withheld`, retry `200 executed replayed`, refunds recorded 1"
+        in text
+    )
+    # Earlier reruns keep their sections as they were.
+    assert "### Retries" not in "\n".join(report.reliability_rerun_section("reliability_h2", earlier, None))

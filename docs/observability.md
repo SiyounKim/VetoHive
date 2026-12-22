@@ -62,8 +62,11 @@ reveals nothing about a single tenant.
 | `honeybee_tool_calls_total` | `decision` | Tool-call decisions |
 | `honeybee_decision_reasons_total` | `decision`, `reason` | Reason codes behind decisions (a decision can have several) |
 | `honeybee_gateway_overhead_seconds` | | Time the gateway adds to a tool call, excluding the resource (histogram) |
-| `honeybee_phase_seconds` | `pipeline`, `phase` | Each pipeline phase (histogram) |
+| `honeybee_phase_seconds` | `pipeline`, `phase` | Each pipeline phase (histogram). Tool calls: `rate_limit`, `load`, `inspect`, `decide`, `execute`, `settle`, `record` |
 | `honeybee_upstream_seconds` | | Connector execution time (histogram) |
+| `honeybee_upstream_refusals_total` | `status` (`401`, `403`) | Calls a protected resource refused because it did not accept the gateway's credential, receipt or authority for them (RR-24) |
+| `honeybee_tool_output_withheld_total` | `reason` (`unreadable`, `inspection_failed`) | Calls that ran, whose answer the agent did not get: the gateway could not read it, or inspecting it failed (RR-25) |
+| `honeybee_idempotent_replays_total` | `outcome` (`replayed`, `in_progress`, `key_reused`) | Calls answered from the earlier call their idempotency key is bound to, without reaching the resource |
 | `honeybee_findings_total` | `category`, `severity` | Detector findings |
 | `honeybee_detector_errors_total` | `detector` | Detector failures |
 | `honeybee_rate_limited_total` | `scope` | Requests refused by rate limits |
@@ -94,7 +97,8 @@ exports these series at 0 from start-up (`Metrics.start_at_zero`):
 
 - security events, for every category and severity;
 - detector errors, for every configured detector;
-- consumer failures, for every event consumer.
+- consumer failures, for every event consumer;
+- refusals by resources, for 401 and 403, and withheld answers, for both reasons.
 
 This was found on the running stack: the critical-event alert stayed silent after the demo's
 decoy and honeytoken events, and fires since the fix. A small gap remains (RR-31).
@@ -113,7 +117,7 @@ they fail.
 
 ## Alerts
 
-`deploy/observability/prometheus/rules/honeybee.yml` holds 12 rules. Severity `critical`
+`deploy/observability/prometheus/rules/honeybee.yml` holds 14 rules. Severity `critical`
 means act now; `warning` means a control is degraded or a limit is close. The RR references
 point to the residual risks in the [threat model](threat-model.md) that an alert watches.
 
@@ -128,8 +132,10 @@ point to the residual risks in the [threat model](threat-model.md) that an alert
 | `HoneybeeRateLimiterFallback` | warning | Valkey was unreachable in the last 5 minutes | Rate limits |
 | `HoneybeeEventConsumerFailing` | critical | Any event consumer failed in the last 10 minutes; the outbox delivers the events again | RR-11 |
 | `HoneybeeEventDeliveryBacklog` | critical | A committed event has waited more than 5 minutes for a consumer, for 5 minutes | RR-11 |
+| `HoneybeeToolOutputWithheld` | warning | In the last 10 minutes, a call ran but its answer was withheld from the agent: it could not be read, or inspecting it failed | RR-25, RR-26 |
 | `HoneybeeWebhookNotificationsDropped` | warning | Any notification was dropped in the last 15 minutes | RR-12 |
 | `HoneybeeCriticalSecurityEvent` | critical | Any critical security event in the last 5 minutes, such as decoy or honeytoken use | Attacks |
+| `HoneybeeResourceRefusedGateway` | warning | In the last 10 minutes, a protected resource refused the gateway's authorization (401 or 403): usually a signing key or credential out of step after a rotation, or a request altered on its way | RR-24, T70 |
 | `HoneybeeAuthenticationFailuresHigh` | warning | More than one failed authentication per second, for 10 minutes | Credential guessing |
 
 Each alert's description says what the condition means for enforcement and what to do.
@@ -138,8 +144,8 @@ The Compose stack has no Alertmanager. Firing alerts show in Prometheus and in G
 "Firing alerts" tile, which counts the firing `Honeybee*` alerts. To send notifications, add Alertmanager and an `alerting` section to
 `prometheus.yml`.
 
-**Rule tests.** `deploy/observability/prometheus/tests/honeybee.test.yml` holds 14 `promtool`
-test groups that cover all 12 alerts. Each alert is tested both firing and staying silent.
+**Rule tests.** `deploy/observability/prometheus/tests/honeybee.test.yml` holds 16 `promtool`
+test groups that cover all 14 alerts. Each alert is tested both firing and staying silent.
 One group shows the zero-start problem: a counter first scraped at 1 raises no alert. Run the
 tests from `deploy/`, with the observability overlay in `COMPOSE_FILE`:
 
@@ -147,14 +153,14 @@ tests from `deploy/`, with the observability overlay in `COMPOSE_FILE`:
 docker compose run --rm -T --no-deps --entrypoint promtool --workdir /etc/prometheus/tests prometheus test rules honeybee.test.yml
 ```
 
-They passed with promtool 2.45.3 here, most recently in H2 with all 14 groups. CI runs them
+They passed with promtool 2.45.3 here, most recently in H2e with all 16 groups. CI runs them
 with Prometheus 3.17.0, and also checks that the critical-event alert fires on the demo stack.
 
 ## Grafana dashboard
 
 "Honeybee overview" (`deploy/observability/grafana/dashboards/honeybee-overview.json`, uid
 `honeybee-overview`) is Grafana's home dashboard. It is provisioned read-only into the folder
-"Honeybee", with Prometheus as its only data source, also read-only. It has 22 panels in five
+"Honeybee", with Prometheus as its only data source, also read-only. It has 24 panels in five
 rows:
 
 | Row | Panels |
@@ -162,7 +168,7 @@ rows:
 | Selected time range | Tool calls, denied, held for approval, critical security events, p95 gateway overhead, firing alerts |
 | Decisions | Decisions per minute; why calls were denied or held (reason codes, most frequent first) |
 | Gateway performance | Gateway overhead (median and p95); p95 time per pipeline phase; requests per minute by API surface; server errors per minute |
-| Degraded controls | Detector failures, rate-limit fallbacks, event consumer failures, dropped notifications, events awaiting delivery and the oldest one's age (both current values); security events by severity; database connections in use, with the 90% threshold |
+| Degraded controls | Detector failures, rate-limit fallbacks, event consumer failures, dropped notifications, events awaiting delivery and the oldest one's age (both current values), calls a resource refused, answers withheld; security events by severity; database connections in use, with the 90% threshold |
 | LLM proxy | Tokens per minute; requests by outcome |
 
 Colours match the console: allowed, denied and held use the console's three categorical
@@ -207,8 +213,12 @@ POST /v1/gateway/tool-calls        server span (POST /v1/mcp for MCP tools/call)
     ├── tool_call.inspect
     ├── tool_call.decide
     ├── tool_call.execute          only when the call runs
-    └── tool_call.record
+    ├── tool_call.settle           only when the call runs: its outcome is committed
+    └── tool_call.record           only when there is an answer to inspect
 ```
+
+A call answered from its idempotency key ends after `tool_call.load` (or `tool_call.decide`,
+when a concurrent call bound the key meanwhile), with `honeybee.idempotency.replayed` set.
 
 An LLM request: `POST /v1/llm/chat`, then `llm.chat` with `llm.rate_limit`, `llm.load`,
 `llm.inspect`, `llm.decide`, `llm.provider` and `llm.record`.
@@ -220,7 +230,7 @@ An LLM request: `POST /v1/llm/chat`, then `llm.chat` with `llm.rate_limit`, `llm
   LLM provider's name;
 - the decision, its reason codes, the policy version, the risk level and score;
 - finding categories and their count, and the number of detector errors;
-- the tool call's final status and the HTTP status;
+- the tool call's final status, the HTTP status, and whether it was an idempotent replay;
 - route templates, methods, the URL scheme, status codes, durations;
 - on failure, `error.type`: the exception's type, `connector.<code>` or `provider.<kind>`.
 

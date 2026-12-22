@@ -57,12 +57,20 @@ async def scan_output(
     return value, await engine.scan_full_async(value, ctx)
 
 
-def process_output(value: Any, *, obligations: ObligationSet, risk: RiskAssessment) -> ProcessedOutput:
-    """Steps 2-4 for an output already scanned by :func:`scan_output`."""
+def output_digest(value: Any) -> str:
+    """SHA-256 of the output as the resource sent it (canonical JSON); empty if it has no JSON form."""
     try:
-        digest = sha256_canonical(value)
+        return sha256_canonical(jsonable(value))
     except (TypeError, ValueError):
-        digest = ""
+        return ""
+
+
+def process_output(
+    value: Any, *, obligations: ObligationSet, risk: RiskAssessment, digest: str | None = None
+) -> ProcessedOutput:
+    """Steps 2-4 for an output already scanned by :func:`scan_output` (``digest``: if known)."""
+    if digest is None:
+        digest = output_digest(value)
     threshold = obligations.quarantine_output_at
     attack = RiskAssessment(tuple(f for f in risk.findings if f.category not in DATA_CATEGORIES))
     if threshold is not None and attack.findings and attack.level >= threshold:

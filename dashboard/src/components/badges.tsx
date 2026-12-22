@@ -79,6 +79,7 @@ const STATE_TONE: Record<string, Tone> = {
   closed: "neutral",
   // tool calls
   executed: "good",
+  executing: "info",
   pending_approval: "warning",
   authorized: "info",
   failed: "critical",

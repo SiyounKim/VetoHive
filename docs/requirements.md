@@ -50,6 +50,8 @@ and names how it is verified. Status values come from actual test runs recorded 
 | SR-14 | Agents never receive resource credentials; connector targets are administrator-fixed; path parameters are encoded | W1, T16 | `test_connectors.py` |
 | SR-15 | Decisions are recorded before execution; if recording fails the operation is not executed | W15, T26 | `test_gateway_flows.py` |
 | SR-16 | Per-agent and per-tenant rate limits; per-agent and per-tenant daily LLM token budgets reserved before the provider call | W17, T07, T37 | `test_rate_limit.py`, `test_llm_proxy.py` |
+| SR-40 | A tool call's outcome is recorded from the resource's HTTP status as soon as it answers, before the answer is inspected: 2xx executed, 3xx and 4xx rejected, 5xx or no answer failed. A call that ran is never reported as one that did not, and an answer that could not be inspected is withheld. A resource's 401 or 403 raises an event and an alert | RR-24, RR-25, T70, T89 | `test_tool_call_outcomes.py`, `tests/unit/gateway/test_connectors.py`; `promtool` rule tests; reliability evaluation (faults `resource_rejects_receipts`, `output_inspection_fails`) |
+| SR-41 | An agent may send an idempotency key with a tool call. A later call from that agent with the key never reaches the resource: it gets the first call's outcome, `409` while that call has not finished, or `422` for another operation. Concurrent calls with one key execute at most once. Only the key's SHA-256 is stored, and a stopped agent or tenant gets the policy's denial, not a replay | RR-25, T87, T88 | `test_idempotency.py`; reliability evaluation (retries) |
 
 ### Detection and data protection
 

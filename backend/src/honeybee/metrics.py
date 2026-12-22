@@ -30,6 +30,9 @@ from honeybee.domain import Severity
 _PHASE_BUCKETS = (0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0)
 _HTTP_BUCKETS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 120.0)
 _LABEL_RE = re.compile(r"[a-z][a-z0-9_.:-]{0,63}")
+# The only values of these labels, so their series exist from start-up (see start_at_zero).
+REFUSAL_STATUSES = ("401", "403")
+WITHHELD_REASONS = ("unreadable", "inspection_failed")
 
 
 def label(value: object, default: str = "other") -> str:
@@ -97,13 +100,35 @@ class Metrics:
         self.phase_latency = Histogram(
             "honeybee_phase_seconds",
             "Duration of each pipeline phase (tool_call: rate_limit, load, inspect, decide, "
-            "execute, record; llm: rate_limit, load, inspect, decide, provider, record)",
+            "execute, settle, record; llm: rate_limit, load, inspect, decide, provider, record)",
             ["pipeline", "phase"],
             buckets=_PHASE_BUCKETS,
             registry=self.registry,
         )
         self.upstream_latency = Histogram(
             "honeybee_upstream_seconds", "Connector execution time", registry=self.registry
+        )
+        self.upstream_refusals = Counter(
+            "honeybee_upstream_refusals_total",
+            "Calls a protected resource answered with 401 or 403: it did not accept the gateway's "
+            "credential, receipt or authority for them (RR-24)",
+            ["status"],
+            registry=self.registry,
+        )
+        self.output_withheld = Counter(
+            "honeybee_tool_output_withheld_total",
+            "Answers to calls that ran, withheld from the agent because the gateway could not read "
+            "them (reason=unreadable) or inspecting them failed (reason=inspection_failed); the call "
+            "is still recorded and answered as what it was (RR-25)",
+            ["reason"],
+            registry=self.registry,
+        )
+        self.idempotent_replays = Counter(
+            "honeybee_idempotent_replays_total",
+            "Calls answered from an earlier call with the same idempotency key, without reaching "
+            "the resource (replayed, in_progress, key_reused)",
+            ["outcome"],
+            registry=self.registry,
         )
         self.findings = Counter(
             "honeybee_findings_total", "Detector findings", ["category", "severity"], registry=self.registry
@@ -217,7 +242,8 @@ class Metrics:
 
         prometheus-client creates a labelled series at its first ``inc()``, so Prometheus would
         first see it at 1. ``increase()`` has no earlier sample to compare with, and the first
-        critical event, detector failure or consumer failure would never alert. Idempotent.
+        critical event, detector failure, consumer failure, refusal by a resource or withheld
+        answer would never alert. Idempotent.
         """
         for category in event_categories:
             for severity in Severity:
@@ -226,6 +252,10 @@ class Metrics:
             self.detector_errors.labels(label(name))
         for name in consumers:
             self.event_consumer_failures.labels(label(name))
+        for status in REFUSAL_STATUSES:
+            self.upstream_refusals.labels(status)
+        for reason in WITHHELD_REASONS:
+            self.output_withheld.labels(reason)
 
     def watch_pool(self, pool: Any, capacity: int) -> None:
         """Expose a SQLAlchemy connection pool's occupancy, read at scrape time."""

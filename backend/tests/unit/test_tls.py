@@ -53,7 +53,9 @@ async def test_connectors_verify_private_ca_certificates_by_name(tmp_path: Path)
                   "url": f"https://demo-services:{port}/notes/{{note_id}}"}  # fmt: skip
         trusted = registry(outbound_ssl_context(pki.ca_file))
         try:
-            seen = await trusted.execute(config, args, ctx, no_secrets)
+            answer = await trusted.execute(config, args, ctx, no_secrets)
+            assert answer.status == 200
+            seen = answer.payload
             # Connected to the pinned address; the certificate was checked for the name.
             assert seen["host"] == f"demo-services:{port}"
             # The resource got exactly the request the receipt was signed for.
@@ -62,7 +64,7 @@ async def test_connectors_verify_private_ca_certificates_by_name(tmp_path: Path)
             assert seen["receipt"] == "receipt-1"
 
             # Every call gets a connection (and a certificate check) of its own.
-            again = await trusted.execute(config, args, ctx, no_secrets)
+            again = (await trusted.execute(config, args, ctx, no_secrets)).payload
             assert again["client_port"] != seen["client_port"]
 
             # A certificate for another name is refused, even at an allowed address that an open

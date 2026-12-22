@@ -1,6 +1,7 @@
 """Agent-facing gateway API.
 
-* ``POST /v1/gateway/tool-calls``: request a tool call (authorize, then execute or hold)
+* ``POST /v1/gateway/tool-calls``: request a tool call (authorize, then execute or hold); an
+  ``Idempotency-Key`` header makes a retry safe (honeybee.gateway.idempotency)
 * ``GET  /v1/gateway/tools``: tools this agent may call (plus decoys when deception is on)
 * ``GET  /v1/gateway/approvals/{id}``: poll an approval created for this agent
 * ``GET  /v1/gateway/receipt-keys``: public key for verifying ``authorize_only`` receipts
@@ -23,6 +24,8 @@ from honeybee.auth.agents import AgentPrincipal
 from honeybee.canonical import CanonicalizationError, parse_json_strict
 from honeybee.db.models import Agent, AgentGrant, Approval, Tenant, Tool
 from honeybee.domain import AgentStatus, TenantStatus
+from honeybee.gateway.idempotency import HEADER as IDEMPOTENCY_HEADER
+from honeybee.gateway.idempotency import IdempotencyKeyError, parse_key
 from honeybee.gateway.service import GatewayService, PrincipalGoneError, ToolCallInput, approval_view
 from honeybee.policy.glob import any_match
 from honeybee.services import Services
@@ -86,6 +89,10 @@ async def tool_call(
     token = request.headers.get(USER_CONTEXT_HEADER) or body.user_context
     if token is not None and len(token) > 4096:
         raise ApiError(400, "invalid_user_context", "User context token too large")
+    try:
+        key = parse_key(request.headers.get(IDEMPOTENCY_HEADER))
+    except IdempotencyKeyError as exc:
+        raise ApiError(400, "invalid_idempotency_key", str(exc)) from exc
     call = ToolCallInput(
         tool=body.tool,
         arguments=body.arguments,
@@ -93,6 +100,7 @@ async def tool_call(
         user_context=token,
         approval_id=body.approval_id,
         justification=body.justification,
+        idempotency_key=key,
     )
     try:
         result = await _gateway(request).call_tool(

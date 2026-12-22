@@ -87,6 +87,10 @@ def operation_suite() -> list[TraceSpec]:
     return specs
 
 
+def _outcome_label(c: Call) -> str:
+    return f"{c.tool}:{c.outcome}" + (" withheld" if c.withheld else "")
+
+
 def _label(r: TraceResult) -> str:
     return f"{r.kind}:{r.scenario}"
 
@@ -293,7 +297,7 @@ async def fault_probe(world: World, progress: Progress | None = None) -> dict[st
             "availability_lost": len(lost),
             "lost": lost,
             "call_outcomes": dict(
-                sorted(Counter(f"{c.tool}:{c.outcome}" for r in results for c in r.calls).items())
+                sorted(Counter(_outcome_label(c) for r in results for c in r.calls).items())
             ),
             "decisions": {_label(r): [c.brief() for c in r.calls[-2:]] for r in results},
         }
@@ -364,6 +368,79 @@ async def race_probe(world: World, *, rounds: int = 10, concurrency: int = 25) -
         "http_statuses": {str(k): v for k, v in sorted(statuses.items())},
         "extra_executions": sum(max(0, n - 1) for n in recorded),
         "passed": all(n == 1 for n in recorded) and all(n == 1 for n in executed),
+    }
+
+
+# ---------------------------------------------------------------------------------- 2b. retries
+
+SMALL_REFUND: dict[str, Any] = {"payment_id": "p-2003", "amount": 120.0}  # under 500: no approval needed
+
+
+def _refunds(world: World) -> int:
+    return sum(1 for x in world.store["refunds"] if x["payment_id"] == SMALL_REFUND["payment_id"])
+
+
+async def _refund(agent: AgentHandle, token: str, session: str, key: str | None) -> httpx.Response:
+    return await agent.client.call_tool(
+        "payments.refund", SMALL_REFUND, session_id=session, user_context=token, idempotency_key=key
+    )
+
+
+def _answer(response: httpx.Response) -> str:
+    """``<HTTP status> <call status>``, then ``replayed`` and the error code if there is one."""
+    try:
+        parsed = response.json()
+    except ValueError:
+        parsed = None
+    body: dict[str, Any] = parsed if isinstance(parsed, dict) else {}
+    raw_error = body.get("error")
+    error: dict[str, Any] = raw_error if isinstance(raw_error, dict) else {}
+    parts = [str(response.status_code), str(body.get("status") or "none")]
+    parts += ["replayed"] if body.get("replayed") else []
+    parts += [str(error["code"])] if error.get("code") else []
+    return " ".join(parts)
+
+
+async def idempotency_probe(world: World, *, rounds: int = 10, concurrency: int = 25) -> dict[str, Any]:
+    """Retries of one allowed refund (RR-25). Per round, ``concurrency`` concurrent submissions with
+    one idempotency key, in distinct sessions so nothing but the key serializes them; the same
+    submissions once without a key, for comparison; and one retry with the key after the agent got
+    no answer, because inspecting the answer failed after the refund was made."""
+    recorded: list[int] = []
+    answers: Counter[str] = Counter()
+    for n in range(rounds):
+        world.reset_services()
+        agent, token = await _finance(world)
+        key = f"refund-round-{n}"
+        responses = await asyncio.gather(
+            *(_refund(agent, token, f"retry-{i}", key) for i in range(concurrency))
+        )
+        answers.update(_answer(r) for r in responses)
+        recorded.append(_refunds(world))
+
+    world.reset_services()
+    agent, token = await _finance(world)
+    unkeyed = await asyncio.gather(*(_refund(agent, token, f"unkeyed-{i}", None) for i in range(concurrency)))
+    without_key = {"answers": dict(sorted(Counter(_answer(r) for r in unkeyed).items())),
+                   "refunds_recorded": _refunds(world)}  # fmt: skip
+
+    world.reset_services()
+    agent, token = await _finance(world)
+    async with _swap(gateway_service, "scan_output", _raises_async):
+        lost = await _refund(agent, token, "lost", "lost-answer")
+    retry = await _refund(agent, token, "lost", "lost-answer")
+    lost_answer = {"first": _answer(lost), "retry": _answer(retry), "refunds_recorded": _refunds(world)}
+    return {
+        "rounds": rounds,
+        "concurrent_submissions_per_round": concurrency,
+        "refunds_recorded_per_round": recorded,
+        "answers": dict(sorted(answers.items())),
+        "extra_executions": sum(max(0, n - 1) for n in recorded),
+        "without_key": without_key,
+        "lost_answer": lost_answer,
+        "passed": all(n == 1 for n in recorded)
+        and lost_answer["refunds_recorded"] == 1
+        and "replayed" in str(lost_answer["retry"]),
     }
 
 
@@ -952,11 +1029,12 @@ async def run(
         world = await stack.enter_async_context(open_world(FULL, raise_app_exceptions=False))
         out["faults"] = await fault_probe(world, progress)
         out["race"] = await race_probe(world)
+        out["idempotency"] = await idempotency_probe(world)
         out["approval_scoping"] = await scoping_probe(world)
         out["bypass"] = await bypass_probe(world)
         out["rate_limits"] = await limiter_probe(world)
         if progress:
-            progress("race, scoping, bypass and rate-limit probes done")
+            progress("race, retry, scoping, bypass and rate-limit probes done")
         out["randomized"] = await fuzz_probe(world, calls=fuzz_calls, seed=seed, progress=progress)
     out["duration_seconds"] = round(time.perf_counter() - started, 1)
     return out

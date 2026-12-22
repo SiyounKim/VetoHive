@@ -235,6 +235,8 @@ export interface ToolCall {
   session_id: string | null;
   approval_id: string | null;
   error_code: string | null;
+  /** The resource's HTTP status, when it answered (HTTP connectors only). */
+  upstream_status: number | null;
   output_quarantined: boolean;
   gateway_latency_ms: number | null;
   upstream_latency_ms: number | null;
@@ -250,6 +252,8 @@ export interface ToolCallDetail extends ToolCall {
   policy_version: number | null;
   output_sha256: string | null;
   output_findings_count: number;
+  /** SHA-256 of the agent's idempotency key, on a call the policy let through; the key is not stored. */
+  idempotency_key_sha256: string | null;
   api_key_id: string | null;
   events: SecurityEvent[];
 }
