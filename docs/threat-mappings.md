@@ -214,6 +214,7 @@ and response actions name no detector.
 | `decoy_interaction` | A call to a decoy tool (deception module) | AML.T0053 | LLM06:2025 | LLM03:2026 |
 | `authentication_failure` | A failed agent API key or dashboard sign-in; a lockout after wrong second-factor codes is high severity, because the password was right | none | none | none |
 | `authentication_weakened` | A dashboard second factor turned off by its user, or the tenant's requirement for one turned off; a second factor or a password reset by an administrator or from the CLI | none | none | none |
+| `outcome_unknown` | The gateway, about itself: a call that may have had its effect got no conclusive answer, or its outcome could not be recorded ([api.md](api.md#outcomes-nobody-knows)). A safety signal, not an attack | none | none | none |
 | `policy_violation` | Detector errors (inspection incomplete), the kill switch, agent suspension and reinstatement, the automatic-suspension circuit breaker, LLM model and role denials | none | LLM06:2025 | LLM03:2026 |
 
 ## Not covered

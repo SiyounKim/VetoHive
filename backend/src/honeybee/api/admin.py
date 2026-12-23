@@ -54,6 +54,7 @@ from honeybee.gateway.connectors import ConnectorConfigError, public_connector_v
 from honeybee.gateway.service import tool_facts
 from honeybee.gateway.toolschema import (
     ToolDefinitionError,
+    check_identity_arguments,
     check_input_schema,
     check_resource_template,
     definition_hash,
@@ -935,6 +936,9 @@ def _tool_view(t: Tool) -> dict[str, Any]:
         "execution_mode": t.execution_mode,
         "connector": public_connector_view(t.connector or {}),
         "egress_allowed_domains": list(t.egress_allowed_domains or []),
+        "requires_idempotency_key": t.requires_idempotency_key,
+        "duplicate_protection": t.duplicate_protection,
+        "identity_arguments": list(t.identity_arguments or []),
         "enabled": t.enabled,
         "is_decoy": t.is_decoy,
         "definition_hash": t.definition_hash,
@@ -958,6 +962,9 @@ class ToolBody(_In):
     execution_mode: Literal["execute", "authorize_only"] = "execute"
     connector: dict[str, Any] = Field(default_factory=dict)
     egress_allowed_domains: list[str] = Field(default_factory=list, max_length=100)
+    requires_idempotency_key: bool = False
+    duplicate_protection: bool = True
+    identity_arguments: list[str] = Field(default_factory=list, max_length=20)
     enabled: bool = True
     is_decoy: bool = False
     acknowledge_description_findings: bool = False
@@ -976,6 +983,9 @@ class ToolPatch(_In):
     execution_mode: Literal["execute", "authorize_only"] | None = None
     connector: dict[str, Any] | None = None
     egress_allowed_domains: list[str] | None = Field(default=None, max_length=100)
+    requires_idempotency_key: bool | None = None
+    duplicate_protection: bool | None = None
+    identity_arguments: list[str] | None = Field(default=None, max_length=20)
     enabled: bool | None = None
     acknowledge_description_findings: bool = False
 
@@ -984,6 +994,7 @@ def _check_tool_definition(defn: dict[str, Any]) -> None:
     try:
         check_input_schema(defn["input_schema"])
         check_resource_template(defn.get("resource_template"), defn["input_schema"])
+        check_identity_arguments(defn["identity_arguments"], defn["input_schema"])
         validate_connector(defn.get("connector") or {}, set(defn["input_schema"].get("properties", {})))
     except (ToolDefinitionError, ConnectorConfigError) as exc:
         raise ApiError(422, "invalid_tool_definition", str(exc)) from exc
@@ -1075,7 +1086,8 @@ async def update_tool(
             for k in (
                 "name", "description", "input_schema", "side_effect", "data_classification", "egress",
                 "ingests_untrusted", "category", "required_user_permission", "resource_template",
-                "execution_mode", "connector", "egress_allowed_domains",
+                "execution_mode", "connector", "egress_allowed_domains", "requires_idempotency_key",
+                "duplicate_protection", "identity_arguments",
             )
         }  # fmt: skip
         updates = body.model_dump(
@@ -1359,6 +1371,7 @@ async def simulate(
             labels=frozenset(body.session_labels), max_classification=body.session_max_classification
         ),
         risk=RiskFacts(score=0.0, level=body.risk_level, categories=frozenset(body.risk_categories)),
+        has_idempotency_key=True,  # what is simulated is the policy, for a well-formed first call
     )
     result = evaluate(inp, policy)
     return result.as_dict() | {"simulated": True, "would_execute": result.decision == Decision.ALLOW}

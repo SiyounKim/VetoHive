@@ -18,9 +18,10 @@ from honeybee.policy.flow import Exposure
 
 DEFAULT_SESSION = "__default__"
 
-# Transactions that need several of these rows take them in one order, so that concurrent requests
-# of an agent never wait for each other in a circle: the call's own row, the session, the agent's
-# exposure, the agent's daily usage, and last the tenant's audit chain.
+# Transactions that need several of these locks take them in one order, so that concurrent requests
+# never wait for each other in a circle: the idempotency key, the operation (both advisory), the
+# call's own row, the session, the approval, the agent's exposure, the agent's daily usage, and last
+# the tenant's audit chain.
 
 
 async def load_agent(
@@ -170,6 +171,7 @@ def approval_facts(row: Approval, now: datetime) -> ApprovalFacts:
         status=effective_status(row, now),
         expires_at=row.expires_at,
         execute_before=row.execute_before,
+        decided_at=row.decided_at,
     )
 
 
@@ -221,7 +223,10 @@ async def behavior_snapshot(
         select(
             func.count().filter(ToolCall.created_at > t5).label("calls_5m"),
             func.count()
-            .filter(and_(ToolCall.decision == "deny", ToolCall.created_at > t10))
+            # An error code on a denial: the agent repeated itself (honeybee.gateway.duplicates).
+            .filter(
+                and_(ToolCall.decision == "deny", ToolCall.created_at > t10, ToolCall.error_code.is_(None))
+            )
             .label("denials"),
             func.count(distinct(ToolCall.resource)).label("resources"),
         )

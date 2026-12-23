@@ -1,4 +1,7 @@
-"""Idempotency keys (RR-25): a retry with the same key never reaches the resource twice."""
+"""Idempotency keys (RR-25): a retry with the same key never reaches the resource twice.
+
+Calls whose outcome was never recorded: ``test_unknown_outcomes.py``.
+"""
 
 from __future__ import annotations
 
@@ -9,7 +12,6 @@ from typing import Any
 import httpx
 import pytest
 
-from honeybee.gateway.service import GatewayService
 from honeybee.services import Services
 from tests.integration.conftest import (
     AgentInfo,
@@ -48,9 +50,10 @@ POLICY: dict[str, Any] = {
 
 @pytest.fixture
 async def writer(admin: Session) -> AgentInfo:
-    await admin.ok(
-        "post", "/v1/admin/tools", tool_def("notes.write", input_schema=SCHEMA, side_effect="write")
-    )
+    # Without protection against repeats (test_duplicates.py), so that only the keys are tested here.
+    await admin.ok("post", "/v1/admin/tools", tool_def(
+        "notes.write", input_schema=SCHEMA, side_effect="write", duplicate_protection=False
+    ))  # fmt: skip
     await admin.ok("post", "/v1/admin/tools", tool_def(
         "notes.authorize", input_schema=SCHEMA, side_effect="write", execution_mode="authorize_only", connector={}
     ))  # fmt: skip
@@ -233,20 +236,4 @@ async def test_mcp_clients_send_the_key_in_meta(
         params = {"name": "notes.write", "arguments": NOTE, "_meta": {"honeybee/idempotency_key": bad}}
         r = await mcp.request("tools/call", params)
         assert r.json()["error"]["code"] == -32602, r.text
-    assert len(recorder.calls) == 1
-
-
-async def test_a_call_whose_outcome_was_not_recorded_is_never_sent_again(
-    client: httpx.AsyncClient, writer: AgentInfo, recorder: Recorder, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    async def database_gone(*args: Any, **kwargs: Any) -> Any:
-        raise RuntimeError("database gone after the resource answered")
-
-    monkeypatch.setattr(GatewayService, "_settle", database_gone)
-    lost = await call(client, writer, "notes.write", NOTE, idempotency_key="k-lost")
-    assert lost.status_code == 500 and len(recorder.calls) == 1
-    monkeypatch.undo()
-    retry = await call(client, writer, "notes.write", NOTE, idempotency_key="k-lost")
-    # Whether it ran is not recorded, so it is not sent again: the resource's own records decide.
-    assert retry.status_code == 409 and retry.json()["status"] == "executing", retry.text
     assert len(recorder.calls) == 1

@@ -206,13 +206,20 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
         background = settings.background_tasks_enabled
         if background and svc.webhooks is not None:
             svc.webhooks.start()
-        if background and svc.outbox is not None:
-            svc.outbox.start()  # redelivers events a consumer missed (RR-11)
+        workers = (
+            svc.outbox,  # redelivers events a consumer missed (RR-11)
+            svc.open_calls,  # settles calls whose outcome is not known (RR-25)
+        )
+        if background:
+            for worker in workers:
+                if worker is not None:
+                    worker.start()
         try:
             yield
         finally:
-            if svc.outbox is not None:  # stopped even when the caller owns the services
-                await svc.outbox.aclose()
+            for worker in workers:  # stopped even when the caller owns the services
+                if worker is not None:
+                    await worker.aclose()
             if owns_services:
                 await svc.aclose()
 

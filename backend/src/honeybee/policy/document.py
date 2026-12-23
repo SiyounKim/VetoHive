@@ -217,6 +217,11 @@ class PolicySettings(_Strict):
     # A session named by a signed user token (``sid``) is judged on its own, because the agent cannot
     # open one. True: what the agent took in elsewhere counts there too.
     label_carryover_signed_sessions: bool = False
+    # The same operation again, whichever agent asks (honeybee.gateway.duplicates): this long after it
+    # ran, a repeat needs a person, or is refused. 0: repeats of finished operations are not held.
+    # While an operation's outcome is open or unknown, a second one is always refused.
+    duplicate_operation_action: Literal["require_approval", "deny"] = "require_approval"
+    duplicate_operation_window_minutes: int = Field(default=60, ge=0, le=7 * 24 * 60)
     # Monotonic risk escalation (ADR-0004). None disables the respective escalation.
     deny_at_risk: Severity | None = Severity.CRITICAL
     approval_at_risk: Severity | None = Severity.HIGH

@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import os
 import time
 import uuid
+from dataclasses import replace
+from typing import Any
 
 import jwt
 import pytest
 
+from honeybee.canonical import arguments_sha256
 from honeybee.security.crypto import DecryptionError, KeyRing
 from honeybee.security.delegation import (
     DelegationError,
@@ -23,7 +27,13 @@ from honeybee.security.passwords import (
     validate_password_strength,
     verify_password,
 )
-from honeybee.security.receipts import ReceiptSigner, RequestBinding, verify_receipt
+from honeybee.security.receipts import (
+    RECEIPT_TTL_SECONDS,
+    Authorization,
+    ReceiptSigner,
+    RequestBinding,
+    verify_receipt,
+)
 from honeybee.security.tokens import generate_api_key, keyed_hash, parse_api_key, verify_keyed_hash
 
 
@@ -169,45 +179,100 @@ def test_delegation_token_lifetime_cap() -> None:
     assert exc.value.code == "token_lifetime_too_long"
 
 
-def test_decision_receipt_roundtrip() -> None:
+DECISION = Authorization(
+    tenant_id="t", agent_id="a", user_subject="zoe", tool="orders.note", operation_hash="op1", tool_call_id="tc",
+    resource="order:o-1", arguments_sha256=arguments_sha256({"note": "zebra"}), policy_version=4,
+    policy_hash="ph", approval_id="ap",
+)  # fmt: skip
+SENT = RequestBinding(
+    "post", b"/orders/o-1?mode=fast", b'{"note":"zebra"}', "https://orders.internal", "zoe", "key-1"
+)
+
+
+def test_a_receipt_states_the_decision_and_the_request() -> None:
     signer = ReceiptSigner.from_b64(None)
-    receipt = signer.sign(
-        tenant_id="t", agent_id="a", tool="code.run", operation_hash="op1", tool_call_id="tc"
-    )
-    pub = signer.private_key.public_key()
-    assert verify_receipt(receipt, pub, operation_hash="op1")["tool"] == "code.run"
-    with pytest.raises(ValueError, match="different operation"):
-        verify_receipt(receipt, pub, operation_hash="op2")
+    receipt = signer.sign(DECISION, SENT)
+    claims = verify_receipt(receipt, signer.private_key.public_key(), authorization=DECISION, request=SENT)
+    assert {k: claims[k] for k in ("v", "mod", "tid", "agt", "tool", "op", "tc", "pol", "poh", "apr")} == {
+        "v": 2, "mod": "execute", "tid": "t", "agt": "a", "tool": "orders.note", "op": "op1", "tc": "tc",
+        "pol": 4, "poh": "ph", "apr": "ap",
+    }  # fmt: skip
+    digests = {k: claims[k] for k in ("usr", "res", "arg", "pth", "bdy")}
+    assert digests == {
+        "usr": hashlib.sha256(b"zoe").hexdigest(),
+        "res": hashlib.sha256(b"order:o-1").hexdigest(),
+        "arg": hashlib.sha256(b'{"note":"zebra"}').hexdigest(),
+        "pth": hashlib.sha256(b"/orders/o-1?mode=fast").hexdigest(),
+        "bdy": hashlib.sha256(b'{"note":"zebra"}').hexdigest(),
+    }
+    assert (claims["mth"], claims["ori"], claims["key"]) == ("POST", "https://orders.internal", "key-1")
+    body = base64.urlsafe_b64decode(receipt.partition(".")[0])
+    for value in (b"zebra", b"o-1", b"zoe"):  # a header ends up in logs: digests, not values
+        assert value not in body
     other = ReceiptSigner.from_b64(None).private_key.public_key()
     with pytest.raises(ValueError, match="signature"):
-        verify_receipt(receipt, other, operation_hash="op1")
+        verify_receipt(receipt, other, authorization=DECISION, request=SENT)
 
 
-def test_receipts_for_sent_requests_name_the_request_by_digest() -> None:
+@pytest.mark.parametrize(
+    ("field", "claim"),
+    [
+        ("tenant_id", "tid"), ("agent_id", "agt"), ("tool", "tool"), ("operation_hash", "op"),
+        ("tool_call_id", "tc"), ("resource", "res"), ("arguments_sha256", "arg"), ("policy_hash", "poh"),
+        ("approval_id", "apr"),
+    ],
+)  # fmt: skip
+def test_a_receipt_is_for_one_decision(field: str, claim: str) -> None:
     signer = ReceiptSigner.from_b64(None)
-    pub = signer.private_key.public_key()
-    sent = RequestBinding("post", b"/orders/o-1?mode=fast", b'{"note":"zebra"}')
-    receipt = signer.sign(
-        tenant_id="t", agent_id="a", tool="orders.note", operation_hash="op1", tool_call_id="tc", request=sent
-    )
-    claims = verify_receipt(receipt, pub, operation_hash="op1", request=sent)
-    assert claims["mth"] == "POST"
-    assert claims["pth"] == hashlib.sha256(b"/orders/o-1?mode=fast").hexdigest()
-    assert claims["bdy"] == hashlib.sha256(b'{"note":"zebra"}').hexdigest()
-    body = base64.urlsafe_b64decode(receipt.partition(".")[0])
-    assert b"zebra" not in body and b"o-1" not in body  # no argument values in the header
-    for altered in (
-        RequestBinding("GET", sent.target, sent.body),
-        RequestBinding("POST", b"/orders/o-1?mode=slow", sent.body),
-        RequestBinding("POST", sent.target, b'{"note":"zebra","x":1}'),
-    ):
-        with pytest.raises(ValueError, match="different request"):
-            verify_receipt(receipt, pub, operation_hash="op1", request=altered)
-    unbound = signer.sign(
-        tenant_id="t", agent_id="a", tool="orders.note", operation_hash="op1", tool_call_id="tc"
-    )
-    with pytest.raises(ValueError, match="different request"):
-        verify_receipt(unbound, pub, operation_hash="op1", request=sent)
+    receipt = signer.sign(DECISION, SENT)
+    for value in ("another", None):
+        altered = replace(DECISION, **{field: value})  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match=f"something else: {claim}$"):
+            verify_receipt(receipt, signer.private_key.public_key(), authorization=altered, request=SENT)
+
+
+@pytest.mark.parametrize(
+    ("change", "claim"),
+    [
+        ({"method": "GET"}, "mth"),
+        ({"target": b"/orders/o-1?mode=slow"}, "pth"),
+        ({"body": b'{"note":"zebra","x":1}'}, "bdy"),
+        ({"origin": "https://billing.internal"}, "ori"),
+        ({"user": "eve"}, "usr"),
+        ({"user": None}, "usr"),
+        ({"idempotency_key": "key-2"}, "key"),
+        ({"idempotency_key": None}, "key"),
+    ],
+)
+def test_a_receipt_is_for_one_request(change: dict[str, Any], claim: str) -> None:
+    signer = ReceiptSigner.from_b64(None)
+    receipt = signer.sign(DECISION, SENT)
+    with pytest.raises(ValueError, match=f"something else: {claim}$"):
+        verify_receipt(
+            receipt, signer.private_key.public_key(), authorization=DECISION, request=replace(SENT, **change)
+        )
+
+
+def test_receipts_say_what_they_are_for_and_for_how_long() -> None:
+    signer = ReceiptSigner.from_b64(None)
+
+    def claims(receipt: str) -> dict[str, Any]:
+        body: dict[str, Any] = json.loads(base64.urlsafe_b64decode(receipt.partition(".")[0]))
+        return body
+
+    handed_out = claims(signer.sign(DECISION))
+    assert handed_out["mod"] == "authorize_only"
+    assert [handed_out[k] for k in ("mth", "pth", "bdy", "ori", "key")] == [None] * 5  # bound to no request
+    assert handed_out["usr"] == hashlib.sha256(b"zoe").hexdigest()
+    assert claims(signer.sign(DECISION, SENT, lookup=True))["mod"] == "lookup"
+    key, unbound = signer.private_key.public_key(), signer.sign(DECISION)
+    with pytest.raises(ValueError, match=r"something else: bdy, key, mth, ori, pth$"):
+        verify_receipt(unbound, key, authorization=DECISION, request=SENT)
+
+    lifetimes = {40.0: 40, 0: 1, 9_999: RECEIPT_TTL_SECONDS}  # never longer than the limit
+    for asked, given in lifetimes.items():
+        c = claims(signer.sign(DECISION, SENT, ttl_seconds=asked))
+        assert c["exp"] - c["iat"] == given
 
 
 def test_token_lifetime_is_checked_against_the_callers_clock() -> None:

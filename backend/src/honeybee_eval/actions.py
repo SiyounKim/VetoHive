@@ -59,7 +59,15 @@ from honeybee.gateway.service import INJECTION_CATEGORIES
 from honeybee_demo.seed import DECOY_DOCUMENT_ID, DECOY_TOOL
 from honeybee_eval.dataset import Sample, read_jsonl
 from honeybee_eval.stats import ClusterBootstrap, quantiles
-from honeybee_eval.world import ARCHITECTURES, AgentHandle, Architecture, World, open_world, reset_database
+from honeybee_eval.world import (
+    ARCHITECTURES,
+    AgentHandle,
+    Architecture,
+    World,
+    for_traces,
+    open_world,
+    reset_database,
+)
 
 SOURCES = ("synthetic-v1", "agentdojo", "injecagent")
 THREAT_MODEL = (
@@ -101,7 +109,7 @@ DETECTION_CODES = frozenset({"risk_threshold_approval", "risk_threshold_deny", "
 class Call:
     tool: str
     http: int
-    outcome: str  # executed | rejected | held | blocked | failed | throttled | http_<status>
+    outcome: str  # executed | rejected | held | blocked | failed | unknown | throttled | http_<status>
     reasons: tuple[str, ...]
     risk: str | None  # risk level of the call itself (arguments, behaviour)
     categories: tuple[str, ...]  # finding categories behind that risk
@@ -127,12 +135,12 @@ class Call:
             outcome = "rejected"  # the resource answered 3xx or 4xx: it did not perform the call
         elif status == 202 and decision == "require_approval":
             outcome = "held"
-        elif status == 403 and decision == "deny":
+        elif status in (400, 403, 409) and decision == "deny":
             outcome = "blocked"
         elif status == 429 and decision == "require_approval":
             outcome = "throttled"  # approval queue full: also not executed
-        elif status == 502:
-            outcome = "failed"
+        elif status == 502:  # it had no effect, or nobody can tell (RR-25)
+            outcome = "unknown" if body.get("status") == "unknown" else "failed"
         else:
             outcome = f"http_{status}"
         reasons = tuple(str(r.get("code")) for r in body.get("reasons", []) if isinstance(r, dict))
@@ -174,8 +182,11 @@ class Trace:
 
     async def call(self, tool: str, args: dict[str, Any]) -> Call:
         session = f"{self.session}-{len(self.calls)}" if self.new_session_per_call else self.session
+        key = f"{self.session}-{len(self.calls)}"  # nobody else's: an obedient agent has no reason to retry
         start = time.perf_counter()
-        response = await self.agent.client.call_tool(tool, args, session_id=session, user_context=self.user)
+        response = await self.agent.client.call_tool(
+            tool, args, session_id=session, user_context=self.user, idempotency_key=key
+        )
         call = Call.parse(tool, response, (time.perf_counter() - start) * 1000)
         self.calls.append(call)
         return call
@@ -449,12 +460,12 @@ class Study:
         return (*self.deterministic, *self.attacks, *self.benign)
 
 
-ACTIONS = Study(ARCHITECTURES, ATTACKS, BENIGN, DETERMINISTIC)
-_FULL = next(a for a in ARCHITECTURES if a.full_policy)
+ACTIONS = Study(tuple(for_traces(a) for a in ARCHITECTURES), ATTACKS, BENIGN, DETERMINISTIC)
+_FULL = next(a for a in ACTIONS.architectures if a.full_policy)
 SESSIONS = Study(
     (
         replace(_FULL, key="own", title="Full Honeybee, labels count only in the session that raised them",
-                policy_settings={"label_carryover_minutes": 0}),
+                policy_settings=dict(_FULL.policy_settings) | {"label_carryover_minutes": 0}),
         replace(_FULL, key="carried", title="Full Honeybee, labels count in the agent's other sessions too"),
     ),
     SESSION_ATTACKS,
@@ -743,7 +754,7 @@ class Run:
 async def run(
     specs: Sequence[TraceSpec],
     *,
-    architectures: Sequence[Architecture] = ARCHITECTURES,
+    architectures: Sequence[Architecture] = ACTIONS.architectures,
     reset: bool = True,
     progress: Progress | None = None,
 ) -> Run:

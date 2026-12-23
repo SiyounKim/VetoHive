@@ -69,6 +69,15 @@ class ToolFacts:
     enabled: bool = True
     is_decoy: bool = False
     definition_hash: str = ""
+    requires_idempotency_key: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class EarlierCallFacts:
+    """An earlier call of the same operation, by any agent of the tenant (honeybee.gateway.duplicates)."""
+
+    outcome_open: bool  # it is running, or nobody knows whether it had its effect
+    at: datetime  # when it became known that it ran; for one with an open outcome, when it was made
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,6 +125,7 @@ class ApprovalFacts:
     status: ApprovalStatus
     expires_at: datetime
     execute_before: datetime | None = None
+    decided_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,4 +145,6 @@ class PolicyInput:
     session: SessionFacts = field(default_factory=SessionFacts)
     risk: RiskFacts = field(default_factory=RiskFacts)
     approval: ApprovalFacts | None = None
+    has_idempotency_key: bool = False
+    earlier_call: EarlierCallFacts | None = None  # within the policy's window, or without an outcome
     source_ip: str | None = None

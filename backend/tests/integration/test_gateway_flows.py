@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import copy
 import json
+from dataclasses import replace
 from typing import Any
 
 import httpx
@@ -13,11 +14,11 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from sqlalchemy import select
 
 from honeybee.app import create_app
-from honeybee.canonical import canonicalize, sha256_canonical
+from honeybee.canonical import arguments_sha256
 from honeybee.clock import FixedClock
 from honeybee.db.models import AuditLog, ToolCall
 from honeybee.gateway.connectors import ExecutionContext
-from honeybee.security.receipts import verify_receipt
+from honeybee.security.receipts import Authorization, verify_receipt
 from honeybee.services import Services
 from tests.integration.conftest import (
     BASE_POLICY,
@@ -25,6 +26,7 @@ from tests.integration.conftest import (
     BrokenDetector,
     Recorder,
     Session,
+    TenantInfo,
     build_connectors,
     call,
     codes,
@@ -174,7 +176,7 @@ async def test_memory_written_after_untrusted_content_waits_for_a_person(
     def writes() -> int:
         return len([c for c in recorder.calls if c["tool"] == "memory.save"])
 
-    r = await call(client, agent, "memory.save", note, session_id="clean")
+    r = await call(client, agent, "memory.save", {"text": "Prefers calls."}, session_id="clean")
     assert (r.status_code, r.json()["status"]) == (200, "executed")
     assert (await call(client, agent, "docs.read", {"doc_id": "vendor-report"}, session_id="s-1")).is_success
     r = await call(client, agent, "memory.save", note, session_id="s-1")
@@ -224,31 +226,33 @@ async def test_kill_switch_and_suspension_stop_everything(
 ) -> None:
     await standard_setup(admin)
     agent = await create_agent(admin, ["support"])
-    args = {"to": "a@acme.example", "subject": "s", "body": "b"}
+
+    def mail(n: int) -> dict[str, str]:
+        return {"to": "a@acme.example", "subject": f"s-{n}", "body": "b"}
 
     async def listing() -> tuple[int, str | None]:
         """A stopped agent cannot even enumerate the tools behind the gateway."""
         r = await client.get("/v1/gateway/tools", headers=agent.headers)
         return r.status_code, (r.json().get("error") or {}).get("code")
 
-    assert (await call(client, agent, "email.send", args)).status_code == 200
+    assert (await call(client, agent, "email.send", mail(1))).status_code == 200
     assert await listing() == (200, None)
 
     await admin.ok("post", "/v1/admin/tenant/kill-switch", {"enabled": True, "reason": "incident drill"})
-    r = await call(client, agent, "email.send", args)
+    r = await call(client, agent, "email.send", mail(2))
     assert r.status_code == 403
     assert codes(r) == ["tenant_kill_switch"]
     assert await listing() == (403, "tenant_kill_switch")
     await admin.ok("post", "/v1/admin/tenant/kill-switch", {"enabled": False, "reason": "drill over"})
-    assert (await call(client, agent, "email.send", args)).status_code == 200
+    assert (await call(client, agent, "email.send", mail(2))).status_code == 200
     assert await listing() == (200, None)
 
     await admin.ok("post", f"/v1/admin/agents/{agent.id}/suspend", {"reason": "suspicious behaviour"})
-    r = await call(client, agent, "email.send", args)
+    r = await call(client, agent, "email.send", mail(3))
     assert codes(r) == ["agent_suspended"]
     assert await listing() == (403, "agent_suspended")
     await admin.ok("post", f"/v1/admin/agents/{agent.id}/reactivate", {"reason": "investigated, benign"})
-    assert (await call(client, agent, "email.send", args)).status_code == 200
+    assert (await call(client, agent, "email.send", mail(3))).status_code == 200
     assert await listing() == (200, None)
     audit = await admin.ok("get", "/v1/admin/audit?action=agent.")
     newest_first = [e["action"] for e in audit["entries"]]
@@ -256,7 +260,7 @@ async def test_kill_switch_and_suspension_stop_everything(
 
 
 async def test_authorize_only_tools_return_a_verifiable_receipt(
-    client: httpx.AsyncClient, admin: Session, recorder: Recorder
+    client: httpx.AsyncClient, admin: Session, tenant: TenantInfo, recorder: Recorder
 ) -> None:
     await standard_setup(admin)
     await admin.ok(
@@ -281,10 +285,20 @@ async def test_authorize_only_tools_return_a_verifiable_receipt(
     assert recorder.calls == []  # the resource executes it, not the gateway
     jwk = (await client.get("/v1/gateway/receipt-keys")).json()["keys"][0]
     pub = Ed25519PublicKey.from_public_bytes(base64.urlsafe_b64decode(jwk["x"] + "=="))
-    claims = verify_receipt(body["receipt"], pub, operation_hash=body["operation_hash"])
-    assert claims["tool"] == "crm.lookup_external"
-    with pytest.raises(ValueError, match="different operation"):
-        verify_receipt(body["receipt"], pub, operation_hash="0" * 64)
+    detail = await admin.ok("get", f"/v1/admin/tool-calls/{body['tool_call_id']}")
+    policy = await admin.ok("get", f"/v1/admin/policies/{detail['policy_version']}")
+    decided = Authorization(
+        tenant_id=str(tenant.id), agent_id=agent.id, user_subject=None, tool="crm.lookup_external",
+        operation_hash=body["operation_hash"], tool_call_id=body["tool_call_id"], resource=None,
+        arguments_sha256=arguments_sha256({"q": "acme"}), policy_version=detail["policy_version"],
+        policy_hash=policy["document_hash"],
+    )  # fmt: skip
+    claims = verify_receipt(body["receipt"], pub, authorization=decided)
+    assert (claims["mod"], claims["mth"], claims["bdy"]) == ("authorize_only", None, None)
+    # What the resource has to compare: the arguments it is given, among others.
+    for altered in ({"arguments_sha256": arguments_sha256({"q": "other"})}, {"operation_hash": "0" * 64}):
+        with pytest.raises(ValueError, match="something else"):
+            verify_receipt(body["receipt"], pub, authorization=replace(decided, **altered))
 
 
 async def test_tools_listing_only_shows_capabilities(client: httpx.AsyncClient, admin: Session) -> None:
@@ -302,6 +316,7 @@ async def test_grants_are_time_limited_and_revocable(
     await standard_setup(admin)
     agent = await create_agent(admin, [])
     args = {"to": "a@acme.example", "subject": "s", "body": "b"}
+    other = args | {"subject": "s-2"}
     assert codes(await call(client, agent, "email.send", args)) == ["no_capability"]
     grant = await admin.ok(
         "post",
@@ -310,14 +325,14 @@ async def test_grants_are_time_limited_and_revocable(
     )
     assert (await call(client, agent, "email.send", args)).status_code == 200
     clock.advance(minutes=11)
-    assert codes(await call(client, agent, "email.send", args)) == ["no_capability"]
+    assert codes(await call(client, agent, "email.send", other)) == ["no_capability"]
 
     grant = await admin.ok(
         "post",
         f"/v1/admin/agents/{agent.id}/grants",
         {"tools": ["email.send"], "duration_minutes": 30, "reason": "again"},
     )
-    assert (await call(client, agent, "email.send", args)).status_code == 200
+    assert (await call(client, agent, "email.send", other)).status_code == 200
     await admin.ok("post", f"/v1/admin/grants/{grant['id']}/revoke", {"reason": "no longer needed"})
     assert codes(await call(client, agent, "email.send", args)) == ["no_capability"]
 
@@ -483,7 +498,7 @@ async def test_arguments_are_recorded_redacted_and_hashed(
     assert "4111 1111 1111 1111" not in stored
     assert "AKIAIOSFODNN7EXAMPLE" not in stored
     assert "colleague@acme.example" not in stored
-    assert detail["args_sha256"] == sha256_canonical(canonicalize(args))
+    assert detail["args_sha256"] == arguments_sha256(args)  # RFC 8785, as in the receipt
     for path in ("/v1/admin/audit?action=tool_call", "/v1/admin/events"):
         text = json.dumps(await admin.ok("get", path))
         assert "4111 1111 1111 1111" not in text

@@ -10,6 +10,10 @@ local users can read in the process list. Each variable can instead name a file 
 * ``HONEYBEE_DEMO_ADMIN_PASSWORD``: the tenant administrator's password (``seed`` only).
 * ``DEMO_RECEIPT_KEYS_URL``: the gateway's ``/v1/gateway/receipt-keys`` (``services`` only).
 * ``DEMO_TENANT_ID`` (optional): accept receipts issued for this tenant only.
+* ``DEMO_ORIGIN`` (optional): this service's own scheme, host and port as the gateway reaches it;
+  receipts issued for a request to any other are refused.
+* ``DEMO_LEDGER_FILE`` (optional): where the payment service records what it has performed; without
+  it, the record is lost when the service stops.
 
 TLS (all optional; certificates are always verified):
 
@@ -82,6 +86,7 @@ def write_private_json(path: Path, data: dict[str, Any]) -> None:
 def cmd_services(args: argparse.Namespace) -> None:
     import uvicorn
 
+    from honeybee_demo.ledger import Ledger
     from honeybee_demo.receipts import ReceiptVerifier
     from honeybee_demo.services import ServicesConfig, create_app
 
@@ -92,12 +97,16 @@ def cmd_services(args: argparse.Namespace) -> None:
     # The receipt keys are fetched over this client, so the gateway's certificate is verified.
     keys_client = httpx.AsyncClient(follow_redirects=False, trust_env=False, verify=_verify())
     verifier = ReceiptVerifier(
-        keys_url=keys_url, http=keys_client, tenant_id=_env("DEMO_TENANT_ID", required=False)
+        keys_url=keys_url,
+        http=keys_client,
+        tenant_id=_env("DEMO_TENANT_ID", required=False),
+        origin=_env("DEMO_ORIGIN", required=False),
     )
     config = ServicesConfig(
         service_token=str(_env("DEMO_SERVICE_TOKEN")),
         admin_token=str(_env("DEMO_ADMIN_TOKEN")),
         verifier=verifier,
+        ledger=Ledger(_env("DEMO_LEDGER_FILE", required=False) or ":memory:"),
     )
     uvicorn.run(
         create_app(config),

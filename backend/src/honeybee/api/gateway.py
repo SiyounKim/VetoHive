@@ -4,7 +4,7 @@
   ``Idempotency-Key`` header makes a retry safe (honeybee.gateway.idempotency)
 * ``GET  /v1/gateway/tools``: tools this agent may call (plus decoys when deception is on)
 * ``GET  /v1/gateway/approvals/{id}``: poll an approval created for this agent
-* ``GET  /v1/gateway/receipt-keys``: public key for verifying ``authorize_only`` receipts
+* ``GET  /v1/gateway/receipt-keys``: public key for verifying receipts
 """
 
 from __future__ import annotations
@@ -194,6 +194,7 @@ async def list_tools(
                 "input_schema": t.input_schema,
                 "side_effect": t.side_effect,
                 "requires_user_context": bool(t.required_user_permission),
+                "requires_idempotency_key": t.requires_idempotency_key,
             }
             for t in visible
         ]

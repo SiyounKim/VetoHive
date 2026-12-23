@@ -1,14 +1,30 @@
-"""Ed25519-signed decision receipts (ADR-0002).
+"""Ed25519-signed decision receipts (ADR-0002, ADR-0013).
 
-Two kinds share one format and one key:
+A receipt states one decision of the gateway, so that a protected resource can check for itself,
+before it acts, that this decision covers what it is about to do:
 
-* ``authorize_only`` tools: the gateway returns a receipt to the agent, which presents it to
-  the resource itself. The receipt names *this exact operation* (operation hash); a resource
-  that does not verify it makes authorize-only mode advisory, as the documentation states.
-* Executed calls: the gateway attaches a receipt to the request it sends to the resource. That
-  receipt is also bound to the request itself (:class:`RequestBinding`): method, request target
-  and body, as digests. A resource that checks them accepts the request only exactly as the
-  gateway sent it, so a captured receipt cannot carry other arguments (RR-23).
+* who: tenant (``tid``), agent (``agt``), delegated user (``usr``);
+* what: tool, resource (``res``), canonical arguments (``arg``), operation hash (``op``);
+* on whose authority: policy version (``pol``) and policy digest (``poh``), approval (``apr``);
+* which call: tool call id (``tc``) and the idempotency key sent along (``key``);
+* until when: ``iat`` and ``exp``.
+
+Two kinds share this format and one key, told apart by ``mod``:
+
+* ``execute``: the gateway attaches the receipt to the request it sends to the resource. It is
+  also bound to that request (:class:`RequestBinding`): origin (``ori``), method (``mth``), and
+  digests of the request target (``pth``) and of the body (``bdy``), so a captured receipt cannot
+  carry other arguments (RR-23). ``lookup`` is the same for the gateway's own question about the
+  outcome of an earlier call, and authorizes nothing else.
+* ``authorize_only``: the gateway hands the receipt to the agent, which presents it to the
+  resource itself. There is no request to bind, so the resource must compare the arguments. A
+  resource that does not verify the receipt makes this mode advisory.
+
+Values that a log should not repeat (user, resource, arguments, target, body) are SHA-256 digests,
+which also keeps the receipt's size fixed: it travels in a header. The arguments' digest is taken
+over their RFC 8785 form (:func:`honeybee.canonical.jcs`), so a resource can recompute it in any
+language. Every claim is always present, ``null`` where it does not apply: a resource never has to
+guess whether something is missing.
 """
 
 from __future__ import annotations
@@ -18,12 +34,57 @@ import hashlib
 import json
 import time
 from dataclasses import dataclass
+from typing import Literal
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
-RECEIPT_TTL_SECONDS = 120
+RECEIPT_VERSION = 2
+RECEIPT_TTL_SECONDS = 120  # at most; a receipt for a request lives as long as the request may take
+CLOCK_TOLERANCE_SECONDS = 30  # added to that, for a resource whose clock runs ahead
+
+Mode = Literal["execute", "authorize_only", "lookup"]
+
+
+def _sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def digest_or_none(value: str | None) -> str | None:
+    return None if value is None else _sha256(value.encode())
+
+
+@dataclass(frozen=True, slots=True)
+class Authorization:
+    """What the policy engine decided, as a receipt states it."""
+
+    tenant_id: str
+    agent_id: str
+    user_subject: str | None
+    tool: str
+    operation_hash: str
+    tool_call_id: str
+    resource: str | None
+    arguments_sha256: str  # honeybee.canonical.arguments_sha256
+    policy_version: int | None
+    policy_hash: str | None
+    approval_id: str | None = None
+
+    def claims(self) -> dict[str, object]:
+        return {
+            "tid": self.tenant_id,
+            "agt": self.agent_id,
+            "usr": digest_or_none(self.user_subject),
+            "tool": self.tool,
+            "op": self.operation_hash,
+            "tc": self.tool_call_id,
+            "res": digest_or_none(self.resource),
+            "arg": self.arguments_sha256,
+            "pol": self.policy_version,
+            "poh": self.policy_hash,
+            "apr": self.approval_id,
+        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,20 +93,30 @@ class RequestBinding:
 
     ``target`` is the request target in origin form: the raw path and, when there is one,
     ``?`` and the raw query (``/v1/orders/A-1%2Fx?state=open``). ``body`` holds the exact body
-    bytes, ``b""`` for none. The receipt carries the method and SHA-256 digests of the other
-    two, so it stays small and puts no argument values into a header that may be logged.
+    bytes, ``b""`` for none. ``origin`` is the scheme, host and port the connector names, whatever
+    address the connection goes to. ``user`` is the delegated user the request names in
+    ``X-Honeybee-User``, None when it names none, and ``idempotency_key`` the key it carries.
     """
 
     method: str
     target: bytes
     body: bytes
+    origin: str = ""
+    user: str | None = None
+    idempotency_key: str | None = None
 
-    def claims(self) -> dict[str, str]:
+    def claims(self) -> dict[str, object]:
         return {
             "mth": self.method.upper(),
-            "pth": hashlib.sha256(self.target).hexdigest(),
-            "bdy": hashlib.sha256(self.body).hexdigest(),
+            "pth": _sha256(self.target),
+            "bdy": _sha256(self.body),
+            "ori": self.origin,
+            "usr": digest_or_none(self.user),  # what the resource is told about the user
+            "key": self.idempotency_key,
         }
+
+
+_UNBOUND: dict[str, object] = {"mth": None, "pth": None, "bdy": None, "ori": None, "key": None}
 
 
 @dataclass(frozen=True)
@@ -73,28 +144,28 @@ class ReceiptSigner:
 
     def sign(
         self,
-        *,
-        tenant_id: str,
-        agent_id: str,
-        tool: str,
-        operation_hash: str,
-        tool_call_id: str,
+        authorization: Authorization,
         request: RequestBinding | None = None,
+        *,
+        lookup: bool = False,
+        ttl_seconds: float = RECEIPT_TTL_SECONDS,
     ) -> str:
-        """``request`` binds the receipt to the HTTP request the gateway is about to send."""
+        """The receipt for ``authorization``: for the request the gateway is about to send, or,
+        without one, for the agent to present itself (``authorize_only``)."""
         now = int(time.time())
+        mode: Mode = "authorize_only" if request is None else "lookup" if lookup else "execute"
         payload: dict[str, object] = {
-            "tid": tenant_id,
-            "agt": agent_id,
-            "tool": tool,
-            "op": operation_hash,
-            "tc": tool_call_id,
-            "iat": now,
-            "exp": now + RECEIPT_TTL_SECONDS,
+            "v": RECEIPT_VERSION,
+            "mod": mode,
             "kid": self.key_id,
+            "iat": now,
+            "exp": now + int(min(max(ttl_seconds, 1), RECEIPT_TTL_SECONDS)),
+            **authorization.claims(),
+            **(_UNBOUND if request is None else request.claims()),
         }
-        if request is not None:
-            payload |= request.claims()
+        return self.sign_claims(payload)
+
+    def sign_claims(self, payload: dict[str, object]) -> str:
         body = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
         sig = self.private_key.sign(body)
         return base64.urlsafe_b64encode(body).decode() + "." + base64.urlsafe_b64encode(sig).decode()
@@ -104,10 +175,12 @@ def verify_receipt(
     receipt: str,
     public_key: Ed25519PublicKey,
     *,
-    operation_hash: str,
+    authorization: Authorization,
     request: RequestBinding | None = None,
 ) -> dict[str, object]:
-    """Reference check; with ``request``, the receipt must be bound to exactly that request."""
+    """Reference check of every claim: the receipt must state exactly ``authorization`` and, with
+    ``request``, be bound to exactly that request. (What a resource checks is in
+    ``honeybee_demo/receipts.py``, which uses nothing of Honeybee.)"""
     body_b64, _, sig_b64 = receipt.partition(".")
     body = base64.urlsafe_b64decode(body_b64)
     try:
@@ -115,11 +188,13 @@ def verify_receipt(
     except InvalidSignature as exc:
         raise ValueError("invalid receipt signature") from exc
     payload: dict[str, object] = json.loads(body)
-    if payload.get("op") != operation_hash:
-        raise ValueError("receipt is for a different operation")
+    if payload.get("v") != RECEIPT_VERSION:
+        raise ValueError("unknown receipt version")
     exp = payload.get("exp")
     if not isinstance(exp, int) or exp < time.time():
         raise ValueError("receipt expired")
-    if request is not None and any(payload.get(k) != v for k, v in request.claims().items()):
-        raise ValueError("receipt is for a different request")
+    expected = authorization.claims() | (_UNBOUND if request is None else request.claims())
+    different = sorted(k for k, v in expected.items() if k not in payload or payload[k] != v)
+    if different:
+        raise ValueError(f"receipt is for something else: {', '.join(different)}")
     return payload

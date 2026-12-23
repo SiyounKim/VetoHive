@@ -53,6 +53,7 @@ class Services:
     response: Any = None  # honeybee.response.ResponseEngine
     webhooks: Any = None  # honeybee.webhooks.WebhookDispatcher
     outbox: Any = None  # honeybee.outbox.EventOutbox: delivers committed events to the bus
+    open_calls: Any = None  # honeybee.gateway.outcomes.OpenCalls
     llm: ProviderRegistry = field(default_factory=ProviderRegistry)  # configured LLM providers
     # Tracing: a no-op unless otel_endpoint is set (honeybee.telemetry); flushed in aclose().
     tracer: Tracer = field(default_factory=NoOpTracer)
@@ -142,6 +143,7 @@ class Services:
 
         Committed events reach them through the transactional outbox (RR-11).
         """
+        from honeybee.gateway.outcomes import OpenCalls
         from honeybee.outbox import EventOutbox
         from honeybee.plugins import enabled_modules
         from honeybee.response import CONSUMER, ResponseEngine
@@ -163,6 +165,7 @@ class Services:
             module.install(self)
         self.outbox = EventOutbox(self)
         self.db.on_committed_events = self.outbox.deliver
+        self.open_calls = OpenCalls(self)
 
     @property
     def api_key_pepper(self) -> str:
@@ -172,7 +175,9 @@ class Services:
         return f"tenant:{tenant_id}:delegation"
 
     async def aclose(self) -> None:
-        if self.outbox is not None:  # first: its worker delivers to the webhook queue
+        if self.open_calls is not None:
+            await self.open_calls.aclose()
+        if self.outbox is not None:  # before the webhooks: its worker delivers to their queue
             await self.outbox.aclose()
         if self.webhooks is not None:
             await self.webhooks.aclose()

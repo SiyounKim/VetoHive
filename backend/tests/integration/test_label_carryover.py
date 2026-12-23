@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import itertools
 import uuid
 from datetime import datetime, timedelta
 from typing import Any
@@ -72,8 +73,14 @@ async def reads_both(client: httpx.AsyncClient, agent: AgentInfo, session: str) 
         assert r.status_code == 200, r.text
 
 
+_numbers = itertools.count(1)
+
+
 async def outcome(client: httpx.AsyncClient, agent: AgentInfo, tool: str, **kw: Any) -> tuple[int, list[str]]:
-    r = await call(client, agent, tool, MAIL if tool == "email.send" else NOTE, **kw)
+    """What the gateway does with one more mail or note, never the same one twice."""
+    n = next(_numbers)
+    mail, note = MAIL | {"subject": f"Summary {n}"}, {"text": f"{NOTE['text']} (note {n})"}
+    r = await call(client, agent, tool, mail if tool == "email.send" else note, **kw)
     return r.status_code, codes(r)
 
 

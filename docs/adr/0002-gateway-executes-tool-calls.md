@@ -1,6 +1,7 @@
 # ADR-0002: The gateway executes tool calls (credential brokering)
 
-**Status:** Accepted · **Date:** 2026-12-14 · **Amended:** 2026-12-16 (H1)
+**Status:** Accepted · **Date:** 2026-12-14 · **Amended:** 2026-12-16 (H1); extended by
+[ADR-0013](0013-receipts-state-the-whole-decision.md) (2026-12-23)
 
 ## Context
 Two integration patterns exist:

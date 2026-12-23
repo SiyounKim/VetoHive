@@ -266,6 +266,10 @@ class Tool(Base):
     execution_mode: Mapped[str] = mapped_column(String(16), default="execute")
     connector: Mapped[dict[str, Any]] = mapped_column(default=dict)
     egress_allowed_domains: Mapped[list[str]] = mapped_column(default=list)
+    # Never the same operation twice by mistake (honeybee.gateway.duplicates).
+    requires_idempotency_key: Mapped[bool] = mapped_column(Boolean, default=False)
+    duplicate_protection: Mapped[bool] = mapped_column(Boolean, default=True)
+    identity_arguments: Mapped[list[str]] = mapped_column(default=list)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     is_decoy: Mapped[bool] = mapped_column(Boolean, default=False)
     definition_hash: Mapped[str] = mapped_column(String(64))
@@ -375,7 +379,16 @@ class ToolCall(Base):
         _check_in("decision", ("allow", "deny", "require_approval"), "decision"),
         _check_in(
             "status",
-            ("denied", "pending_approval", "executing", "executed", "failed", "authorized", "rejected"),
+            (
+                "denied",
+                "pending_approval",
+                "executing",
+                "executed",
+                "failed",
+                "authorized",
+                "rejected",
+                "unknown",
+            ),
             "status",
         ),
         Index("ix_tool_calls_tenant_created", "tenant_id", "created_at"),
@@ -388,6 +401,24 @@ class ToolCall(Base):
             "idempotency_key_sha256",
             unique=True,
             postgresql_where=text("idempotency_key_sha256 IS NOT NULL"),
+        ),
+        # What the job in ``honeybee.gateway.outcomes`` looks through: calls without an outcome yet,
+        # and calls of unknown outcome that it is due to ask the resource about.
+        Index("ix_tool_calls_executing", "created_at", postgresql_where=text("status = 'executing'")),
+        Index("ix_tool_calls_lookup", "next_lookup_at", postgresql_where=text("status = 'unknown'")),
+        # Earlier calls of the same operation; and at most one of them may be without a known outcome.
+        Index(
+            "ix_tool_calls_effect",
+            "tenant_id",
+            "effect_sha256",
+            postgresql_where=text("effect_sha256 IS NOT NULL"),
+        ),
+        Index(
+            "uq_tool_calls_open_operation",
+            "tenant_id",
+            "effect_sha256",
+            unique=True,
+            postgresql_where=text("status IN ('executing', 'unknown') AND effect_sha256 IS NOT NULL"),
         ),
     )
 
@@ -419,6 +450,9 @@ class ToolCall(Base):
     upstream_status: Mapped[int | None] = mapped_column(SmallInteger)
     # Digest of the key the agent sent; only on calls let through (see the unique index above).
     idempotency_key_sha256: Mapped[str | None] = mapped_column(String(64))
+    # The operation, whoever asks for it: digest of the tool and its identifying arguments. Only for
+    # tools that can change something and have duplicate protection (honeybee.gateway.duplicates).
+    effect_sha256: Mapped[str | None] = mapped_column(String(64))
     output_sha256: Mapped[str | None] = mapped_column(String(64))
     output_findings_count: Mapped[int] = mapped_column(Integer, default=0)
     output_quarantined: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -426,6 +460,13 @@ class ToolCall(Base):
     upstream_latency_ms: Mapped[float | None] = mapped_column(Float)
     created_at: Mapped[datetime] = _created()
     completed_at: Mapped[datetime | None]
+    # A call of unknown outcome was compared with the resource's own records (RR-25): by the gateway,
+    # which asks the resource a few times when the tool says how, or by an operator.
+    lookup_attempts: Mapped[int] = mapped_column(SmallInteger, default=0)
+    next_lookup_at: Mapped[datetime | None]
+    reconciled_at: Mapped[datetime | None]
+    reconciled_by: Mapped[str | None] = mapped_column(String(320))  # e-mail address, or system:lookup
+    reconciliation_note: Mapped[str | None] = mapped_column(Text)
 
 
 class Approval(Base):

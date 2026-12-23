@@ -1,6 +1,12 @@
 # ADR-0011: Record the outcome before the answer, and idempotency keys for retries
 
-**Status:** Accepted · **Date:** 2026-12-22
+**Status:** Accepted, partly replaced by [ADR-0014](0014-unknown-outcomes-are-reconciled.md) ·
+**Date:** 2026-12-22
+
+> **Changed by ADR-0014 (2026-12-23).** A 5xx, a timeout or a broken connection is no longer `failed`
+> but `unknown`. `failed` promises that the call had no effect and gives its key back. A call no longer
+> stays `executing`: it becomes `unknown` after five minutes, and is looked up or reconciled. A repeated
+> operation is recognized without a key, too. The text below is the decision as it was made.
 
 ## Context
 RR-24 and RR-25 in the [threat model](../threat-model.md), both shown by the M9 reliability

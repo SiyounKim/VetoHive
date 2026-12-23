@@ -295,6 +295,8 @@ value wins).
 | `deny_at_risk` | `critical` | Deny any call whose detected risk reaches this level; `null` turns it off |
 | `approval_at_risk` | `high` | At this detected risk, calls to any tool whose `side_effect` is not `none` (reads included) need approval; `null` turns it off |
 | `restricted_mode_requires_approval` | `true` | Agents in restricted mode need approval for `write` and `irreversible` calls |
+| `duplicate_operation_action` | `require_approval` | What happens to an operation that has just been carried out, whichever agent asks for it again: `require_approval` or `deny` ([api.md](api.md#the-same-operation-twice)). While it is running or its outcome is unknown, a second one is always denied, with either value and with any approval |
+| `duplicate_operation_window_minutes` | `60` | For how long, counted from the moment it was known that the operation ran; 0 to 10,080. `0` turns this off, but not the refusal while the outcome is open |
 | `incomplete_inspection_action` | `require_approval` | When a detector failed or timed out, `write`, `irreversible` and egress calls are held (`require_approval`), refused (`deny`) or, knowingly, allowed (`allow`). Also stops the LLM proxy from forwarding an uninspected prompt (RR-26) |
 | `quarantine_output_at` | `high` | Withhold tool output from the agent at this detected risk; `null` turns it off |
 | `approval_ttl_seconds` | `900` | How long an approval request waits for a person (60 to 86,400) |

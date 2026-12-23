@@ -67,7 +67,7 @@ Validation errors (`422 validation_error`) add `details`, a list of `{"loc", "ty
 submitted values are never echoed, since they may hold secrets. An unexpected failure returns
 `500 internal_error` with the message "Check the tool-call log before retrying", because the
 operation may already have run. A tool call sent with an idempotency key can instead be sent
-again with the same key: the retry never reaches the resource a second time
+again with the same key: the retry does not reach the resource while the first call may have run
 ([Idempotency](#idempotency), RR-25 in [threat-model.md](threat-model.md)).
 
 Gateway decisions are not errors: a denied tool call is `403` with a decision body (below).
@@ -167,17 +167,20 @@ Responses:
 | `200` | `allow` / `authorized` | For tools registered with `execution_mode: authorize_only`: `receipt` (signed, 120 s) and `operation_hash`. The agent runs the operation itself and the resource verifies the receipt |
 | `202` | `require_approval` / `pending_approval` | `approval`: `id`, `expires_at`, `poll` (the URL to poll) |
 | `400` | — | `error.code` `invalid_idempotency_key` |
+| `400` | `deny` / `denied` | `error.code` `idempotency_key_required`: this tool is only called with a key ([Idempotency](#idempotency)) |
 | `403` | `deny` / `denied` | `reasons` (coarse in production) |
 | `409` | `allow` / `executing` | A retry whose idempotency key belongs to a call that has not finished, and `Retry-After` |
+| `409` | `deny` / `denied` | `error.code` `operation_in_doubt` (with `Retry-After: 30`) or `duplicate_operation`: the same operation is running, may have run or has run ([The same operation twice](#the-same-operation-twice)) |
 | `422` | — | `error.code` `idempotency_key_reused`: the key belongs to another operation |
 | `429` | — | `error.code` `rate_limited` (with `scope`) or `approval_queue_full`, and `Retry-After` |
-| `502` | `allow` / `failed` | The protected resource did not complete the request: it could not be reached, gave no answer in time, or answered 5xx. `error.code` says which (for example `upstream_unreachable`, `upstream_timeout`, `upstream_error`) |
+| `502` | `allow` / `failed` | The call certainly had no effect: it never reached the resource, or it could not have changed anything (a read without an answer). `error.code` says why (for example `upstream_unreachable`). It may be sent again, with the same idempotency key |
+| `502` | `allow` / `unknown` | The call was sent and may or may not have had its effect: the resource answered 5xx, gave no answer in time or broke off (`upstream_error`, `upstream_timeout`, `upstream_connection_lost`). With `Retry-After: 30`. The gateway finds out what happened and does not send it again until then ([Outcomes nobody knows](#outcomes-nobody-knows)) |
 
 Every response carries `request_id`, and every answer about a call its `tool_call_id`; a
 request turned away before any decision (`400`, `422`, a `rate_limited` `429`) has none.
 Outside production, `reasons` and `risk` are detailed. When a resource is called, the gateway
-attaches `X-Honeybee-Receipt`: a receipt bound to the method, request target and body it sends
-([threat-model.md](threat-model.md), T69). Whenever the resource answered, `error` carries its
+attaches `X-Honeybee-Receipt`: what it authorized, signed and bound to the request it sends
+([Decision receipts](#decision-receipts)). Whenever the resource answered, `error` carries its
 HTTP status as `upstream_status`, and the tool-call log keeps it.
 
 To use an approval, poll `GET /v1/gateway/approvals/{approval_id}` until `status` is
@@ -196,11 +199,39 @@ cannot be read (RR-24):
 | answered 2xx, but inspecting the answer failed | `executed`, with `error_code` `output_withheld` | `200` with no `result`: an answer that was not inspected is never handed over. A `MEDIUM` event is raised |
 | answered 401 or 403 | `rejected`, `upstream_unauthorized` | `200` with no `result`, and a `MEDIUM` `authentication_failure` event: the resource no longer accepts the gateway's credential or receipts, or a request was altered on the way |
 | answered another 3xx or 4xx | `rejected`, `upstream_rejected` | `200` with the answer, when it can be read, as `result`, inspected like any tool output (a refusal can carry an injection) |
-| answered 5xx, gave no answer in time, or could not be reached | `failed` | `502` |
+| answered 5xx, gave no answer in time or broke off, for a tool that can change something | `unknown` | `502`: whether the call ran is not known |
+| did the same, for a tool with `side_effect` `none` or `read` | `failed` | `502`: nothing can have changed |
+| refused the request because it had seen its receipt before (the header `X-Honeybee-Receipt-Error: receipt_replayed`) | `unknown`, `upstream_duplicate_delivery` | `502`: the network delivered the request twice, and the first delivery may have been carried out |
+| was never reached (no connection, no TLS handshake) | `failed` | `502` |
 
-Status `executing` means the call was sent and its outcome is not recorded yet. Each outcome is
-written in its own transaction as soon as the resource answers, before the answer is inspected,
-so a failure while inspecting it no longer turns an operation that happened into an error.
+`202 Accepted` counts as 2xx: the resource took the operation on, and `upstream_status` keeps the
+202. Whether it finishes it is the resource's to say.
+
+Status `executing` means the call was let through and its outcome is not recorded yet. Each
+outcome is written in its own transaction as soon as the resource answers, before the answer is
+inspected, so a failure while inspecting it does not turn an operation that happened into an
+error. When it cannot be recorded, even after three more attempts, the agent gets the resource's
+status with `error.code` `outcome_not_recorded` and without `result`, and the call becomes
+`unknown` after five minutes.
+
+#### Outcomes nobody knows
+
+The gateway never sends a call again on its own, and cannot promise that a resource performs an
+operation exactly once. For a call of status `unknown` it does two things instead: it refuses the
+same operation until the question is settled, and it finds out (RR-25,
+[ADR-0014](adr/0014-unknown-outcomes-are-reconciled.md)):
+
+1. A tool can say how to ask its resource (`outcome_lookup` in the `connector`, see
+   [Tool registration](#tool-registration)). The gateway asks after 5 seconds, and then at growing
+   intervals for a little over a day. "It ran" settles the call as `executed`. "It did not run"
+   settles it as `failed`, but only 210 seconds after the decision, when the request can no
+   longer arrive and be accepted.
+2. Every other call waits for a person: a `MEDIUM` event (`HIGH` for an irreversible tool) of
+   category `outcome_unknown` says so, and `POST /v1/admin/tool-calls/{call_id}/reconcile`
+   records what the resource's own records show.
+
+A call settled as not executed gives back its idempotency key and, while its execution window
+lasts, its approval. The agent may then send it again.
 
 ### Idempotency
 
@@ -218,7 +249,13 @@ same key with every retry:
   approval or rate limited does not bind its key: nothing reached the resource, so the agent
   may repeat it with the same key. Held calls bind the key once they are retried with their
   approval and let through.
+- A tool registered with `requires_idempotency_key` refuses calls without one (`400
+  idempotency_key_required`). `tools/list` and `GET /v1/gateway/tools` say which tools do.
 - Only the key's SHA-256 is stored (`tool_calls.idempotency_key_sha256`).
+- The resource gets an `Idempotency-Key` header with every call that can change something. It is
+  derived from the agent's key (the same for every retry, different for every other agent and
+  tenant, and it does not reveal the agent's key) or, without one, the tool call's id. A resource
+  that performs each key once makes even a request that the network delivered twice harmless.
 
 A call whose key is already bound is not inspected, decided or sent again. It is answered with
 `"replayed": true` and the header `Idempotent-Replayed: true`:
@@ -226,16 +263,63 @@ A call whose key is already bound is not inspected, decided or sent again. It is
 | The bound call | Answer |
 |---|---|
 | is another operation (another tool, other arguments or another delegated user: the operation hash differs) | `422 idempotency_key_reused`. Use a new key for a new call |
-| has not finished, or its process stopped before the outcome was recorded | `409 idempotency_key_in_progress` with status `executing` and `Retry-After: 5`. It is never sent again |
+| has not finished, or its process stopped before the outcome was recorded | `409 idempotency_key_in_progress` with status `executing` and `Retry-After: 5`. It is not sent again |
+| `unknown` | `502` with status `unknown`, its `error` and `Retry-After: 30`, until it is settled |
 | `executed` or `authorized` | `200` with that status, its `tool_call_id` and a `notice`. Its output or receipt is not kept, so it is not returned again |
 | `rejected` | `200` with status `rejected` and its `error` |
-| `failed` | `502` with its `error`. A failed call keeps its key: to try the operation again, send a new key |
 
 Two concurrent calls with one key are serialized: the key is checked again in the decision
 transaction, under a lock on the agent and the key, and a unique index backs it, so only one of
 them reaches the resource. While the agent or its tenant is suspended, or the tenant's kill
 switch is engaged, a call with a bound key is not answered from the key: it goes to the
-policy and is denied. Without a key, a retry is a new call with a new `tool_call_id`.
+policy and is denied. A call that certainly had no effect (`failed`) gives its key back, so the
+same key can be used to try again. Without a key, a retry is a new call with a new
+`tool_call_id`.
+
+#### The same operation twice
+
+An idempotency key protects only an agent that sends it, and sends the same one again. A model
+that is told of a timeout tends to call the tool again as if nothing had happened, two agents may
+pick up the same ticket, and planted text can ask for a payment to be repeated. So for every tool
+that can change something, the gateway also recognizes the operation itself: the tool and its
+arguments (or those named in `identity_arguments`), across all agents, users, sessions and keys
+of the tenant.
+
+| An earlier call of the same operation | The new call |
+|---|---|
+| is running, or its outcome is unknown | is denied: `409 operation_in_doubt`. An approval does not change that |
+| was carried out, and this became known within `duplicate_operation_window_minutes` (60 by default) | is held for approval with the reason `duplicate_operation`, or refused with `409`, as the policy's `duplicate_operation_action` says ([policy-language.md](policy-language.md#settings)). The approver sees the earlier calls. An approval given before the operation was carried out no longer counts (`403 approval_outdated`) |
+| was refused by the resource, or had no effect | is decided as if the earlier one had not been made |
+
+A tool whose operations are meant to be repeated turns this off with `duplicate_protection:
+false`.
+
+### Decision receipts
+
+With every call it sends, the gateway sends a receipt in `X-Honeybee-Receipt`: Ed25519-signed
+claims that state what it authorized. A resource that checks it does not have to trust the
+network, its own service credential or the agent. The claims (version 2,
+[ADR-0013](adr/0013-receipts-state-the-whole-decision.md)):
+
+| Claims | State |
+|---|---|
+| `tid`, `agt`, `usr` | Tenant, agent, and the delegated user as a SHA-256 digest |
+| `tool`, `res`, `arg`, `op` | Tool, and digests of the resource name, of the arguments (over their RFC 8785 form) and of the operation |
+| `pol`, `poh`, `apr` | The policy version that decided and its digest, and the approval used |
+| `ori`, `mth`, `pth`, `bdy`, `key` | The request itself: scheme, host and port; method; digests of path and query and of the body; the idempotency key sent along |
+| `tc`, `iat`, `exp` | The tool call, and the time during which the receipt is valid: as long as the request may take, plus 30 seconds for clocks that differ, at most 120 seconds |
+| `v`, `kid`, `mod` | Format version, signing key, and what the receipt is for: `execute`, `authorize_only` or `lookup` (the gateway's own question about an outcome) |
+
+Every claim is always present, `null` where it does not apply. The resource gets the clear values
+in headers next to the receipt: `X-Honeybee-Agent`, `X-Honeybee-Tool-Call`, `X-Honeybee-User`
+(percent-encoded where needed) and `Idempotency-Key`. They count only once they match the claims.
+
+The resource verifies the signature with the key from `GET /v1/gateway/receipt-keys`, compares
+every claim with the request it received and with what it is about to do, and accepts each receipt
+once. `backend/src/honeybee_demo/receipts.py` is a complete verifier without Honeybee code. When a
+resource refuses a receipt it should answer 401 or 403 with the header
+`X-Honeybee-Receipt-Error`, set to the reason: with `receipt_replayed` the gateway knows that its
+request arrived twice, and does not record the call as refused.
 
 ### `POST /v1/llm/chat`
 
@@ -289,7 +373,8 @@ JSON-RPC 2.0 over the MCP Streamable HTTP transport, with JSON responses (no eve
   returns `isError: true` with the approval id in `_meta["honeybee/approval_id"]`; repeat the
   call with the same arguments and that `_meta` key once a person approves it. A justification
   goes in `_meta["honeybee/justification"]`, an idempotency key in
-  `_meta["honeybee/idempotency_key"]` ([Idempotency](#idempotency)). Every result names the
+  `_meta["honeybee/idempotency_key"]` ([Idempotency](#idempotency)); a listed tool that needs one
+  says so in `_meta["honeybee/requires_idempotency_key"]`. Every result names the
   decision in `_meta` (`honeybee/tool_call_id`, `honeybee/decision`, `honeybee/status`,
   `honeybee/content_trust`, `honeybee/upstream_status`, `honeybee/replayed` and so on); an
   object result is also returned as `structuredContent`. Denials, refusals by the resource
@@ -384,7 +469,11 @@ The body of `POST /v1/admin/tools`:
 | `required_user_permission` | A user permission (from `user_roles`) the delegated end user must hold |
 | `resource_template` | How to name the resource from the arguments, for resource patterns, e.g. `customer:{customer_id}` |
 | `execution_mode` | `execute` (the gateway calls the resource) or `authorize_only` (the gateway returns a receipt) |
-| `connector` | `{"type": "http", "method", "url", "query", "auth": {"type": "bearer" \| "header", "secret"}, "headers"}`. Placeholders are allowed only in the URL path and must be declared arguments; credentials only through connector secrets; redirects are not followed. Also `mock` and `builtin` for tests and demos |
+| `connector` | `{"type": "http", "method", "url", "query", "auth": {"type": "bearer" \| "header", "secret"}, "headers", "outcome_lookup"}`. Placeholders are allowed only in the URL path and must be declared arguments; credentials only through connector secrets; redirects are not followed. Also `mock` and `builtin` for tests and demos |
+| `connector.outcome_lookup` | How the gateway asks the resource what became of a call without an answer: `url` (same scheme, host and port as the connector's, with `{idempotency_key}` or `{tool_call_id}` in it), `field` (a field of the JSON answer), `executed` and `not_executed` (its values that mean yes and no), and `not_found`: what a 404 means, `unknown` (default) or `not_executed`. Use `not_executed` only for a resource that records every operation when it performs it, and checks the receipt's expiry |
+| `requires_idempotency_key` | `true`: calls without an idempotency key are refused. For payments and other operations that must not happen twice |
+| `duplicate_protection` | `true` (default): the same operation is not carried out twice by mistake ([The same operation twice](#the-same-operation-twice)). Only for tools that can change something |
+| `identity_arguments` | The arguments that make two calls the same operation; empty (default): all of them. Name them when others only describe it, such as a `reason` |
 | `egress_allowed_domains` | Expected destination domains (`*.example.com` allowed). A destination outside them raises a data-exfiltration finding, medium in a tainted session. This is a detection signal; to block, write a `deny` rule with `domain_not_in` ([policy-language.md](policy-language.md)) |
 | `is_decoy` | Marks a decoy. Use `POST /v1/admin/deception/decoy-tools` instead, which also generates the definition |
 | `acknowledge_description_findings` | Without it, a tool whose description scan reaches medium risk is registered disabled |
@@ -396,7 +485,7 @@ Investigation, approvals and reporting for the dashboard and the SOC.
 | Route | Permission | Purpose |
 |---|---|---|
 | `GET /v1/admin/approvals` | `approvals:read` | Approvals; filters `status`, `agent_id` |
-| `GET /v1/admin/approvals/{approval_id}` | `approvals:read` | One approval, with the operation, the evidence and the untrusted justification |
+| `GET /v1/admin/approvals/{approval_id}` | `approvals:read` | One approval, with the operation, the evidence, the untrusted justification and the recent calls of the same operation (`earlier_calls`) |
 | `POST /v1/admin/approvals/{approval_id}/decision` | `approvals:decide` | Approve or deny (`{"approve": true, "note"}`). Approving opens the execution window (`approval_execute_window_seconds`). A person cannot approve an operation requested on their own behalf unless the policy sets `allow_self_approval` (T22) |
 | `POST /v1/admin/approvals/{approval_id}/cancel` | `approvals:decide` | Cancel a pending approval, with a reason |
 | `GET /v1/admin/events` | `events:read` | Security events; filters `min_severity`, `category`, `event_type`, `agent_id`, `status`, `since`, `until` |
@@ -404,7 +493,8 @@ Investigation, approvals and reporting for the dashboard and the SOC.
 | `GET /v1/admin/events/{event_id}` | `events:read` | One event with its masked evidence |
 | `PATCH /v1/admin/events/{event_id}` | `events:write` | Triage status (`new`, `acknowledged`, `resolved`, `false_positive`) and a note |
 | `GET /v1/admin/tool-calls` | `tool_calls:read` | Decision log; filters `agent_id`, `decision`, `status`, `tool` |
-| `GET /v1/admin/tool-calls/{call_id}` | `tool_calls:read` | One decision: reasons, rule ids, risk, redacted arguments, latency |
+| `GET /v1/admin/tool-calls/{call_id}` | `tool_calls:read` | One decision: reasons, rule ids, risk, redacted arguments, latency; for a call without a known outcome also the key the resource was sent (`resource_idempotency_key`) and the next lookup, and afterwards who settled it and how (`reconciliation`) |
+| `POST /v1/admin/tool-calls/{call_id}/reconcile` | `tool_calls:reconcile` | Settle a call of status `unknown` with what the resource's own records show: `{"outcome": "executed" \| "not_executed", "note"}`. Nothing is sent. `409 outcome_not_open` for any other call; `409 outcome_not_settled` for `not_executed` in the first 210 seconds, while the request could still arrive |
 | `GET /v1/admin/llm-requests` | `llm_requests:read` | LLM proxy log; filters `agent_id`, `outcome`, `provider` |
 | `GET /v1/admin/agents/{agent_id}/sessions` | `agents:read` | An agent's information-flow sessions and their labels, and `carried_over`: which labels and classifications count in its other sessions now, each with `until`, under the active policy's window (`window_minutes`, `signed_sessions`) |
 | `GET /v1/admin/audit` | `audit:read` | The tamper-evident audit log; filters `action`, `actor_id` |
@@ -480,7 +570,7 @@ the dashboard hiding a control is a convenience only.
 | Role | Permissions |
 |---|---|
 | `admin` | All permissions (`*`) |
-| `security_analyst` | Read access, plus `events:write`, `incidents:write`, `audit:read`, `agents:suspend`, `keys:revoke`, `grants:revoke`, `tenant:kill_switch`, `response:decide` |
+| `security_analyst` | Read access, plus `events:write`, `incidents:write`, `audit:read`, `agents:suspend`, `keys:revoke`, `grants:revoke`, `tenant:kill_switch`, `response:decide`, `tool_calls:reconcile` |
 | `approver` | `approvals:read`, `approvals:decide`, `agents:read`, `tools:read`, `events:read` |
 | `policy_author` | Read access, plus `policies:write`, `policies:simulate` |
 | `agent_manager` | Read access, plus `agents:write`, `keys:write`, `keys:revoke`, `tools:write`, `grants:write`, `grants:revoke` |

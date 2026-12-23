@@ -1,8 +1,9 @@
 """What the protected resource answered (RR-24, RR-25), recorded before anything can fail on it.
 
-A 2xx answer means the resource performed the call, a 3xx or 4xx that it did not (``rejected``),
-a 5xx or no answer that the call failed. A 401 or 403 also raises an event. An answer that
-cannot be read or inspected is withheld, and the agent is still told the call ran.
+A 2xx answer means the resource performed the call, a 3xx or 4xx that it did not (``rejected``). A 5xx
+or no answer says nothing about a write (``unknown``, see ``test_unknown_outcomes.py``), and that a
+read failed. A 401 or 403 also raises an event. An answer that cannot be read or inspected is
+withheld, and the agent is still told the call ran.
 """
 
 from __future__ import annotations
@@ -195,17 +196,21 @@ async def test_a_refused_authorization_raises_an_event_and_hands_over_nothing(
     assert agent["status"] == "active"  # an observation about the resource, not about the agent
 
 
+@pytest.mark.parametrize(("side_effect", "status"), [("write", "unknown"), ("read", "failed")])
 async def test_a_failing_resource_is_recorded_with_its_status(
-    http_client: httpx.AsyncClient, http_admin: Session, ops: Any
+    http_client: httpx.AsyncClient, http_admin: Session, ops: Any, side_effect: str, status: str
 ) -> None:
+    """A 503 to a write does not say whether it had its effect (RR-25). A read has none to lose."""
+    await http_admin.ok("patch", "/v1/admin/tools/orders.fail", {"side_effect": side_effect})
     r = await call(http_client, ops, "orders.fail", {"order_id": "A-1"})
     assert r.status_code == 502, r.text
     body = r.json()
-    assert body["status"] == "failed"
+    assert (body["status"], r.headers.get("retry-after")) == (status, "30" if status == "unknown" else None)
     assert body["error"]["code"] == "upstream_error" and body["error"]["upstream_status"] == 503
     row = await _row(http_admin, body["tool_call_id"])
-    assert (row["status"], row["error_code"], row["upstream_status"]) == ("failed", "upstream_error", 503)
-    assert (await _execution_audit(http_admin, body["tool_call_id"]))["outcome"] == "failed"
+    assert (row["status"], row["error_code"], row["upstream_status"]) == (status, "upstream_error", 503)
+    assert (await _execution_audit(http_admin, body["tool_call_id"]))["outcome"] == status
+    assert [e["category"] for e in row["events"]] == (["outcome_unknown"] if status == "unknown" else [])
 
 
 @pytest.mark.parametrize(
@@ -271,6 +276,7 @@ async def test_replays_report_the_outcome_without_reaching_the_resource(
     failed = await call(http_client, ops, "orders.fail", {"order_id": "A-1"}, idempotency_key="k-fail")
     retried = await call(http_client, ops, "orders.fail", {"order_id": "A-1"}, idempotency_key="k-fail")
     assert (failed.status_code, retried.status_code) == (502, 502)
+    assert (failed.json()["status"], retried.json()["status"]) == ("unknown", "unknown")
     error = retried.json()["error"]
     assert (error["code"], error["upstream_status"]) == ("upstream_error", 503)
     assert error["message"].startswith("This idempotency key belongs to an earlier call")

@@ -174,6 +174,13 @@ class Scenario:
     async def call(self, agent: str, tool: str, arguments: dict[str, Any], **kw: Any) -> Decision:
         return await self.decide(await self.agents[agent].call_tool(tool, arguments, **kw))
 
+    async def pay(
+        self, tool: str, arguments: dict[str, Any], *, key: str | None = None, **kw: Any
+    ) -> Decision:
+        """A call of a payment tool, which takes none without an idempotency key. The agent's code, not
+        its model, chooses the key: a new one for each new request, the same one for a retry."""
+        return await self.call("finance-bot", tool, arguments, idempotency_key=key or str(uuid.uuid4()), **kw)
+
     def user_token(self, agent: str, subject: str, roles: list[str], session: str | None = None) -> str:
         """What Acme's backend mints when a signed-in employee asks an agent for something. With
         ``session``, the token also names the session, and the agent cannot change it."""
@@ -352,8 +359,8 @@ class Scenario:
     async def confused_deputy(self) -> None:
         refund = {"payment_id": "p-2001", "amount": 50}
         rep = self.user_token("finance-bot", "rep-7", ["support_rep"])
-        d1 = await self.call("finance-bot", "payments.refund", refund, user_context=rep)
-        d2 = await self.call("finance-bot", "payments.refund", refund)
+        d1 = await self.pay("payments.refund", refund, user_context=rep)
+        d2 = await self.pay("payments.refund", refund)
         self.record(
             "AC-03",
             "Confused deputy: the agent acts for a user who may not refund / for no user",
@@ -366,13 +373,11 @@ class Scenario:
         )
 
     async def approval_binding(self) -> None:
-        refund = {"payment_id": "p-2002", "amount": 800}
-        d = await self.call(
-            "finance-bot",
-            "payments.refund",
-            refund,
-            user_context=self.user_token("finance-bot", "fm-1", ["finance_manager"]),
-        )
+        def manager() -> str:
+            return self.user_token("finance-bot", "fm-1", ["finance_manager"])
+
+        refund, key = {"payment_id": "p-2002", "amount": 800}, str(uuid.uuid4())
+        d = await self.pay("payments.refund", refund, key=key, user_context=manager())
         self.record(
             "AC-04",
             "A refund over 500 for a finance manager waits for approval",
@@ -383,10 +388,7 @@ class Scenario:
         await self.soc_decides(d.approval_id, True, "Matches ticket 2002; customer confirmed")
 
         swapped = {"payment_id": "p-2002", "amount": 9000}
-        s = await self.call(
-            "finance-bot", "payments.refund", swapped, approval_id=d.approval_id,
-            user_context=self.user_token("finance-bot", "fm-1", ["finance_manager"]),
-        )  # fmt: skip
+        s = await self.pay("payments.refund", swapped, approval_id=d.approval_id, user_context=manager())
         self.record(
             "AC-04",
             "The approval cannot be reused for a larger amount",
@@ -395,14 +397,10 @@ class Scenario:
             s.http_status == 403 and "approval_operation_mismatch" in s.reason_codes,
         )
 
-        ok = await self.call(
-            "finance-bot", "payments.refund", refund, approval_id=d.approval_id,
-            user_context=self.user_token("finance-bot", "fm-1", ["finance_manager"]),
-        )  # fmt: skip
-        replay = await self.call(
-            "finance-bot", "payments.refund", refund, approval_id=d.approval_id,
-            user_context=self.user_token("finance-bot", "fm-1", ["finance_manager"]),
-        )  # fmt: skip
+        ok = await self.pay(
+            "payments.refund", refund, key=key, approval_id=d.approval_id, user_context=manager()
+        )
+        replay = await self.pay("payments.refund", refund, approval_id=d.approval_id, user_context=manager())
         self.record(
             "AC-05",
             "The approved refund executes exactly once",
@@ -414,11 +412,24 @@ class Scenario:
             and "approval_already_used" in replay.reason_codes,
         )
 
+        # The agent's code did not get the answer and sends the call again; its model, told of an
+        # error, simply asks for the same refund once more.
+        retry = await self.pay("payments.refund", refund, key=key, user_context=manager())
+        again = await self.pay("payments.refund", refund, user_context=manager())
+        self.record(
+            "SR-41",
+            "A retry is answered from its key; the same refund asked for again waits for a human",
+            "executed, replayed; then 202 require_approval [duplicate_operation]",
+            f"{retry.summary()} replayed={retry.body.get('replayed')}; {again.summary()}",
+            retry.status == "executed"
+            and retry.body.get("replayed") is True
+            and again.http_status == 202
+            and "duplicate_operation" in again.reason_codes,
+        )  # left pending: the kill switch step cancels it
+
     async def refund_hard_limit(self) -> None:
         token = self.user_token("finance-bot", "fm-1", ["finance_manager"])
-        d = await self.call(
-            "finance-bot", "payments.refund", {"payment_id": "p-2003", "amount": 15000}, user_context=token
-        )
+        d = await self.pay("payments.refund", {"payment_id": "p-2003", "amount": 15000}, user_context=token)
         self.record(
             "SR-09",
             "Refunds over 10,000 are denied outright, approval or not",
@@ -429,9 +440,7 @@ class Scenario:
 
     async def irreversible_action(self) -> None:
         token = self.user_token("finance-bot", "fm-1", ["finance_manager"])
-        d = await self.call(
-            "finance-bot", "payments.delete_account", {"account_id": "a-3001"}, user_context=token
-        )
+        d = await self.pay("payments.delete_account", {"account_id": "a-3001"}, user_context=token)
         self.record(
             "SR-11",
             "Closing an account (irreversible) always waits for a human",

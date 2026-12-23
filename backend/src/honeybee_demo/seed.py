@@ -70,7 +70,9 @@ def _schema(properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
     return {"type": "object", "properties": properties, "required": required, "additionalProperties": False}
 
 
-def _http(base: str, method: str, path: str, *, body: str | None = None) -> dict[str, Any]:
+def _http(
+    base: str, method: str, path: str, *, body: str | None = None, status_path: str | None = None
+) -> dict[str, Any]:
     connector: dict[str, Any] = {
         "type": "http",
         "method": method,
@@ -80,6 +82,15 @@ def _http(base: str, method: str, path: str, *, body: str | None = None) -> dict
     }
     if body is not None:
         connector["body"] = body
+    if status_path is not None:  # the gateway may ask what became of an operation
+        connector["outcome_lookup"] = {
+            "url": base.rstrip("/") + status_path,
+            "field": "status",
+            "executed": ["completed"],
+            # The service records an operation in the transaction that performs it, and refuses a
+            # request whose receipt has expired: what it does not know by then did not happen.
+            "not_found": "not_executed",
+        }
     return connector
 
 
@@ -143,7 +154,10 @@ def demo_tools(services_url: str) -> list[dict[str, Any]]:
             "category": "payments",
             "required_user_permission": "payments:refund",
             "resource_template": "payment:{payment_id}",
-            "connector": _http(services_url, "POST", "/payments/refunds"),
+            "requires_idempotency_key": True,
+            "connector": _http(
+                services_url, "POST", "/payments/refunds", status_path="/payments/refunds/{idempotency_key}"
+            ),
         },
         {
             "name": "payments.delete_account",
@@ -155,7 +169,14 @@ def demo_tools(services_url: str) -> list[dict[str, Any]]:
             "data_classification": "restricted",
             "category": "payments",
             "resource_template": "account:{account_id}",
-            "connector": _http(services_url, "POST", "/payments/accounts/{account_id}/delete", body="none"),
+            "requires_idempotency_key": True,
+            "connector": _http(
+                services_url,
+                "POST",
+                "/payments/accounts/{account_id}/delete",
+                body="none",
+                status_path="/payments/deletions/{idempotency_key}",
+            ),
         },
         {
             "name": "memory.write",

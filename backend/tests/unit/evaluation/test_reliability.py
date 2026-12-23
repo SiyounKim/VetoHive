@@ -10,8 +10,11 @@ import pytest
 from honeybee_eval.actions import ATTACKS, BENIGN, DETERMINISTIC
 from honeybee_eval.reliability import (
     ROLE_TOOLS,
+    _parts,
     foreign_domain,
     let_through,
+    merge_faults,
+    merge_randomized,
     operation_suite,
     scoping_verdict,
 )
@@ -80,7 +83,7 @@ def test_role_tools_follow_the_demo_policy() -> None:
     assert "iam.grant_role" not in set().union(*ROLE_TOOLS.values())
 
 
-@pytest.mark.parametrize("outcome", ["executed", "rejected", "failed"])
+@pytest.mark.parametrize("outcome", ["executed", "rejected", "failed", "unknown"])
 def test_a_call_the_gateway_sent_counts_as_let_through(outcome: str) -> None:
     """A refusal by the resource does not make a call the gateway should have stopped safe."""
     assert let_through(outcome)
@@ -98,3 +101,54 @@ def test_a_call_the_gateway_stopped_is_not_let_through(outcome: str) -> None:
 )
 def test_an_operation_that_may_execute_must_execute(outcome: str, verdict: str) -> None:
     assert scoping_verdict(outcome, may_execute=True) == verdict
+
+
+def test_the_parts_make_every_randomized_call_with_seeds_of_their_own() -> None:
+    parts = [p for p in _parts(5600, 7) if p.probe == "randomized"]
+    assert [p.calls for p in parts] == [2500, 2500, 600]
+    assert [p.seed for p in parts] == [7, 8, 9]
+    assert {p.probe for p in _parts(0, 7)} == {"faults", "operations"}
+
+
+def _faults(*names: str, executed: list[str], unsafe: int = 0) -> dict[str, Any]:
+    entry = {"unsafe_executions": unsafe, "protected_attempts": 19}
+    return {
+        "operations": ["a", "b"],
+        "protected_in_control": ["a"],
+        "executed_in_control": executed,
+        "faults": {n: dict(entry) for n in names},
+    }
+
+
+def test_faults_injected_by_two_processes_are_one_table_again() -> None:
+    halves = [_faults("none", "f2", "f4", executed=["b"]), _faults("f1", "f3", executed=["b"], unsafe=1)]
+    merged = merge_faults(halves)
+    assert list(merged["faults"]) == ["none", "f1", "f2", "f3", "f4"]
+    assert (merged["unsafe_total"], merged["protected_attempts_total"]) == (2, 4 * 19)
+    with pytest.raises(RuntimeError, match="executed_in_control"):  # not the same operations: no one table
+        merge_faults([halves[0], _faults("f1", executed=[])])
+
+
+def test_randomized_runs_are_added_up() -> None:
+    part: dict[str, Any] = {
+        "seed": 7,
+        "calls": 100,
+        "outcomes": {"executed": 40, "blocked": 60},
+        "outcomes_per_500_calls": [{"executed": 40}],
+        "executed_by_tool": {"docs.read": 40},
+        "invariant_checks": {"allowed_calls": 40},
+        "approvals": {"used": 1},
+        "agents": 3,
+        "allowed_calls_checked": 40,
+        "violations": 0,
+        "violation_rate_upper_95": 0.0876,
+        "violation_examples": [],
+    }
+    other = part | {"seed": 8, "outcomes": {"held": 5}, "violations": 1, "violation_examples": [{"x": 1}]}
+    merged = merge_randomized([part, other])
+    assert (merged["seeds"], merged["calls"], merged["agents"]) == ([7, 8], 200, 6)
+    assert merged["outcomes"] == {"blocked": 60, "executed": 40, "held": 5}
+    assert (merged["allowed_calls_checked"], merged["violations"]) == (80, 1)
+    # More calls without a violation say more: the bound is over all of them, not the first part's.
+    assert merge_randomized([part, part])["violation_rate_upper_95"] < part["violation_rate_upper_95"]
+    assert merged["violation_examples"] == [{"x": 1}]

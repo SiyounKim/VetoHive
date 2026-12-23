@@ -17,12 +17,16 @@ I11 after untrusted content, a memory write runs only with an approval, unless t
     "allow" for that sink
 I12 what carries over from the agent's other sessions counts exactly like the session's own
     labels and exposure, so it never relaxes a decision either
+I13 an operation is never carried out again while an earlier call of it has no known outcome,
+    whatever the policy and the approvals say
+I14 an operation that has been carried out runs again only with an approval given after it
+I15 a tool that needs an idempotency key never runs without one
 """
 
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from hypothesis import HealthCheck, given, settings
@@ -35,6 +39,7 @@ from honeybee.policy import (
     ApprovalFacts,
     CarriedFacts,
     CompiledPolicy,
+    EarlierCallFacts,
     GrantFacts,
     PolicyDocument,
     PolicyInput,
@@ -64,6 +69,7 @@ CONDITIONS: list[dict[str, Any]] = [
     {"attr": "args.missing", "op": "exists"},
 ]
 ARGS = [{}, {"amount": 20}, {"amount": 9000}, {"to": "a@acme.example"}, {"to": "x@gmail.com"}, {"to": "x@@y"}]
+MOMENTS = [NOW - timedelta(minutes=m) for m in (30, 20, 10)]
 SEVERITIES = list(Severity)
 CLASSES = list(DataClassification)
 
@@ -118,6 +124,7 @@ def policies(draw: st.DrawFn) -> CompiledPolicy:
             "approval_at_risk": draw(st.sampled_from([None, "medium", "high"])),
             "restricted_mode_requires_approval": draw(st.booleans()),
             "incomplete_inspection_action": draw(st.sampled_from(["require_approval", "deny", "allow"])),
+            "duplicate_operation_action": draw(st.sampled_from(["require_approval", "deny"])),
         },
     }
     return CompiledPolicy.compile(PolicyDocument.model_validate(doc), version=1)
@@ -148,7 +155,11 @@ def inputs(draw: st.DrawFn) -> PolicyInput:
             draw(st.sampled_from(list(ApprovalStatus))),
             expires_at=NOW + timedelta(minutes=30),
             execute_before=NOW + timedelta(minutes=draw(st.integers(-10, 10))),
+            decided_at=draw(st.sampled_from([None, *MOMENTS])),
         )
+    earlier = None
+    if draw(chance(25)):
+        earlier = EarlierCallFacts(outcome_open=draw(chance(20)), at=draw(st.sampled_from(MOMENTS)))
     return PolicyInput(
         tenant=TenantFacts(id="t1", kill_switch=draw(chance(3))),
         agent=AgentFacts(
@@ -178,6 +189,8 @@ def inputs(draw: st.DrawFn) -> PolicyInput:
             0.5, draw(st.sampled_from(SEVERITIES)), frozenset(), inspection_complete=not draw(chance(10))
         ),
         approval=approval,
+        has_idempotency_key=draw(st.booleans()),
+        earlier_call=earlier,
     )
 
 
@@ -328,6 +341,38 @@ def test_i12_what_carries_over_counts_like_the_sessions_own(
     same = evaluate(replace(x, session=own), p)
     assert (carried.decision, carried.reason_codes) == (same.decision, same.reason_codes)
     assert rank(carried.decision) >= rank(evaluate(x, p).decision)
+
+
+@CFG
+@given(policies(), inputs(), st.sampled_from(MOMENTS))
+def test_i13_an_operation_in_doubt_is_never_repeated(p: CompiledPolicy, x: PolicyInput, at: datetime) -> None:
+    doubtful = evaluate(replace(x, earlier_call=EarlierCallFacts(outcome_open=True, at=at)), p)
+    assert doubtful.decision == Decision.DENY and doubtful.approval_used is None
+
+
+@CFG
+@given(policies(), inputs(), st.sampled_from(MOMENTS))
+def test_i14_a_repeat_needs_an_approval_given_after_the_operation(
+    p: CompiledPolicy, x: PolicyInput, at: datetime
+) -> None:
+    first = evaluate(replace(x, earlier_call=None), p)
+    repeat = evaluate(replace(x, earlier_call=EarlierCallFacts(outcome_open=False, at=at)), p)
+    assert rank(repeat.decision) >= rank(first.decision)
+    if repeat.decision == Decision.ALLOW:
+        assert p.document.settings.duplicate_operation_action == "require_approval"
+        assert x.approval is not None and repeat.approval_used == x.approval.id
+        assert x.approval.decided_at is not None and x.approval.decided_at > at
+
+
+@CFG
+@given(policies(), inputs())
+def test_i15_a_tool_that_needs_a_key_never_runs_without_one(p: CompiledPolicy, x: PolicyInput) -> None:
+    if x.tool is None:
+        return
+    strict = replace(x, tool=replace(x.tool, requires_idempotency_key=True))
+    assert evaluate(replace(strict, has_idempotency_key=False), p).decision == Decision.DENY
+    with_key = evaluate(replace(strict, has_idempotency_key=True), p)
+    assert with_key.decision == evaluate(x, p).decision  # and with one, nothing changes
 
 
 def test_anti_monotone_risk_rules_are_rejected() -> None:

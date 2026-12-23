@@ -37,7 +37,7 @@ async def test_connectors_verify_private_ca_certificates_by_name(tmp_path: Path)
     pki = make_pki(tmp_path, "demo-services")
     signed: list[RequestBinding] = []
 
-    def sign(binding: RequestBinding) -> str:
+    def sign(binding: RequestBinding, ttl_seconds: float) -> str:
         signed.append(binding)
         return f"receipt-{len(signed)}"
 
@@ -60,7 +60,8 @@ async def test_connectors_verify_private_ca_certificates_by_name(tmp_path: Path)
             assert seen["host"] == f"demo-services:{port}"
             # The resource got exactly the request the receipt was signed for.
             assert (seen["method"], seen["target"]) == ("POST", "/notes/n%201?mode=a+b")
-            assert signed == [RequestBinding("POST", seen["target"].encode(), seen["body"].encode())]
+            origin = f"https://demo-services:{port}"  # the name, not the address it connected to
+            assert signed == [RequestBinding("POST", seen["target"].encode(), seen["body"].encode(), origin)]
             assert seen["receipt"] == "receipt-1"
 
             # Every call gets a connection (and a certificate check) of its own.
@@ -72,7 +73,7 @@ async def test_connectors_verify_private_ca_certificates_by_name(tmp_path: Path)
             elsewhere = config | {"url": f"https://other-service:{port}/notes/{{note_id}}"}
             with pytest.raises(ConnectorError) as err:
                 await trusted.execute(elsewhere, args, ctx, no_secrets)
-            assert err.value.code == "upstream_unreachable"
+            assert (err.value.code, err.value.sent) == ("upstream_unreachable", False)
         finally:
             await trusted.aclose()
 

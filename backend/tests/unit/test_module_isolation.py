@@ -96,7 +96,7 @@ def test_the_deception_module_cannot_reach_out_or_touch_real_secrets() -> None:
 # ---------------------------------------------------------------------------------------
 
 DEMO = SRC.parent / "honeybee_demo"
-CUSTOMER_SIDE = ("services.py", "data.py", "receipts.py")
+CUSTOMER_SIDE = ("services.py", "data.py", "receipts.py", "ledger.py")
 
 
 def test_the_product_never_imports_the_demo() -> None:

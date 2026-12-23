@@ -9,42 +9,37 @@ C. **Decide** (write): reload state with row locks (session, approval) so the de
    current facts, add behavioural signals, evaluate the deterministic policy, then persist the
    decision, events, approval request, usage and an audit entry atomically.
 D. **Execute** (no transaction): only for ALLOW in ``execute`` mode. The gateway calls the
-   resource with credentials the agent never sees.
-D2. **Settle** (write): record what the resource answered (executed, rejected with its HTTP
-   status, or failed) and audit it, before any post-processing can fail (RR-25). A 401 or 403
-   from the resource raises an event (RR-24).
+   resource with credentials the agent never sees, and with a receipt that binds the decision to
+   the request (:mod:`honeybee.security.receipts`).
+D2. **Settle** (write): record the outcome (executed, rejected, failed or unknown, as defined in
+   :mod:`honeybee.gateway.outcomes`) and audit it, before any post-processing can fail (RR-25). A
+   401 or 403 from the resource raises an event (RR-24), and so does an unknown outcome. A call
+   that never gets here is found and marked ``unknown`` later.
 E. **Record** (write): scan and sanitize the output, update session labels, raise events.
 
 Failure handling is fail-closed: an exception before the decision is committed yields no
 execution; detector failures are recorded and never treated as "safe". After the resource
 answered, a failure to inspect its answer withholds the answer, and the agent is still told
-what happened, never HTTP 500 for a call that ran. An idempotency key makes a retry safe
-(:mod:`honeybee.gateway.idempotency`).
+what happened, never HTTP 500 for a call that ran. No operation is sent twice: an idempotency key
+makes a retry safe (:mod:`honeybee.gateway.idempotency`), and the gateway recognizes a repeated
+operation without one (:mod:`honeybee.gateway.duplicates`).
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any
 
 from opentelemetry.trace import Span
 from sqlalchemy import select
 
-from honeybee.canonical import CanonicalizationError, canonicalize, operation_hash, sha256_canonical
-from honeybee.db.models import (
-    Agent,
-    AgentGrant,
-    AgentSession,
-    Approval,
-    ConnectorSecret,
-    Tenant,
-    Tool,
-    ToolCall,
-)
+from honeybee.canonical import CanonicalizationError, arguments_sha256, canonicalize, operation_hash
+from honeybee.db.models import Agent, AgentGrant, AgentSession, Approval, Tenant, Tool, ToolCall
 from honeybee.detection.base import DetectionContext, RiskAssessment, Surface
 from honeybee.detection.dlp import redact_value
 from honeybee.detection.memory import manipulation_signals
@@ -60,9 +55,17 @@ from honeybee.domain import (
     TenantStatus,
 )
 from honeybee.events import EventContext, event_from_denial, events_from_findings, make_event, store
-from honeybee.gateway import idempotency
+from honeybee.gateway import duplicates, idempotency
 from honeybee.gateway.connectors import Answer, ConnectorError, ExecutionContext
+from honeybee.gateway.credentials import secret_resolver
 from honeybee.gateway.idempotency import BoundCall
+from honeybee.gateway.outcomes import (
+    NOT_RECORDED,
+    SEND_WITHIN,
+    give_back,
+    schedule_lookup,
+    unknown_outcome,
+)
 from honeybee.gateway.output import output_digest, process_output, scan_output
 from honeybee.gateway.state import (
     DEFAULT_SESSION,
@@ -94,7 +97,7 @@ from honeybee.policy.facts import (
 from honeybee.policy.flow import Exposure, carried_over
 from honeybee.security.crypto import DecryptionError
 from honeybee.security.delegation import DelegationError, verify_user_context_token
-from honeybee.security.receipts import RequestBinding
+from honeybee.security.receipts import Authorization, RequestBinding
 from honeybee.services import Services
 from honeybee.telemetry import mark_error, phase, span
 
@@ -157,9 +160,9 @@ class _Loaded:
 
 @dataclass(frozen=True, slots=True)
 class _Settled:
-    """What phase D2 recorded: the call's final status and what the resource answered."""
+    """What phase D2 recorded: the call's outcome and what the resource answered."""
 
-    status: str  # executed | rejected | failed
+    status: str  # executed | rejected | failed | unknown (see honeybee.gateway.outcomes)
     error_code: str | None
     upstream_status: int | None
     output_sha256: str | None
@@ -202,6 +205,7 @@ def tool_facts(tool: Tool) -> ToolFacts:
         enabled=tool.enabled,
         is_decoy=tool.is_decoy,
         definition_hash=tool.definition_hash,
+        requires_idempotency_key=tool.requires_idempotency_key,
     )
 
 
@@ -231,6 +235,10 @@ class PrincipalGoneError(Exception):
 
 
 class GatewayService:
+    # Before each further attempt to record an outcome: a database that restarts or fails over
+    # takes new connections again within seconds.
+    settle_retry_seconds: tuple[float, ...] = (0.0, 0.5, 2.0)
+
     def __init__(self, services: Services):
         self.s = services
         self._rate_event_seen: dict[str, float] = {}
@@ -314,19 +322,44 @@ class GatewayService:
             return decided.response
 
         overhead = time.perf_counter() - started
+        answer: Answer | None = None
+        error: ConnectorError | None = None
         with phase(s.tracer, s.metrics, "tool_call", "execute") as execute_span:  # phase D
             upstream_start = time.perf_counter()
             try:
-                answer: Answer | None = await self._execute(principal, decided, tool_call_id)
-                error: ConnectorError | None = None
+                answer = await self._execute(principal, decided, tool_call_id)
             except ConnectorError as exc:
-                answer, error = None, exc
-                mark_error(execute_span, f"connector.{label(exc.code)}")
+                error = exc
+            except Exception as exc:  # unexpected: the call still gets an outcome, the careful one
+                log.exception("executing tool call %s failed", tool_call_id)
+                error = ConnectorError("connector_error", type(exc).__name__, sent=True)
+            if error is not None:
+                mark_error(execute_span, f"connector.{label(error.code)}")
             upstream = time.perf_counter() - upstream_start
         s.metrics.upstream_latency.observe(upstream)
-        with phase(s.tracer, s.metrics, "tool_call", "settle"):  # phase D2, before any post-processing
+        assert decided.tool is not None
+        settled = _outcome(answer, error, duplicates.can_change_something(decided.tool.side_effect))
+        s.metrics.tool_call_outcomes.labels(settled.status).inc()
+        with phase(s.tracer, s.metrics, "tool_call", "settle") as settle_span:  # D2, before post-processing
             settle_start = time.perf_counter()
-            settled = await self._settle(principal, decided, tool_call_id, answer, error, upstream, overhead)
+            try:
+                await self._settle(
+                    principal, decided, tool_call_id, settled, answer, error, upstream, overhead
+                )
+            except Exception:
+                # The call stays ``executing``, so nothing repeats it, until the job marks it unknown.
+                # What the gateway saw goes to the log, for the operator who reconciles it, and the
+                # agent learns the status, without the answer.
+                log.exception(
+                    "the outcome of tool call %s could not be recorded: %s, HTTP status %s, error %s",
+                    tool_call_id, settled.status, settled.upstream_status, settled.error_code,
+                )  # fmt: skip
+                mark_error(settle_span, "outcome_not_recorded")
+                s.metrics.gateway_latency.observe(overhead + time.perf_counter() - settle_start)
+                if answer is not None:
+                    s.metrics.output_withheld.labels("not_recorded").inc()
+                    settled = replace(settled, error_code=NOT_RECORDED)
+                return self._unanswered(tool_call_id, settled, error)
             overhead += time.perf_counter() - settle_start
         if answer is None or answer.refused_authorization or answer.unreadable:  # nothing to read
             s.metrics.gateway_latency.observe(overhead)
@@ -355,11 +388,11 @@ class GatewayService:
         replays = self.s.metrics.idempotent_replays
         if bound.operation_hash != op_hash:
             replays.labels("key_reused").inc()
-            error = {
+            reused = {
                 "code": "idempotency_key_reused",
                 "message": "This idempotency key belongs to another call: use a new key for a new call.",
             }
-            return GatewayResult(422, {"error": error})
+            return GatewayResult(422, {"error": reused})
         body: dict[str, Any] = {
             "tool_call_id": str(bound.id),
             "decision": "allow",
@@ -376,9 +409,11 @@ class GatewayService:
             }
             return GatewayResult(409, body, headers | {"Retry-After": "5"})
         replays.labels("replayed").inc()
-        if bound.status in ("failed", "rejected"):
+        if bound.status in ("rejected", "unknown"):
             body["error"] = _error_body(bound.status, bound.error_code, bound.upstream_status, replay=True)
-            return GatewayResult(502 if bound.status == "failed" else 200, body, headers)
+            if bound.status == "rejected":
+                return GatewayResult(200, body, headers)
+            return GatewayResult(502, body, headers | {"Retry-After": "30"})
         kept = "receipt" if bound.status == "authorized" else "output"
         body["notice"] = (
             f"This idempotency key belongs to a call that was {bound.status} (tool_call_id {bound.id}). "
@@ -565,6 +600,13 @@ class GatewayService:
                 if problem:
                     errors.append(problem)
             policy = await s.policies.active(tx, tid)
+            effect, earlier = None, None
+            if tool is not None and not errors:
+                effect = duplicates.effect_of(tool, args)
+            if effect is not None:  # one decision at a time about an operation, too
+                await duplicates.lock(tx, effect)
+                window = policy.document.settings.duplicate_operation_window_minutes
+                earlier = await duplicates.earlier_call(tx, effect, window_minutes=window, now=now)
             grants = (
                 (
                     await tx.execute(
@@ -640,6 +682,8 @@ class GatewayService:
                 session=session_facts(session, carried),
                 risk=full_risk.to_facts(),
                 approval=approval_input,
+                has_idempotency_key=call.idempotency_key is not None,
+                earlier_call=earlier,
                 source_ip=source_ip,
             )
             result = evaluate(inp, policy)
@@ -698,7 +742,8 @@ class GatewayService:
                 tool_id=tool.id if tool else None,
                 operation_hash=op_hash,
                 args_redacted=bounded(scrub(args_redacted)),
-                args_sha256=sha256_canonical(args),
+                args_sha256=arguments_sha256(args),
+                effect_sha256=effect,
                 resource=resource,
                 decision=decision.value,
                 reason_codes=result.reason_codes,
@@ -711,6 +756,9 @@ class GatewayService:
                     approval_out.id if approval_out else (approval_row.id if approval_row else None)
                 ),
                 status=status,
+                error_code=next((c for c in result.reason_codes if c in duplicates.CORRECTABLE), None)
+                if decision == Decision.DENY
+                else None,
                 # bound only to a call let through: a denied or held call may be repeated with its key
                 idempotency_key_sha256=(
                     idempotency.digest(call.idempotency_key)
@@ -809,6 +857,7 @@ class GatewayService:
                     "key_id": principal.key_id,
                 },
             )
+            idempotency_key = idempotency.key_for_resource(row)
             connector = dict(tool.connector or {}) if tool else {}
             labels_after = frozenset(session.labels or []) | carried.labels
             session_id = session.id
@@ -823,10 +872,14 @@ class GatewayService:
             tool=tool_snapshot,
             connector=connector,
             args=args,
+            resource=resource,
+            policy_hash=policy.content_hash,
+            idempotency_key=idempotency_key,
             user=user,
             session_id=session_id,
             labels=labels_after,
             exposure=exposure,
+            decided_at=now,
         )
         decided.response = self._decision_response(
             decided, tool_call_id, approval_out, approval_limited, principal
@@ -899,6 +952,13 @@ class GatewayService:
         if d.decision == Decision.DENY:
             if not self._verbose():
                 base["reasons"] = [{"code": "denied", "message": "The request was denied by policy."}]
+            for code in d.result.reason_codes:
+                if code in duplicates.CORRECTABLE:  # the agent can do something about it, so it is told
+                    base["error"] = {"code": code, "message": _CORRECTIONS[code]}
+                    if code == duplicates.KEY_REQUIRED:
+                        return GatewayResult(400, base)
+                    retry = {"Retry-After": "30"} if code == duplicates.IN_DOUBT else {}
+                    return GatewayResult(409, base, retry)
             return GatewayResult(403, base)
         if d.decision == Decision.REQUIRE_APPROVAL:
             if approval_limited:
@@ -916,86 +976,101 @@ class GatewayService:
             }
             return GatewayResult(202, base)
         if d.status == "authorized":
-            assert d.tool is not None
-            base["receipt"] = self.s.receipts.sign(
-                tenant_id=str(principal.tenant_id),
-                agent_id=str(principal.agent_id),
-                tool=d.tool.name,
-                operation_hash=d.op_hash,
-                tool_call_id=str(tool_call_id),
-            )
+            base["receipt"] = self.s.receipts.sign(self._authorization(principal, d, tool_call_id))
             base["operation_hash"] = d.op_hash
             return GatewayResult(200, base)
         return None  # proceed to execution
 
+    def _authorization(self, principal: Any, d: _Decided, tool_call_id: uuid.UUID) -> Authorization:
+        """The decision, as the call's receipt states it to the protected resource."""
+        assert d.tool is not None
+        return Authorization(
+            tenant_id=str(principal.tenant_id),
+            agent_id=str(principal.agent_id),
+            user_subject=d.user.subject if d.user else None,
+            tool=d.tool.name,
+            operation_hash=d.op_hash,
+            tool_call_id=str(tool_call_id),
+            resource=d.resource,
+            arguments_sha256=arguments_sha256(d.args),
+            policy_version=d.result.policy_version,
+            policy_hash=d.policy_hash,
+            approval_id=d.result.approval_used,
+        )
+
     async def _execute(self, principal: Any, d: _Decided, tool_call_id: uuid.UUID) -> Answer:
         assert d.tool is not None
         tid = principal.tenant_id
+        if self.s.clock.now() - d.decided_at > SEND_WITHIN:
+            # The process was suspended, say. Nobody may still wait for this call, and
+            # honeybee.gateway.outcomes relies on it not being sent any more.
+            raise ConnectorError("decision_expired", "not sent: too long after the decision")
+        authorization = self._authorization(principal, d, tool_call_id)
 
-        async def resolve_secret(name: str) -> str:
-            async with self.s.db.tenant_tx(tid) as tx:
-                enc = (
-                    await tx.execute(select(ConnectorSecret.secret_enc).where(ConnectorSecret.name == name))
-                ).scalar_one_or_none()
-            if enc is None:
-                raise ConnectorError("connector_unavailable", "connector secret is not configured")
-            try:
-                return self.s.keyring.decrypt(enc, context=f"tenant:{tid}:connector-secret:{name}")
-            except DecryptionError as exc:
-                raise ConnectorError("connector_unavailable", "connector secret cannot be decrypted") from exc
+        def sign_receipt(request: RequestBinding, ttl_seconds: float) -> str:  # per request
+            return self.s.receipts.sign(authorization, request, ttl_seconds=ttl_seconds)
 
-        tool_name = d.tool.name
-
-        def sign_receipt(request: RequestBinding) -> str:  # the connector calls this per request
-            return self.s.receipts.sign(
-                tenant_id=str(tid),
-                agent_id=str(principal.agent_id),
-                tool=tool_name,
-                operation_hash=d.op_hash,
-                tool_call_id=str(tool_call_id),
-                request=request,
-            )
-
+        changes = duplicates.can_change_something(d.tool.side_effect)
         ctx = ExecutionContext(
             tenant_id=tid,
             agent_id=principal.agent_id,
             tool_call_id=tool_call_id,
-            tool_name=tool_name,
+            tool_name=d.tool.name,
             user_subject=d.user.subject if d.user else None,
+            idempotency_key=d.idempotency_key if changes else None,
             sign_receipt=sign_receipt,
         )
-        return await self.s.connectors.execute(d.connector, d.args, ctx, resolve_secret)
+        return await self.s.connectors.execute(d.connector, d.args, ctx, secret_resolver(self.s, tid))
 
     async def _settle(
         self,
         principal: Any,
         d: _Decided,
         tool_call_id: uuid.UUID,
+        settled: _Settled,
         answer: Answer | None,
         error: ConnectorError | None,
         upstream_seconds: float,
         overhead: float,
-    ) -> _Settled:
-        """Phase D2: record what the resource answered, before anything can fail on its content."""
+    ) -> None:
+        """Phase D2: record what the resource answered, before anything can fail on its content.
+        Raises when no attempt could."""
+        for wait in (*self.settle_retry_seconds, None):
+            try:
+                await self._record_outcome(
+                    principal, d, tool_call_id, settled, answer, error, upstream_seconds, overhead
+                )
+                break
+            except Exception:
+                if wait is None:
+                    raise
+                log.warning("recording the outcome of tool call %s failed: trying again", tool_call_id,
+                            exc_info=True)  # fmt: skip
+                await asyncio.sleep(wait)
+        if settled.status == "executed" and answer is not None and answer.unreadable:
+            self.s.metrics.output_withheld.labels("unreadable").inc()
+
+    async def _record_outcome(
+        self,
+        principal: Any,
+        d: _Decided,
+        tool_call_id: uuid.UUID,
+        settled: _Settled,
+        answer: Answer | None,
+        error: ConnectorError | None,
+        upstream_seconds: float,
+        overhead: float,
+    ) -> None:
         assert d.tool is not None
         s = self.s
         now = s.clock.now()
         tid = principal.tenant_id
-        if answer is None:
-            assert error is not None
-            settled = _Settled("failed", error.code[:64], error.status, None)
-        else:
-            digest = None if answer.unreadable else output_digest(answer.payload) or None
-            if answer.rejected:
-                code = "upstream_unauthorized" if answer.refused_authorization else "upstream_rejected"
-                settled = _Settled("rejected", code, answer.status, digest)
-            else:  # it ran; an unreadable answer is recorded as why there is none to give
-                settled = _Settled("executed", answer.unreadable, answer.status, digest)
-                if answer.unreadable:
-                    s.metrics.output_withheld.labels("unreadable").inc()
         async with s.db.tenant_tx(tid) as tx:
             row = await tx.get(ToolCall, tool_call_id, with_for_update=True)
             assert row is not None
+            if row.status not in ("executing", "unknown"):
+                return  # an earlier attempt did commit; only the reply to it was lost
+            late = row.status == "unknown"  # the job had given up on this call
             row.status = settled.status
             row.error_code = settled.error_code
             row.upstream_status = settled.upstream_status
@@ -1005,6 +1080,18 @@ class GatewayService:
             row.completed_at = now
             ectx = self._event_context(principal, d, tool_call_id, now)
             events = []
+            restored = None
+            if settled.status == "failed":  # it had no effect, so it has used nothing up
+                restored = await give_back(tx, row, now)
+            row.next_lookup_at = None
+            if settled.status == "unknown":
+                assert settled.error_code is not None
+                schedule_lookup(row, d.connector, now)
+                events.append(
+                    unknown_outcome(
+                        ectx, settled.error_code, d.tool.side_effect.value, settled.upstream_status
+                    )
+                )
             if error is not None and error.code == "destination_not_allowed":
                 events.append(
                     make_event(
@@ -1051,9 +1138,10 @@ class GatewayService:
                     "error": settled.error_code,
                     "upstream_status": settled.upstream_status,
                     "output_sha256": settled.output_sha256,
-                },
+                }
+                | ({"approval_restored": str(restored)} if restored else {})
+                | ({"late": True} if late else {}),
             )
-        return settled
 
     def _event_context(
         self, principal: Any, d: _Decided, tool_call_id: uuid.UUID, now: datetime
@@ -1072,15 +1160,16 @@ class GatewayService:
     def _unanswered(
         self, tool_call_id: uuid.UUID, settled: _Settled, error: ConnectorError | None
     ) -> GatewayResult:
-        """No answer for the agent: the call failed (502), the resource refused the gateway's
-        authorization, or the resource's answer could not be read."""
+        """No answer for the agent: the call had no effect or an unknown one (502), the resource
+        refused the gateway's authorization, or its answer could not be read."""
         body: dict[str, Any] = {
             "tool_call_id": str(tool_call_id),
             "decision": "allow",
             "status": settled.status,
         }
         body["error"] = _error_body(settled.status, settled.error_code, settled.upstream_status)
-        return GatewayResult(502 if error is not None else 200, body)
+        headers = {"Retry-After": "30"} if settled.status == "unknown" else {}
+        return GatewayResult(502 if error is not None else 200, body, headers)
 
     async def _record(
         self,
@@ -1215,15 +1304,46 @@ class GatewayService:
         return GatewayResult(200, body)
 
 
+def _outcome(answer: Answer | None, error: ConnectorError | None, changes: bool) -> _Settled:
+    """What phase D2 records about a call: the resource's HTTP status decides, whatever its body.
+    Without a conclusive answer, a call that was sent and can change something may have done so."""
+    if answer is None:
+        assert error is not None
+        status = "unknown" if error.sent and changes else "failed"
+        return _Settled(status, error.code[:64], error.status, None)
+    digest = None if answer.unreadable else output_digest(answer.payload) or None
+    if answer.rejected:
+        code = "upstream_unauthorized" if answer.refused_authorization else "upstream_rejected"
+        return _Settled("rejected", code, answer.status, digest)
+    # It ran. When its answer cannot be read, the code says why there is none to give.
+    return _Settled("executed", answer.unreadable, answer.status, digest)
+
+
 _MESSAGES = {
     "upstream_unauthorized": "The protected resource refused this call (HTTP {status}): it did not accept "
     "the gateway's authorization for it, and reports that it did not perform it.",
     "upstream_rejected": "The protected resource rejected this call (HTTP {status}) and reports that it "
     "did not perform it.",
     "output_withheld": "The call ran, but its answer could not be inspected, so it is withheld.",
+    NOT_RECORDED: "The protected resource answered this call, but the gateway could not record "
+    "the outcome, so the answer is withheld. The call's status is what the resource reported.",
+    "decision_expired": "The gateway did not send this call: too much time had passed since its decision.",
 }
-_UNREADABLE = "The call ran (HTTP {status}), but the resource's answer could not be read, so there is none."
-_FAILED = "The protected resource did not complete the request."
+_BY_STATUS = {
+    "executed": "The call ran (HTTP {status}), but the resource's answer could not be read: there is none.",
+    "failed": "The call had no effect: it did not reach the protected resource, or it only reads and got no "
+    "answer. If it is still wanted, it can be repeated, with the same idempotency key too.",
+    "unknown": "It is not known whether the protected resource performed this call. Do not assume either. "
+    "The gateway does not send it again and refuses the same operation until this is settled. Ask again "
+    "later with the same idempotency key.",
+}
+_CORRECTIONS = {
+    duplicates.KEY_REQUIRED: "This tool can only be called with an idempotency key: a new one for each new "
+    "operation, and the same one again for a retry.",
+    duplicates.IN_DOUBT: "The same operation is still running, or it is not known whether an earlier call "
+    "performed it. It is not carried out again until that is settled. Ask again later.",
+    duplicates.DUPLICATE: "The same operation was carried out recently, so it is not repeated.",
+}
 _REPLAYED = (
     "This idempotency key belongs to an earlier call (the tool_call_id above); its answer is not kept. "
 )
@@ -1234,8 +1354,8 @@ def _error_body(
 ) -> dict[str, Any]:
     """The ``error`` of an answer about a call the policy let through: what the resource did with it."""
     if code is None:
-        code = {"failed": "upstream_error", "rejected": "upstream_rejected"}.get(status, "upstream_error")
-    template = _MESSAGES.get(code) or (_UNREADABLE if status == "executed" else _FAILED)
+        code = "upstream_rejected" if status == "rejected" else "upstream_error"
+    template = _BY_STATUS["unknown"] if status == "unknown" else _MESSAGES.get(code) or _BY_STATUS[status]
     message = template.format(status=upstream if upstream is not None else "n/a")
     error: dict[str, Any] = {"code": code, "message": (_REPLAYED if replay else "") + message}
     if upstream is not None:
@@ -1253,10 +1373,14 @@ class _Decided:
     tool: ToolFacts | None
     connector: dict[str, Any]
     args: dict[str, Any]
+    resource: str | None
+    policy_hash: str
+    idempotency_key: str  # what the resource gets, not what the agent sent
     user: UserFacts | None
     session_id: uuid.UUID
     labels: frozenset[str]
     exposure: Exposure  # of the agent, as the decision found it
+    decided_at: datetime
     response: GatewayResult | None = None
 
 

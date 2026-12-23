@@ -275,6 +275,9 @@ async def test_concurrent_replays_execute_an_approval_exactly_once(
     responses = await asyncio.gather(
         *(_request(client, agent, token, approval_id=approval_id) for _ in range(6))
     )
+    # Refused while the first one runs (the operation is in doubt), or after it (the approval is used).
     statuses = sorted(r.status_code for r in responses)
-    assert statuses == [200, 403, 403, 403, 403, 403]
+    assert statuses[0] == 200 and set(statuses[1:]) <= {403, 409}, statuses
+    refused = {code for r in responses for code in codes(r)}
+    assert refused <= {"approval_already_used", "operation_in_doubt"}
     assert len([c for c in recorder.calls if c["tool"] == "payments.refund"]) == 1

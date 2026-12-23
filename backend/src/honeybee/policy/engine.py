@@ -10,10 +10,10 @@ evaluation; escalations to REQUIRE_APPROVAL accumulate:
 2. **capability**: deny by default; agent roles or an unexpired grant must cover (tool, resource)
 3. **delegation**: confused-deputy check; the delegated user must hold the tool's permission
 4. **rules**: ABAC guardrails, deny-overrides, tri-state conditions (fail-closed)
-5. **risk / flow / operation**: monotonic risk escalation, incomplete inspection (a failed
-   detector) for side effects and egress, information-flow rule (egress and memory writes after
-   untrusted content, in this session or recently in another), irreversible operations,
-   restricted mode
+5. **operation / risk / flow**: no operation twice (a missing idempotency key, an earlier call of
+   the same operation), monotonic risk escalation, incomplete inspection (a failed detector) for
+   side effects and egress, information-flow rule (egress and memory writes after untrusted
+   content, in this session or recently in another), irreversible operations, restricted mode
 6. **approval**: a valid approval bound to this exact operation hash satisfies
    REQUIRE_APPROVAL. It can never override DENY.
 
@@ -268,6 +268,23 @@ def _untrusted_flows(
         yield "untrusted_memory_write", settings.untrusted_memory_write_action, message
 
 
+def _duplicates(inp: PolicyInput, settings: PolicySettings) -> Reason | None:
+    """Whether carrying this call out could repeat an operation (honeybee.gateway.duplicates)."""
+    assert inp.tool is not None
+    if inp.tool.requires_idempotency_key and not inp.has_idempotency_key:
+        message = "This tool can only be called with an idempotency key"
+        return Reason("operation", "idempotency_key_required", message, Decision.DENY)
+    earlier = inp.earlier_call
+    if earlier is None:
+        return None
+    if earlier.outcome_open:  # approving a repeat now would be a guess: first find out what happened
+        message = "The same operation is still running, or its outcome is not known yet"
+        return Reason("operation", "operation_in_doubt", message, Decision.DENY)
+    effect = Decision(settings.duplicate_operation_action)
+    message = f"The same operation was carried out at {earlier.at:%Y-%m-%d %H:%M} UTC"
+    return Reason("operation", "duplicate_operation", message, effect)
+
+
 def _approval_state(inp: PolicyInput) -> tuple[str, str] | None:
     """Return (code, message) describing why the presented approval is unusable, or None if valid."""
     a = inp.approval
@@ -284,6 +301,9 @@ def _approval_state(inp: PolicyInput) -> tuple[str, str] | None:
         return "approval_pending", "Approval is still pending"
     if a.execute_before is None or inp.now >= a.execute_before:
         return "approval_expired", "Approval execution window has passed"
+    if inp.earlier_call is not None and (a.decided_at is None or a.decided_at <= inp.earlier_call.at):
+        # Another call carried it out in the meantime: whoever approved this one could not know that.
+        return "approval_outdated", "This operation has been carried out since the approval was granted"
     return None
 
 
@@ -387,7 +407,18 @@ def evaluate(inp: PolicyInput, policy: CompiledPolicy) -> DecisionResult:
             policy_version=policy.version,
         )
 
-    # ---- Layer 5: risk, information flow, inherent operation risk ----------------------
+    # ---- Layer 5: repeats, risk, information flow, inherent operation risk ---------------
+    duplicate = _duplicates(inp, settings)
+    if duplicate is not None and duplicate.effect == Decision.DENY:
+        return DecisionResult(
+            decision=Decision.DENY,
+            reasons=(duplicate,),
+            matched_rules=tuple(matched),
+            capability_source=capability,
+            policy_version=policy.version,
+        )
+    if duplicate is not None:
+        approvals.append(duplicate)
     if settings.deny_at_risk is not None and inp.risk.level >= settings.deny_at_risk:
         return DecisionResult(
             decision=Decision.DENY,

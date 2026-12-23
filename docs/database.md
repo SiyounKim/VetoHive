@@ -78,14 +78,15 @@ Three `SECURITY DEFINER` functions in the `hb_auth` schema bridge that gap. They
 Everything after the lookup (comparing the key's hash, loading the session or user) runs under
 row-level security in that tenant's context.
 
-The event outbox's worker has the same problem: it must find work in every tenant. Two more
-functions, built the same way, answer with tenant ids and counts only. The worker then works in
-each tenant's own context ([`event_outbox`](#event_outbox)).
+Two background workers have the same problem: they must find work in every tenant. Three more
+functions, built the same way, answer with tenant ids and counts only. The workers then work in
+each tenant's own context ([`event_outbox`](#event_outbox), [`tool_calls`](#tool_calls)).
 
 | Function | Returns |
 |---|---|
 | `hb_auth.outbox_due_tenants(p_due, p_limit)` | Ids of tenants with outbox rows due by `p_due`, the longest-waiting first |
 | `hb_auth.outbox_backlog()` | How many rows wait, across all tenants, and the oldest one's age in seconds |
+| `hb_auth.open_calls(p_overdue, p_now, p_limit)` | Ids of tenants with calls that were let through before `p_overdue` and still have no outcome, or with outcome lookups due at `p_now`, and how many of each; the longest-waiting tenant first |
 
 ## What is stored, and how
 
@@ -154,6 +155,7 @@ what they point to and so writes stay cheap: `security_events.tool_call_id`,
 | `0009_tool_call_outcomes` | The `rejected` status, `tool_calls.upstream_status`, `tool_calls.idempotency_key_sha256` and its unique index `uq_tool_calls_agent_idempotency_key` |
 | `0010_agent_exposures` | `agent_exposures` (with its row-level security). It starts empty: what an agent took in before the migration counts only in the session that took it in |
 | `0011_password_change` | `users.password_change_required` and `users.password_expires_at`. Every existing user has to choose a new password; the old ones still sign in and do not expire |
+| `0012_unknown_outcomes` | The `unknown` status and the reconciliation and lookup columns of `tool_calls`; `effect_sha256` with the unique index `uq_tool_calls_open_operation`; the three duplicate-protection columns of `tools`; `hb_auth.open_calls`. Calls that failed after they may have been sent become `unknown`, so they turn up for reconciliation. It locks `tool_calls` while it updates those rows |
 
 Apply them with `honeybee migrate` (the Compose `migrate` service runs it as `honeybee_owner`
 before the API starts). Each migration has a downgrade; downgrading `0002` removes the
@@ -387,6 +389,9 @@ The tool registry. Agents can call only registered, enabled tools; the definitio
 | `execution_mode` | varchar(16) | no | `execute` or `authorize_only` |
 | `connector` | jsonb | no | How the gateway calls the resource; names a connector secret, never holds one |
 | `egress_allowed_domains` | text[] | no | Expected destination domains (detection signal) |
+| `requires_idempotency_key` | boolean | no | Calls without an idempotency key are refused |
+| `duplicate_protection` | boolean | no | The same operation is not carried out twice by mistake ([api.md](api.md#the-same-operation-twice)) |
+| `identity_arguments` | text[] | no | The arguments that make two calls the same operation; empty: all of them |
 | `enabled` | boolean | no |  |
 | `is_decoy` | boolean | no | Deception: calls are denied and raise a critical event |
 | `definition_hash` | varchar(64) | no | SHA-256 of the canonical definition |
@@ -471,7 +476,7 @@ When an agent last took in what the labels of its sessions stand for, in any ses
 
 ### `tool_calls`
 
-The decision log: one row per gateway request, written before anything executes. Arguments are stored redacted, with a SHA-256 of the canonical original. What the resource answered is written in its own transaction as soon as it answers, before the answer is inspected (RR-25).
+The decision log: one row per gateway request, written before anything executes. Arguments are stored redacted, with a SHA-256 of the canonical original. What the resource answered is written in its own transaction as soon as it answers, before the answer is inspected (RR-25). A call that the policy let through is `executing` until then; one that stays so for five minutes has lost its process and becomes `unknown` ([api.md](api.md#outcomes-nobody-knows)).
 
 | Column | Type | Null | Notes |
 |---|---|---|---|
@@ -487,7 +492,8 @@ The decision log: one row per gateway request, written before anything executes.
 | `tool_id` | uuid | yes | → `tools.id` |
 | `operation_hash` | varchar(64) | no | Binds approvals to this exact operation |
 | `args_redacted` | jsonb | no | Arguments with detected secrets and personal data masked |
-| `args_sha256` | varchar(64) | no |  |
+| `args_sha256` | varchar(64) | no | SHA-256 of the arguments in their RFC 8785 form, as the receipt states it (before `0012`: of Honeybee's own canonical form, which differs only for some numbers) |
+| `effect_sha256` | varchar(64) | yes | The operation, whoever asks for it: tenant, tool and identifying arguments. On calls that were let through, of tools with duplicate protection that can change something |
 | `resource` | varchar(512) | yes |  |
 | `decision` | varchar(20) | no | `allow`, `deny`, `require_approval` |
 | `reason_codes` | text[] | no | Why, per policy layer |
@@ -497,19 +503,24 @@ The decision log: one row per gateway request, written before anything executes.
 | `risk_level` | varchar(16) | no |  |
 | `findings_count` | integer | no |  |
 | `approval_id` | uuid | yes |  |
-| `status` | varchar(20) | no | `denied`, `pending_approval`, `executing`, `executed`, `rejected` (the resource answered 3xx or 4xx), `failed`, `authorized` |
+| `status` | varchar(20) | no | `denied`, `pending_approval`, `executing`, `executed`, `rejected` (the resource answered 3xx or 4xx), `failed` (it certainly had no effect), `unknown` (it may or may not have had its effect), `authorized` |
 | `error_code` | varchar(64) | yes | Why a call failed, was rejected or ran without an answer for the agent |
 | `upstream_status` | smallint | yes | The resource's HTTP status, when it answered |
 | `idempotency_key_sha256` | varchar(64) | yes | SHA-256 of the agent's idempotency key, on a call the policy let through ([api.md](api.md#idempotency)); the key itself is not stored |
 | `output_sha256` | varchar(64) | yes | Digest of the resource's answer; the answer itself is not stored |
 | `output_findings_count` | integer | no |  |
 | `output_quarantined` | boolean | no | Output withheld from the agent |
+| `lookup_attempts` | integer | no | How often the gateway has asked the resource what became of the call |
+| `next_lookup_at` | timestamptz | yes | When it asks next |
+| `reconciled_at` | timestamptz | yes | When a call of unknown outcome was settled |
+| `reconciled_by` | varchar(320) | yes | By whom: a person's e-mail address, or `system:lookup` for the resource's own answer |
+| `reconciliation_note` | text | yes | What the resource's records show |
 | `gateway_latency_ms` | float | yes |  |
 | `upstream_latency_ms` | float | yes |  |
 | `created_at` | timestamptz | no |  |
 | `completed_at` | timestamptz | yes |  |
 
-Constraints: `uq_tool_calls_agent_idempotency_key`: unique (agent_id, idempotency_key_sha256) where idempotency_key_sha256 IS NOT NULL.
+Constraints: `uq_tool_calls_agent_idempotency_key`: unique (agent_id, idempotency_key_sha256) where idempotency_key_sha256 IS NOT NULL. `uq_tool_calls_open_operation`: unique (tenant_id, effect_sha256) where status is `executing` or `unknown`: of one operation, the database admits one call without a known outcome.
 
 ### `approvals`
 

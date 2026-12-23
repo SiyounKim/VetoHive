@@ -10,14 +10,16 @@ from __future__ import annotations
 
 import json
 import uuid
+from collections.abc import Iterable
 from datetime import UTC, datetime, time, timedelta
 from typing import Any, Literal, get_args
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import PlainTextResponse
-from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import Select, and_, case, func, select
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from sqlalchemy import Select, and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from honeybee.api.deps import get_services, require
 from honeybee.api.errors import ApiError
@@ -31,11 +33,15 @@ from honeybee.db.models import (
     LlmRequest,
     SecurityEvent,
     Tenant,
+    Tool,
     ToolCall,
     UsageDaily,
 )
 from honeybee.domain import ApprovalStatus, DataClassification, Severity
 from honeybee.events import export_event, to_cef
+from honeybee.gateway.duplicates import can_change_something
+from honeybee.gateway.idempotency import key_for_resource
+from honeybee.gateway.outcomes import RECONCILABLE, SETTLED_AFTER, settle_open_call
 from honeybee.gateway.service import approval_view
 from honeybee.gateway.state import effective_status, load_agent
 from honeybee.policy.flow import Exposure, counting
@@ -94,7 +100,47 @@ async def _agent_slugs(tx: AsyncSession, ids: set[uuid.UUID]) -> dict[uuid.UUID,
 # ======================================================================================
 
 
-def _approval_detail(a: Approval, agent_slug: str | None, now: datetime) -> dict[str, Any]:
+EARLIER_CALLS = 3  # shown per approval, the latest first
+
+
+async def _earlier_calls(
+    tx: AsyncSession, approvals: Iterable[Approval], now: datetime
+) -> dict[uuid.UUID, list[dict[str, Any]]]:
+    """For each approval still to be decided: earlier calls of the same operation, by any agent,
+    that the gateway let through. Approving can repeat what they did."""
+    pending = [a.id for a in approvals if effective_status(a, now) == ApprovalStatus.PENDING]
+    if not pending:
+        return {}
+    held, earlier = aliased(ToolCall), aliased(ToolCall)
+    rank = func.row_number().over(partition_by=Approval.id, order_by=earlier.seq.desc())
+    columns = (earlier.id, earlier.seq, earlier.agent_id, earlier.status, earlier.created_at)
+    same = or_(earlier.effect_sha256 == held.effect_sha256, earlier.operation_hash == held.operation_hash)
+    ranked = (
+        select(Approval.id.label("approval_id"), *columns, earlier.reconciled_by, rank.label("rank"))
+        .join(held, held.id == Approval.tool_call_id)
+        .join(earlier, and_(same, earlier.decision == "allow"))
+        .where(Approval.id.in_(pending))
+        .subquery()
+    )
+    latest = select(ranked).where(ranked.c.rank <= EARLIER_CALLS).order_by(ranked.c.seq.desc())
+    calls: dict[uuid.UUID, list[dict[str, Any]]] = {}
+    for r in await tx.execute(latest):
+        calls.setdefault(r.approval_id, []).append(
+            {
+                "id": str(r.id),
+                "seq": r.seq,
+                "agent_id": str(r.agent_id),
+                "status": r.status,
+                "created_at": _iso(r.created_at),
+                "reconciled_by": r.reconciled_by,
+            }
+        )
+    return calls
+
+
+def _approval_detail(
+    a: Approval, agent_slug: str | None, now: datetime, earlier: list[dict[str, Any]] | None = None
+) -> dict[str, Any]:
     risk = dict(a.risk or {})
     signals = risk.pop("justification_signals", [])
     return approval_view(a, now) | {
@@ -112,6 +158,7 @@ def _approval_detail(a: Approval, agent_slug: str | None, now: datetime) -> dict
         "justification": {"text": a.justification, "trust": "untrusted", "manipulation_signals": signals},
         "decided_by_email": a.decided_by_email,
         "consumed_at": _iso(a.consumed_at),
+        "earlier_calls": earlier or [],
     }
 
 
@@ -142,8 +189,9 @@ async def list_approvals(
     async with services.db.tenant_tx(p.tenant_id) as tx:
         rows = (await tx.execute(q)).scalars().all()
         slugs = await _agent_slugs(tx, {r.agent_id for r in rows})
+        earlier = await _earlier_calls(tx, rows, now)
     return {
-        "approvals": [_approval_detail(a, slugs.get(a.agent_id), now) for a in rows],
+        "approvals": [_approval_detail(a, slugs.get(a.agent_id), now, earlier.get(a.id)) for a in rows],
         "next_before": _iso(rows[-1].requested_at) if len(rows) == limit else None,
     }
 
@@ -159,7 +207,8 @@ async def get_approval(
         if a is None:
             raise ApiError(404, "not_found", "Approval not found")
         slugs = await _agent_slugs(tx, {a.agent_id})
-    return _approval_detail(a, slugs.get(a.agent_id), now)
+        earlier = await _earlier_calls(tx, [a], now)
+    return _approval_detail(a, slugs.get(a.agent_id), now, earlier.get(a.id))
 
 
 class ApprovalDecision(_In):
@@ -504,27 +553,23 @@ async def list_llm_requests(
     }
 
 
-@router.get("/tool-calls/{call_id}")
-async def get_tool_call(
-    call_id: uuid.UUID, request: Request, p: UserPrincipal = Depends(require("tool_calls:read"))
-) -> dict[str, Any]:
-    services = get_services(request)
-    async with services.db.tenant_tx(p.tenant_id) as tx:
-        c = await tx.get(ToolCall, call_id)
-        if c is None:
-            raise ApiError(404, "not_found", "Tool call not found")
-        events = (
-            (
-                await tx.execute(
-                    select(SecurityEvent)
-                    .where(SecurityEvent.tool_call_id == call_id)
-                    .order_by(SecurityEvent.id)
-                )
+async def _call_detail(tx: AsyncSession, c: ToolCall) -> dict[str, Any]:
+    events = (
+        (
+            await tx.execute(
+                select(SecurityEvent).where(SecurityEvent.tool_call_id == c.id).order_by(SecurityEvent.id)
             )
-            .scalars()
-            .all()
         )
-        slugs = await _agent_slugs(tx, {c.agent_id})
+        .scalars()
+        .all()
+    )
+    slugs = await _agent_slugs(tx, {c.agent_id})
+    tool = await tx.get(Tool, c.tool_id) if c.tool_id else None
+    sent_key = c.decision == "allow" and c.status not in ("authorized", "failed")
+    if sent_key and (tool is None or can_change_something(tool.side_effect)):
+        resource_key = key_for_resource(c)  # what an operator looks up in the resource's records
+    else:
+        resource_key = None
     return _call_view(c, slugs.get(c.agent_id)) | {
         "operation_hash": c.operation_hash,
         "arguments_redacted": c.args_redacted,
@@ -534,10 +579,83 @@ async def get_tool_call(
         "output_sha256": c.output_sha256,
         "output_findings_count": c.output_findings_count,
         "idempotency_key_sha256": c.idempotency_key_sha256,
+        "resource_idempotency_key": resource_key,
         "session_id": _sid(c.session_id),
         "api_key_id": c.api_key_id,
+        "next_lookup_at": _iso(c.next_lookup_at),
+        "lookup_attempts": c.lookup_attempts,
+        "reconciliation": (
+            {
+                "by": c.reconciled_by,
+                "at": _iso(c.reconciled_at),
+                "note": c.reconciliation_note,
+            }
+            if c.reconciled_at
+            else None
+        ),
         "events": [export_event(e) for e in events],
     }
+
+
+@router.get("/tool-calls/{call_id}")
+async def get_tool_call(
+    call_id: uuid.UUID, request: Request, p: UserPrincipal = Depends(require("tool_calls:read"))
+) -> dict[str, Any]:
+    services = get_services(request)
+    async with services.db.tenant_tx(p.tenant_id) as tx:
+        c = await tx.get(ToolCall, call_id)
+        if c is None:
+            raise ApiError(404, "not_found", "Tool call not found")
+        return await _call_detail(tx, c)
+
+
+class Reconciliation(_In):
+    outcome: Literal["executed", "not_executed"]
+    note: str = Field(min_length=1, max_length=2000)
+
+    @field_validator("note")
+    @classmethod
+    def _not_blank(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("say what the resource's records show")
+        return v.strip()
+
+
+@router.post("/tool-calls/{call_id}/reconcile")
+async def reconcile_tool_call(
+    call_id: uuid.UUID,
+    body: Reconciliation,
+    request: Request,
+    p: UserPrincipal = Depends(require("tool_calls:reconcile")),
+) -> dict[str, Any]:
+    """Record whether a call of unknown outcome ran, after looking in the resource's own records.
+
+    The call becomes ``executed``, or ``failed`` when it had no effect: then its idempotency key and,
+    while its time lasts, its approval can be used again. Its open events about the unknown outcome
+    are resolved, and the same operation is no longer refused as being in doubt. This never sends a
+    call. "Not executed" is refused for the first minutes, while the request could still arrive.
+    """
+    services = get_services(request)
+    executed = body.outcome == "executed"
+    async with services.db.tenant_tx(p.tenant_id) as tx:
+        c = await tx.get(ToolCall, call_id, with_for_update=True)
+        if c is None:
+            raise ApiError(404, "not_found", "Tool call not found")
+        previous = {"status": c.status, "error": c.error_code}
+        if c.status != RECONCILABLE:
+            raise ApiError(409, "outcome_not_open", f"There is nothing to reconcile: the call is {c.status}")
+        now = services.clock.now()
+        if not executed and now < c.created_at + SETTLED_AFTER:
+            message = (
+                f"The request may still arrive: look again after {c.created_at + SETTLED_AFTER:%H:%M:%S} UTC"
+            )
+            raise ApiError(409, "outcome_not_settled", message)
+        finding = await settle_open_call(tx, c, executed=executed, note=body.note, by=p.email, now=now)
+        await _audit(services, tx, p, "tool_call.reconcile", target_type="tool_call", target_id=str(c.id),
+                     details={"outcome": body.outcome, "note": body.note, "previous": previous,
+                              "tool": c.tool_name} | finding)  # fmt: skip
+        await tx.flush()
+        return await _call_detail(tx, c)
 
 
 @router.get("/agents/{agent_id}/sessions")

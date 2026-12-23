@@ -60,6 +60,7 @@ CATEGORIES: dict[str, CategoryInfo] = {
     # Platform events (not model-specific attacks)
     "authentication_failure": CategoryInfo("Authentication failure", (), ()),
     "authentication_weakened": CategoryInfo("Authentication weakened", (), ()),
+    "outcome_unknown": CategoryInfo("Outcome of a call unknown", (), ()),
     "policy_violation": CategoryInfo("Policy violation", (), ("LLM06:2025",)),
 }
 

@@ -32,6 +32,7 @@ from honeybee.api.errors import ApiError
 from honeybee.api.gateway import TOOL_NAME, USER_CONTEXT_HEADER, read_body_limited, visible_tools
 from honeybee.auth.agents import AgentPrincipal
 from honeybee.canonical import CanonicalizationError, parse_json_strict
+from honeybee.gateway.idempotency import MCP_KEY_REQUIRED as KEY_REQUIRED_META
 from honeybee.gateway.idempotency import MCP_META as IDEMPOTENCY_META
 from honeybee.gateway.idempotency import IdempotencyKeyError, parse_key
 from honeybee.gateway.service import GatewayService, PrincipalGoneError, ToolCallInput
@@ -237,6 +238,7 @@ async def _tools_list(services: Services, principal: AgentPrincipal) -> dict[str
                     "openWorldHint": bool(t.egress),
                 },
             }
+            | ({"_meta": {KEY_REQUIRED_META: True}} if t.requires_idempotency_key else {})
             for t in tools
         ]
     }
@@ -356,8 +358,13 @@ async def _tools_call(
         )
         return {"content": [{"type": "text", "text": text}], "isError": True, "_meta": meta_out}
     # Denied, approval queue full, or the resource failed: a result the model can read.
-    reasons = body.get("reasons") or ([body["error"]] if "error" in body else [])
+    reasons = [error] if error else body.get("reasons") or []
     detail = "; ".join(f"{r.get('code')}: {r.get('message')}" for r in reasons if isinstance(r, dict))
-    prefix = "Denied by Honeybee policy" if status == 403 else "Tool call not completed"
+    if status == 403:
+        prefix = "Denied by Honeybee policy"
+    elif body.get("status") == "unknown":
+        prefix = "Outcome of the tool call unknown"
+    else:
+        prefix = "Tool call not completed"
     text = f"{prefix}. {detail}".strip()
     return {"content": [{"type": "text", "text": text}], "isError": True, "_meta": meta_out}

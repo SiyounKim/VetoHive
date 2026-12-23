@@ -1,26 +1,32 @@
 """Verifying Honeybee decision receipts inside a protected service (defence in depth).
 
 The gateway attaches an Ed25519-signed receipt (``X-Honeybee-Receipt``) to every call it
-executes. A service that checks it accepts a call only when Honeybee authorized *this tool*
-for *this tool call* moments ago, only once, and only *as the gateway sent it*. A leaked
-service credential alone is then not enough to call the service, a captured request cannot
-be replayed, and a captured receipt cannot carry other arguments.
+executes. This module is a reference for the other side: it imports nothing of Honeybee, needs
+only the gateway's public key, and answers one question before the service acts: *did Honeybee
+authorize exactly what I am about to do, for this caller, just now, and for the first time?*
 
-What this verifier enforces:
+It takes two steps, because only the endpoint knows what it is about to do:
 
-* signature, freshness and single use (by tool call id);
-* the tool, the tool call and the agent, which the gateway also sends as headers, and the
-  tenant when the service pins one (the gateway signs receipts for every tenant with one key,
-  so a service that belongs to one tenant should pin that tenant's id);
-* the request itself: ``mth`` (the method), ``pth`` and ``bdy`` (SHA-256 of the request target
-  and of the body bytes, exactly as they arrived). A receipt without them is refused, which
-  also keeps receipts that the gateway hands to agents for ``authorize_only`` tools away from
-  services that only the gateway may call.
+1. :meth:`ReceiptVerifier.verify` checks the receipt against the request as it arrived:
 
-Receipts also name the operation hash, which a service cannot recompute (it covers the tool
-definition and the canonical arguments); the request digests are what binds the arguments.
-They compare bytes, so anything between the gateway and the service that re-encodes the
-request (a proxy that normalises paths or rewrites bodies) makes every call fail, never pass.
+   * signature, format version, lifetime, single use, and that it was issued for a request the
+     gateway sends (``mod``), not for an agent to present, nor for a mere question;
+   * the tool, and every fact the gateway also puts in a header: tool call, agent, delegated user,
+     idempotency key;
+   * the request: method, request target and body, byte for byte;
+   * the tenant and the origin (scheme, host, port), when the service pins its own: the gateway
+     signs for every tenant and every resource with one key, so a service should pin both.
+
+2. :meth:`PendingReceipt.confirm` checks the values the endpoint has parsed and will act on: the
+   arguments and the resource, and that a person approved the operation where the service insists
+   on that. Only then does the endpoint get the :class:`VerifiedReceipt` with the caller's
+   identity. This does not repeat step 1: should the service and the gateway ever read the same
+   bytes differently (a duplicate field, a number out of range), the values differ and the call
+   is refused.
+
+A leaked service credential alone is then not enough to call the service, a captured request
+cannot be replayed, and a captured receipt fits no other request. Anything between the gateway
+and the service that re-encodes requests makes every call fail, never pass.
 """
 
 from __future__ import annotations
@@ -32,16 +38,25 @@ import json
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import unquote
 
 import httpx
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-MAX_RECEIPT_BYTES = 2048
+RECEIPT_VERSION = 2
+MAX_RECEIPT_BYTES = 4096
 CLOCK_SKEW_SECONDS = 30
 KEY_REFRESH_INTERVAL_SECONDS = 10.0
+CLAIMS = frozenset(
+    {
+        "v", "mod", "kid", "iat", "exp",  # the receipt itself
+        "tid", "agt", "usr", "tool", "op", "tc", "res", "arg", "pol", "poh", "apr",  # what was authorized
+        "mth", "pth", "bdy", "ori", "key",  # the request it was signed for
+    }
+)  # fmt: skip
 
 
 class ReceiptError(Exception):
@@ -50,18 +65,12 @@ class ReceiptError(Exception):
         self.code = code
 
 
-@dataclass(frozen=True, slots=True)
-class VerifiedReceipt:
-    tenant_id: str
-    agent_id: str
-    tool: str
-    tool_call_id: str
-    operation_hash: str
-    expires_at: int
-
-
 def _b64decode(value: str) -> bytes:
     return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+
+
+def _digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
 
 
 def public_key_from_jwk(jwk: Mapping[str, Any]) -> Ed25519PublicKey:
@@ -70,28 +79,123 @@ def public_key_from_jwk(jwk: Mapping[str, Any]) -> Ed25519PublicKey:
     return Ed25519PublicKey.from_public_bytes(_b64decode(jwk["x"]))
 
 
-def request_target(scope: Mapping[str, Any]) -> bytes:
-    """The request target as it arrived, from an ASGI scope: raw path, then ``?query`` if any.
+def canonical(value: Any) -> str:
+    """The value as RFC 8785 (JSON Canonicalization Scheme) writes it: what ``arg`` is a digest of.
+    Numbers that a service could round (beyond 2^53) or that need an exponent are refused: no argument
+    of these services needs one."""
+    if value is None or isinstance(value, bool | str):
+        return json.dumps(value, ensure_ascii=False)
+    if isinstance(value, int | float):
+        if not abs(value) <= 2**53 or "e" in (text := repr(value)):  # NaN fails the comparison, too
+            raise ReceiptError("receipt_wrong_arguments")
+        return str(int(value)) if value == int(value) else text  # 120 and 120.0 are the same number
+    if isinstance(value, list | tuple):
+        return "[" + ",".join(canonical(v) for v in value) + "]"
+    if isinstance(value, dict):
+        names = sorted(value, key=lambda name: name.encode("utf-16-be"))
+        members = (f"{json.dumps(name, ensure_ascii=False)}:{canonical(value[name])}" for name in names)
+        return "{" + ",".join(members) + "}"
+    raise ReceiptError("receipt_wrong_arguments")
 
-    ``raw_path`` is optional in ASGI; without it the decoded path is used, which differs from
-    what the gateway signed whenever the path was percent-encoded, so such calls fail closed.
-    """
-    raw = scope.get("raw_path")
-    path = raw if isinstance(raw, bytes) else str(scope.get("path", "")).encode()
-    query = scope.get("query_string") or b""
-    return path + b"?" + query if query else path
+
+@dataclass(frozen=True, slots=True)
+class IncomingRequest:
+    """The request exactly as it arrived."""
+
+    method: str
+    target: bytes  # raw path and query
+    body: bytes
+    tool_call_id: str | None = None
+    agent_id: str | None = None
+    user: str | None = None  # percent-encoded, as in the header
+    idempotency_key: str | None = None
+
+    @classmethod
+    def from_asgi(cls, scope: Mapping[str, Any], body: bytes) -> IncomingRequest:
+        """``raw_path`` is optional in ASGI; without it the decoded path is used, which differs from
+        what the gateway signed whenever the path was percent-encoded, so such calls fail closed.
+        A header that appears twice counts as missing: which one would the service act on?"""
+        raw = scope.get("raw_path")
+        path = raw if isinstance(raw, bytes) else str(scope.get("path", "")).encode()
+        query = scope.get("query_string") or b""
+
+        def header(name: str) -> str | None:
+            values = [v for k, v in scope.get("headers") or [] if k.lower() == name.encode()]
+            return values[0].decode("latin-1") if len(values) == 1 else None
+
+        return cls(
+            method=str(scope.get("method", "")),
+            target=path + b"?" + query if query else path,
+            body=body,
+            tool_call_id=header("x-honeybee-tool-call"),
+            agent_id=header("x-honeybee-agent"),
+            user=header("x-honeybee-user"),
+            idempotency_key=header("idempotency-key"),
+        )
 
 
-def _digest(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
+@dataclass(frozen=True, slots=True)
+class VerifiedReceipt:
+    """What Honeybee authorized, once it has been compared with everything the service will do."""
+
+    tenant_id: str
+    agent_id: str
+    user: str | None
+    tool: str
+    tool_call_id: str
+    idempotency_key: str | None
+    operation_hash: str
+    arguments_sha256: str
+    policy_version: int | None
+    approval_id: str | None
+    expires_at: int
+
+
+@dataclass(frozen=True, slots=True)
+class PendingReceipt:
+    """A receipt that fits the request. It names nobody until :meth:`confirm` has been called."""
+
+    _claims: Mapping[str, Any] = field(repr=False)
+    _user: str | None = field(repr=False)
+
+    def confirm(
+        self, *, arguments: Mapping[str, Any], resource: str | None, approved: bool = False
+    ) -> VerifiedReceipt:
+        """Accept the receipt for these values, or raise :class:`ReceiptError`. ``arguments`` are the
+        tool's arguments as the endpoint parsed them, ``resource`` the name of what they concern, and
+        ``approved`` says that this operation must have been approved by a person."""
+        claims = self._claims
+        if claims["arg"] != _digest(canonical(dict(arguments)).encode()):
+            raise ReceiptError("receipt_wrong_arguments")
+        if claims["res"] != (None if resource is None else _digest(resource.encode())):
+            raise ReceiptError("receipt_wrong_resource")
+        if approved and not isinstance(claims["apr"], str):
+            raise ReceiptError("receipt_without_approval")
+        return VerifiedReceipt(
+            tenant_id=str(claims["tid"]),
+            agent_id=str(claims["agt"]),
+            user=self._user,
+            tool=str(claims["tool"]),
+            tool_call_id=str(claims["tc"]),
+            idempotency_key=claims["key"],
+            operation_hash=str(claims["op"]),
+            arguments_sha256=str(claims["arg"]),
+            policy_version=claims["pol"],
+            approval_id=claims["apr"],
+            expires_at=claims["exp"],
+        )
 
 
 class ReceiptVerifier:
-    """Checks signature, freshness, tool, tool call, agent and the request; remembers receipts.
+    """Step 1 above; remembers the receipts it has accepted until they expire.
 
     Keys come from a static mapping (key id → public key) or from the gateway's
     ``/v1/gateway/receipt-keys`` endpoint, fetched again (at most every 10 seconds) when a
     receipt names an unknown key.
+
+    The memory of used receipts is this process's: after a restart, or in another replica, a
+    captured request could be replayed until its receipt expires. A service whose operations have
+    side effects closes that gap with the idempotency key (:mod:`honeybee_demo.ledger`).
     """
 
     def __init__(
@@ -103,16 +207,18 @@ class ReceiptVerifier:
         clock: Callable[[], float] = time.time,
         max_remembered: int = 100_000,
         tenant_id: str | None = None,
+        origin: str | None = None,
     ):
         if keys is None and keys_url is None:
             raise ValueError("ReceiptVerifier needs keys or a keys_url")
         self._tenant_id = tenant_id
+        self._origin = origin.rstrip("/") if origin else None
         self._keys: dict[str, Ed25519PublicKey] = dict(keys or {})
         self._keys_url = keys_url
         self._http = http
         self._clock = clock
         self._last_fetch = float("-inf")
-        self._seen: OrderedDict[str, int] = OrderedDict()  # tool call id -> expiry
+        self._seen: OrderedDict[str, int] = OrderedDict()  # digest of the receipt -> expiry
         self._max_remembered = max_remembered
 
     async def _key(self, kid: str) -> Ed25519PublicKey:
@@ -145,84 +251,80 @@ class ReceiptVerifier:
                 await client.aclose()
 
     async def verify(
-        self,
-        receipt: str,
-        *,
-        tool: str,
-        tool_call_id: str,
-        agent_id: str,
-        method: str,
-        target: bytes,
-        body: bytes,
-    ) -> VerifiedReceipt:
-        """Accept ``receipt`` for one incoming request, or raise :class:`ReceiptError`.
+        self, receipt: str, request: IncomingRequest, *, tool: str, mode: str = "execute"
+    ) -> PendingReceipt:
+        """Accept ``receipt`` for one incoming request to ``tool``, or raise :class:`ReceiptError`."""
+        claims = await self._authenticate(receipt)
+        if claims["v"] != RECEIPT_VERSION:
+            raise ReceiptError("receipt_version")
+        if not claims.keys() >= CLAIMS:  # every claim is always there, null when it does not apply
+            raise ReceiptError("receipt_invalid")
+        now = self._clock()
+        exp, iat = claims["exp"], claims["iat"]
+        if type(exp) is not int or type(iat) is not int:
+            raise ReceiptError("receipt_invalid")
+        if exp < now:
+            raise ReceiptError("receipt_expired")
+        if iat > now + CLOCK_SKEW_SECONDS:
+            raise ReceiptError("receipt_not_yet_valid")
+        user = self._check_facts(claims, request, tool, mode)
+        self._remember(receipt, exp, now)
+        return PendingReceipt(claims, user)
 
-        ``tool_call_id`` and ``agent_id`` come from the gateway's headers; both must match.
-        ``method``, ``target`` (see :func:`request_target`) and ``body`` describe the request
-        exactly as it arrived; the receipt must have been signed for exactly that request.
-        """
+    async def _authenticate(self, receipt: str) -> dict[str, Any]:
         if not receipt or len(receipt) > MAX_RECEIPT_BYTES:
             raise ReceiptError("receipt_invalid")
         claims_b64, _, sig_b64 = receipt.partition(".")
         try:
-            signed = _b64decode(claims_b64)  # the receipt's own bytes; ``body`` is the request's
+            signed = _b64decode(claims_b64)
             signature = _b64decode(sig_b64)
             claims = json.loads(signed)
         except (binascii.Error, ValueError):
             raise ReceiptError("receipt_invalid") from None
-        if not isinstance(claims, dict) or not isinstance(claims.get("kid"), str):
+        if not isinstance(claims, dict) or not isinstance(claims.get("kid"), str) or "v" not in claims:
             raise ReceiptError("receipt_invalid")
         key = await self._key(claims["kid"])
         try:
             key.verify(signature, signed)
         except InvalidSignature:
             raise ReceiptError("receipt_bad_signature") from None
+        return claims
 
-        now = self._clock()
-        exp, iat = claims.get("exp"), claims.get("iat")
-        if (
-            not isinstance(exp, int)
-            or not isinstance(iat, int)
-            or isinstance(exp, bool)
-            or isinstance(iat, bool)
-        ):
-            raise ReceiptError("receipt_invalid")
-        if exp < now:
-            raise ReceiptError("receipt_expired")
-        if iat > now + CLOCK_SKEW_SECONDS:
-            raise ReceiptError("receipt_not_yet_valid")
-        if self._tenant_id is not None and claims.get("tid") != self._tenant_id:
+    def _check_facts(
+        self, claims: Mapping[str, Any], request: IncomingRequest, tool: str, mode: str
+    ) -> str | None:
+        """Compare what the receipt states with the request. Returns the delegated user."""
+        if claims["mod"] != mode:
+            raise ReceiptError("receipt_wrong_mode")
+        if self._tenant_id is not None and claims["tid"] != self._tenant_id:
             raise ReceiptError("receipt_wrong_tenant")
-        if claims.get("tool") != tool:
-            raise ReceiptError("receipt_wrong_tool")
-        tc = claims.get("tc")
-        if not isinstance(tc, str) or tc != tool_call_id:
-            raise ReceiptError("receipt_wrong_call")
-        if claims.get("agt") != agent_id:
-            raise ReceiptError("receipt_wrong_agent")
-        if not all(isinstance(claims.get(k), str) for k in ("mth", "pth", "bdy")):
-            raise ReceiptError("receipt_unbound")  # not issued for a request the gateway sent
-        if claims["mth"] != method.upper():
-            raise ReceiptError("receipt_wrong_method")
-        if claims["pth"] != _digest(target):
-            raise ReceiptError("receipt_wrong_target")
-        if claims["bdy"] != _digest(body):
-            raise ReceiptError("receipt_wrong_body")
-        self._remember(tc, exp, now)
-        return VerifiedReceipt(
-            tenant_id=str(claims.get("tid")),
-            agent_id=str(claims.get("agt")),
-            tool=tool,
-            tool_call_id=tc,
-            operation_hash=str(claims.get("op")),
-            expires_at=exp,
-        )
+        if self._origin is not None and claims["ori"] != self._origin:
+            raise ReceiptError("receipt_wrong_origin")
+        try:
+            user = None if request.user is None else unquote(request.user, errors="strict")
+        except UnicodeDecodeError:
+            raise ReceiptError("receipt_wrong_user") from None
+        for claim, actual, code in (
+            ("tool", tool, "receipt_wrong_tool"),
+            ("tc", request.tool_call_id or "", "receipt_wrong_call"),  # missing = mismatch
+            ("agt", request.agent_id or "", "receipt_wrong_agent"),
+            ("usr", None if user is None else _digest(user.encode()), "receipt_wrong_user"),
+            ("key", request.idempotency_key, "receipt_wrong_key"),
+            ("mth", request.method.upper(), "receipt_wrong_method"),
+            ("pth", _digest(request.target), "receipt_wrong_target"),
+            ("bdy", _digest(request.body), "receipt_wrong_body"),
+        ):
+            if claims[claim] != actual:
+                raise ReceiptError(code)
+        return user
 
-    def _remember(self, tool_call_id: str, exp: int, now: float) -> None:
+    def _remember(self, receipt: str, exp: int, now: float) -> None:
         while self._seen and next(iter(self._seen.values())) < now:  # roughly time-ordered
             self._seen.popitem(last=False)
-        if tool_call_id in self._seen:
+        # The signed part identifies the receipt: a signature could be encoded in other ways.
+        used = _digest(_b64decode(receipt.partition(".")[0]))
+        if used in self._seen:
             raise ReceiptError("receipt_replayed")
         if len(self._seen) >= self._max_remembered:
             raise ReceiptError("receipt_capacity")  # fail closed rather than forget
-        self._seen[tool_call_id] = exp
+        self._seen[used] = exp

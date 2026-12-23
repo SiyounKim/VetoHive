@@ -57,10 +57,13 @@ services:
       DEMO_SERVICE_TOKEN_FILE: /run/secrets/demo_service_token
       DEMO_ADMIN_TOKEN_FILE: /run/secrets/demo_operator_token
       DEMO_RECEIPT_KEYS_URL: https://api-gateway:8000/v1/gateway/receipt-keys
+      DEMO_ORIGIN: https://demo-services:8100  # refuse receipts that name another service
+      DEMO_LEDGER_FILE: /home/nonroot/payments.sqlite  # what was paid survives a restart
       DEMO_TLS_CERT_FILE: /run/secrets/demo_services_tls.crt
       DEMO_TLS_KEY_FILE: /run/secrets/demo_services_tls.key
       DEMO_CA_FILE: /run/secrets/tls_ca.crt
     secrets: [demo_service_token, demo_operator_token, demo_services_tls.crt, demo_services_tls.key, tls_ca.crt]
+    volumes: ["demo-payments:/home/nonroot"]
     networks: [resources, operator]
     healthcheck:
       test:
@@ -149,6 +152,7 @@ networks:
 
 volumes:
   demo-state: {}
+  demo-payments: {}
 
 secrets:
   demo_service_token: { file: ./secrets/demo_service_token }

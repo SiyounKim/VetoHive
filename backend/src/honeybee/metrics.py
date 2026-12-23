@@ -32,7 +32,9 @@ _HTTP_BUCKETS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 
 _LABEL_RE = re.compile(r"[a-z][a-z0-9_.:-]{0,63}")
 # The only values of these labels, so their series exist from start-up (see start_at_zero).
 REFUSAL_STATUSES = ("401", "403")
-WITHHELD_REASONS = ("unreadable", "inspection_failed")
+WITHHELD_REASONS = ("unreadable", "inspection_failed", "not_recorded")
+OUTCOMES = ("executed", "rejected", "failed", "unknown")
+LOOKUP_RESULTS = ("executed", "not_executed", "inconclusive", "error")
 
 
 def label(value: object, default: str = "other") -> str:
@@ -117,10 +119,32 @@ class Metrics:
         )
         self.output_withheld = Counter(
             "honeybee_tool_output_withheld_total",
-            "Answers to calls that ran, withheld from the agent because the gateway could not read "
-            "them (reason=unreadable) or inspecting them failed (reason=inspection_failed); the call "
-            "is still recorded and answered as what it was (RR-25)",
+            "A resource's answers withheld from the agent because the gateway could not read them "
+            "(reason=unreadable), inspecting them failed (reason=inspection_failed) or the outcome "
+            "could not be recorded (reason=not_recorded); the agent is still told the call's status "
+            "(RR-25)",
             ["reason"],
+            registry=self.registry,
+        )
+        self.tool_call_outcomes = Counter(
+            "honeybee_tool_call_outcomes_total",
+            "Calls sent to a protected resource, by what became of them: executed, rejected by the "
+            "resource, failed (certainly no effect) or unknown (it may or may not have run; RR-25)",
+            ["status"],
+            registry=self.registry,
+        )
+        self.outcome_lookups = Counter(
+            "honeybee_outcome_lookups_total",
+            "The gateway's own questions to a resource about a call of unknown outcome, by result: "
+            "executed, not_executed, inconclusive or error",
+            ["result"],
+            registry=self.registry,
+        )
+        # Set by the job in honeybee.gateway.outcomes (processes with background tasks).
+        self.tool_calls_overdue = Gauge(
+            "honeybee_tool_calls_overdue",
+            "Calls, all tenants, let through over five minutes ago without a recorded outcome, as the "
+            "job that marks them unknown last found them (above 0 for longer: marking them fails)",
             registry=self.registry,
         )
         self.idempotent_replays = Counter(
@@ -256,6 +280,10 @@ class Metrics:
             self.upstream_refusals.labels(status)
         for reason in WITHHELD_REASONS:
             self.output_withheld.labels(reason)
+        for status in OUTCOMES:
+            self.tool_call_outcomes.labels(status)
+        for result in LOOKUP_RESULTS:
+            self.outcome_lookups.labels(result)
 
     def watch_pool(self, pool: Any, capacity: int) -> None:
         """Expose a SQLAlchemy connection pool's occupancy, read at scrape time."""

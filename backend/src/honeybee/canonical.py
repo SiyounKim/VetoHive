@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import json
 import unicodedata
+from decimal import Decimal
 from typing import Any
 
 MAX_SAFE_INT = 2**53 - 1
@@ -129,6 +130,63 @@ def canonical_json(value: Any) -> str:
 
 def sha256_canonical(value: Any) -> str:
     return hashlib.sha256(canonical_json(value).encode()).hexdigest()
+
+
+def _es_number(value: int | float) -> str:
+    """A finite number as ECMAScript prints it (RFC 8785, section 3.2.2.3)."""
+    if isinstance(value, int):
+        if abs(value) > MAX_SAFE_INT:
+            raise CanonicalizationError("integer_out_of_range")
+        return str(value)
+    if value != value or value in (float("inf"), float("-inf")):
+        raise CanonicalizationError("non_finite_number")
+    if value == 0:
+        return "0"  # also for -0.0
+    # repr() and ECMAScript agree on the digits (the shortest that round-trip), not on the layout.
+    sign, raw, exponent = Decimal(repr(value)).as_tuple()
+    assert isinstance(exponent, int)
+    digits = "".join(map(str, raw)).lstrip("0")
+    stripped = digits.rstrip("0")
+    exponent += len(digits) - len(stripped)
+    count, point = len(stripped), len(stripped) + exponent  # the decimal point's position
+    if count <= point <= 21:
+        text = stripped + "0" * (point - count)
+    elif 0 < point <= 21:
+        text = f"{stripped[:point]}.{stripped[point:]}"
+    elif -6 < point <= 0:
+        text = "0." + "0" * -point + stripped
+    else:
+        mantissa = stripped if count == 1 else f"{stripped[0]}.{stripped[1:]}"
+        text = f"{mantissa}e{'+' if point > 0 else '-'}{abs(point - 1)}"
+    return "-" + text if sign else text
+
+
+def jcs(value: Any) -> str:
+    """The JSON Canonicalization Scheme (RFC 8785), which any resource can recompute in its own
+    language. :func:`canonical_json` is Honeybee's own form, and what stored hashes use; the two
+    differ only in how numbers with an exponent are printed and in how keys outside the Basic
+    Multilingual Plane sort."""
+    if value is None or isinstance(value, bool | str):
+        return json.dumps(value, ensure_ascii=False)
+    if isinstance(value, int | float):
+        return _es_number(value)
+    if isinstance(value, list):
+        return "[" + ",".join(jcs(v) for v in value) + "]"
+    if isinstance(value, dict):
+        keys = sorted(value, key=lambda k: k.encode("utf-16-be"))  # by UTF-16 code unit
+        return "{" + ",".join(f"{json.dumps(k, ensure_ascii=False)}:{jcs(value[k])}" for k in keys) + "}"
+    raise CanonicalizationError("unsupported_type", type(value).__name__)
+
+
+def arguments_sha256(args: Any) -> str:
+    """The digest of a call's canonical arguments: on its record, and in its receipt."""
+    return hashlib.sha256(jcs(args).encode()).hexdigest()
+
+
+def effect_sha256(*, tenant_id: str, tool_name: str, identifying_args: dict[str, Any]) -> str:
+    """Identifies what a call would change, whoever asks for it (honeybee.gateway.duplicates)."""
+    effect = {"v": 1, "tenant": tenant_id, "tool": tool_name, "args": identifying_args}
+    return hashlib.sha256(jcs(effect).encode()).hexdigest()
 
 
 def operation_hash(

@@ -255,10 +255,21 @@ addresses unless their host names are listed, so name them:
 
 Serve them over HTTPS. The gateway verifies their certificates by name, against the public
 roots plus `HONEYBEE_OUTBOUND_CA_FILE` (the demo overlay sets it to `tls_ca.crt`, because the
-demo services' certificate comes from the deployment's CA). Each resource should verify the
-decision receipt on every call, including its request binding: the method, and the digests of
-the request target and body, computed from the bytes it received. `honeybee_demo.receipts` is
-a reference verifier; [demo-scenario.md](demo-scenario.md) shows it at work.
+demo services' certificate comes from the deployment's CA).
+
+What a resource should do, most important first. The demo's payment service does all of it
+([demo-scenario.md](demo-scenario.md)):
+
+1. **Verify the decision receipt on every call**, all of it, before acting: the signature, its own
+   address, the request as the bytes it received, and then the arguments it is about to use
+   ([api.md](api.md#decision-receipts)). `honeybee_demo.receipts` is a reference verifier. Without
+   this, whoever holds the service credential and reaches the resource can bypass the gateway.
+2. **Perform each `Idempotency-Key` once**, and record the key in the transaction that performs the
+   operation. The gateway sends one with every call that can change something and never repeats a call
+   itself, but a network can deliver a request twice.
+3. **Say what became of a key.** With an `outcome_lookup` in the tool's connector
+   ([api.md](api.md#tool-registration)) the gateway settles calls without an answer itself; without
+   one, each of them waits for a person, and the same operation is refused until then.
 
 ## Network segmentation
 
@@ -439,7 +450,7 @@ This publishes Grafana on <http://127.0.0.1:3001> (user `admin`, password in
      certificate's expiry with it;
    - Prometheus scrapes both APIs, the gateway over HTTPS.
 2. **Demo stack.**
-   - Create a tenant, then seed it and run the scenario: all 24 steps must come out as
+   - Create a tenant, then seed it and run the scenario: all 25 steps must come out as
      expected. The gateway and the demo services talk HTTPS, and the services check every
      receipt against the request it came with.
    - From the `ops` container, verify the tenant's audit chain, run `reset-mfa` for the
@@ -527,6 +538,27 @@ Changes of the milestone H3:
   (`HONEYBEE_TEMPORARY_PASSWORD_HOURS`), and passwords that are easy to guess are refused.
 - **`create-tenant` marks the administrator's password as temporary** (H3b). Scripts that sign in
   with it need `--no-password-change`.
+
+Changes of the milestone "security hardening and benchmark improvement"
+([milestones.md](milestones.md)):
+
+- **Receipts have a new format, version 2.** A resource that verifies them needs the new verifier
+  before the gateway is updated, or it refuses every call ([api.md](api.md#decision-receipts)).
+- **Failed calls may turn up for reconciliation.** Migration `0012` marks calls that failed after they
+  may have been sent as `unknown`, because nobody knows whether they ran. Settle them on their pages in
+  the console with the resource's records at hand; while one is open, the same operation is refused.
+  The migration locks `tool_calls` while it updates those rows.
+- **A call without a conclusive answer has the status `unknown`** and is not `failed` any more. Agents
+  and scripts that read the status must know the new one. `failed` now means that the call had no
+  effect, so that it can be sent again.
+- **The same operation twice within an hour waits for approval**, in every tenant, for every tool that
+  can change something. For a tool whose operations are meant to be repeated, set
+  `duplicate_protection` to `false`; for a whole tenant, change `duplicate_operation_action` or
+  `duplicate_operation_window_minutes` ([policy-language.md](policy-language.md#settings)).
+- **Give the gateway time to stop.** It finishes the calls under way before it exits, which can take a
+  little over a minute. Compose waits 75 seconds (`stop_grace_period`). In Kubernetes, set
+  `terminationGracePeriodSeconds: 75`; its default of 30 is too short for tools with a long
+  `timeout_seconds`. A process that is killed earlier leaves calls of unknown outcome behind.
 
 ## Image updates
 

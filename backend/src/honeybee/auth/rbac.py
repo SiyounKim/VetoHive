@@ -32,6 +32,7 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
             "grants:revoke",
             "tenant:kill_switch",
             "response:decide",
+            "tool_calls:reconcile",
         }
     ),
     "approver": frozenset({"approvals:read", "approvals:decide", "agents:read", "tools:read", "events:read"}),

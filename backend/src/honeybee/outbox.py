@@ -25,8 +25,6 @@ minutes, so two replicas do not deliver the same rows at the same time.
 
 from __future__ import annotations
 
-import asyncio
-import contextlib
 import logging
 import uuid
 from collections.abc import Collection, Mapping, Sequence
@@ -39,6 +37,7 @@ from honeybee.db.models import SecurityEvent
 from honeybee.domain import Severity
 from honeybee.eventbus import count_events
 from honeybee.events import EventRef
+from honeybee.worker import Worker
 
 if TYPE_CHECKING:
     from honeybee.services import Services
@@ -124,7 +123,7 @@ def _ref(row: Any) -> EventRef:
     )
 
 
-class EventOutbox:
+class EventOutbox(Worker):
     """Delivers committed security events to the event bus until every consumer handled them."""
 
     def __init__(
@@ -135,11 +134,10 @@ class EventOutbox:
         batch: int = BATCH,
         max_tenants: int = MAX_TENANTS,
     ) -> None:
+        super().__init__("event-outbox", interval_seconds=interval_seconds)
         self.s = services
-        self.interval = interval_seconds
         self.batch = max(1, batch)
         self.max_tenants = max(1, max_tenants)
-        self._worker: asyncio.Task[None] | None = None
 
     # ------------------------------------------------------------------ right after commit
     async def deliver(self, refs: Sequence[Any]) -> None:
@@ -237,25 +235,8 @@ class EventOutbox:
         self.s.metrics.event_outbox_pending.set(row.pending)
         self.s.metrics.event_outbox_oldest.set(row.oldest_seconds)
 
-    # ------------------------------------------------------------------ worker
-    def start(self) -> None:
-        if self._worker is None or self._worker.done():
-            self._worker = asyncio.create_task(self._run(), name="honeybee-event-outbox")
-
-    async def aclose(self) -> None:
-        if self._worker is not None:
-            self._worker.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._worker
-            self._worker = None
-
-    async def _run(self) -> None:
-        while True:
-            try:
-                for _ in range(MAX_ROUNDS):
-                    if await self.drain_once() < self.batch:
-                        break
-                await self.refresh_gauges()
-            except Exception:  # keep the worker alive whatever one pass does
-                log.exception("event outbox pass failed")
-            await asyncio.sleep(self.interval)
+    async def run_pass(self) -> None:
+        for _ in range(MAX_ROUNDS):
+            if await self.drain_once() < self.batch:
+                break
+        await self.refresh_gauges()

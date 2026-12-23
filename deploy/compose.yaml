@@ -174,6 +174,9 @@ services:
       - tls_ca.crt  # for the health check
     networks: [agents, resources, data, telemetry, egress]
     ports: ["127.0.0.1:${HONEYBEE_GATEWAY_PORT:-8000}:8000"]
+    # Long enough for calls under way (60 s at most) to be answered and recorded. Compose's default
+    # of 10 s would kill the process first and leave their outcomes unknown (RR-25).
+    stop_grace_period: 75s
     healthcheck: *gateway-healthcheck
     depends_on:
       migrate: { condition: service_completed_successfully }

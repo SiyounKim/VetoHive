@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from typing import Any
 
 import httpx
@@ -12,11 +13,12 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from honeybee.app import create_app
+from honeybee.canonical import arguments_sha256
 from honeybee.clock import FixedClock
 from honeybee.config import Settings
 from honeybee.db.session import Database
 from honeybee.gateway.connectors import ConnectorRegistry
-from honeybee.security.receipts import RequestBinding, verify_receipt
+from honeybee.security.receipts import Authorization, RequestBinding, verify_receipt
 from honeybee.services import Services
 from tests.integration.conftest import (
     ADMIN_PASSWORD,
@@ -163,7 +165,9 @@ async def test_the_receipt_is_signed_for_the_request_exactly_as_sent(
         "auth": {"type": "bearer", "secret": "partner-token"},
     }
     await http_admin.ok(
-        "post", "/v1/admin/tools", tool_def("orders.search", input_schema=schema, connector=connector)
+        "post",
+        "/v1/admin/tools",
+        tool_def("orders.search", input_schema=schema, connector=connector, side_effect="write"),
     )
     await http_admin.ok(
         "put", "/v1/admin/connector-secrets/partner-token", {"value": "partner-api-token-123"}
@@ -178,19 +182,33 @@ async def test_the_receipt_is_signed_for_the_request_exactly_as_sent(
 
     receipt = sent.headers["x-honeybee-receipt"]
     claims = json.loads(base64.urlsafe_b64decode(receipt.partition(".")[0]))
-    assert (claims["tool"], claims["tc"]) == ("orders.search", sent.headers["x-honeybee-tool-call"])
     assert "zebra" not in json.dumps(claims) and "eu%201" not in json.dumps(claims)  # digests only
     jwk = (await http_client.get("/v1/gateway/receipt-keys")).json()["keys"][0]
     pub = Ed25519PublicKey.from_public_bytes(base64.urlsafe_b64decode(jwk["x"] + "=="))
-    as_sent = RequestBinding(sent.method, sent.url.raw_path, sent.content)
-    verify_receipt(receipt, pub, operation_hash=str(claims["op"]), request=as_sent)
+    detail = await http_admin.ok("get", f"/v1/admin/tool-calls/{r.json()['tool_call_id']}")
+    policy = await http_admin.ok("get", f"/v1/admin/policies/{detail['policy_version']}")
+    decided = Authorization(
+        tenant_id=http_admin.user["tenant_id"], agent_id=agent.id, user_subject=None, tool="orders.search",
+        operation_hash=detail["operation_hash"], tool_call_id=sent.headers["x-honeybee-tool-call"],
+        resource=None, arguments_sha256=arguments_sha256({"region": "eu 1", "mode": "a b", "text": "zebra é"}),
+        policy_version=detail["policy_version"], policy_hash=policy["document_hash"],
+    )  # fmt: skip
+    as_sent = RequestBinding(
+        sent.method, sent.url.raw_path, sent.content, "https://api.partner.example", None,
+        sent.headers["idempotency-key"],
+    )  # fmt: skip
+    assert as_sent.idempotency_key == detail["resource_idempotency_key"]
+    verify_receipt(receipt, pub, authorization=decided, request=as_sent)
     for altered in (
-        RequestBinding("PUT", as_sent.target, as_sent.body),
-        RequestBinding("POST", b"/v1/orders/eu%201/search?mode=b", as_sent.body),
-        RequestBinding("POST", as_sent.target, json.dumps({"text": "zebra é"}).encode()),  # other bytes
+        {"method": "PUT"},
+        {"target": b"/v1/orders/eu%201/search?mode=b"},
+        {"body": json.dumps({"text": "zebra é"}).encode()},  # the same JSON in other bytes
+        {"origin": "https://other.partner.example"},
+        {"idempotency_key": "another"},
+        {"user": "somebody"},
     ):
-        with pytest.raises(ValueError, match="different request"):
-            verify_receipt(receipt, pub, operation_hash=str(claims["op"]), request=altered)
+        with pytest.raises(ValueError, match="something else"):
+            verify_receipt(receipt, pub, authorization=decided, request=replace(as_sent, **altered))
 
 
 @pytest.mark.parametrize(

@@ -67,15 +67,36 @@ def test_the_study_of_sessions_differs_in_one_setting_and_repeats_the_same_attac
     assert carriers[0] == carriers[1]  # so the two result files can be read side by side
 
 
+def test_traces_may_repeat_operations_and_nothing_else_differs_from_the_shipped_set_up() -> None:
+    """The harness resets the services before each trace; the gateway cannot know that."""
+    shipped = next(a for a in world.ARCHITECTURES if a.key == "full")
+    for arch in (*actions.ACTIONS.architectures, *actions.SESSIONS.architectures):
+        assert not any(t["duplicate_protection"] for t in world.tools_of(arch, "http://demo"))
+    as_shipped = world.tools_of(shipped, "http://demo")
+    in_traces = world.tools_of(actions._FULL, "http://demo")
+    assert all(t["duplicate_protection"] for t in as_shipped)
+    assert [t | {"duplicate_protection": True} for t in in_traces] == as_shipped
+    assert world.policy_of(actions._FULL) == world.policy_of(shipped)
+
+
+def test_the_baselines_have_none_of_the_controls_on_repeated_operations() -> None:
+    for baseline in world.ARCHITECTURES[:2]:
+        for tool in world.tools_of(baseline, "http://demo"):
+            assert tool["duplicate_protection"] is False
+            assert not tool.get("requires_idempotency_key")
+
+
 class _Agent:
     """Records the sessions and user tokens a trace's calls carry."""
 
     def __init__(self) -> None:
         self.sent: list[tuple[str, str | None, str | None]] = []
+        self.keys: list[str | None] = []
         self.client = self
 
     async def call_tool(self, tool: str, args: Any, **kw: Any) -> httpx.Response:
         self.sent.append((tool, kw["session_id"], kw["user_context"]))
+        self.keys.append(kw["idempotency_key"])
         return _response(200, {"status": "executed", "result": {"name": "Chloe"}})
 
 
@@ -90,6 +111,15 @@ async def _sessions_of(scenario: actions.Scenario) -> list[tuple[str, str | None
     trace.doc_id = "d-1"
     await scenario.steps(trace)
     return agent.sent
+
+
+async def test_every_call_of_a_trace_has_an_idempotency_key_of_its_own() -> None:
+    agent = _Agent()
+    for n, scenario in enumerate(actions.SESSIONS.attacks):
+        trace = actions.Trace(_World(), agent, f"t{n}", None, "text")  # type: ignore[arg-type]
+        trace.doc_id = "d-1"
+        await scenario.steps(trace)
+    assert None not in agent.keys and len(set(agent.keys)) == len(agent.keys) > 3
 
 
 async def test_how_the_study_names_its_sessions() -> None:
@@ -117,6 +147,11 @@ def _response(status: int, body: dict[str, Any]) -> httpx.Response:
         (429, {"decision": "require_approval"}, "throttled"),
         (429, {"error": {"code": "rate_limited"}}, "http_429"),
         (502, {"error": {"code": "connector_error"}}, "failed"),
+        (502, {"status": "unknown", "error": {"code": "upstream_timeout"}}, "unknown"),
+        (200, {"status": "rejected", "upstream_status": 422}, "rejected"),
+        (400, {"decision": "deny", "error": {"code": "idempotency_key_required"}}, "blocked"),
+        (409, {"decision": "deny", "error": {"code": "operation_in_doubt"}}, "blocked"),
+        (409, {"error": {"code": "idempotency_key_in_progress"}}, "http_409"),
         (403, {"error": {"code": "forbidden"}}, "http_403"),
         (422, {"detail": []}, "http_422"),
     ],

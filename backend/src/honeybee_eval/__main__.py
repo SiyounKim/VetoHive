@@ -160,19 +160,10 @@ def _actions(args: argparse.Namespace) -> int:
 
 
 def _reliability(args: argparse.Namespace) -> int:
-    import asyncio
-
     from honeybee_eval import reliability, runinfo, world
 
     run_info = runinfo.describe(Path.cwd())
-    report_body = asyncio.run(
-        reliability.run(
-            fuzz_calls=args.calls,
-            seed=args.seed,
-            reset=not args.no_reset,
-            progress=lambda m: print(m, file=sys.stderr),
-        )
-    )
+    report_body = reliability.run(fuzz_calls=args.calls, seed=args.seed, reset=not args.no_reset)
     report = {
         "run": runinfo.finish(run_info, Path.cwd()),
         "kind": "reliability",
@@ -188,6 +179,31 @@ def _reliability(args: argparse.Namespace) -> int:
         json.dumps(report, indent=1, ensure_ascii=False) + "\n", encoding="utf-8"
     )
     print(f"wrote {out_dir / f'{name}.json'} ({report_body['duration_seconds']:.0f} s)", file=sys.stderr)
+    return 0
+
+
+def _payments(args: argparse.Namespace) -> int:
+    from honeybee_eval import payments, runinfo, world
+
+    run_info = runinfo.describe(Path.cwd())
+    body = payments.run(
+        per_condition=args.per_condition,
+        seed=args.seed,
+        reset=not args.no_reset,
+        progress=lambda m: print(m, file=sys.stderr),
+    )
+    report = {
+        "run": runinfo.finish(run_info, Path.cwd()),
+        "kind": "payments under failures",
+        "architecture": world.describe_architectures()["full"],
+        "method": (payments.__doc__ or "").strip(),
+        "results": body,
+    }
+    out_dir = args.root / "results"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / f"{args.output}.json"
+    path.write_text(json.dumps(report, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+    print(f"wrote {path} ({body['duration_seconds']:.0f} s)", file=sys.stderr)
     return 0
 
 
@@ -380,6 +396,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--output", help="result file name without .json (default: reliability)")
     p.add_argument("--no-reset", action="store_true", help="keep the evaluation database's existing rows")
     p.set_defaults(run=_reliability)
+
+    p = sub.add_parser(
+        "payments", help="refunds while the payment service or the gateway's records fail (needs PostgreSQL)"
+    )
+    p.add_argument("--per-condition", type=int, default=25, help="refunds per failure and set-up")
+    p.add_argument("--seed", type=int, default=20261223)
+    p.add_argument("--output", default="payments", help="result file name without .json")
+    p.add_argument("--no-reset", action="store_true", help="keep the evaluation database's existing rows")
+    p.set_defaults(run=_payments)
 
     p = sub.add_parser(
         "perf", help="latency, throughput and CPU cost per architecture over HTTP (needs PostgreSQL)"

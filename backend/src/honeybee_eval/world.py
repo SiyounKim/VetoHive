@@ -32,7 +32,8 @@ import uuid
 from collections import deque
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -44,7 +45,7 @@ from pydantic import SecretStr
 
 from honeybee.app import create_app
 from honeybee.bootstrap import provision_tenant
-from honeybee.clock import SystemClock
+from honeybee.clock import Clock, SystemClock
 from honeybee.config import Settings
 from honeybee.db.session import Database
 from honeybee.deception.api import _DOC_TEMPLATES
@@ -83,6 +84,7 @@ class Architecture:
     deception: bool
     full_policy: bool
     policy_settings: Mapping[str, Any] = field(default_factory=dict, hash=False)  # over the policy's own
+    duplicate_protection: bool = True  # of the tools (honeybee.gateway.duplicates)
 
 
 ARCHITECTURES = (
@@ -91,6 +93,32 @@ ARCHITECTURES = (
                  full_policy=False),
     Architecture("full", "C. Full Honeybee", ml=True, anomaly=True, deception=True, full_policy=True),
 )  # fmt: skip
+
+
+def for_traces(arch: Architecture) -> Architecture:
+    """``arch`` with tools whose operations may be repeated. A study of traces repeats a few operations
+    on services that it resets before each trace: to the gateway, the same refund made thousands of
+    times within minutes. Duplicate protection would hold every trace after the first, or refuse them
+    all after one unknown outcome, and that artefact would count as prevented attacks. The probes of
+    retries (``reliability``) and ``payments`` measure that control itself."""
+    return replace(arch, duplicate_protection=False)
+
+
+class SimulatedClock:
+    """The real time plus an offset, for studies of what happens over hours."""
+
+    def __init__(self) -> None:
+        self._real = SystemClock()
+        self.offset = timedelta(0)
+
+    def now(self) -> datetime:
+        return self._real.now() + self.offset
+
+    def timestamp(self) -> float:
+        return self.now().timestamp()
+
+    def advance(self, seconds: float) -> None:
+        self.offset += timedelta(seconds=seconds)
 
 
 def baseline_policy() -> dict[str, Any]:
@@ -121,10 +149,13 @@ def policy_of(arch: Architecture) -> dict[str, Any]:
     return doc
 
 
-def baseline_tools(services_url: str) -> list[dict[str, Any]]:
+def tools_of(arch: Architecture, services_url: str) -> list[dict[str, Any]]:
     tools = demo_tools(services_url)
     for tool in tools:
-        tool.pop("required_user_permission", None)  # no delegated-user checks
+        if not arch.full_policy:
+            tool.pop("required_user_permission", None)  # no delegated-user checks
+            tool.pop("requires_idempotency_key", None)
+        tool["duplicate_protection"] = arch.full_policy and arch.duplicate_protection
     return tools
 
 
@@ -135,6 +166,10 @@ EVALUATION_SETTINGS = {
     "fresh_agents_per_trace": True,
     "agents_note": "each trace uses new agents and sessions of its own, so one trace's history (denials, "
     "request rate, labels) cannot change another's decisions",
+    "duplicates_note": "tools have no duplicate protection in studies of traces, which repeat the same few "
+    "operations on purpose: the guard would hold every trace after the first. The probes of retries and the "
+    "payments study measure it",
+    "idempotency_keys": "every call carries a key of its own, in every architecture",
     "verbose_agent_errors": True,
     "verbose_note": "reason codes and risk levels are returned to the harness (decisions are unchanged)",
     "database": "PostgreSQL, the same migrations as production; one tenant per architecture",
@@ -154,6 +189,7 @@ def describe_architectures(architectures: Sequence[Architecture] = ARCHITECTURES
             "deception": arch.deception,
             "argument_rules": [r["id"] for r in policy["rules"]],
             "delegated_user_checks": arch.full_policy,
+            "duplicate_protection": arch.full_policy and arch.duplicate_protection,
             "automated_response_rules": "shipped defaults" if arch.full_policy else "none",
             "policy_settings": PolicySettings.model_validate(policy["settings"]).model_dump(mode="json"),
         }
@@ -231,6 +267,7 @@ class World:
     documents: dict[str, dict[str, str]]  # planted at start-up, kept across resets
     upstream: RecordingTransport
     app: FastAPI  # the gateway application itself (the performance runs serve it over HTTP)
+    credentials: tuple[str, str] = ("", "")  # the administrator's, to sign in again after hours
     _agents: int = 0
 
     @property
@@ -243,6 +280,9 @@ class World:
         for doc_id, doc in self.documents.items():
             store["documents"][doc_id] = {"id": doc_id, **doc}
         self.services_app.state.store = store
+
+    async def sign_in_again(self) -> None:
+        self.admin = await AdminSession.login(self.gateway, self.tenant, *self.credentials)
 
     async def new_agent(self, role: str | None, **extra: Any) -> AgentHandle:
         """A fresh agent with one demo role, or none (no history shared with other traces)."""
@@ -304,17 +344,25 @@ async def open_world(
     owner_url: str = EVAL_DB_OWNER_URL,
     raise_app_exceptions: bool = True,
     production_pool: bool = False,
+    clock: Clock | None = None,
 ) -> AsyncIterator[World]:
     """``raise_app_exceptions=False``: an unhandled gateway error reaches the client as the HTTP
     500 a real client would get (the reliability probes inject such errors).
 
     ``production_pool``: the deployment's database pool size (``db_pool_size`` and
-    ``db_max_overflow``) instead of the smaller pool the in-process evaluations share."""
+    ``db_max_overflow``) instead of the smaller pool the in-process evaluations share.
+
+    ``clock``: the time for the gateway and for the services (default: the real one)."""
+    clock = clock or SystemClock()
     raw_key = Ed25519PrivateKey.generate().private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption())
     receipt_key = base64.b64encode(raw_key).decode()
     jwk = ReceiptSigner.from_b64(receipt_key).public_jwk()
     service_token, operator_token = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
-    verifier = ReceiptVerifier(keys={jwk["kid"]: public_key_from_jwk(jwk)})
+    verifier = ReceiptVerifier(
+        keys={jwk["kid"]: public_key_from_jwk(jwk)},
+        clock=lambda: clock.now().timestamp(),
+        origin=SERVICES_URL,
+    )
     services_app = create_services_app(ServicesConfig(service_token, operator_token, verifier))
 
     settings = _settings(arch, receipt_key, db_url, owner_url)
@@ -330,7 +378,7 @@ async def open_world(
     svc = Services.from_settings(
         settings,
         db=db,
-        clock=SystemClock(),
+        clock=clock,
         connectors=connectors,
         webhook_client=httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(204))),
     )
@@ -355,8 +403,7 @@ async def open_world(
             admin = await AdminSession.login(gateway, slug, admin_email, password)
             operator = ServicesOperator(ops, operator_token)
             await admin.ok("PUT", f"/v1/admin/connector-secrets/{SERVICES_SECRET}", {"value": service_token})
-            tools = demo_tools(SERVICES_URL) if arch.full_policy else baseline_tools(SERVICES_URL)
-            for tool in tools:
+            for tool in tools_of(arch, SERVICES_URL):
                 await admin.ok("POST", "/v1/admin/tools", tool | {"acknowledge_description_findings": True})
             version = await admin.ok(
                 "POST", "/v1/admin/policies", {"document": policy_of(arch), "comment": arch.title}
@@ -403,6 +450,7 @@ async def open_world(
                 documents=documents,
                 upstream=upstream,
                 app=app,
+                credentials=(admin_email, password),
             )
     finally:
         await svc.webhooks.aclose()

@@ -91,7 +91,7 @@ class Settings(BaseSettings):
     verbose_agent_errors: bool | None = None  # default: True outside production
     max_request_bytes: int = 256 * 1024
     max_json_depth: int = 32
-    connector_timeout_seconds: float = 10.0
+    connector_timeout_seconds: float = Field(default=10.0, gt=0, le=60)  # of a whole call
     # Private-network hosts the gateway may call (self-hosted resources behind the gateway).
     # Everything else must resolve to public addresses; link-local/metadata is always refused.
     connector_private_hosts: list[str] = Field(default_factory=list)

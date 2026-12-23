@@ -66,8 +66,11 @@ async def test_concurrent_writers_keep_the_audit_chain_intact(
 
     await standard_setup(admin)
     agent = await create_agent(admin, ["support"])
-    args = {"to": "a@acme.example", "subject": "s", "body": "b"}
-    calls = [call(client, agent, "email.send", args, session_id=f"s-{i}") for i in range(8)]
+
+    def mail(i: int) -> dict[str, str]:
+        return {"to": "a@acme.example", "subject": f"s-{i}", "body": "b"}
+
+    calls = [call(client, agent, "email.send", mail(i), session_id=f"s-{i}") for i in range(8)]
     admin_writes = [admin.post("/v1/admin/agents", {"slug": f"par-{i}-agent", "name": "p"}) for i in range(4)]
     results = await asyncio.gather(*calls, *admin_writes)
     assert all(r.status_code in (200, 201) for r in results), [

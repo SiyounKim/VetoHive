@@ -23,7 +23,8 @@ async def test_rate_limit_returns_429_and_records_an_event(client: httpx.AsyncCl
     await standard_setup(admin)
     agent = await create_agent(admin, ["support"], rate_limit_per_minute=3)
     args = {"to": "a@acme.example", "subject": "s", "body": "b"}
-    statuses = [(await call(client, agent, "email.send", args)).status_code for _ in range(5)]
+    mails = [args | {"subject": f"s-{i}"} for i in range(5)]
+    statuses = [(await call(client, agent, "email.send", mail)).status_code for mail in mails]
     assert statuses[:3] == [200, 200, 200]
     assert statuses[3:] == [429, 429]
     r = await call(client, agent, "email.send", args)
