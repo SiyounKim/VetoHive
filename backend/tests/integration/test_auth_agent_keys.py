@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import re
+import uuid
+
 import httpx
 import pytest
 
+from honeybee.app import create_app
 from honeybee.clock import FixedClock
+from honeybee.services import Services
 from tests.integration.conftest import (
     Session,
     create_agent,
@@ -31,11 +36,25 @@ async def test_agent_authentication_failures(client: httpx.AsyncClient, admin: S
     assert events["events"]  # failed agent authentication is a security signal
 
 
-async def test_admin_api_rejects_agent_keys(client: httpx.AsyncClient, admin: Session) -> None:
+async def test_an_agents_key_opens_nothing_but_the_agents_endpoints(
+    client: httpx.AsyncClient, admin: Session, services: Services
+) -> None:
+    """An agent that got at the policy, the approvals or its own suspension would need no attack."""
     await standard_setup(admin)
     agent = await create_agent(admin, ["support"])
-    r = await client.get("/v1/admin/agents", headers=agent.headers)
-    assert r.status_code == 401
+    own = ("/v1/gateway/", "/v1/llm/", "/v1/mcp")
+    sign_in = ("/v1/auth/login", "/v1/auth/login/code")  # they take a password and a code, no key
+    tried = 0
+    for path, operations in create_app(services.settings, services).openapi()["paths"].items():
+        if path.startswith(own) or path in sign_in:
+            continue
+        url = re.sub(r"\{[^}]+\}", str(uuid.uuid4()), path)
+        for method in operations:
+            for headers in (agent.headers, agent.headers | {"X-CSRF-Token": "x"}, {"X-Api-Key": agent.key}):
+                r = await client.request(method, url, headers=headers, json={})
+                assert r.status_code == 401, f"{method} {path}: {r.status_code} {r.text}"
+                tried += 1
+    assert tried > 150
 
 
 async def test_key_scopes_limit_what_a_key_can_do(client: httpx.AsyncClient, admin: Session) -> None:

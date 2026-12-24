@@ -14,16 +14,17 @@ approval lets a write happen; it does not change where the text came from, so it
 label either.
 
 Reading (category ``memory_read``, ``{"store": "notes", "entries": "notes", "content": ["text"],
-"label": "provenance"}``): the gateway checks each entry's label against the entry. Without a valid
-one the entry is untrusted: it was written around the gateway, changed since, or moved here from
-another store. The agent gets each entry with ``trust`` in place of the label, and reading an untrusted
-one marks its session like any other untrusted content. With ``"untrusted": "omit"`` such
-entries are left out instead.
+"label": "provenance", "plain": ["note_id", "written_at"]}``): the gateway checks each entry's label
+against the entry. Without a valid one the entry is untrusted: it was written around the gateway,
+changed since, or moved here from another store. The agent gets each entry with ``trust`` in place of
+the label, and reading an untrusted one marks its session like any other untrusted content. With
+``"untrusted": "omit"`` such entries are left out instead.
 
-Only the fields in ``content`` are covered. Of a trusted entry's other fields, the agent gets those
-that cannot carry a text (numbers, dates, identifiers); the rest is dropped, or changing it in the
-store would put words into a trusted entry's mouth. A ``memory_read`` tool without this configuration
-returns untrusted content, all of it.
+A label covers the fields in ``content`` and nothing else. Whatever else an agent took from a store
+as trusted would be a place to put words into: another field of the entry, the name of a field, a
+remark next to the list of entries. So the agent gets of a trusted entry, and of what surrounds the
+entries, only the fields that ``plain`` lists, and those only while they hold a number, a date or an
+identifier. A ``memory_read`` tool without this configuration returns untrusted content, all of it.
 """
 
 from __future__ import annotations
@@ -44,7 +45,13 @@ _PURPOSE = "memory-provenance"
 _NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _PATH = re.compile(r"[A-Za-z0-9_-]{1,64}(\.[A-Za-z0-9_-]{1,64}){0,7}")
 _LABEL = re.compile(r"hb1\.([0-9]{1,9})\.(trusted|untrusted)\.([0-9a-f-]{36})\.([0-9a-f]{64})")
-_NO_TEXT = re.compile(r"[A-Za-z0-9:.+_@-]{0,64}")  # an id, a date, a version: one word
+# What holds no words: a date or a time, and an identifier, which is at most one word and then a
+# number or hexadecimal digits ("note-42", a UUID).
+_NO_WORDS = re.compile(
+    r"\d{4}-\d\d-\d\d(?:[T ]\d\d:\d\d(?::\d\d(?:\.\d{1,9})?)?(?:Z|[+-]\d\d:?\d\d)?)?"
+    r"|(?:[A-Za-z]{1,16}[-_:]?)?[0-9A-Fa-f]{1,64}(?:-[0-9A-Fa-f]{1,32}){0,7}",
+    re.ASCII,
+)
 MAX_ENTRIES = 1_000
 
 
@@ -62,7 +69,7 @@ def validate_memory(
         raise ConnectorConfigError("memory is for tools of category memory_write or memory_read")
     if execution_mode != "execute":
         raise ConnectorConfigError("memory needs execution_mode execute: the gateway carries the labels")
-    allowed = {"store", "content"} | ({"entries", "label", "untrusted"} if reading else set())
+    allowed = {"store", "content"} | ({"entries", "label", "plain", "untrusted"} if reading else set())
     if not set(config) <= allowed:
         raise ConnectorConfigError(f"memory of a {category} tool has {', '.join(sorted(allowed))}")
     if not _NAME.fullmatch(str(config.get("store", ""))):
@@ -82,6 +89,12 @@ def validate_memory(
         raise ConnectorConfigError("memory.entries must be a path such as notes")
     if not _NAME.fullmatch(str(config.get("label", ""))) or config["label"] in content:
         raise ConnectorConfigError("memory.label must name the field that holds an entry's label")
+    plain = config.get("plain", [])
+    if not isinstance(plain, list) or len(plain) > 20:
+        raise ConnectorConfigError("memory.plain lists at most 20 other fields to pass on")
+    taken = {*content, config["label"], "trust"}
+    if not all(isinstance(name, str) and _NAME.fullmatch(name) and name not in taken for name in plain):
+        raise ConnectorConfigError("memory.plain lists names of fields that no label covers")
     if config.get("untrusted", "label") not in ("label", "omit"):
         raise ConnectorConfigError("memory.untrusted must be label or omit")
 
@@ -142,34 +155,42 @@ class Checked:
         }
 
 
+def _plain(found: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
+    """Of the fields that no label covers, those that may be passed on as if one did."""
+
+    def wordless(value: Any) -> bool:
+        if isinstance(value, str):
+            return _NO_WORDS.fullmatch(value) is not None
+        return value is None or isinstance(value, bool | int | float)
+
+    names = config.get("plain") or []
+    return {name: found[name] for name in names if name in found and wordless(found[name])}
+
+
 def _shown(entry: dict[str, Any], config: dict[str, Any], trust: str) -> dict[str, Any]:
-    covered = set(_names(config))
-
-    def keep(name: str, value: Any) -> bool:
-        if name in covered or trust == UNTRUSTED:
-            return True
-        return value is None or isinstance(value, bool | int | float) or (
-            isinstance(value, str) and _NO_TEXT.fullmatch(value) is not None
-        )  # fmt: skip
-
-    shown = {k: v for k, v in entry.items() if k != config["label"] and keep(k, v)}
-    return shown | {"trust": trust}
+    if trust == TRUSTED:
+        covered = {name: entry[name] for name in _names(config) if name in entry}
+        return covered | _plain(entry, config) | {"trust": trust}
+    return {name: value for name, value in entry.items() if name != config["label"]} | {"trust": trust}
 
 
 def check(keys: KeyRing, config: dict[str, Any], *, tenant_id: uuid.UUID, payload: Any) -> Checked:
-    """Check the entries in a store's answer. What is not where the configuration says, or is not an
-    entry at all, counts as untrusted."""
+    """Check the entries in a store's answer. An answer without entries where the configuration says
+    is untrusted as a whole."""
     path = str(config["entries"]).split(".") if config.get("entries") else []
+    omit = config.get("untrusted", "label") == "omit"
+    around: dict[str, Any] = {}
     found = payload
-    for key in path:
+    for depth, key in enumerate(path):
         if not isinstance(found, dict) or key not in found:
-            return Checked(payload, untrusted=1, unlabelled=1)
+            return _no_entries(payload, omit)
+        if depth == 0:
+            around = _plain({name: value for name, value in found.items() if name != key}, config)
         found = found[key]
     single = isinstance(found, dict)
     entries = [found] if single else found
     if not isinstance(entries, list) or len(entries) > MAX_ENTRIES:
-        return Checked(payload, untrusted=1, unlabelled=1)
-    omit = config.get("untrusted", "label") == "omit"
+        return _no_entries(payload, omit)
     out: list[Any] = []
     trusted = untrusted = unlabelled = omitted = 0
     for entry in entries:
@@ -184,10 +205,12 @@ def check(keys: KeyRing, config: dict[str, Any], *, tenant_id: uuid.UUID, payloa
                 continue
         out.append(_shown(entry, config, trust or UNTRUSTED) if isinstance(entry, dict) else entry)
     marked: Any = (out[0] if out else None) if single else out
-    payload = _replaced(payload, path, marked) if path else marked
-    return Checked(payload, trusted, untrusted, unlabelled, omitted)
+    for key in reversed(path):
+        marked = {key: marked}
+    if path:
+        marked = around | marked
+    return Checked(marked, trusted, untrusted, unlabelled, omitted)
 
 
-def _replaced(payload: dict[str, Any], path: list[str], value: Any) -> dict[str, Any]:
-    head, rest = path[0], path[1:]
-    return payload | {head: value if not rest else _replaced(payload[head], rest, value)}
+def _no_entries(payload: Any, omit: bool) -> Checked:
+    return Checked(None if omit else payload, untrusted=1, unlabelled=1, omitted=int(omit))

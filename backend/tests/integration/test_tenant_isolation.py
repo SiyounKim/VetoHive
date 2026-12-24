@@ -7,12 +7,13 @@ forgotten filter fails closed.
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime
 
 import pytest
-from sqlalchemy import func, select, text, update
-from sqlalchemy.exc import DBAPIError, ProgrammingError
+from sqlalchemy import delete, func, insert, select, text, update
+from sqlalchemy.exc import DBAPIError, IntegrityError, ProgrammingError
 
-from honeybee.db.models import Agent, AuditLog, Tenant
+from honeybee.db.models import Agent, Approval, ApprovalDecision, AuditLog, Tenant
 from honeybee.db.session import Database
 from tests.conftest import unique_slug
 
@@ -86,6 +87,46 @@ async def test_audit_log_is_append_only_for_app_role(database: Database, owner_d
     with pytest.raises(ProgrammingError, match="permission denied"):
         async with database.tenant_tx(a) as s:
             await s.execute(text("DELETE FROM audit_log"))
+
+
+async def test_what_an_approver_decided_cannot_be_changed_by_the_app_role(
+    database: Database, owner_database: Database
+) -> None:
+    """Several people have to approve some operations: nobody may turn one decision into two."""
+    a, b = await _make_tenant(owner_database), await _make_tenant(owner_database)
+    now = datetime.now(UTC)
+    async with database.tenant_tx(a) as s:
+        agent = (await s.execute(select(Agent.id))).scalar_one()
+        approval = Approval(
+            tenant_id=a,
+            agent_id=agent,
+            operation_hash="0" * 64,
+            tool_name="t",
+            requested_at=now,
+            expires_at=now,
+        )
+        s.add(approval)
+        await s.flush()
+        decided = {"approval_id": approval.id, "user_id": uuid.uuid4(), "user_email": "a@a.example",
+                   "decision": "approved", "decided_at": now}  # fmt: skip
+        s.add(ApprovalDecision(tenant_id=a, **decided))
+    for change in (
+        update(ApprovalDecision).values(user_id=uuid.uuid4()),
+        delete(ApprovalDecision),
+    ):
+        with pytest.raises(ProgrammingError, match="permission denied"):
+            async with database.tenant_tx(a) as s:
+                await s.execute(change)
+    with pytest.raises(IntegrityError, match="pk_approval_decisions"):  # the same person again
+        async with database.tenant_tx(a) as s:
+            await s.execute(insert(ApprovalDecision).values(tenant_id=a, **decided))
+    with pytest.raises(DBAPIError, match="row-level security"):
+        async with database.tenant_tx(b) as s:
+            await s.execute(
+                insert(ApprovalDecision).values(tenant_id=a, **decided | {"user_id": uuid.uuid4()})
+            )
+    async with database.tenant_tx(b) as s:
+        assert (await s.execute(select(func.count()).select_from(ApprovalDecision))).scalar_one() == 0
 
 
 async def test_app_role_cannot_create_tenants(database: Database) -> None:

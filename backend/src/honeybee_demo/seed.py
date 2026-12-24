@@ -111,7 +111,12 @@ def _memory_tools(services_url: str) -> list[dict[str, Any]]:
     are, and standing instructions, which it is meant to follow and gets only when they are genuine."""
     text = _schema({"text": {"type": "string", "minLength": 1, "maxLength": 4000}}, ["text"])
     covered = {"content": ["text"]}
-    returned = {**covered, "entries": "entries", "label": "provenance"}
+    returned = {
+        **covered,
+        "entries": "entries",
+        "label": "provenance",
+        "plain": ["note_id", "written_at"],
+    }
     return [
         {
             "name": "memory.write",

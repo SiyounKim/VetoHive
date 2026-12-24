@@ -198,6 +198,8 @@ async def test_pruning_deletes_what_is_past_each_window_and_keeps_the_rest(
 ) -> None:
     # 200 days ago.
     agent = await _old_records(admin, client, clock)
+    read = await call(client, agent, "crm.get_customer", {"customer_id": "c-1"}, session_id="old-reader")
+    assert read.status_code == 200, read.text
     then = clock.now()
     resolved = await _seed_incident(owner_database, tenant, status="resolved", at=then, number=9001)
     still_open = await _seed_incident(owner_database, tenant, status="open", at=then, number=9002)
@@ -214,6 +216,8 @@ async def test_pruning_deletes_what_is_past_each_window_and_keeps_the_rest(
     now = clock.now()
     newcomer = await create_agent(fresh, ["support"])
     assert (await call(client, newcomer, "crm.ping", {}, session_id="new")).status_code == 200
+    customer = {"customer_id": "c-2"}
+    assert (await call(client, newcomer, "crm.get_customer", customer, session_id="new")).status_code == 200
     recent_event = await _seed_event(owner_database, tenant, at=now)
     recent_llm = await _seed_llm_request(owner_database, tenant, newcomer, at=now)
 
@@ -222,8 +226,9 @@ async def test_pruning_deletes_what_is_past_each_window_and_keeps_the_rest(
     assert not report.skipped
     assert report.deleted["user_sessions"] == 1  # the sign-in from 200 days ago
     assert report.deleted["approvals"] == 1  # the one the gateway held; not the unexpired one
-    assert report.deleted["tool_calls"] == 3
+    assert report.deleted["tool_calls"] == 4
     assert report.deleted["agent_sessions"] == 2  # old-quiet and old-approval hold no state
+    assert report.deleted["agent_sessions.resources"] == 1  # old-reader stays, without the customer's name
     assert report.deleted["incidents"] == 1
     assert report.deleted["llm_requests"] == 1
     assert report.deleted["usage_daily"] == 1
@@ -234,7 +239,16 @@ async def test_pruning_deletes_what_is_past_each_window_and_keeps_the_rest(
         mine = AgentSession.tenant_id == tenant.id
         sessions = set((await tx.execute(select(AgentSession.external_id).where(mine))).scalars())
         # A session that was refused keeps its denial count: the policy can still see it.
-        assert sessions == {"old-denied", "new"}
+        assert sessions == {"old-denied", "old-reader", "new"}
+        whose = dict(
+            (await tx.execute(select(AgentSession.external_id, AgentSession.resources).where(mine))).all()
+        )
+        # What it read counts as somebody's still, and nobody can say whose.
+        assert whose == {
+            "old-denied": {},
+            "old-reader": {"*": "restricted"},
+            "new": {"customer:c-2": "restricted"},
+        }
         incidents = set(
             (await tx.execute(select(Incident.id).where(Incident.tenant_id == tenant.id))).scalars()
         )
@@ -254,7 +268,7 @@ async def test_pruning_deletes_what_is_past_each_window_and_keeps_the_rest(
         assert await tx.scalar(stale) == 0
         assert await tx.get(Approval, waiting) is not None
         assert await tx.get(LlmRequest, recent_llm) is not None
-        assert await tx.scalar(select(func.count()).where(ToolCall.tenant_id == tenant.id)) == 1
+        assert await tx.scalar(select(func.count()).where(ToolCall.tenant_id == tenant.id)) == 2
         assert await tx.scalar(select(func.count()).where(UsageDaily.tenant_id == tenant.id)) == 1
 
     # The chain verifies from the oldest kept entry, which follows the checkpoint.

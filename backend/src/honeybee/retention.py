@@ -16,7 +16,8 @@ What a run deletes, oldest first and at most ``limit`` rows of each kind:
 * ``decisions``: approvals (never a pending one that has not expired), tool calls, and agent
   sessions not seen since. A session is deleted only if it holds no security state: no
   information-flow labels, classification above public, or denials. Those stay as long as the
-  agent does, so a conversation resumed after a long pause keeps its labels (ADR-0006);
+  agent does, so a conversation resumed after a long pause keeps its labels (ADR-0006). Only the
+  names of whose data it read go: from then on that data counts as an unnamed owner's (ADR-0015);
 * ``incidents``: resolved and closed incidents, with their timeline and response actions;
 * ``events``: security events, except those of an incident that is still kept;
 * ``llm_requests``: LLM proxy request records;
@@ -31,7 +32,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import ColumnElement, and_, delete, func, literal_column, or_, select
+from sqlalchemy import ColumnElement, Text, and_, delete, func, literal, literal_column, or_, select, update
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
 
@@ -51,6 +53,7 @@ from honeybee.db.models import (
     UserSession,
 )
 from honeybee.db.session import Database
+from honeybee.policy.facts import UNLISTED
 
 CLOSED_INCIDENT_STATUSES = ("resolved", "closed")
 DEFAULT_LIMIT = 50_000
@@ -99,7 +102,7 @@ class PruneReport:
     skipped: bool = False  # another run holds this tenant
     windows: RetentionWindows | None = None
     cutoffs: dict[str, datetime] = field(default_factory=dict)
-    deleted: dict[str, int] = field(default_factory=dict)  # by table
+    deleted: dict[str, int] = field(default_factory=dict)  # by table; one column of a session, too
     audit_through_seq: int | None = None
 
     @property
@@ -146,6 +149,24 @@ class _Pruner:
         if self.dry_run:
             return int(await self.tx.scalar(select(func.count()).select_from(ids.subquery())) or 0)
         result = await self.tx.execute(delete(model).where(model.id.in_(ids)))
+        return int(getattr(result, "rowcount", 0) or 0)
+
+    async def data_owners(self, before: datetime) -> int:
+        """Forget whose data the sessions read that stay for their labels. The data is not forgotten:
+        an unnamed owner has it now, so no later read can pass for all that the session holds."""
+        named = AgentSession.resources.op("-")(literal(UNLISTED, Text)) != literal({}, JSONB)
+        ids = (
+            select(AgentSession.id)
+            .where(AgentSession.tenant_id == self.tenant_id, AgentSession.last_seen_at < before, named)
+            .order_by(AgentSession.last_seen_at)
+            .limit(self.limit)
+        )
+        if self.dry_run:
+            return int(await self.tx.scalar(select(func.count()).select_from(ids.subquery())) or 0)
+        unnamed = func.jsonb_build_object(UNLISTED, AgentSession.max_classification)
+        result = await self.tx.execute(
+            update(AgentSession).where(AgentSession.id.in_(ids)).values(resources=unnamed)
+        )
         return int(getattr(result, "rowcount", 0) or 0)
 
     async def usage(self, before: datetime) -> int:
@@ -238,6 +259,7 @@ async def prune_tenant(
             and_(AgentSession.last_seen_at < cut["decisions"], stateless),
             AgentSession.last_seen_at,
         )
+        report.deleted["agent_sessions.resources"] = await p.data_owners(cut["decisions"])
         closed = and_(
             Incident.status.in_(CLOSED_INCIDENT_STATUSES),
             func.coalesce(Incident.resolved_at, Incident.updated_at) < cut["incidents"],

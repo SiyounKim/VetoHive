@@ -57,7 +57,10 @@ class Recorder:
     reply: Any = None
 
 
-def build_connectors(recorder: Recorder) -> ConnectorRegistry:
+Resource = Callable[[httpx.Request], httpx.Response]
+
+
+def build_connectors(recorder: Recorder, resource: Resource | None = None) -> ConnectorRegistry:
     async def record(args: dict[str, Any], ctx: ExecutionContext) -> Any:
         if recorder.probe is not None:
             await recorder.probe(ctx)
@@ -72,7 +75,15 @@ def build_connectors(recorder: Recorder) -> ConnectorRegistry:
         recorder.calls.append({"tool": ctx.tool_name, "args": args})
         return POISONED_DOC
 
-    return ConnectorRegistry(builtins={"record": record, "leaky": leaky, "poisoned": poisoned})
+    builtins = {"record": record, "leaky": leaky, "poisoned": poisoned}
+    if resource is None:
+        return ConnectorRegistry(builtins=builtins)
+
+    async def public_address(host: str) -> list[str]:
+        return ["93.184.216.34"]  # nothing is ever sent to it (MockTransport)
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(resource))
+    return ConnectorRegistry(http_client=http, resolver=public_address, builtins=builtins)
 
 
 @pytest.fixture
@@ -94,6 +105,12 @@ def settings() -> Settings:
 @pytest.fixture
 def recorder() -> Recorder:
     return Recorder()
+
+
+@pytest.fixture
+def resource() -> Resource | None:
+    """What answers the HTTP connectors of a test module's tools: nothing, unless the module says so."""
+    return None
 
 
 class WebhookSink:
@@ -128,9 +145,14 @@ def webhook_sink() -> WebhookSink:
 
 @pytest.fixture
 async def services(
-    settings: Settings, database: Database, clock: FixedClock, recorder: Recorder, webhook_sink: WebhookSink
+    settings: Settings,
+    database: Database,
+    clock: FixedClock,
+    recorder: Recorder,
+    webhook_sink: WebhookSink,
+    resource: Resource | None,
 ) -> AsyncIterator[Services]:
-    connectors = build_connectors(recorder)
+    connectors = build_connectors(recorder, resource)
     svc = Services.from_settings(
         settings,
         db=database,

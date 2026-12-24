@@ -13,6 +13,7 @@ from honeybee.policy.facts import (
     SessionFacts,
     TenantFacts,
     ToolFacts,
+    TrustedFacts,
     UserFacts,
 )
 
@@ -32,6 +33,7 @@ __all__ = [
     "SessionFacts",
     "TenantFacts",
     "ToolFacts",
+    "TrustedFacts",
     "UserFacts",
     "evaluate",
 ]

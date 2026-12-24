@@ -1,8 +1,12 @@
-"""Human-in-the-loop approvals: exact-operation binding, single use, expiry, re-validation."""
+"""Human-in-the-loop approvals: exact-operation binding, single use, expiry, re-validation, and
+approval by several people (ADR-0017)."""
 
 from __future__ import annotations
 
+import asyncio
+import copy
 import uuid
+from collections.abc import AsyncIterator
 
 import httpx
 import pytest
@@ -11,6 +15,7 @@ from honeybee.clock import FixedClock
 from honeybee.security.delegation import issue_user_context_token
 from honeybee.services import Services
 from tests.integration.conftest import (
+    BASE_POLICY,
     AgentInfo,
     Recorder,
     Session,
@@ -20,6 +25,8 @@ from tests.integration.conftest import (
     create_agent,
     delegation_secret,
     new_user,
+    publish_policy,
+    role_session,
     standard_setup,
 )
 
@@ -281,3 +288,116 @@ async def test_concurrent_replays_execute_an_approval_exactly_once(
     refused = {code for r in responses for code in codes(r)}
     assert refused <= {"approval_already_used", "operation_in_doubt"}
     assert len([c for c in recorder.calls if c["tool"] == "payments.refund"]) == 1
+
+
+# ---- Several approvers (ADR-0017, SR-47) ---------------------------------------------------------
+
+
+async def _ask_for(admin: Session, people: int) -> None:
+    policy = copy.deepcopy(BASE_POLICY)
+    policy["rules"][0]["approvers"] = people
+    await publish_policy(admin, policy)
+
+
+@pytest.fixture
+async def second(admin: Session, services: Services, tenant: TenantInfo) -> AsyncIterator[Session]:
+    """The other approver."""
+    session = await role_session(admin, services, tenant, "approver")
+    yield session
+    await session.client.aclose()
+
+
+async def _decide(person: Session, approval_id: str, approve: bool = True) -> httpx.Response:
+    return await person.post(f"/v1/admin/approvals/{approval_id}/decision", {"approve": approve})
+
+
+async def test_two_different_people_have_to_approve(
+    client: httpx.AsyncClient, admin: Session, second: Session, recorder: Recorder, clock: FixedClock
+) -> None:
+    agent, token = await _setup(admin, clock)
+    await _ask_for(admin, 2)
+    approval_id = (await _request(client, agent, token)).json()["approval"]["id"]
+    first = (await _decide(admin, approval_id)).json()
+    assert (first["status"], first["approvers_required"], first["execute_before"]) == ("pending", 2, None)
+    assert [d["decision"] for d in first["decisions"]] == ["approved"]
+    # One of two: the agent still has nothing, and the same person cannot stand in for the other.
+    r = await _request(client, agent, token, approval_id=approval_id)
+    assert (r.status_code, recorder.calls) == (202, [])
+    for approve in (True, False):
+        r = await _decide(admin, approval_id, approve)
+        assert (r.status_code, r.json()["error"]["code"]) == (409, "already_decided")
+    assert (await _decide(second, approval_id)).json()["status"] == "approved"
+    r = await _request(client, agent, token, approval_id=approval_id)
+    assert r.status_code == 200, r.text
+    entries = (await admin.ok("get", "/v1/admin/audit?action=approval.approve"))["entries"]
+    assert [(e["details"]["approvers"], e["details"]["status"]) for e in reversed(entries)] == [
+        (1, "pending"),
+        (2, "approved"),
+    ]
+    assert len({e["actor_id"] for e in entries}) == 2
+
+
+async def test_one_of_several_can_deny(
+    client: httpx.AsyncClient, admin: Session, second: Session, recorder: Recorder, clock: FixedClock
+) -> None:
+    agent, token = await _setup(admin, clock)
+    await _ask_for(admin, 2)
+    approval_id = (await _request(client, agent, token)).json()["approval"]["id"]
+    await _decide(admin, approval_id)
+    assert (await _decide(second, approval_id, approve=False)).json()["status"] == "denied"
+    r = await _request(client, agent, token, approval_id=approval_id)
+    assert (codes(r), recorder.calls) == (["approval_denied"], [])
+
+
+async def test_the_person_the_agent_acts_for_does_not_count(
+    client: httpx.AsyncClient, admin: Session, services: Services, tenant: TenantInfo, clock: FixedClock
+) -> None:
+    email = f"requester@{tenant.slug}.example"
+    requester = await new_user(admin, services, tenant, email, ["approver"], external_subject="mgr-1")
+    agent, token = await _setup(admin, clock, subject="mgr-1")
+    await _ask_for(admin, 2)
+    approval_id = (await _request(client, agent, token)).json()["approval"]["id"]
+    try:
+        await _decide(admin, approval_id)
+        assert (await _decide(requester, approval_id)).json()["error"]["code"] == "separation_of_duties"
+        left = await admin.ok("get", f"/v1/admin/approvals/{approval_id}")
+        assert (left["status"], len(left["decisions"])) == ("pending", 1)
+    finally:
+        await requester.client.aclose()
+
+
+async def test_an_approval_by_too_few_people_is_worth_nothing_once_the_policy_asks_for_more(
+    client: httpx.AsyncClient, admin: Session, second: Session, recorder: Recorder, clock: FixedClock
+) -> None:
+    agent, token = await _setup(admin, clock)
+    approved = (await _request(client, agent, token)).json()["approval"]["id"]
+    await _decide(admin, approved)
+    other = {"payment_id": "p-101", "amount": 900}
+    waiting = (await _request(client, agent, token, other)).json()["approval"]["id"]
+    await _ask_for(admin, 2)
+    r = await _request(client, agent, token, approval_id=approved)
+    assert (r.status_code, codes(r)) == (403, ["approval_insufficient"])
+    assert r.json()["error"]["code"] == "approval_insufficient"  # says what to do, not only no
+    # A request that still waits is replaced by one that says how many have to approve now.
+    replaced = (await _request(client, agent, token, other)).json()["approval"]["id"]
+    assert replaced != waiting
+    assert (await admin.ok("get", f"/v1/admin/approvals/{waiting}"))["status"] == "cancelled"
+    assert (await admin.ok("get", f"/v1/admin/approvals/{replaced}"))["approvers_required"] == 2
+    assert recorder.calls == []
+    # Fewer than before is no reason to ask again.
+    await _ask_for(admin, 1)
+    assert (await _request(client, agent, token, other)).json()["approval"]["id"] == replaced
+    assert (await _decide(admin, replaced)).json()["status"] == "pending"  # it was shown to two
+    assert (await _decide(second, replaced)).json()["status"] == "approved"
+
+
+async def test_decisions_made_at_the_same_moment_count_once_per_person(
+    client: httpx.AsyncClient, admin: Session, second: Session, clock: FixedClock
+) -> None:
+    agent, token = await _setup(admin, clock)
+    await _ask_for(admin, 3)
+    approval_id = (await _request(client, agent, token)).json()["approval"]["id"]
+    answers = await asyncio.gather(*(_decide(p, approval_id) for p in (admin, second) for _ in range(4)))
+    assert sorted(r.status_code for r in answers) == [200, 200, 409, 409, 409, 409, 409, 409]
+    left = await admin.ok("get", f"/v1/admin/approvals/{approval_id}")
+    assert (left["status"], len(left["decisions"])) == ("pending", 2)

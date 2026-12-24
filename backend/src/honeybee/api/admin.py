@@ -52,7 +52,7 @@ from honeybee.events import EventContext, events_from_findings, make_event, stor
 from honeybee.gateway.connectors import ConnectorConfigError, public_connector_view, validate_connector
 from honeybee.gateway.links import hosts_in
 from honeybee.gateway.provenance import validate_memory
-from honeybee.gateway.service import policy_input
+from honeybee.gateway.service import argument_errors, policy_input
 from honeybee.gateway.state import active_grants
 from honeybee.gateway.toolschema import (
     ToolDefinitionError,
@@ -61,7 +61,6 @@ from honeybee.gateway.toolschema import (
     check_resource_template,
     definition_hash,
     render_resource,
-    validate_arguments,
 )
 from honeybee.gateway.trusted import arguments_of, validate_facts
 from honeybee.policy.document import Capability, PolicyDocument
@@ -1339,14 +1338,14 @@ async def simulate(
         tool = (await tx.execute(select(Tool).where(Tool.name == body.tool))).scalar_one_or_none()
         grants = await active_grants(tx, agent.id, now)
     assert tenant is not None
-    argument_errors: list[str] = []
+    errors: list[str] = []
     resource = body.resource
     if tool is not None:
-        argument_errors = validate_arguments(tool.input_schema, body.arguments)
-        if resource is None and not argument_errors:
+        errors = argument_errors(tool, body.arguments)
+        if resource is None and not errors:
             resource, problem = render_resource(tool.resource_template, body.arguments)
             if problem:
-                argument_errors.append(problem)
+                errors.append(problem)
     inp = policy_input(
         tenant,
         agent,
@@ -1356,7 +1355,7 @@ async def simulate(
         op_hash="simulation",
         now=now,
         resource=resource,
-        errors=argument_errors,
+        errors=errors,
         user=UserFacts(subject=body.user_subject, roles=frozenset(body.user_roles))
         if body.user_subject
         else None,

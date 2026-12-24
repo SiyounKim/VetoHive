@@ -43,6 +43,31 @@ TOOLS: dict[str, ToolFacts] = {
         "memory.save", SideEffect.WRITE, DataClassification.INTERNAL, category="memory_write"
     ),
     "calc.eval": ToolFacts("calc.eval", SideEffect.NONE, DataClassification.PUBLIC),
+    # Tools of ADR-0015 and ADR-0016: a sensitive write that names a trusted record, a memory store
+    # that keeps the gateway's labels, and two targets that are trusted or followed later.
+    "billing.refund": ToolFacts(
+        "billing.refund",
+        SideEffect.WRITE,
+        DataClassification.RESTRICTED,
+        category="financial",
+        needs_facts=True,
+    ),
+    "notes.save": ToolFacts(
+        "notes.save",
+        SideEffect.WRITE,
+        DataClassification.INTERNAL,
+        category="memory_write",
+        keeps_provenance=True,
+    ),
+    "prompts.write": ToolFacts(
+        "prompts.write",
+        SideEffect.WRITE,
+        DataClassification.INTERNAL,
+        category="memory_write",
+        privileged=True,
+        keeps_provenance=True,
+    ),
+    "iam.grant": ToolFacts("iam.grant", SideEffect.WRITE, DataClassification.INTERNAL, category="identity"),
     "admin.export_all": ToolFacts("admin.export_all", SideEffect.READ, is_decoy=True),
 }
 
@@ -63,6 +88,7 @@ BASE_POLICY: dict[str, Any] = {
                 },
                 {"tools": ["email.send"]},
                 {"tools": ["payments.refund"]},
+                {"tools": ["billing.refund", "notes.save", "prompts.write", "iam.grant"]},
             ]
         },
         "reader": {"capabilities": [{"tools": ["kb.search"]}]},

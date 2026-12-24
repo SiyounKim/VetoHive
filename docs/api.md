@@ -528,23 +528,25 @@ gateway's labels ([ADR-0016](adr/0016-memory-carries-its-provenance.md)):
 
 ```json
 "memory": {"store": "notes", "content": ["text"]}
-"memory": {"store": "notes", "content": ["text"], "entries": "entries", "label": "provenance", "untrusted": "label"}
+"memory": {"store": "notes", "content": ["text"], "entries": "entries", "label": "provenance",
+           "plain": ["note_id", "written_at"], "untrusted": "label"}
 ```
 
 | Field | Tools | Meaning |
 |---|---|---|
 | `store` | both | Name of the store. An entry with a label from another store is untrusted |
-| `content` | both | The fields the label covers: arguments of the writing tool, and the same names in each entry the reading tool returns |
+| `content` | both | The fields the label covers: arguments of the writing tool, and the same names in each entry the reading tool returns. List the argument that says whom or what an entry is about, too: otherwise a trusted entry can be filed under somebody else in the store |
 | `entries` | `memory_read` | Path of the entries in the answer. Without it, the answer is the entry, or the list of entries |
 | `label` | `memory_read` | The field of an entry that holds its label |
+| `plain` | `memory_read` | Up to 20 other fields to pass on, of a trusted entry and next to the entries. Each is dropped unless it holds a number, a date or an identifier (at most one word before the digits, such as `note-42`, or a UUID) |
 | `untrusted` | `memory_read` | `label` (default): untrusted entries are passed on, marked, and taint the session. `omit`: they are left out |
 
 - **Writing.** The gateway sends the label in the header `X-Honeybee-Provenance`. The store saves it
   with the entry, unchanged.
 - **Reading.** The agent gets each entry with `"trust": "trusted"` or `"trust": "untrusted"` in place of
   the label. An entry without a valid label (written around the gateway, changed, moved) is
-  untrusted and raises a `memory_provenance` event. Of a trusted entry's other fields, only those
-  that cannot carry a text are passed on (numbers, dates, ids).
+  untrusted and raises a `memory_provenance` event. Whatever is neither covered nor listed in
+  `plain` is dropped from a trusted entry and from the rest of the answer: nothing vouches for it.
 
 ## Operations
 

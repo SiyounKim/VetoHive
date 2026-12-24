@@ -64,7 +64,7 @@ from honeybee.domain import (
 )
 from honeybee.events import EventContext, event_from_denial, events_from_findings, make_event, store
 from honeybee.gateway import duplicates, idempotency, provenance, trusted
-from honeybee.gateway.connectors import Answer, ConnectorError, ExecutionContext
+from honeybee.gateway.connectors import Answer, ConnectorError, ExecutionContext, unusable_in_url
 from honeybee.gateway.credentials import secret_resolver
 from honeybee.gateway.idempotency import BoundCall
 from honeybee.gateway.links import hosts_in
@@ -245,6 +245,17 @@ def tool_facts(tool: Tool) -> ToolFacts:
         privileged=tool.privileged,
         keeps_provenance=tool.category == ToolCategory.MEMORY_WRITE and labelled,
     )
+
+
+def argument_errors(tool: Tool, args: dict[str, Any]) -> list[str]:
+    """What is wrong with a call's arguments, without their values: by the tool's schema, and for the
+    addresses they go into. A call with such arguments is denied, so it uses up no approval."""
+    errors = validate_arguments(tool.input_schema, args)
+    if errors:
+        return errors
+    urls = (str(config.get("url", "")) for config in (tool.connector or {}, tool.facts or {}))
+    unusable = {name for url in urls for name in unusable_in_url(url, args)}
+    return [f"$.{name}: cannot be used in a URL" for name in sorted(unusable)]
 
 
 def policy_input(
@@ -614,7 +625,7 @@ class GatewayService:
             key = call.idempotency_key
             replay = key is not None and _may_replay(tenant, agent)
             bound = await idempotency.bound_call(tx, agent.id, key) if replay and key else None
-            errors = validate_arguments(tool.input_schema, args) if tool and args is not None else []
+            errors = argument_errors(tool, args) if tool and args is not None else []
             question = None
             if tool is not None and tool.facts and args is not None and not errors and bound is None:
                 resource, problem = render_resource(tool.resource_template, args)
@@ -926,7 +937,7 @@ class GatewayService:
             reads: DataClassification | None = None
             if decision == Decision.ALLOW and tool is not None:
                 reads = _read_classification(tool)
-                if tool.ingests_untrusted:
+                if inp.tool is not None and inp.tool.ingests_untrusted:  # as the policy sees the tool
                     taken_in.add("untrusted_content")
             whose = resource or f"tool:{call.tool}"
             await take_in(
@@ -1360,7 +1371,10 @@ class GatewayService:
         payload = answer.payload
         entries = None
         if d.memory and d.tool.category == ToolCategory.MEMORY_READ:
-            entries = provenance.check(s.keyring, d.memory, tenant_id=tid, payload=payload)
+            if answer.rejected:  # no entries, and no label for what the store says instead
+                entries = provenance.Checked(None)
+            else:
+                entries = provenance.check(s.keyring, d.memory, tenant_id=tid, payload=payload)
             payload = entries.payload
             s.metrics.memory_entries.labels(provenance.TRUSTED).inc(entries.trusted)
             s.metrics.memory_entries.labels(provenance.UNTRUSTED).inc(entries.untrusted)

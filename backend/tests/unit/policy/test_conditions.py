@@ -76,6 +76,50 @@ def test_domain_not_in(value: object, allowed: list[str], expected_not_in: Tri) 
     assert evaluate_condition(cond, ctx) is expected_not_in
 
 
+@pytest.mark.parametrize(
+    ("actual", "op", "expected", "result"),
+    [
+        (100, "lte", 100, Tri.TRUE),
+        (100.01, "lte", 100, Tri.FALSE),
+        (100, "gt", 99.99, Tri.TRUE),
+        ("p-1", "eq", "p-1", Tri.TRUE),
+        ("p-1", "neq", "p-2", Tri.TRUE),
+        ("c-1", "in", ["c-1", "c-2"], Tri.TRUE),
+        ("c-3", "not_in", ["c-1"], Tri.TRUE),
+        (["a", "b"], "all_in", ["a", "b", "c"], Tri.TRUE),
+        (["a", "x"], "all_in", ["a", "b", "c"], Tri.FALSE),
+        ([], "all_in", ["a"], Tri.TRUE),
+        ([], "all_in", [], Tri.TRUE),
+        (["a"], "all_in", [], Tri.FALSE),  # a record that lists nobody
+        (["a"], "contains_any", [], Tri.FALSE),
+        (["a", "b"], "contains", "b", Tri.TRUE),
+        ("ops@acme.example", "domain_in", ["acme.example"], Tri.TRUE),
+        ("ops@evil.example", "domain_not_in", ["acme.example"], Tri.TRUE),
+        # Nothing to compare with, or another kind of thing: neither true nor false.
+        (100, "lte", None, Tri.INDETERMINATE),
+        (100, "lte", "100", Tri.INDETERMINATE),
+        (100, "lte", True, Tri.INDETERMINATE),
+        (100, "lte", [200], Tri.INDETERMINATE),
+        ("c-1", "in", "c-1,c-2", Tri.INDETERMINATE),  # not a search for a part of a text
+        (["a"], "all_in", "abc", Tri.INDETERMINATE),
+        ("a", "all_in", ["a"], Tri.INDETERMINATE),
+        ("ops@acme.example", "domain_in", "acme.example", Tri.INDETERMINATE),
+        (None, "eq", "p-1", Tri.INDETERMINATE),
+    ],
+)
+def test_two_attributes_are_compared(actual: object, op: str, expected: object, result: Tri) -> None:
+    cond = Condition(attr="args.x", op=op, value_from="facts.y")  # type: ignore[arg-type]
+    ctx = {"args": {"x": actual}, "facts": {"y": expected}}
+    assert evaluate_condition(cond, ctx) is result
+
+
+def test_a_missing_attribute_to_compare_with_is_indeterminate() -> None:
+    for ctx in ({"args": {"x": 1}, "facts": {}}, {"args": {"x": 1}, "facts": None}, {"args": {"x": 1}}):
+        for op in ("eq", "neq", "lte", "gt"):
+            cond = Condition(attr="args.x", op=op, value_from="facts.y")  # type: ignore[arg-type]
+            assert evaluate_condition(cond, ctx) is Tri.INDETERMINATE
+
+
 def test_kleene_conjunction() -> None:
     t = Condition(attr="args.amount", op="gt", value=1)
     f = Condition(attr="args.amount", op="lt", value=1)

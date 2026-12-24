@@ -150,19 +150,25 @@ def subject_from_header(value: str) -> str:
     return unquote(value, errors="strict")
 
 
+def unusable_in_url(template: str, args: Mapping[str, Any]) -> list[str]:
+    """The arguments that cannot take the place of their placeholder. A value is percent-encoded, but
+    an empty one, ``.`` and ``..`` would change the path all the same, and the request would go to
+    an endpoint that the tool's definition does not name."""
+
+    def usable(value: Any) -> bool:
+        return isinstance(value, str | int | float) and str(value) not in ("", ".", "..")
+
+    return sorted({name for name in _PLACEHOLDER.findall(template) if not usable(args.get(name))})
+
+
 def fill_url(template: str, args: Mapping[str, Any]) -> str:
-    """The URL with its placeholders filled in. A value takes exactly the place of its placeholder: it
-    is percent-encoded, and one that would change the path all the same is refused, because the
-    request would then go to an endpoint that the tool's definition does not name."""
-
-    def fill(m: re.Match[str]) -> str:
-        name = m.group(1)
-        value = args.get(name)
-        if value is None or isinstance(value, dict | list) or str(value) in ("", ".", ".."):
-            raise ConnectorError("invalid_arguments", f"'{name}' cannot be used in a URL")
-        return quote(str(value), safe="")
-
-    return _PLACEHOLDER.sub(fill, template)
+    """The URL with its placeholders filled in."""
+    unusable = unusable_in_url(
+        template, args
+    )  # refused before the decision already (service.argument_errors)
+    if unusable:
+        raise ConnectorError("invalid_arguments", f"'{unusable[0]}' cannot be used in a URL")
+    return _PLACEHOLDER.sub(lambda m: quote(str(args[m.group(1)]), safe=""), template)
 
 
 def origin_of(url: str) -> str:

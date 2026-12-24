@@ -176,7 +176,7 @@ runs. Each run handles one tenant at a time, in one transaction per tenant, and 
 
 | Window | Deletes | Default | Min | Max |
 |---|---|---|---|---|
-| `decisions_days` | Tool calls; approvals, never a pending one that has not expired; agent sessions not seen since, if they hold no labels, no classification above `public` and no denials | 400 | 30 | 3650 |
+| `decisions_days` | Tool calls; approvals, never a pending one that has not expired; agent sessions not seen since, if they hold no labels, no classification above `public` and no denials; of the others, the names of whose data they read (`resources`) | 400 | 30 | 3650 |
 | `events_days` | Security events, except those of an incident that is kept | 400 | 30 | 3650 |
 | `incidents_days` | Resolved and closed incidents, counted from when they were resolved, with their timeline and response actions | 730 | 90 | 3650 |
 | `llm_requests_days` | LLM proxy request records | 90 | 7 | 3650 |
@@ -193,6 +193,8 @@ runs. Each run handles one tenant at a time, in one transaction per tenant, and 
 - **Information-flow labels are never pruned.** An agent session that holds labels, a
   classification or denials is kept as long as its agent. Deleting it would reset the labels of
   a conversation that resumes later ([ADR-0006](adr/0006-session-information-flow-labels.md)).
+  Whose data it read is not kept with it: the names go, and the data counts as an unnamed owner's
+  from then on, so no release rule can take it for anybody's.
   `agent_exposures` has one row per agent and is not pruned either.
 - **Configuration is not pruned.** Users, agents, keys, grants, tools, policy versions,
   webhooks and deception assets stay until they are deleted.

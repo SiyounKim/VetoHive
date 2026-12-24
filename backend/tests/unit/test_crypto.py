@@ -65,6 +65,22 @@ def test_key_rotation() -> None:
     assert ring.encrypt("value", context="c").startswith("v2:")
 
 
+def test_a_mac_is_for_one_purpose_and_one_key() -> None:
+    old, new = os.urandom(32), os.urandom(32)
+    ring = KeyRing({1: old})
+    version, mac = ring.mac(b"message", purpose="memory")
+    assert version == 1 and ring.verify_mac(b"message", 1, mac, purpose="memory")
+    assert not ring.verify_mac(b"massage", 1, mac, purpose="memory")
+    assert not ring.verify_mac(b"message", 1, mac, purpose="something-else")
+    assert not ring.verify_mac(b"message", 1, mac[:-2], purpose="memory")
+    assert not ring.verify_mac(b"message", 1, "\u00e9" * 64, purpose="memory")
+    rotated = KeyRing({1: old, 2: new})
+    assert rotated.verify_mac(b"message", 1, mac, purpose="memory")
+    assert rotated.mac(b"message", purpose="memory")[0] == 2
+    assert not rotated.verify_mac(b"message", 2, mac, purpose="memory")
+    assert not KeyRing({2: new}).verify_mac(b"message", 1, mac, purpose="memory")
+
+
 def test_api_key_format_and_keyed_hash() -> None:
     full, key_id, secret = generate_api_key()
     parsed = parse_api_key(full)

@@ -21,6 +21,15 @@ I13 an operation is never carried out again while an earlier call of it has no k
     whatever the policy and the approvals say
 I14 an operation that has been carried out runs again only with an approval given after it
 I15 a tool that needs an idempotency key never runs without one
+I16 a sensitive write never runs on the agent's permission alone: a release rule found it in a
+    trusted record, or people approved it, unless the policy says "allow" for such writes
+I17 a release rule lifts the holds it names and nothing else, and never makes a decision stricter
+I18 without a trusted record, release rules change nothing, whatever the agent sends
+I19 after untrusted content, a privileged write never runs without an approval, whatever the policy
+    says, and an approval does not help where the policy refuses it
+I20 a tool whose decision depends on trusted records never runs while they cannot be read
+I21 an approval counts only with as many people as the policy wants now, and only for the records
+    that they were shown
 """
 
 from __future__ import annotations
@@ -39,6 +48,7 @@ from honeybee.policy import (
     ApprovalFacts,
     CarriedFacts,
     CompiledPolicy,
+    DecisionResult,
     EarlierCallFacts,
     GrantFacts,
     PolicyDocument,
@@ -46,13 +56,17 @@ from honeybee.policy import (
     RiskFacts,
     SessionFacts,
     TenantFacts,
+    TrustedFacts,
     UserFacts,
     evaluate,
 )
 from tests.unit.policy.factories import NOW, TOOLS
 
 TOOL_NAMES = [*TOOLS, "unknown.tool"]
-TOOL_PATTERNS = ["*", "crm.*", "kb.search", "email.send", "payments.*", "docs.*", "web.fetch", "admin.*"]
+TOOL_PATTERNS = [
+    "*", "crm.*", "kb.search", "email.send", "payments.*", "docs.*", "web.fetch", "admin.*",
+    "billing.*", "notes.*", "prompts.*", "iam.*",
+]  # fmt: skip
 AGENT_ROLES = ["support", "reader", "finance", "ghost"]
 USER_ROLES = ["customer", "support_staff", "auditor"]
 CONDITIONS: list[dict[str, Any]] = [
@@ -67,6 +81,35 @@ CONDITIONS: list[dict[str, Any]] = [
     {"attr": "user.roles", "op": "contains", "value": "customer"},
     {"attr": "request.hour_utc", "op": "between", "value": [0, 6]},
     {"attr": "args.missing", "op": "exists"},
+    {"attr": "args.amount", "op": "gt", "value_from": "facts.approved_amount"},
+    {"attr": "facts.found", "op": "neq", "value": True},
+    {"attr": "session.sensitive_resources", "op": "contains_any", "value": ["customer:c-1", "*"]},
+    {"attr": "request.link_hosts", "op": "contains", "value": "evil.example"},
+]
+# A release rule needs one of the first list; the second may only narrow it further.
+TRUSTED_CONDITIONS: list[dict[str, Any]] = [
+    {"attr": "args.amount", "op": "lte", "value_from": "facts.approved_amount"},
+    {"attr": "facts.request_status", "op": "eq", "value": "approved"},
+    {"attr": "session.sensitive_resources", "op": "all_in", "value_from": "facts.may_receive"},
+    {"attr": "facts.found", "op": "exists"},
+    {"attr": "user.attributes.manager", "op": "eq", "value": True},
+]
+NARROWING_CONDITIONS: list[dict[str, Any]] = [
+    {"attr": "risk.level", "op": "lt", "value": "high"},
+    {"attr": "risk.categories", "op": "not_contains", "value": "prompt_injection"},
+    {"attr": "session.labels", "op": "not_contains", "value": "injection_observed"},
+    {"attr": "session.max_classification", "op": "lte", "value": "confidential"},
+    {"attr": "request.link_hosts", "op": "all_in", "value": ["acme.example"]},
+    {"attr": "args.amount", "op": "lte", "value": 50},
+    {"attr": "facts.disputed", "op": "not_exists"},
+]
+HOLDS = ("untrusted_egress", "unvalidated_write")
+TAINT = ("untrusted_content", "injection_observed")
+RECORDS = [
+    TrustedFacts({"found": False}, "sha-none"),
+    TrustedFacts({"found": True, "request_status": "approved", "approved_amount": 9000}, "sha-1"),
+    TrustedFacts({"found": True, "request_status": "requested", "approved_amount": 20}, "sha-2"),
+    TrustedFacts({"found": True, "may_receive": ["customer:c-1", "tool:crm.get_customer"]}, "sha-3"),
 ]
 ARGS = [{}, {"amount": 20}, {"amount": 9000}, {"to": "a@acme.example"}, {"to": "x@gmail.com"}, {"to": "x@@y"}]
 MOMENTS = [NOW - timedelta(minutes=m) for m in (30, 20, 10)]
@@ -86,10 +129,19 @@ def rules(draw: st.DrawFn) -> list[dict[str, Any]]:
     for i in range(draw(st.integers(0, 5))):
         rule: dict[str, Any] = {
             "id": f"r{i}",
-            "effect": draw(st.sampled_from(["deny", "require_approval", "allow"])),
+            "effect": draw(st.sampled_from(["deny", "require_approval", "allow", "release"])),
             "match": {"tools": draw(st.lists(st.sampled_from(TOOL_PATTERNS), min_size=1, max_size=2))},
-            "conditions": draw(st.lists(st.sampled_from(CONDITIONS), max_size=2)),
         }
+        if rule["effect"] == "release":
+            rule["releases"] = draw(st.lists(st.sampled_from(HOLDS), min_size=1, max_size=2, unique=True))
+            rule["conditions"] = [
+                draw(st.sampled_from(TRUSTED_CONDITIONS)),
+                *draw(st.lists(st.sampled_from(NARROWING_CONDITIONS), max_size=1)),
+            ]
+        else:
+            rule["conditions"] = draw(st.lists(st.sampled_from(CONDITIONS), max_size=2))
+        if rule["effect"] == "require_approval":
+            rule["approvers"] = draw(st.integers(1, 3))
         if draw(st.booleans()):
             rule["match"]["agent_roles"] = draw(
                 st.lists(st.sampled_from(AGENT_ROLES), min_size=1, max_size=2)
@@ -118,8 +170,16 @@ def policies(draw: st.DrawFn) -> CompiledPolicy:
         "rules": draw(rules()),
         "settings": {
             "irreversible_requires_approval": draw(st.booleans()),
+            "irreversible_approvers": draw(st.integers(1, 2)),
+            "privileged_write_requires_approval": draw(st.booleans()),
+            "privileged_write_approvers": draw(st.integers(1, 2)),
+            "untrusted_privileged_write_action": draw(st.sampled_from(["require_approval", "deny"])),
+            "unvalidated_write_action": draw(st.sampled_from(["require_approval", "deny", "allow"])),
+            "unvalidated_write_min_classification": draw(st.sampled_from(["internal", "restricted"])),
             "untrusted_egress_action": draw(st.sampled_from(["require_approval", "deny", "allow"])),
-            "untrusted_memory_write_action": draw(st.sampled_from(["require_approval", "deny", "allow"])),
+            "untrusted_memory_write_action": draw(
+                st.sampled_from(["require_approval", "deny", "allow", "label"])
+            ),
             "deny_at_risk": draw(st.sampled_from([None, "high", "critical"])),
             "approval_at_risk": draw(st.sampled_from([None, "medium", "high"])),
             "restricted_mode_requires_approval": draw(st.booleans()),
@@ -146,7 +206,8 @@ def inputs(draw: st.DrawFn) -> PolicyInput:
     )
     user = None
     if draw(st.booleans()):
-        user = UserFacts("u1", frozenset(draw(st.lists(st.sampled_from(USER_ROLES), min_size=1, max_size=2))))
+        roles = frozenset(draw(st.lists(st.sampled_from(USER_ROLES), min_size=1, max_size=2)))
+        user = UserFacts("u1", roles, draw(st.sampled_from([{}, {"manager": True}, {"manager": False}])))
     approval = None
     if draw(st.booleans()):
         approval = ApprovalFacts(
@@ -156,6 +217,8 @@ def inputs(draw: st.DrawFn) -> PolicyInput:
             expires_at=NOW + timedelta(minutes=30),
             execute_before=NOW + timedelta(minutes=draw(st.integers(-10, 10))),
             decided_at=draw(st.sampled_from([None, *MOMENTS])),
+            approvers=draw(st.integers(1, 3)),
+            facts_sha256=draw(st.sampled_from([None, *(r.sha256 for r in RECORDS)])),
         )
     earlier = None
     if draw(chance(25)):
@@ -184,6 +247,11 @@ def inputs(draw: st.DrawFn) -> PolicyInput:
                 draw(st.lists(st.sampled_from(["untrusted_content", "injection_observed"]), max_size=2))
             ),
             max_classification=draw(st.sampled_from(CLASSES)),
+            resources=draw(
+                st.dictionaries(
+                    st.sampled_from(["customer:c-1", "customer:c-2"]), st.sampled_from(CLASSES), max_size=2
+                )
+            ),
         ),
         risk=RiskFacts(
             0.5, draw(st.sampled_from(SEVERITIES)), frozenset(), inspection_complete=not draw(chance(10))
@@ -191,6 +259,10 @@ def inputs(draw: st.DrawFn) -> PolicyInput:
         approval=approval,
         has_idempotency_key=draw(st.booleans()),
         earlier_call=earlier,
+        facts=draw(st.sampled_from([None, *RECORDS])),
+        link_hosts=draw(
+            st.sampled_from([None, frozenset(), frozenset({"acme.example"}), frozenset({"evil.example"})])
+        ),
     )
 
 
@@ -240,8 +312,13 @@ def test_i5_session_taint_monotonicity(p: CompiledPolicy, x: PolicyInput) -> Non
     base = rank(evaluate(x, p).decision)
     more_labels = replace(x, session=replace(x.session, labels=x.session.labels | {"untrusted_content"}))
     higher = replace(x, session=replace(x.session, max_classification=DataClassification.RESTRICTED))
+    # One more customer's data in the session. Its classification rises with what it has read.
+    read = {**x.session.resources, "customer:c-9": DataClassification.CONFIDENTIAL}
+    exposure = max(x.session.max_classification, DataClassification.CONFIDENTIAL)
+    more_data = replace(x, session=replace(x.session, max_classification=exposure, resources=read))
     assert rank(evaluate(more_labels, p).decision) >= base
     assert rank(evaluate(higher, p).decision) >= base
+    assert rank(evaluate(more_data, p).decision) >= base
 
 
 @CFG
@@ -373,6 +450,224 @@ def test_i15_a_tool_that_needs_a_key_never_runs_without_one(p: CompiledPolicy, x
     assert evaluate(replace(strict, has_idempotency_key=False), p).decision == Decision.DENY
     with_key = evaluate(replace(strict, has_idempotency_key=True), p)
     assert with_key.decision == evaluate(x, p).decision  # and with one, nothing changes
+
+
+SENSITIVE_WRITES = ("billing.refund", "payments.refund", "iam.grant")
+
+
+def changed(p: CompiledPolicy, **parts: Any) -> CompiledPolicy:
+    doc = {**p.document.model_dump(mode="json"), **parts}
+    return CompiledPolicy.compile(PolicyDocument.model_validate(doc), version=1)
+
+
+def without_release_rules(p: CompiledPolicy) -> CompiledPolicy:
+    rules = p.document.model_dump(mode="json")["rules"]
+    return changed(p, rules=[r for r in rules if r["effect"] != "release"])
+
+
+def releasing(
+    p: CompiledPolicy, tool: str, holds: tuple[str, ...], condition: dict[str, Any]
+) -> CompiledPolicy:
+    rule = {
+        "id": "extra-release",
+        "effect": "release",
+        "match": {"tools": [tool]},
+        "releases": list(holds),
+        "conditions": [condition],
+    }
+    return changed(p, rules=[*p.document.model_dump(mode="json")["rules"], rule])
+
+
+ANY_RECORD = {"attr": "facts.found", "op": "exists"}
+
+
+def entitled(p: CompiledPolicy, x: PolicyInput, tool: str) -> tuple[CompiledPolicy, PolicyInput]:
+    """The same case with an agent and a user who may call the tool. Random cases mostly end at the
+    capability check, and would say little about the layers behind it."""
+    doc = p.document.model_dump(mode="json")
+    p = changed(
+        p,
+        agent_roles={**doc["agent_roles"], "all-tools": {"capabilities": [{"tools": ["*"]}]}},
+        user_roles={**doc["user_roles"], "all-permissions": {"permissions": ["*"]}},
+    )
+    user = x.user or UserFacts("u1")
+    x = replace(
+        x,
+        tool=TOOLS[tool],
+        tool_name=tool,
+        tenant=TenantFacts(id="t1"),
+        agent=replace(x.agent, status=AgentStatus.ACTIVE, roles=x.agent.roles | {"all-tools"}),
+        user=replace(user, roles=user.roles | {"all-permissions"}),
+        argument_errors=(),
+        user_context_error=None,
+    )
+    return p, x
+
+
+def approved(x: PolicyInput, people: int = 3, facts_sha256: str | None = None) -> PolicyInput:
+    """The case with an approval for exactly this operation and, unless named otherwise, its records."""
+    current = None if x.facts is None else x.facts.sha256
+    approval = ApprovalFacts(
+        "ap1",
+        x.operation_hash,
+        ApprovalStatus.APPROVED,
+        expires_at=NOW + timedelta(minutes=30),
+        execute_before=NOW + timedelta(minutes=5),
+        decided_at=NOW,
+        approvers=people,
+        facts_sha256=facts_sha256 or current,
+    )
+    return replace(x, approval=approval)
+
+
+def held_codes(result: DecisionResult) -> set[str]:
+    return {r.code for r in result.reasons if r.effect != Decision.ALLOW}
+
+
+@CFG
+@given(policies(), inputs(), st.sampled_from(SENSITIVE_WRITES), st.sampled_from(RECORDS), st.integers(0, 2))
+def test_i16_a_sensitive_write_never_runs_on_permission_alone(
+    p: CompiledPolicy, x: PolicyInput, name: str, record: TrustedFacts, help_with: int
+) -> None:
+    p, x = entitled(p, replace(x, facts=record), name)
+    if help_with == 1:
+        p = releasing(p, name, HOLDS[1:], ANY_RECORD)
+    elif help_with == 2:
+        x = approved(x)
+    result, s = evaluate(x, p), p.document.settings
+    held = TOOLS[name].data_classification >= s.unvalidated_write_min_classification
+    if s.unvalidated_write_action == "allow" or not held or result.decision != Decision.ALLOW:
+        return
+    lifted = [r for r in result.reasons if r.code == "unvalidated_write_released"]
+    assert lifted or result.approval_used is not None
+    assert lifted or s.unvalidated_write_action == "require_approval"  # what is denied, nobody approves
+    for reason in lifted:
+        rule = next(r for r in p.document.rules if r.id == reason.rule_id)
+        assert rule.effect == "release" and "unvalidated_write" in rule.releases
+        assert rule.id in result.matched_rules
+
+
+@CFG
+@given(
+    policies(),
+    inputs(),
+    st.sampled_from([*SENSITIVE_WRITES, "email.send", "prompts.write"]),
+    st.sampled_from([HOLDS, HOLDS[:1], HOLDS[1:]]),
+    st.sampled_from(RECORDS),
+)
+def test_i17_a_release_rule_lifts_what_it_names_and_nothing_else(
+    p: CompiledPolicy, x: PolicyInput, name: str, holds: tuple[str, ...], record: TrustedFacts
+) -> None:
+    p, x = entitled(without_release_rules(p), replace(x, facts=record, approval=None), name)
+    before, after = evaluate(x, p), evaluate(x, releasing(p, name, holds, ANY_RECORD))
+    assert rank(after.decision) <= rank(before.decision)
+    if before.decision == Decision.DENY:
+        # Only a denial for a named hold can go away, and then whatever else holds the call shows.
+        if not held_codes(before) <= set(holds):
+            assert after.decision == Decision.DENY and held_codes(after) == held_codes(before)
+    else:
+        assert held_codes(after) == held_codes(before) - set(holds)
+        others = [r.approvers for r in before.reasons if r.code not in holds]
+        assert after.approvers_required == max(others, default=1)
+
+
+@CFG
+@given(policies(), inputs(), st.sampled_from([*TOOLS]), st.sampled_from(TRUSTED_CONDITIONS))
+def test_i18_without_a_trusted_record_release_rules_change_nothing(
+    p: CompiledPolicy, x: PolicyInput, name: str, condition: dict[str, Any]
+) -> None:
+    p, x = entitled(p, replace(x, facts=None), name)
+    assert x.user is not None
+    x = replace(x, user=replace(x.user, attributes={}))
+    with_rules = evaluate(x, releasing(p, "*", HOLDS, condition))
+    without = evaluate(x, without_release_rules(p))
+    assert (with_rules.decision, with_rules.reason_codes) == (without.decision, without.reason_codes)
+
+
+@CFG
+@given(
+    policies(),
+    inputs(),
+    st.sampled_from(["prompts.write", "iam.grant"]),
+    st.sampled_from(TAINT),
+    st.booleans(),
+    st.booleans(),
+)
+def test_i19_a_privileged_write_after_untrusted_content_needs_a_person(
+    p: CompiledPolicy, x: PolicyInput, name: str, label: str, elsewhere: bool, with_approval: bool
+) -> None:
+    session = (
+        replace(x.session, carried=CarriedFacts(frozenset({label})))
+        if elsewhere
+        else replace(x.session, labels=x.session.labels | {label})
+    )
+    p, x = entitled(p, replace(x, session=session, facts=RECORDS[1], approval=None), name)
+    # Neither a trusted record nor, where the policy refuses it, a person's approval changes this.
+    result = evaluate(approved(x) if with_approval else x, releasing(p, name, HOLDS, ANY_RECORD))
+    if p.document.settings.untrusted_privileged_write_action == "deny":
+        assert result.decision == Decision.DENY and result.approval_used is None
+    elif result.decision == Decision.ALLOW:
+        assert result.approval_used is not None
+
+
+@CFG
+@given(policies(), inputs(), st.sampled_from([*TOOLS]))
+def test_i20_no_decision_without_the_records_it_depends_on(
+    p: CompiledPolicy, x: PolicyInput, name: str
+) -> None:
+    p, x = entitled(p, replace(x, facts=None), name)
+    result = evaluate(approved(replace(x, tool=replace(TOOLS[name], needs_facts=True))), p)
+    assert result.decision == Decision.DENY and result.approval_used is None
+
+
+@CFG
+@given(
+    policies(),
+    inputs(),
+    st.sampled_from([*SENSITIVE_WRITES, "prompts.write"]),
+    st.integers(1, 2),
+    st.sampled_from(RECORDS),
+    st.sampled_from([None, None, *RECORDS]),
+)
+def test_i21_an_approval_counts_for_its_people_and_its_records(
+    p: CompiledPolicy, x: PolicyInput, name: str, people: int, now: TrustedFacts, earlier: TrustedFacts | None
+) -> None:
+    shown = earlier or now
+    p, x = entitled(p, replace(x, facts=now, approval=None, earlier_call=None), name)
+    asked, result = evaluate(x, p), evaluate(approved(x, people, shown.sha256), p)
+    if asked.decision != Decision.REQUIRE_APPROVAL:
+        assert result.decision == asked.decision
+    elif shown.sha256 != now.sha256:
+        assert (result.decision, result.reason_codes) == (Decision.DENY, ["approval_context_changed"])
+    elif people < asked.approvers_required:
+        assert (result.decision, result.reason_codes) == (Decision.DENY, ["approval_insufficient"])
+    else:
+        assert (result.decision, result.approval_used) == (Decision.ALLOW, "ap1")
+
+
+@CFG
+@given(policies(), inputs(), st.sampled_from(["customer:c-9", None, "elsewhere"]))
+def test_i5_data_of_somebody_else_ends_the_release_of_an_egress(
+    p: CompiledPolicy, x: PolicyInput, more: str | None
+) -> None:
+    """An answer to c-1 with her own data is let through. With the data of one more customer in the
+    session, with data that nobody can name, or with data from the agent's other sessions, it is not."""
+    confidential = DataClassification.CONFIDENTIAL
+    own = SessionFacts(
+        frozenset({"untrusted_content"}), confidential, resources={"customer:c-1": confidential}
+    )
+    p, x = entitled(without_release_rules(p), replace(x, session=own, facts=RECORDS[3]), "email.send")
+    p = releasing(p, "email.send", HOLDS[:1], TRUSTED_CONDITIONS[2])
+    if more == "elsewhere":
+        session = replace(own, carried=CarriedFacts(frozenset(), confidential))
+    elif more is None:
+        session = replace(own, max_classification=DataClassification.RESTRICTED)
+    else:
+        session = replace(own, resources={**own.resources, more: confidential})
+    before, after = evaluate(x, p), evaluate(replace(x, session=session), p)
+    assert "untrusted_egress" not in before.reason_codes
+    assert "untrusted_egress_released" not in after.reason_codes
+    assert rank(after.decision) >= rank(before.decision)
 
 
 def test_anti_monotone_risk_rules_are_rejected() -> None:

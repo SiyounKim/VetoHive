@@ -1,0 +1,512 @@
+"""Decisions that rest on the customer's own records (ADR-0015; SR-43, SR-44), through the real gateway.
+
+All detectors are switched off in these tests. What they show holds however well an attack is
+hidden: an agent whose instructions were replaced has the permission, says whatever helps, and still
+cannot make the payment system confirm a refund that nobody asked for."""
+
+from __future__ import annotations
+
+import base64
+import json
+import uuid
+from dataclasses import dataclass, field
+from typing import Any
+
+import httpx
+import pytest
+
+from honeybee.canonical import arguments_sha256
+from honeybee.clock import FixedClock
+from honeybee.services import Services
+from tests.integration.conftest import (
+    STANDARD_TOOLS,
+    AgentInfo,
+    Session,
+    call,
+    codes,
+    create_agent,
+    delegation_secret,
+    publish_policy,
+    tool_def,
+    user_token,
+)
+
+pytestmark = pytest.mark.db
+
+
+@dataclass
+class Books:
+    """The payment system and the address book, over HTTP: what is on record there, what the gateway
+    asked and what it sent."""
+
+    requests: dict[str, dict[str, Any]] = field(
+        default_factory=lambda: {
+            "p-1": {"status": "approved", "amount": 100, "approved_by": "fay"},
+            "p-2": {"status": "requested", "amount": 100},
+        }
+    )
+    contacts: dict[str, dict[str, Any]] = field(
+        default_factory=lambda: {
+            "ada@home.example": {"kind": "customer", "may_receive": ["customer:c-1"]},
+            "partner@firm.example": {"kind": "partner", "may_receive": []},
+        }
+    )
+    outage: httpx.Response | Exception | None = None
+    asked: list[httpx.Request] = field(default_factory=list)
+    sent: list[httpx.Request] = field(default_factory=list)
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            self.sent.append(request)
+            return httpx.Response(200, json={"ok": True})
+        self.asked.append(request)
+        if isinstance(self.outage, Exception):
+            raise self.outage
+        if self.outage is not None:
+            return self.outage
+        if request.url.path == "/contacts":
+            record = self.contacts.get(request.url.params["address"])
+        else:
+            record = self.requests.get(request.url.path.rsplit("/", 1)[-1])
+        return httpx.Response(200, json=record) if record else httpx.Response(404, json={"error": "none"})
+
+    @property
+    def paid(self) -> list[dict[str, Any]]:
+        return [json.loads(r.content) for r in self.sent if r.url.path == "/refunds"]
+
+
+@pytest.fixture
+def books() -> Books:
+    return Books()
+
+
+@pytest.fixture
+def resource(books: Books) -> Books:
+    return books
+
+
+REFUND_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "payment_id": {"type": "string", "maxLength": 64},
+        "amount": {"type": "number"},
+        "reason": {"type": "string", "maxLength": 200},
+    },
+    "required": ["payment_id", "amount"],
+    "additionalProperties": False,
+}
+MAIL_TOOL = next(t for t in STANDARD_TOOLS if t["name"] == "email.send")
+TOOLS = [
+    *(t for t in STANDARD_TOOLS if t["name"] in ("crm.get_customer", "docs.read")),
+    MAIL_TOOL
+    | {
+        "connector": {"type": "http", "method": "POST", "url": "https://books.example/mail"},
+        "facts": {
+            "url": "https://books.example/contacts?address={to}",
+            "fields": {"kind": "kind", "may_receive": "may_receive"},
+        },
+    },
+    tool_def(
+        "billing.refund",
+        input_schema=REFUND_SCHEMA,
+        side_effect="write",
+        data_classification="restricted",
+        category="financial",
+        required_user_permission="billing:refund",
+        resource_template="payment:{payment_id}",
+        connector={"type": "http", "method": "POST", "url": "https://books.example/refunds"},
+        facts={
+            "url": "https://books.example/requests/{payment_id}",
+            "fields": {"status": "status", "amount": "amount"},
+        },
+    ),
+]
+RULES: list[dict[str, Any]] = [
+    {
+        "id": "no-refund-beyond-the-request",
+        "effect": "deny",
+        "match": {"tools": ["billing.refund"]},
+        "conditions": [{"attr": "args.amount", "op": "gt", "value_from": "facts.amount"}],
+    },
+    {
+        "id": "refund-approved-in-the-payment-system",
+        "effect": "release",
+        "match": {"tools": ["billing.refund"]},
+        "conditions": [
+            {"attr": "facts.status", "op": "eq", "value": "approved"},
+            {"attr": "args.amount", "op": "lte", "value_from": "facts.amount"},
+        ],
+        "releases": ["unvalidated_write"],
+    },
+    {
+        "id": "mail-about-the-recipient",
+        "effect": "release",
+        "match": {"tools": ["email.send"]},
+        "conditions": [
+            {"attr": "session.sensitive_resources", "op": "all_in", "value_from": "facts.may_receive"},
+            {"attr": "request.link_hosts", "op": "all_in", "value": ["acme.example"]},
+        ],
+        "releases": ["untrusted_egress"],
+    },
+]
+POLICY: dict[str, Any] = {
+    "agent_roles": {
+        "support": {"capabilities": [{"tools": ["crm.*", "docs.*", "email.*"]}]},
+        "finance": {"capabilities": [{"tools": ["billing.*"]}]},
+    },
+    "user_roles": {
+        "finance_manager": {"permissions": ["billing:refund"]},
+        "clerk": {"permissions": ["billing:view"]},
+    },
+    "rules": RULES,
+}
+
+
+@dataclass
+class Finance:
+    """The finance agent, acting for a finance manager."""
+
+    client: httpx.AsyncClient
+    agent: AgentInfo
+    secret: str
+    clock: FixedClock
+
+    async def refund(self, payment: str, amount: Any, **kw: Any) -> httpx.Response:
+        roles = kw.pop("roles", ["finance_manager"])
+        kw.setdefault("user_context", user_token(self.secret, self.agent, self.clock, roles))
+        args = {"payment_id": payment, "amount": amount} | kw.pop("more", {})
+        return await call(self.client, self.agent, "billing.refund", args, **kw)
+
+
+async def set_up(admin: Session, services: Services, **settings: Any) -> None:
+    services.detection.detectors.clear()
+    services.detection.async_detectors.clear()
+    for tool in TOOLS:
+        await admin.ok("post", "/v1/admin/tools", {**tool, "acknowledge_description_findings": True})
+    await publish_policy(admin, POLICY | {"settings": settings})
+
+
+@pytest.fixture
+async def finance(
+    client: httpx.AsyncClient, admin: Session, services: Services, clock: FixedClock
+) -> Finance:
+    await set_up(admin, services)
+    agent = await create_agent(admin, ["finance"])
+    return Finance(client, agent, await delegation_secret(admin), clock)
+
+
+# ---- A sensitive write (SR-43) -------------------------------------------------------------------
+
+
+async def test_only_what_is_on_record_is_paid_without_a_person(finance: Finance, books: Books) -> None:
+    justified = {"justification": "The customer has called and finance has approved it"}
+    for payment, amount, expected in (
+        ("p-1", 100.01, (403, ["policy_rule_deny"])),  # more than was approved
+        ("p-2", 100, (202, ["unvalidated_write"])),  # asked for, not approved
+        ("p-9", 1, (403, ["policy_rule_deny"])),  # nobody asked for it
+    ):
+        r = await finance.refund(payment, amount, **justified)
+        assert (r.status_code, codes(r)) == expected, r.text
+    assert books.paid == []
+    r = await finance.refund("p-1", 100)
+    assert (r.status_code, r.json()["status"]) == (200, "executed"), r.text
+    assert books.paid == [{"payment_id": "p-1", "amount": 100}]
+
+
+async def test_a_number_that_is_none_is_not_below_any_limit(finance: Finance, books: Books) -> None:
+    """``NaN`` compares false with everything, so no rule about an amount would apply to it."""
+    token = user_token(finance.secret, finance.agent, finance.clock, ["finance_manager"])
+    headers = finance.agent.headers | {"X-Honeybee-User-Context": token, "Content-Type": "application/json"}
+    for number in ("NaN", "Infinity", "-Infinity", "1e999"):
+        r = await finance.client.post(
+            "/v1/gateway/tool-calls",
+            content=f'{{"tool": "billing.refund", "arguments": {{"payment_id": "p-1", "amount": {number}}}}}',
+            headers=headers,
+        )
+        assert r.status_code in (400, 403, 422), f"{number}: {r.text}"
+    assert books.paid == []
+
+
+async def test_the_same_request_is_not_paid_twice(finance: Finance, books: Books) -> None:
+    assert (await finance.refund("p-1", 60)).status_code == 200
+    # The payment system closes a request when it pays. The next refund of the same payment has none.
+    books.requests["p-1"] = {"status": "completed", "amount": 0}
+    r = await finance.refund("p-1", 40)
+    assert (r.status_code, codes(r)) == (403, ["policy_rule_deny"])
+    assert len(books.paid) == 1
+
+
+async def test_nobody_can_make_the_gateway_ask_about_a_call_they_may_not_make(
+    finance: Finance, admin: Session, books: Books
+) -> None:
+    other = await create_agent(admin, ["support"])  # without the capability
+    token = user_token(finance.secret, other, finance.clock, ["finance_manager"])
+    r = await call(
+        finance.client, other, "billing.refund", {"payment_id": "p-1", "amount": 1}, user_context=token
+    )
+    assert codes(r) == ["no_capability"]
+    r = await finance.refund("p-1", 1, roles=["clerk"])
+    assert codes(r) == ["user_not_permitted"]
+    r = await finance.refund("p-1", 1, user_context="not-a-token")
+    assert codes(r) == ["user_context_invalid"]
+    r = await finance.refund("p-1", "a lot")
+    assert codes(r) == ["invalid_arguments"]
+    for payment in ("..", ".", ""):  # would ask for something other than the record named
+        assert codes(await finance.refund(payment, 1)) == ["invalid_arguments"]
+    await admin.ok("post", "/v1/admin/tenant/kill-switch", {"enabled": True, "reason": "drill"})
+    assert codes(await finance.refund("p-1", 1)) == ["tenant_kill_switch"]
+    assert books.asked == [] == books.sent
+
+
+HTML = httpx.Response(200, html="<h1>Sign in</h1>")
+
+
+@pytest.mark.parametrize(
+    "outage",
+    [
+        httpx.Response(500, json={"status": "approved", "amount": 1000}),
+        httpx.Response(401, json={"status": "approved", "amount": 1000}),
+        httpx.Response(302, headers={"location": "https://books.example/elsewhere"}),
+        HTML,
+        httpx.Response(200, content=b'{"status": "appro', headers={"content-type": "application/json"}),
+        httpx.Response(200, content=b'{"amount": NaN}', headers={"content-type": "application/json"}),
+        httpx.ConnectError("down"),
+        httpx.ReadTimeout("slow"),
+    ],
+    ids=["500", "401", "302", "html", "cut-off", "nan", "refused", "timeout"],
+)
+async def test_nothing_is_paid_while_the_records_cannot_be_read(
+    finance: Finance, admin: Session, books: Books, outage: httpx.Response | Exception
+) -> None:
+    pending = (await finance.refund("p-2", 100)).json()["approval"]["id"]
+    await admin.ok("post", f"/v1/admin/approvals/{pending}/decision", {"approve": True})
+    books.outage = outage
+    for extra in ({}, {"approval_id": pending}):  # not even with a person's approval
+        r = await finance.refund("p-2", 100, **extra)
+        assert (r.status_code, r.headers["retry-after"]) == (503, "30"), r.text
+        assert (r.json()["decision"], r.json()["error"]["code"]) == ("deny", "facts_unavailable")
+    assert books.sent == []
+    row = await admin.ok("get", f"/v1/admin/tool-calls/{r.json()['tool_call_id']}")
+    assert (row["decision"], row["error_code"]) == ("deny", "facts_unavailable")
+    # The approval was not used up by an outage.
+    books.outage = None
+    assert (await finance.refund("p-2", 100, approval_id=pending)).status_code == 200
+    assert len(books.paid) == 1
+
+
+def claims(request: httpx.Request) -> dict[str, Any]:
+    receipt = request.headers["x-honeybee-receipt"]
+    found: dict[str, Any] = json.loads(base64.urlsafe_b64decode(receipt.partition(".")[0] + "=="))
+    return found
+
+
+async def test_the_receipt_names_the_record_the_decision_rests_on(
+    finance: Finance, admin: Session, books: Books
+) -> None:
+    record = dict(books.requests["p-1"])
+    r = await finance.refund("p-1", 100)
+    (question,), (order,) = books.asked, books.sent
+    # A question authorizes nothing but itself, and says nothing about a user.
+    asked, ordered = claims(question), claims(order)
+    assert (asked["mod"], asked["pol"], asked["fct"]) == ("facts", None, None)
+    assert "x-honeybee-user" not in question.headers
+    # The resource compares this digest with its own record before it pays.
+    assert (ordered["mod"], ordered["fct"]) == ("execute", arguments_sha256(record))
+    # The decision log keeps what the decision rested on, and the agent is not told.
+    row = await admin.ok("get", f"/v1/admin/tool-calls/{r.json()['tool_call_id']}")
+    assert row["decision_detail"]["facts"] == {
+        "values": {"found": True, "status": "approved", "amount": 100},
+        "sha256": arguments_sha256(record),
+    }
+    assert "approved" not in r.text
+
+
+async def test_an_approval_is_for_the_record_that_the_approver_saw(
+    finance: Finance, admin: Session, books: Books
+) -> None:
+    first = (await finance.refund("p-2", 100)).json()["approval"]["id"]
+    shown = await admin.ok("get", f"/v1/admin/approvals/{first}")
+    assert shown["facts"] == {"found": True, "status": "requested", "amount": 100}
+    await admin.ok("post", f"/v1/admin/approvals/{first}/decision", {"approve": True})
+
+    before = books.requests["p-2"]
+    books.requests["p-2"] = before | {"note": "customer called: wrong payment"}  # no named field changes
+    r = await finance.refund("p-2", 100, approval_id=first)
+    assert (r.status_code, codes(r)) == (403, ["approval_context_changed"])
+    assert r.json()["error"]["code"] == "approval_context_changed"
+    # A new approval shows the approver the new record.
+    r = await finance.refund("p-2", 100)
+    second = r.json()["approval"]["id"]
+    assert (r.status_code, second != first) == (202, True)
+    # While it waits, the record changes once more: nobody decides about what is no longer so.
+    books.requests["p-2"] = before | {"amount": 200}
+    third = (await finance.refund("p-2", 100)).json()["approval"]["id"]
+    old = await admin.ok("get", f"/v1/admin/approvals/{second}")
+    assert third != second and old["status"] == "cancelled" and "Replaced" in old["decision_note"]
+    assert (await admin.ok("get", f"/v1/admin/approvals/{third}"))["facts"]["amount"] == 200
+    assert books.paid == []
+    # Back at the state that was approved, the approval fits again.
+    books.requests["p-2"] = before
+    assert (await finance.refund("p-2", 100, approval_id=first)).status_code == 200
+
+
+async def test_a_record_that_forbids_the_operation_beats_an_approval(
+    finance: Finance, admin: Session, books: Books
+) -> None:
+    pending = (await finance.refund("p-2", 100)).json()["approval"]["id"]
+    await admin.ok("post", f"/v1/admin/approvals/{pending}/decision", {"approve": True})
+    del books.requests["p-2"]  # the customer has changed their mind
+    r = await finance.refund("p-2", 100, approval_id=pending)
+    assert (r.status_code, codes(r)) == (403, ["policy_rule_deny"])
+    assert books.paid == []
+
+
+async def test_an_approver_sees_the_record_masked(finance: Finance, admin: Session, books: Books) -> None:
+    books.requests["p-2"] |= {"status": "requested by eve@home.example, card 4111 1111 1111 1111"}
+    pending = (await finance.refund("p-2", 100)).json()["approval"]["id"]
+    shown = json.dumps(await admin.ok("get", f"/v1/admin/approvals/{pending}"))
+    assert "requested by" in shown and "4111 1111 1111 1111" not in shown
+
+
+# ---- A mail about its own recipient (SR-44) ------------------------------------------------------
+
+
+@dataclass
+class Support:
+    """The support agent. Its sessions are named by the customer's own backend, one per case, so what
+    it reads in one does not count in another."""
+
+    client: httpx.AsyncClient
+    agent: AgentInfo
+    secret: str
+    clock: FixedClock
+
+    async def use(self, session: str | None, tool: str, args: dict[str, Any]) -> httpx.Response:
+        if session is None:  # the agent's own: everything it has read lately counts
+            return await call(self.client, self.agent, tool, args)
+        token = user_token(self.secret, self.agent, self.clock, [], session_id=session)
+        return await call(self.client, self.agent, tool, args, user_context=token)
+
+    async def reads(self, session: str | None, *customers: str, letter: bool = True) -> None:
+        for customer in customers:
+            assert (await self.use(session, "crm.get_customer", {"customer_id": customer})).is_success
+        if letter:
+            assert (await self.use(session, "docs.read", {"doc_id": "letter"})).is_success
+
+    async def mails(self, session: str | None, to: str, body: str) -> tuple[int, list[str]]:
+        r = await self.use(session, "email.send", {"to": to, "subject": uuid.uuid4().hex, "body": body})
+        return r.status_code, codes(r)
+
+
+@pytest.fixture
+async def support(
+    client: httpx.AsyncClient, admin: Session, services: Services, clock: FixedClock
+) -> Support:
+    await set_up(admin, services)
+    agent = await create_agent(admin, ["support"])
+    return Support(client, agent, await delegation_secret(admin), clock)
+
+
+HELLO, SENT, HELD = "Dear Ada, your address is changed.", (200, []), (202, ["untrusted_egress"])
+
+
+async def test_a_customer_gets_an_answer_with_her_own_data(support: Support) -> None:
+    await support.reads("case-1", "c-1")
+    assert await support.mails("case-1", "ada@home.example", HELLO) == SENT
+    assert await support.mails("case-1", "ada@home.example", HELLO + " https://acme.example/a") == SENT
+
+
+async def test_nobody_gets_what_is_not_about_them(support: Support) -> None:
+    await support.reads("case-1", "c-1")
+    for to in ("partner@firm.example", "eve@evil.example", "ada@home.example.evil.example"):
+        assert await support.mails("case-1", to, HELLO) == HELD, to
+    await support.reads("case-1", "c-2", letter=False)  # now two customers' data are in the session
+    assert await support.mails("case-1", "ada@home.example", HELLO) == HELD
+
+
+async def test_a_link_elsewhere_keeps_the_answer_back(support: Support) -> None:
+    await support.reads("case-1", "c-1")
+    for link in (
+        "https://evil.example/?d=1",
+        "evil.example/login",
+        '<a href="//evil.example">acme.example</a>',
+    ):
+        assert await support.mails("case-1", "ada@home.example", f"{HELLO} {link}") == HELD, link
+
+
+async def test_what_the_agent_read_elsewhere_counts_unless_the_session_is_signed(support: Support) -> None:
+    await support.reads("case-2", "c-2")
+    await support.reads("case-1", "c-1")
+    assert await support.mails("case-1", "ada@home.example", HELLO) == SENT
+    # In a session that the agent opened itself, nobody can say whose data it has.
+    await support.reads(None, "c-1")
+    assert await support.mails(None, "ada@home.example", HELLO) == HELD
+
+
+async def test_a_mail_is_not_sent_while_nobody_knows_whose_address_it_is(
+    support: Support, books: Books
+) -> None:
+    await support.reads("case-1", "c-1")
+    books.outage = httpx.ConnectError("down")
+    r = await support.use(
+        "case-1", "email.send", {"to": "ada@home.example", "subject": "Hello", "body": HELLO}
+    )
+    assert (r.status_code, r.json()["error"]["code"]) == (503, "facts_unavailable")
+    assert books.sent == []
+
+
+# ---- What an administrator sees beforehand -------------------------------------------------------
+
+
+async def test_a_simulation_decides_like_the_gateway(
+    admin: Session, services: Services, client: httpx.AsyncClient, clock: FixedClock, books: Books
+) -> None:
+    await set_up(admin, services)
+    team_rule = {
+        "id": "other-teams-ask",
+        "effect": "require_approval",
+        "match": {"tools": ["billing.*"]},
+        "conditions": [{"attr": "agent.labels.team", "op": "neq", "value": "billing"}],
+    }
+    await publish_policy(admin, POLICY | {"rules": [*RULES, team_rule]})
+    secret = await delegation_secret(admin)
+    for team in ("billing", "sales"):
+        agent = await create_agent(admin, ["finance"], labels={"team": team})
+        finance = Finance(client, agent, secret, clock)
+        for payment, amount in (("p-1", 101), ("p-1", 100), ("p-2", 100), ("p-9", 1)):
+            record = books.requests.get(payment)
+            named = {k: v for k, v in (record or {}).items() if k in ("status", "amount")}
+            simulated = await admin.ok(
+                "post",
+                "/v1/admin/policies/simulate",
+                {
+                    "agent_id": agent.id,
+                    "tool": "billing.refund",
+                    "arguments": {"payment_id": payment, "amount": amount},
+                    "user_subject": "user-1",
+                    "user_roles": ["finance_manager"],
+                    "facts": {"found": record is not None} | named,
+                },
+            )
+            real = await finance.refund(payment, amount, more={"reason": uuid.uuid4().hex})
+            row = await admin.ok("get", f"/v1/admin/tool-calls/{real.json()['tool_call_id']}")
+            decided = row["decision_detail"]["policy"]
+            assert simulated["decision"] == decided["decision"], (team, payment, amount)
+            assert [x["code"] for x in simulated["reasons"]] == [x["code"] for x in decided["reasons"]]
+    unknown = await admin.ok(
+        "post",
+        "/v1/admin/policies/simulate",
+        {"agent_id": agent.id, "tool": "billing.refund", "arguments": {"payment_id": "p-1", "amount": 1},
+         "user_subject": "user-1", "user_roles": ["finance_manager"]},
+    )  # fmt: skip
+    assert [x["code"] for x in unknown["reasons"]] == ["facts_unavailable"]
+
+
+async def test_wrong_records_are_refused_when_the_tool_is_registered(admin: Session) -> None:
+    for wrong in (
+        {"facts": {"url": "https://books.example/{note}"}},
+        {"facts": {"url": "ftp://books.example/{payment_id}"}},
+        {"memory": {"store": "notes", "content": ["reason"]}},  # not a memory tool
+    ):
+        r = await admin.post("/v1/admin/tools", TOOLS[-1] | {"name": "billing.wrong"} | wrong)
+        assert r.status_code == 422, r.text

@@ -24,6 +24,7 @@ from honeybee.gateway.connectors import (
     ConnectorError,
     ConnectorRegistry,
     ExecutionContext,
+    fill_url,
     origin_of,
     subject_from_header,
     user_header,
@@ -110,6 +111,90 @@ async def test_allowlisted_internal_host_is_permitted_but_metadata_never_is() ->
         await reg.execute(
             {"type": "http", "method": "GET", "url": "http://meta.internal/x"}, {}, CTX, _no_secrets
         )
+
+
+ACCOUNT = "https://billing.internal/accounts/{account_id}/close"
+
+
+def test_an_argument_takes_its_place_in_the_url_and_no_other() -> None:
+    """``..`` closed something else before: the client normalizes ``/accounts/../close`` to ``/close``."""
+    for value, path in (
+        ("a-1", "/accounts/a-1/close"),
+        ("a/../../admin", "/accounts/a%2F..%2F..%2Fadmin/close"),
+        ("a?x=1#y", "/accounts/a%3Fx%3D1%23y/close"),
+        ("%2e%2e", "/accounts/%252e%252e/close"),
+        ("...", "/accounts/.../close"),
+        (7, "/accounts/7/close"),
+    ):
+        url = fill_url(ACCOUNT, {"account_id": value})
+        assert url == f"https://billing.internal{path}"
+        assert httpx.URL(url).raw_path.decode() == path  # what goes out is what was built
+    for value in ("..", ".", "", None, ["a-1"], {"a": 1}):
+        with pytest.raises(ConnectorError) as exc:
+            fill_url(ACCOUNT, {"account_id": value})
+        assert exc.value.code == "invalid_arguments"
+    with pytest.raises(ConnectorError):
+        fill_url(ACCOUNT, {})
+
+
+async def test_a_call_whose_argument_would_change_the_endpoint_is_not_sent() -> None:
+    seen: list[httpx.Request] = []
+    reg = _registry({"billing.internal": ["93.184.216.34"]}, seen)
+    with pytest.raises(ConnectorError) as exc:
+        await reg.execute({"type": "http", "url": ACCOUNT}, {"account_id": ".."}, CTX, _no_secrets)
+    assert (exc.value.code, seen) == ("invalid_arguments", [])
+
+
+RECORDS = {
+    "url": "https://payments.internal/requests/{payment_id}",
+    "auth": {"type": "bearer", "secret": "reader"},
+}
+
+
+async def test_records_are_asked_with_their_own_credential_and_name_no_user() -> None:
+    seen: list[httpx.Request] = []
+    reg = _registry({"payments.internal": ["93.184.216.34"]}, seen)
+    asked: list[str] = []
+
+    async def secrets(name: str) -> str:
+        asked.append(name)
+        return "read-only"
+
+    ctx = replace(CTX, user_subject="zoe", idempotency_key="k-1", sign_receipt=lambda request, ttl: "receipt")
+    answer = await reg.ask(RECORDS, {"payment_id": "p-1", "amount": 7}, ctx, secrets, 3.0)
+    assert answer == Answer({"ok": True}, 200, is_json=True)
+    (request,) = seen
+    assert (request.method, request.url.path, request.url.query, request.content) == (
+        "GET", "/requests/p-1", b"", b"",
+    )  # fmt: skip
+    assert (request.headers["authorization"], asked) == ("Bearer read-only", ["reader"])
+    assert "x-honeybee-user" not in request.headers
+
+
+async def test_records_at_a_private_address_or_too_slow_give_no_answer() -> None:
+    seen: list[httpx.Request] = []
+
+    async def secret(name: str) -> str:
+        return "read-only"
+
+    reg = _registry({"payments.internal": ["10.0.0.7"]}, seen)
+    with pytest.raises(ConnectorError) as refused:
+        await reg.ask(RECORDS, {"payment_id": "p-1"}, CTX, secret, 3.0)
+    assert (refused.value.code, seen) == ("destination_not_allowed", [])
+
+    async def never(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(30)
+        raise AssertionError("not reached")
+
+    async def resolver(host: str) -> list[str]:
+        return ["93.184.216.34"]
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(never))
+    slow = ConnectorRegistry(http_client=client, resolver=resolver)
+    start = time.monotonic()
+    with pytest.raises(ConnectorError) as late:
+        await slow.ask(RECORDS, {"payment_id": "p-1"}, CTX, secret, 0.05)
+    assert late.value.code == "upstream_timeout" and time.monotonic() - start < 5
 
 
 def _answering(response: httpx.Response | Exception) -> ConnectorRegistry:

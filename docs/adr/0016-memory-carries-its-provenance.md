@@ -46,8 +46,10 @@ For a `memory_read` tool, each entry's label is compared with the entry. The age
   a hint to the model.
 - **`"untrusted": "omit"` leaves such entries out.** That is the setting for a store whose entries the
   agent follows, such as standing instructions.
-- **Fields outside the label cannot carry text into a trusted entry.** Only ids, dates and numbers of
-  a trusted entry are passed on; the rest is dropped.
+- **Nothing outside the label puts words into a trusted entry.** Another field of the entry, the name of
+  a field, or a remark next to the list of entries would do that. The agent gets of a trusted entry,
+  and of what surrounds the entries, only the fields that the tool lists (`plain`), and those only
+  while they hold a number, a date or an identifier.
 - **A `memory_read` tool without this configuration returns untrusted content**, all of it.
 
 ### What this allows
@@ -86,5 +88,10 @@ always count).
 - **Notes from before are untrusted.** They have no label. There is no tool to bless them in bulk,
   because nobody knows where they came from. They can be written again from a clean session.
 - **The store has to keep one more field** and return it. A store that cannot is read as untrusted.
+- **An opaque cursor is dropped** with everything else that could be a text, so a store that returns
+  its entries in pages has to number the pages, or go by date or id.
+- **The label covers the entry, not its place.** Whoever can write to the store can file a trusted note
+  about one customer under another. Naming the argument that says whom the note is about in `content`
+  prevents that.
 - **Keys.** Labels stay valid as long as the key version they name is still in
   `HONEYBEE_ENCRYPTION_KEYS`. Removing a version makes its entries untrusted.
