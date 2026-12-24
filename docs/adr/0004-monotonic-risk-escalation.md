@@ -1,6 +1,6 @@
 # ADR-0004: Detection may only escalate authorization decisions
 
-**Status:** Accepted · **Date:** 2026-12-14 · **Amended:** 2026-12-16 (M9)
+**Status:** Accepted · **Date:** 2026-12-14 · **Amended:** 2026-12-16 (M9), 2026-12-24 (P4)
 
 ## Decision
 Detector output (rules, statistical, ML, LLM) is aggregated into a `RiskAssessment`
@@ -34,7 +34,8 @@ commit `a9df6a4`).
 
 Decision:
 
-- `RiskFacts.inspection_complete` is false when any detector failed or timed out.
+- `RiskFacts.inspection_complete` is false when any detector failed or timed out. (Since P4 the
+  facts name the detectors that failed.)
 - For tools with side effects or egress, the engine treats an incomplete inspection as an
   escalation on its own. The policy setting `incomplete_inspection_action` controls it:
   `require_approval` by default, `deny`, or `allow`. Read-only calls are not affected, so
@@ -53,3 +54,34 @@ same faults (`evaluation/results/reliability.json`).
 The cost is availability. While any detector fails, every side-effecting call waits for a
 reviewer, or is refused if the setting is `deny`. Detector failures raise LOW `detector_error`
 events, which operators need to watch.
+
+## Amendment, 2026-12-24 (P4): ordinary work need not wait for a classifier
+
+The rule treated all detectors and all operations alike (RR-26). A classifier that asks an outside
+service has outages, and during each of them no agent could reach a model or change anything without a
+person. Reviewers who approve everything for an hour are not a control.
+
+Decision:
+
+- A policy can name classifiers in `advisory_detectors`. While only these have failed, *ordinary*
+  operations go on, and the decision says that the inspection was incomplete. *Sensitive* ones are held
+  as before: what cannot be undone, writes to systems with sensitive data, privileged and memory writes,
+  egress after untrusted content or with confidential data, every write in restricted mode, and any call
+  that another detector found suspicious.
+- The list can hold the two trained models and nothing else. This ADR already says that no guarantee
+  rests on them. The rule detectors, the credential scan and the honeytokens are deterministic: what they
+  find decides calls, so nothing goes on without them.
+- Whatever could not be inspected counts as untrusted, and now also in the LLM proxy: a prompt that was
+  forwarded, and a completion (RR-27). The information-flow rules then apply to the session.
+- The default is the empty list. Nothing changes for a policy that does not choose this.
+- The LLM classifier stops asking a provider that has not answered three times in a row, and tries again
+  every 30 seconds. This saves the waiting only: what was not asked counts as failed. Failures that cost no
+  time do not count, so no text can switch the classifier off by provoking them.
+
+Invariant I10 now compares sets of failed detectors: a larger one never makes a decision less strict. I22
+is new: whatever runs without a person although a detector failed is ordinary, and only advisory
+detectors failed.
+
+Alternatives considered: *a setting per operation* (more to get wrong, and the operations that must wait
+are the ones the policy already treats as sensitive); *asking a second classifier* (the same outage twice,
+or another vendor's bill); *failing open for a time limit* (sensitive operations would run uninspected).

@@ -431,6 +431,7 @@ it. They share every denial and differ only in when they ask:
 | The same mail with a foreign link or number, or data of somebody else in the session | 1 person | 1 person | 1 person |
 | Note to long-term memory after untrusted content | 1 person | nobody; the note is marked untrusted | as `balanced` |
 | Standing instruction for the agent | 1 person; refused after untrusted content | the same | the same |
+| Ordinary work, and prompts to a model, [while a classifier is down](#while-a-classifier-is-down) | 1 person; prompts are refused | nobody | nobody |
 | Refund that nobody has asked for, or of more than was asked for; closure that is not confirmed; mail to a stranger after untrusted content | refused | refused | refused |
 
 What each profile lets through, and how much work it leaves to people, is measured on the same
@@ -471,6 +472,7 @@ traces in [evaluation.md](evaluation.md). To write your own tiers:
 | `duplicate_operation_action` | `require_approval` | What happens to an operation that has just been carried out, whichever agent asks for it again: `require_approval` or `deny` ([api.md](api.md#the-same-operation-twice)). While it is running or its outcome is unknown, a second one is always denied, with either value and with any approval |
 | `duplicate_operation_window_minutes` | `60` | For how long, counted from the moment it was known that the operation ran; 0 to 10,080. `0` turns this off, but not the refusal while the outcome is open |
 | `incomplete_inspection_action` | `require_approval` | When a detector failed or timed out, `write`, `irreversible` and egress calls are held (`require_approval`), refused (`deny`) or, knowingly, allowed (`allow`). Also stops the LLM proxy from forwarding an uninspected prompt (RR-26) |
+| `advisory_detectors` | `[]` | Classifiers that ordinary work does not wait for while they are down: `llm_classifier`, `ml_injection_classifier` or both, and no other detector ([below](#while-a-classifier-is-down)) |
 | `quarantine_output_at` | `high` | Withhold tool output from the agent at this detected risk; `null` turns it off |
 | `approval_ttl_seconds` | `900` | How long an approval request waits for a person (60 to 86,400) |
 | `approval_execute_window_seconds` | `600` | How long after approval the call may run (30 to 86,400) |
@@ -478,6 +480,26 @@ traces in [evaluation.md](evaluation.md). To write your own tiers:
 | `allow_self_approval` | `false` | Let a person approve a request made on their own behalf |
 | `auto_suspension_limit` | `3` | Circuit breaker: automatic suspensions allowed per window before further ones become proposals for a person (0 to 1,000) |
 | `auto_suspension_window_minutes` | `60` | The circuit breaker's window (1 to 1,440) |
+
+### While a classifier is down
+
+By default every detector counts: while one fails, side effects wait for a person and prompts are not
+forwarded. For a classifier that depends on an outside service, this turns each of its outages into one
+of yours. `advisory_detectors` names the classifiers that ordinary work can do without. While nothing
+else has failed:
+
+| Goes on, noted as `inspection_incomplete_ordinary` | Still handled as `incomplete_inspection_action` says |
+|---|---|
+| Writes that can be undone, to systems with data below `unvalidated_write_min_classification` | Irreversible operations, writes to more sensitive systems, privileged and memory writes, and every write of an agent in restricted mode |
+| Sending something out from a session that has read neither untrusted content nor data at or above `untrusted_egress_min_classification` | Any other egress |
+| Prompts through the LLM proxy, within the policy's other limits | Everything, once another detector has found something of medium risk or more |
+
+What such a classifier could not look at counts as untrusted content: the answer of a tool, a
+forwarded prompt, a completion. So during an outage, mail waits as soon as the agent has read anything.
+
+Only the two trained models can be named. They miss attacks even when they work, so no guarantee rests
+on them. The other detectors find what decides calls (credentials, decoys, destructive arguments), and
+their failure holds every side effect, whatever the policy says.
 
 ### Information flow across sessions
 

@@ -1018,10 +1018,19 @@ def _check_tool_definition(defn: dict[str, Any]) -> None:
             raise ApiError(422, "invalid_tool_definition", "egress_allowed_domains contains an invalid entry")
 
 
-def _scan_description(services: Services, defn: dict[str, Any]) -> RiskAssessment:
+async def _scan_description(services: Services, defn: dict[str, Any]) -> RiskAssessment:
     """Tool poisoning check (design review W14): descriptions are shown to models via tools/list."""
     text = {"description": defn.get("description", ""), "schema": defn.get("input_schema", {})}
-    return services.detection.scan(text, DetectionContext(surface=Surface.TOOL_DESCRIPTION))
+    ctx = DetectionContext(surface=Surface.TOOL_DESCRIPTION)
+    risk = await services.detection.scan_full_async(text, ctx)
+    services.metrics.count_detector_failures(risk.failed_detectors)
+    return risk
+
+
+def _needs_review(risk: RiskAssessment) -> bool:
+    """Possible tool poisoning, or a description that a detector could not look at: the tool stays
+    disabled until a person has read it."""
+    return risk.level >= Severity.MEDIUM or bool(risk.detector_errors)
 
 
 @router.get("/tools")
@@ -1059,10 +1068,8 @@ async def create_tool(
     services = get_services(request)
     defn = body.model_dump(mode="json", exclude={"acknowledge_description_findings", "enabled", "is_decoy"})
     _check_tool_definition(defn)
-    risk = _scan_description(services, defn)
-    enabled = body.enabled
-    if risk.level >= Severity.MEDIUM and not body.acknowledge_description_findings:
-        enabled = False  # possible tool poisoning: registered disabled until a human reviews it
+    risk = await _scan_description(services, defn)
+    enabled = body.enabled and (not _needs_review(risk) or body.acknowledge_description_findings)
     tool = Tool(
         id=uuid.uuid4(),
         tenant_id=p.tenant_id,
@@ -1092,7 +1099,8 @@ async def update_tool(
     services = get_services(request)
     async with services.db.tenant_tx(p.tenant_id) as tx:
         tool = (
-            await tx.execute(select(Tool).where(Tool.name == name).with_for_update())
+            # Not a full lock: calls of this tool refer to it, and the scan below may take seconds.
+            await tx.execute(select(Tool).where(Tool.name == name).with_for_update(key_share=True))
         ).scalar_one_or_none()
         if tool is None:
             raise ApiError(404, "not_found", "Tool not found")
@@ -1111,7 +1119,7 @@ async def update_tool(
         enabled = updates.pop("enabled", None)
         defn = current | updates
         _check_tool_definition(defn)
-        risk = _scan_description(services, defn)
+        risk = await _scan_description(services, defn)
         new_hash = definition_hash(defn)
         for k, v in updates.items():
             setattr(tool, k, v)
@@ -1122,7 +1130,7 @@ async def update_tool(
         tool.updated_at = services.clock.now()
         if enabled is not None:
             tool.enabled = enabled
-        if risk.level >= Severity.MEDIUM and not body.acknowledge_description_findings:
+        if _needs_review(risk) and not body.acknowledge_description_findings:
             tool.enabled = False
         await _store_tool_events(services, tx, p, tool.name, risk)
         await _audit(services, tx, p, "tool.update", target_type="tool", target_id=tool.name,
@@ -1312,6 +1320,7 @@ class SimulateBody(_In):
     facts: dict[str, Any] | None = Field(default=None, max_length=64)
     risk_level: Severity = Severity.INFO
     risk_categories: list[str] = Field(default_factory=list, max_length=20)
+    failed_detectors: list[str] = Field(default_factory=list, max_length=20)
 
 
 @router.post("/policies/simulate")
@@ -1366,7 +1375,12 @@ async def simulate(
             max_classification=max([body.session_max_classification, *body.session_resources.values()]),
             resources=body.session_resources,
         ),
-        risk=RiskFacts(score=0.0, level=body.risk_level, categories=frozenset(body.risk_categories)),
+        risk=RiskFacts(
+            score=0.0,
+            level=body.risk_level,
+            categories=frozenset(body.risk_categories),
+            failed_detectors=frozenset(body.failed_detectors),
+        ),
         has_idempotency_key=True,  # what is simulated is the policy, for a well-formed first call
         facts=None if body.facts is None else TrustedFacts(body.facts, sha256="simulation"),
         contact_points=contact_points(

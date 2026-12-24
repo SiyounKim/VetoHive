@@ -23,6 +23,7 @@ from honeybee.clock import FixedClock
 from honeybee.config import Settings
 from honeybee.db.models import Webhook
 from honeybee.db.session import Database
+from honeybee.detection.base import DetectionContext, Surface
 from honeybee.gateway.connectors import ConnectorRegistry, ExecutionContext
 from honeybee.security.delegation import issue_user_context_token
 from honeybee.services import Services
@@ -433,11 +434,15 @@ async def call(
 
 
 class BrokenDetector:
-    """Any detector that crashes: a defect, or input crafted to crash it."""
+    """Any detector that crashes: a defect, or input crafted to crash it. On every surface, or on one."""
 
-    name = "broken"
+    def __init__(self, name: str = "broken", surface: Surface | None = None) -> None:
+        self.name = name
+        self.surface = surface
 
-    def scan(self, value: Any, ctx: Any) -> list[Any]:
+    def scan(self, value: Any, ctx: DetectionContext) -> list[Any]:
+        if self.surface not in (None, ctx.surface):
+            return []
         raise RuntimeError("detector down")
 
 

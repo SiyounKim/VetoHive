@@ -141,8 +141,12 @@ class RiskFacts:
     score: float = 0.0
     level: Severity = Severity.INFO
     categories: frozenset[str] = frozenset()
-    # False when a detector failed or timed out: the missing signal is unknown, not "no risk".
-    inspection_complete: bool = True
+    # Detectors that failed or timed out: what they would have said is unknown, not "no risk".
+    failed_detectors: frozenset[str] = frozenset()
+
+    @property
+    def inspection_complete(self) -> bool:
+        return not self.failed_detectors
 
 
 @dataclass(frozen=True, slots=True)

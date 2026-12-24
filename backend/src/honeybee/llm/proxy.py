@@ -42,7 +42,14 @@ from honeybee.detection.base import DetectionContext, Finding, RiskAssessment, S
 from honeybee.detection.dlp import redact_text
 from honeybee.detection.taxonomy import DECEPTION_CATEGORIES
 from honeybee.domain import AgentStatus, DataClassification, Severity, TenantStatus
-from honeybee.events import EventContext, event_from_denial, events_from_findings, make_event, store
+from honeybee.events import (
+    EventContext,
+    event_from_denial,
+    events_from_findings,
+    inspection_incomplete,
+    make_event,
+    store,
+)
 from honeybee.gateway.output import ALWAYS_REDACT, DATA_CATEGORIES
 from honeybee.gateway.service import INJECTION_CATEGORIES, GatewayResult, GatewayService, PrincipalGoneError
 from honeybee.gateway.state import (
@@ -56,7 +63,7 @@ from honeybee.gateway.state import (
 )
 from honeybee.llm.base import ChatMessage, ChatRequest, ChatResponse, Effort, ProviderError, estimate_tokens
 from honeybee.metrics import label
-from honeybee.policy.document import IncompleteInspectionAction, LLMPolicy
+from honeybee.policy.document import LLMPolicy, PolicySettings
 from honeybee.policy.flow import Exposure, carried_over
 from honeybee.policy.glob import any_match
 from honeybee.services import Services
@@ -112,15 +119,18 @@ def authorize(
     session_classification: DataClassification,
     attack_level: Severity | None,
     user_context_error: str | None = None,
-    inspection_complete: bool = True,
-    incomplete_inspection_action: IncompleteInspectionAction = "require_approval",
+    failed_detectors: frozenset[str] = frozenset(),
+    settings: PolicySettings | None = None,
 ) -> Verdict:
     """Deterministic authorization of one LLM request. The first failing check decides.
 
     A prompt is data leaving for a third party: when a detector failed or timed out, it is not
-    forwarded unless the policy sets ``incomplete_inspection_action`` to "allow" (there is no
-    approval step for LLM requests, so "require_approval" refuses as "deny" does).
+    forwarded (there is no approval step for LLM requests, so "require_approval" refuses as "deny"
+    does). The policy can say otherwise: for every detector (``incomplete_inspection_action``) or
+    for a classifier it calls advisory. Redaction and the limits on data classes do not depend on
+    any detector's findings.
     """
+    settings = settings or PolicySettings()
     if tenant.status != TenantStatus.ACTIVE.value:
         return Verdict("tenant_inactive", "Tenant is not active", 403, "denied")
     if tenant.kill_switch:
@@ -159,7 +169,9 @@ def authorize(
         return Verdict(
             "provider_unavailable", "The provider is not configured on this deployment", 503, "failed"
         )
-    if not inspection_complete and incomplete_inspection_action != "allow":
+    if settings.incomplete_inspection_action != "allow" and not settings.only_advice_is_missing(
+        failed_detectors
+    ):
         return Verdict(
             "inspection_incomplete",
             "The prompt could not be fully inspected (a detector failed or timed out); it was not forwarded",
@@ -183,6 +195,15 @@ def injection_seen(findings: tuple[Finding, ...] | list[Finding]) -> bool:
     return any(
         f.category in INJECTION_CATEGORIES and f.effective_severity >= Severity.MEDIUM for f in findings
     )
+
+
+def labels_from(risk: RiskAssessment) -> set[str]:
+    """What the session takes in with an inspected text. One that a detector could not look at may say
+    anything, so it counts as untrusted content, as a tool's output does (W15)."""
+    labels = {"injection_observed"} if injection_seen(risk.findings) else set()
+    if risk.detector_errors:
+        labels.add("untrusted_content")
+    return labels
 
 
 def price_micros(llm: LLMPolicy, provider: str, model: str, input_tokens: int, output_tokens: int) -> int:
@@ -407,8 +428,7 @@ class LLMProxyService:
                 risk = risk.merged(cached)
                 continue
             part = await self.s.detection.scan_full_async(content, ctx)
-            for err in part.detector_errors:
-                self.s.metrics.detector_errors.labels(label(err.split(":", 1)[0])).inc()
+            self.s.metrics.count_detector_failures(part.failed_detectors)
             if not part.detector_errors:  # a failed scan is retried next time, not trusted
                 self._scan_cache[key] = RiskAssessment(part.findings)
                 if len(self._scan_cache) > _SCAN_CACHE_ENTRIES:
@@ -467,12 +487,15 @@ class LLMProxyService:
                 session_classification=session_facts(session, carried).effective_classification,
                 attack_level=attack.level if attack.findings else None,
                 user_context_error=named.user_error,
-                inspection_complete=not inspected.risk.detector_errors,
-                incomplete_inspection_action=policy.document.settings.incomplete_inspection_action,
+                failed_detectors=inspected.risk.failed_detectors,
+                settings=policy.document.settings,
             )
             # Before the budget: see the order of locks in honeybee.gateway.state.
-            if injection_seen(inspected.risk.findings):
-                await take_in(tx, session, exposure, labels={"injection_observed"}, now=now)
+            seen = labels_from(inspected.risk)
+            if not verdict.allowed:  # no model reads it, and a second attempt is inspected again
+                seen.discard("untrusted_content")
+            if seen:
+                await take_in(tx, session, exposure, labels=seen, now=now)
             reserved = _Reservation()
             if verdict.allowed:
                 wanted = _Reservation(inspected.estimated_input, call.max_tokens)
@@ -537,17 +560,15 @@ class LLMProxyService:
                         )
                     )
             if inspected.risk.detector_errors:
+                consequence = "the session is treated as untrusted" if verdict.allowed else "not forwarded"
                 events.append(
-                    make_event(
+                    inspection_incomplete(
                         ectx,
-                        event_type="detector_error",
-                        category="policy_violation",
-                        severity=Severity.LOW,
-                        title="Detector failed during inspection: inspection incomplete, not treated as safe",
-                        evidence={
-                            "errors": list(inspected.risk.detector_errors),
-                            "forwarded": verdict.allowed,
-                        },
+                        inspected.risk.detector_errors,
+                        surface="llm_prompt",
+                        consequence=consequence,
+                        action_taken="observed" if verdict.allowed else "blocked",
+                        forwarded=verdict.allowed,
                     )
                 )
             await store(tx, events)
@@ -663,8 +684,7 @@ class LLMProxyService:
                 surface=Surface.LLM_COMPLETION, agent_id=str(principal.agent_id), tenant_id=str(tid)
             )
             completion_risk = await s.detection.scan_full_async(response.text, ctx)
-            for err in completion_risk.detector_errors:
-                s.metrics.detector_errors.labels(label(err.split(":", 1)[0])).inc()
+            s.metrics.count_detector_failures(completion_risk.failed_detectors)
             attack = attack_risk(completion_risk)
             threshold = llm.quarantine_completion_at
             if threshold is not None and attack.findings and attack.level >= threshold:
@@ -704,10 +724,10 @@ class LLMProxyService:
             row.findings_count = len(inspected.risk.findings) + len(completion_risk.findings)
             row.redactions_count = sum(inspected.redactions.values()) + sum(completion_redactions.values())
             row.risk_level = max(inspected.risk.level, completion_risk.level).value
-            if injection_seen(completion_risk.findings):  # before the usage row: see the order of locks
+            if seen := labels_from(completion_risk):  # before the usage row: see the order of locks
                 session = await session_by_id(tx, held.session_id)
                 if session is not None:
-                    await take_in(tx, session, held.exposure, labels={"injection_observed"}, now=now)
+                    await take_in(tx, session, held.exposure, labels=seen, now=now)
             await meter_usage(
                 tx,
                 tenant_id=tid,
@@ -718,7 +738,7 @@ class LLMProxyService:
                 llm_cost_micros=cost,
             )
             events = []
-            if response is not None and completion_risk.findings:
+            if completion_risk.findings or completion_risk.detector_errors:
                 ectx = EventContext(
                     tenant_id=tid,
                     occurred_at=now,
@@ -734,6 +754,16 @@ class LLMProxyService:
                 events = events_from_findings(
                     ectx, completion_risk.findings, surface="llm_completion", action_taken=action
                 )
+                if completion_risk.detector_errors:
+                    events.append(
+                        inspection_incomplete(
+                            ectx,
+                            completion_risk.detector_errors,
+                            surface="llm_completion",
+                            consequence="the session is treated as untrusted",
+                            action_taken=action,
+                        )
+                    )
             await store(tx, events)
 
         s.metrics.llm_requests.labels(outcome).inc()
@@ -765,6 +795,7 @@ class LLMProxyService:
                 "content": content,
                 "finish_reason": response.finish_reason,
                 "quarantined": quarantined,
+                "content_trust": "untrusted" if labels_from(completion_risk) else "model_output",
                 "usage": {
                     "input_tokens": input_tokens,
                     "output_tokens": output_tokens,

@@ -352,8 +352,10 @@ tool calls made for the same user.
 
 On success (`200`) the body has `status` (`completed` or `quarantined`), `provider`, `model`,
 `content`, `finish_reason`, `quarantined`, `usage` (`input_tokens`, `output_tokens`,
-`cost_usd`, from the tenant's own `llm.pricing`) and `redactions` (`prompt`, `completion`). A
-quarantined completion has `content` withheld and a `quarantine.reason`.
+`cost_usd`, from the tenant's own `llm.pricing`), `redactions` (`prompt`, `completion`) and
+`content_trust`: `untrusted` when an injection was found in the completion or a detector could not
+look at it, `model_output` otherwise. A quarantined completion has `content` withheld and a
+`quarantine.reason`.
 
 Refusals use the error envelope: `403` (tenant or agent inactive, kill switch, invalid user
 token, LLM proxy disabled, missing role, model not allowed, session classification too high for
@@ -457,7 +459,7 @@ Tenant configuration: agents, keys, grants, tools, connector secrets, policies, 
 | `POST /v1/admin/policies` | `policies:write` | Create a draft version ([policy-language.md](policy-language.md)) |
 | `GET /v1/admin/policies/{version}` | `policies:read` | One version and its document |
 | `POST /v1/admin/policies/{version}/activate` | `policies:activate` | Make a version active (administrators only, separate from writing, T09) |
-| `POST /v1/admin/policies/simulate` | `policies:simulate` | Evaluate a draft document (or a stored version) for one hypothetical call: agent, tool, arguments, delegated user, risk, the session labels and classification that count, carried over or not, whose data the session has read (`session_resources`, for example `{"customer:c-1": "confidential"}`) and what the trusted records would say (`facts`, by the names the tool gives them). Nothing is looked up, executed or activated: without `facts`, a tool that needs them is judged as if the records could not be read |
+| `POST /v1/admin/policies/simulate` | `policies:simulate` | Evaluate a draft document (or a stored version) for one hypothetical call: agent, tool, arguments, delegated user, risk, the session labels and classification that count, carried over or not, whose data the session has read (`session_resources`, for example `{"customer:c-1": "confidential"}`) and what the trusted records would say (`facts`, by the names the tool gives them) and which detectors are down (`failed_detectors`). Nothing is looked up, executed or activated: without `facts`, a tool that needs them is judged as if the records could not be read |
 
 ### Tool registration
 
@@ -484,7 +486,7 @@ The body of `POST /v1/admin/tools`:
 | `identity_arguments` | The arguments that make two calls the same operation; empty (default): all of them. Name them when others only describe it, such as a `reason` |
 | `egress_allowed_domains` | Expected destination domains (`*.example.com` allowed). A destination outside them raises a data-exfiltration finding, medium in a tainted session. This is a detection signal; to block, write a `deny` rule with `domain_not_in` ([policy-language.md](policy-language.md)) |
 | `is_decoy` | Marks a decoy. Use `POST /v1/admin/deception/decoy-tools` instead, which also generates the definition |
-| `acknowledge_description_findings` | Without it, a tool whose description scan reaches medium risk is registered disabled |
+| `acknowledge_description_findings` | Without it, a tool is registered disabled when the scan of its description reaches medium risk, or when a detector could not look at it |
 
 All of it is part of the tool's definition hash, `facts`, `privileged` and `memory` included, so
 changing them voids the approvals given for the old definition.

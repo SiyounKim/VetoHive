@@ -145,7 +145,7 @@ def test_a_denied_sensitive_write_can_still_be_released_by_its_record() -> None:
 
 def test_a_release_leaves_every_other_hold_in_place() -> None:
     risky = RiskFacts(0.8, Severity.HIGH)
-    unknown = RiskFacts(inspection_complete=False)
+    unknown = RiskFacts(failed_detectors=frozenset({"dlp"}))
     codes = ["{}", "unvalidated_write_released"]
     for change, code in (
         ({"risk": risky}, "risk_threshold_approval"),

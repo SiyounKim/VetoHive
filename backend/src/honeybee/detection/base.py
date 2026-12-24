@@ -113,12 +113,16 @@ class RiskAssessment:
     def recommended_action(self) -> RecommendedAction:
         return max((f.action for f in self.findings), default=RecommendedAction.ALLOW)
 
+    @property
+    def failed_detectors(self) -> frozenset[str]:
+        return frozenset(error.split(":", 1)[0] for error in self.detector_errors)
+
     def to_facts(self) -> RiskFacts:
         return RiskFacts(
             score=self.score,
             level=self.level,
             categories=self.categories,
-            inspection_complete=not self.detector_errors,
+            failed_detectors=self.failed_detectors,
         )
 
     def merged(self, other: RiskAssessment) -> RiskAssessment:

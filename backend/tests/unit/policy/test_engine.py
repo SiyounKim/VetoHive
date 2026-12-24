@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from typing import Any, get_args
 
 import pytest
+from pydantic import ValidationError
 
+from honeybee.detection.llm_classifier import LLMClassifierDetector
+from honeybee.detection.ml import MLInjectionDetector
 from honeybee.domain import AgentStatus, ApprovalStatus, DataClassification, Decision, Severity
 from honeybee.policy import (
     ApprovalFacts,
@@ -17,6 +21,7 @@ from honeybee.policy import (
     UserFacts,
     evaluate,
 )
+from honeybee.policy.document import AdvisoryDetector
 from tests.unit.policy.factories import TOOLS, inp, later, policy
 
 CUSTOMER = UserFacts("cust-1", frozenset({"customer"}))
@@ -338,7 +343,8 @@ def test_restricted_mode() -> None:
     assert decide(reads).decision == Decision.ALLOW
 
 
-INCOMPLETE = RiskFacts(inspection_complete=False)  # a detector failed or timed out
+INCOMPLETE = RiskFacts(failed_detectors=frozenset({"dlp"}))  # a detector failed or timed out
+NO_ADVICE = RiskFacts(failed_detectors=frozenset({"ml_injection_classifier"}))
 
 
 def test_incomplete_inspection_holds_side_effects_and_egress() -> None:
@@ -359,6 +365,67 @@ def test_incomplete_inspection_action_setting() -> None:
     fail_open = policy(settings={"incomplete_inspection_action": "allow"})
     assert decide(inp("tickets.update", risk=INCOMPLETE), fail_open).decision == Decision.ALLOW
     assert P.document.settings.incomplete_inspection_action == "require_approval"
+
+
+def test_ordinary_work_does_not_wait_for_a_classifier() -> None:
+    """RR-26: the policy names the classifiers whose advice ordinary operations can do without."""
+    advisory = policy(settings={"advisory_detectors": ["llm_classifier", "ml_injection_classifier"]})
+    r = decide(inp("tickets.update", risk=NO_ADVICE), advisory)
+    assert (r.decision, r.reason_codes) == (Decision.ALLOW, ["allowed", "inspection_incomplete_ordinary"])
+    assert decide(inp("email.send", risk=NO_ADVICE), advisory).decision == Decision.ALLOW
+    # Without the setting, and for every other detector, nothing changes.
+    assert decide(inp("tickets.update", risk=NO_ADVICE)).reason_codes == ["inspection_incomplete"]
+    both = RiskFacts(failed_detectors=NO_ADVICE.failed_detectors | INCOMPLETE.failed_detectors)
+    for risk in (INCOMPLETE, both):
+        held = decide(inp("tickets.update", risk=risk), advisory)
+        assert (held.decision, held.reason_codes) == (Decision.REQUIRE_APPROVAL, ["inspection_incomplete"])
+
+
+@pytest.mark.parametrize(
+    ("tool", "session", "change", "why"),
+    [
+        ("payments.refund", {}, {}, "it cannot be undone"),
+        ("memory.save", {}, {}, "trusted or read later"),
+        ("prompts.write", {}, {}, "trusted or read later"),
+        ("iam.grant", {}, {}, "trusted or read later"),
+        ("tickets.update", {}, {"data_classification": "restricted"}, "with restricted data"),
+        ("tickets.update", {}, {"restricted_mode": True}, "restricted mode"),
+        ("tickets.update", {}, {"level": Severity.MEDIUM}, "another detector"),
+        ("email.send", {"labels": frozenset({"untrusted_content"})}, {}, "after untrusted content"),
+        ("email.send", {"max_classification": DataClassification.CONFIDENTIAL}, {}, "confidential data"),
+        ("email.send", {"carried": CarriedFacts(frozenset({"injection_observed"}))}, {}, "after untrusted"),
+    ],
+)
+def test_sensitive_operations_wait_for_every_detector(
+    tool: str, session: dict[str, Any], change: dict[str, Any], why: str
+) -> None:
+    for action in ("require_approval", "deny"):
+        p = policy(
+            settings={
+                "advisory_detectors": ["ml_injection_classifier"],
+                "incomplete_inspection_action": action,
+            }
+        )
+        x = inp(tool, risk=NO_ADVICE, session=SessionFacts(**session), user=STAFF)
+        if "data_classification" in change:
+            level = DataClassification(change["data_classification"])
+            x = replace(x, tool=replace(TOOLS[tool], data_classification=level))
+        if "restricted_mode" in change:
+            x = replace(x, agent=replace(x.agent, restricted_mode=True))
+        if "level" in change:
+            x = replace(x, risk=replace(x.risk, level=change["level"]))
+        r = decide(x, p)
+        assert r.decision == Decision(action)
+        (reason,) = [reason for reason in r.reasons if reason.code == "inspection_incomplete"]
+        assert why in reason.message
+
+
+def test_only_the_trained_models_can_be_called_advisory() -> None:
+    for name in ("dlp", "prompt_injection_rules", "tool_call_risk", "memory_poisoning", "honeytoken", "*"):
+        with pytest.raises(ValidationError):
+            policy(settings={"advisory_detectors": [name]})
+    # They are named after the detectors themselves.
+    assert set(get_args(AdvisoryDetector)) == {LLMClassifierDetector.name, MLInjectionDetector.name}
 
 
 def test_incomplete_inspection_needs_an_approval_for_this_exact_operation() -> None:

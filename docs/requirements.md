@@ -68,6 +68,7 @@ and names how it is verified. Status values come from actual test runs recorded 
 | SR-19 | Per-agent behavioural anomaly detection (rate, novelty, breadth, denial bursts) | — | `test_anomaly.py` |
 | SR-20 | Memory-write poisoning detection | — | `test_memory_poisoning.py` |
 | SR-21 | Optional AI classifier: structured output, budgets, timeouts, monotonic influence, fail-safe | W4 | `test_llm_classifier.py` |
+| SR-49 | While a detector is down, no sensitive operation runs without a person, and what could not be inspected counts as untrusted: arguments, tool outputs, prompts, completions and tool descriptions. A policy can let ordinary work go on only while nothing but a trained classifier has failed ([ADR-0004](adr/0004-monotonic-risk-escalation.md)) | RR-26, RR-27, W15, T68, T106 | `test_invariants.py` (I10, I22), `test_detector_failures.py`, `test_llm_classifier.py` |
 | SR-22 | Stored secrets encrypted with AES-256-GCM (versioned key); no secrets or raw prompts in logs; redacted + hashed decision records; per-tenant retention windows with minimums, and an audited pruning job (RR-36) | W18, T27, T34, T82 | `test_crypto.py`, `test_gateway_flows.py`, `test_retention.py` |
 
 ### Audit, events and response

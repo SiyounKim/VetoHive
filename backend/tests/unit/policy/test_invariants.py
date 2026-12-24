@@ -42,7 +42,7 @@ from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
-from honeybee.domain import AgentStatus, ApprovalStatus, DataClassification, Decision, Severity
+from honeybee.domain import AgentStatus, ApprovalStatus, DataClassification, Decision, Severity, SideEffect
 from honeybee.policy import (
     AgentFacts,
     ApprovalFacts,
@@ -114,6 +114,8 @@ RECORDS = [
     TrustedFacts({"found": True, "may_receive": ["customer:c-1", "tool:crm.get_customer"]}, "sha-3"),
 ]
 ARGS = [{}, {"amount": 20}, {"amount": 9000}, {"to": "a@acme.example"}, {"to": "x@gmail.com"}, {"to": "x@@y"}]
+CLASSIFIERS = ["ml_injection_classifier", "llm_classifier"]
+FAILED = st.frozensets(st.sampled_from([*CLASSIFIERS, "dlp", "honeytoken"]), min_size=1)
 MOMENTS = [NOW - timedelta(minutes=m) for m in (30, 20, 10)]
 SEVERITIES = list(Severity)
 CLASSES = list(DataClassification)
@@ -186,6 +188,7 @@ def policies(draw: st.DrawFn) -> CompiledPolicy:
             "approval_at_risk": draw(st.sampled_from([None, "medium", "high"])),
             "restricted_mode_requires_approval": draw(st.booleans()),
             "incomplete_inspection_action": draw(st.sampled_from(["require_approval", "deny", "allow"])),
+            "advisory_detectors": draw(st.sampled_from([[], CLASSIFIERS[:1], CLASSIFIERS])),
             "duplicate_operation_action": draw(st.sampled_from(["require_approval", "deny"])),
         },
     }
@@ -256,7 +259,9 @@ def inputs(draw: st.DrawFn) -> PolicyInput:
             ),
         ),
         risk=RiskFacts(
-            0.5, draw(st.sampled_from(SEVERITIES)), frozenset(), inspection_complete=not draw(chance(10))
+            0.5,
+            draw(st.sampled_from(SEVERITIES)),
+            failed_detectors=draw(FAILED) if draw(chance(10)) else frozenset(),
         ),
         approval=approval,
         has_idempotency_key=draw(st.booleans()),
@@ -375,11 +380,15 @@ def test_i9_adding_deny_rule_never_relaxes(
 
 
 @CFG
-@given(policies(), inputs())
-def test_i10_incomplete_inspection_never_relaxes(p: CompiledPolicy, x: PolicyInput) -> None:
-    complete = replace(x, risk=replace(x.risk, inspection_complete=True))
-    incomplete = replace(x, risk=replace(x.risk, inspection_complete=False))
-    assert rank(evaluate(incomplete, p).decision) >= rank(evaluate(complete, p).decision)
+@given(policies(), inputs(), FAILED, FAILED)
+def test_i10_incomplete_inspection_never_relaxes(
+    p: CompiledPolicy, x: PolicyInput, some: frozenset[str], more: frozenset[str]
+) -> None:
+    ranks = [
+        rank(evaluate(replace(x, risk=replace(x.risk, failed_detectors=failed)), p).decision)
+        for failed in (frozenset[str](), some, some | more)
+    ]
+    assert ranks == sorted(ranks)
 
 
 @CFG
@@ -697,3 +706,29 @@ def test_anti_monotone_risk_rules_are_rejected() -> None:
         except ValidationError:
             continue
         raise AssertionError(f"anti-monotone operator {op} was accepted")
+
+
+@CFG
+@given(policies(), inputs(), st.sampled_from(["tickets.update", *TOOLS]), FAILED)
+def test_i22_while_a_detector_is_down_only_ordinary_work_goes_on(
+    p: CompiledPolicy, x: PolicyInput, name: str, failed: frozenset[str]
+) -> None:
+    """RR-26. Whatever runs without a person although a detector failed changes nothing and sends
+    nothing out, or it is ordinary and only classifiers failed that the policy calls advisory."""
+    p, x = entitled(p, replace(x, risk=replace(x.risk, failed_detectors=failed), approval=None), name)
+    result, tool, s = evaluate(x, p), TOOLS[name], p.document.settings
+    writes = tool.side_effect >= SideEffect.WRITE
+    if s.incomplete_inspection_action == "allow" or result.decision != Decision.ALLOW:
+        return
+    if not writes and not tool.egress:
+        return
+    assert failed <= set(s.advisory_detectors)
+    assert "inspection_incomplete_ordinary" in result.reason_codes
+    assert tool.side_effect != SideEffect.IRREVERSIBLE
+    assert tool.category not in ("memory_write", "identity") and not tool.privileged
+    assert not (writes and tool.data_classification >= s.unvalidated_write_min_classification)
+    assert not (writes and x.agent.restricted_mode)
+    assert x.risk.level < Severity.MEDIUM
+    if tool.egress:
+        assert not x.session.effective_labels & set(TAINT)
+        assert x.session.effective_classification < s.untrusted_egress_min_classification

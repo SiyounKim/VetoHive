@@ -12,7 +12,7 @@ from honeybee.config import Settings
 from honeybee.detection.llm_classifier import LLMClassifierDetector
 from honeybee.llm.base import ChatRequest, ChatResponse, MockProvider
 from honeybee.llm.registry import ProviderRegistry, build_registry
-from honeybee.services import _llm_classifier
+from honeybee.services import Services, _llm_classifier
 
 NO_PROVIDERS: dict[str, Any] = {
     "openai_api_key": None,
@@ -89,6 +89,20 @@ def test_llm_classifier_wiring() -> None:
         _llm_classifier(settings(llm_classifier_provider="openai", llm_classifier_model="m"), registry)
     detector = _llm_classifier(settings(llm_classifier_provider="mock", llm_classifier_model="m"), registry)
     assert isinstance(detector, LLMClassifierDetector)
+
+
+@pytest.mark.parametrize(("configured", "engine_waits"), [(4.0, 4.5), (1.0, 4.0), (10.0, 10.5)])
+def test_the_classifiers_time_limit_is_the_one_configured(configured: float, engine_waits: float) -> None:
+    """The engine's own limit for asynchronous detectors comes later, so it never cuts this one short."""
+    services = Services.from_settings(
+        settings(
+            llm_classifier_provider="mock",
+            llm_classifier_model="m",
+            llm_classifier_timeout_seconds=configured,
+        )
+    )
+    (classifier,) = [d for d in services.detection.async_detectors if isinstance(d, LLMClassifierDetector)]
+    assert (classifier.timeout, services.detection.async_timeout) == (configured, engine_waits)
 
 
 class Failing:

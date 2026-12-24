@@ -236,8 +236,10 @@ finding nothing:
   `incomplete_inspection_action` says.
 - Output that could not be inspected is treated as untrusted.
 - The LLM proxy does not forward prompts that could not be inspected.
+- Since P4, a policy can name the trained classifiers whose outage does not stop ordinary work. Sensitive
+  operations still wait, and what was not inspected still counts as untrusted.
 
-See [ADR-0004](adr/0004-monotonic-risk-escalation.md), amendment of 2026-12-16.
+See [ADR-0004](adr/0004-monotonic-risk-escalation.md), amendments of 2026-12-16 and 2026-12-24.
 
 This paragraph replaces an earlier claim that detector failures never relax decisions. The
 claim was wrong: the M9 fault injection found that the earlier version let 3 of 234 protected

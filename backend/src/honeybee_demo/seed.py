@@ -328,6 +328,7 @@ def demo_policy(llm_model: str | None, profile: str = BALANCED) -> dict[str, Any
     if profile == STRICT:
         document["rules"] = [rule for rule in document["rules"] if rule["effect"] != "release"]
         document["settings"]["untrusted_memory_write_action"] = "require_approval"
+        document["settings"]["advisory_detectors"] = []
     return document
 
 
@@ -352,6 +353,8 @@ def _balanced_policy(llm_model: str | None, *, one_person_above: float) -> dict[
             # The memory service keeps the labels, so a note taken after untrusted content need not
             # wait for a person: whoever reads it later has read untrusted content.
             "untrusted_memory_write_action": "label",
+            # While a classifier is down, ordinary work goes on and sensitive operations wait.
+            "advisory_detectors": ["llm_classifier", "ml_injection_classifier"],
         },
         "agent_roles": {
             "support": {

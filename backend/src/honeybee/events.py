@@ -167,6 +167,27 @@ def make_event(
     )
 
 
+def inspection_incomplete(
+    ctx: EventContext,
+    errors: Sequence[str],
+    *,
+    surface: str,
+    consequence: str,
+    action_taken: str,
+    **more: Any,
+) -> SecurityEvent:
+    """A detector failed on something that was inspected, and what that means for the request."""
+    return make_event(
+        ctx,
+        event_type="detector_error",
+        category="policy_violation",
+        severity=Severity.LOW,
+        title=f"Detector failed during inspection: {consequence}",
+        evidence={"errors": list(errors), "surface": surface, **more},
+        action_taken=action_taken,
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class EventRef:
     """What consumers learn about a committed event without loading it (filtering, routing)."""

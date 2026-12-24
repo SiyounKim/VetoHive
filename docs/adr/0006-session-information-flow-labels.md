@@ -152,3 +152,10 @@ like one that gave it to a stranger, and a shopping note like a standing instruc
   (`untrusted_privileged_write_action`, `deny` or `require_approval`).
 
 The holds themselves did not become weaker: without a release rule, a session is held exactly as before.
+
+## Amendment, 2026-12-24 (P4): texts of the LLM proxy that could not be inspected
+
+A prompt that was forwarded, or a completion, although a detector failed on it, gives the session the
+`untrusted_content` label, as a tool's output does. Before, such a completion came back without any mark
+(RR-27). A completion that was inspected still adds no label of its own unless an injection is found in it:
+what a model says rests on what it was given, and that is where the labels come from.

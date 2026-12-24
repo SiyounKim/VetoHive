@@ -35,7 +35,7 @@ The hardening milestones H2 and H3 are done, and the milestone "security hardeni
 | Priority | Item | Addresses |
 |---|---|---|
 | Then | Mutual TLS or workload identity for agents, in place of API keys alone | RR-30 |
-| Then | Carry a completion's inspection status into the agent's session | RR-27 |
+| Then | Let the agent's runtime mark the messages of a prompt that it did not get through the gateway | RR-27 |
 | Then | A policy switch that stops LLM use in restricted mode | RR-20 |
 | Then | A shared replay store (for example Valkey `SET NX` with the receipt expiry) in the reference receipt verifier | RR-21 |
 | Then | Follow a `202 Accepted` to its end: poll the resource until the operation is done | RR-24 |

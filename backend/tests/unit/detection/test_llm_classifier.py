@@ -121,6 +121,51 @@ async def test_timeout_is_a_detector_error() -> None:
     assert risk.findings == ()
 
 
+async def test_a_provider_that_does_not_answer_is_asked_only_now_and_then(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Otherwise every call that is inspected would wait for it. What was not classified for this
+    reason is a detector error like any other: never a pass."""
+    now, asked, answers = 1000.0, 0, False
+
+    async def reply(_req: ChatRequest) -> str:
+        nonlocal now, asked
+        asked += 1
+        if not answers:
+            now += 4.0
+            raise TimeoutError
+        return verdict(0.95)
+
+    monkeypatch.setattr("honeybee.detection.llm_classifier.time.monotonic", lambda: now)
+    budget = DailyTokenBudget(limit=1_000_000)
+    engine = DetectionEngine([], [LLMClassifierDetector(MockProvider(reply), "m", budget=budget)])
+    errors = [(await engine.scan_async(TEXT, CTX)).detector_errors for _ in range(5)]
+    assert errors == [("llm_classifier:TimeoutError",)] * 3 + [("llm_classifier:ClassifierPausedError",)] * 2
+    assert asked == 3
+    spent = sum(budget.used.values())
+    now += 30.0  # one call tries it again, and until its answer is there the others do not wait
+    assert (await engine.scan_async(TEXT, CTX)).detector_errors == ("llm_classifier:TimeoutError",)
+    assert (await engine.scan_async(TEXT, CTX)).detector_errors == ("llm_classifier:ClassifierPausedError",)
+    assert asked == 4 and sum(budget.used.values()) == spent * 4 // 3  # what is not sent is not charged
+    now, answers = now + 30.0, True
+    for _ in range(2):
+        risk = await engine.scan_async(TEXT, CTX)
+        assert risk.detector_errors == () and risk.level == Severity.HIGH
+    assert asked == 6
+
+
+async def test_text_cannot_make_the_classifier_pause() -> None:
+    """Failures that cost no time, such as an answer that is not JSON, are no reason to stop asking: a
+    text that provokes them would switch the classifier off for everybody else."""
+    replies = ["no"] * 10 + [verdict(0.95)]
+    det = LLMClassifierDetector(MockProvider(lambda _req: replies.pop(0)), "m")
+    engine = DetectionEngine([], [det])
+    for _ in range(10):
+        errors = (await engine.scan_async(TEXT, CTX)).detector_errors
+        assert errors == ("llm_classifier:ClassifierOutputError",)
+    assert (await engine.scan_async(TEXT, CTX)).level == Severity.HIGH
+
+
 async def test_daily_budget_stops_calls() -> None:
     calls = 0
 

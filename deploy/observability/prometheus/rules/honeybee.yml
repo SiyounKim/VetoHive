@@ -73,7 +73,8 @@ groups:
           summary: "Detector {{ $labels.detector }} failed on {{ $labels.instance }}"
           description: >-
             Inspection is incomplete, so side-effecting and egress calls wait for a reviewer or
-            are refused (RR-26). Agents will look blocked until the detector recovers.
+            are refused, and prompts are not forwarded (RR-26). A policy can exempt ordinary work
+            from this while only a classifier is down (advisory_detectors).
 
       - alert: HoneybeeRateLimiterFallback
         expr: sum by (instance) (increase(honeybee_rate_limit_fallback_total[5m])) > 0

@@ -19,6 +19,7 @@ cannot degrade evaluation performance, and there are no regular expressions anyw
 from __future__ import annotations
 
 import re
+from collections.abc import Collection
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -266,6 +267,10 @@ class UserRole(_Strict):
 
 
 IncompleteInspectionAction = Literal["require_approval", "deny", "allow"]
+# The trained models among the detectors. They miss attacks even when they work, so no guarantee
+# rests on them, and only they can be named as advisory. The other detectors find what decides calls:
+# credentials, decoys, destructive arguments.
+AdvisoryDetector = Literal["llm_classifier", "ml_injection_classifier"]
 
 
 class PolicySettings(_Strict):
@@ -308,6 +313,11 @@ class PolicySettings(_Strict):
     # A detector failed or timed out (W15): tool calls with side effects or egress are held for
     # approval by default, and LLM prompts are not forwarded. "allow" restores fail-open detection.
     incomplete_inspection_action: IncompleteInspectionAction = "require_approval"
+    # Classifiers that ordinary work does not wait for (RR-26). While only these fail, the action
+    # above still applies to every sensitive operation (honeybee.policy.engine.sensitive_because),
+    # but ordinary ones go on and prompts are forwarded. Whatever such a classifier could not look at
+    # counts as untrusted content. Empty: every failure holds every side effect.
+    advisory_detectors: list[AdvisoryDetector] = Field(default_factory=list, max_length=2)
     quarantine_output_at: Severity | None = Severity.HIGH
     approval_ttl_seconds: int = Field(default=900, ge=60, le=86_400)
     approval_execute_window_seconds: int = Field(default=600, ge=30, le=86_400)
@@ -317,6 +327,10 @@ class PolicySettings(_Strict):
     # window, further suspensions become proposals for a human and an alert is raised.
     auto_suspension_limit: int = Field(default=3, ge=0, le=1000)
     auto_suspension_window_minutes: int = Field(default=60, ge=1, le=24 * 60)
+
+    def only_advice_is_missing(self, failed_detectors: Collection[str]) -> bool:
+        """Whether everything that failed is a classifier that this policy calls advisory."""
+        return set(failed_detectors) <= set(self.advisory_detectors)
 
 
 # Characters allowed in "provider:model" names and patterns (Ollama tags use ":", Hugging Face

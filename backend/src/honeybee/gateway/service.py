@@ -62,7 +62,14 @@ from honeybee.domain import (
     TenantStatus,
     ToolCategory,
 )
-from honeybee.events import EventContext, event_from_denial, events_from_findings, make_event, store
+from honeybee.events import (
+    EventContext,
+    event_from_denial,
+    events_from_findings,
+    inspection_incomplete,
+    make_event,
+    store,
+)
 from honeybee.gateway import duplicates, idempotency, provenance, trusted
 from honeybee.gateway.connectors import Answer, ConnectorError, ExecutionContext, unusable_in_url
 from honeybee.gateway.credentials import secret_resolver
@@ -407,8 +414,7 @@ class GatewayService:
             finally:
                 if asked is not None:
                     asked.cancel()  # without effect once it has answered
-            for err in risk.detector_errors:
-                s.metrics.detector_errors.labels(label(err.split(":", 1)[0])).inc()
+            s.metrics.count_detector_failures(risk.failed_detectors)
             inspect_span.set_attribute("honeybee.detector_errors", len(risk.detector_errors))
             points = None
             if loaded.reads_contacts:
@@ -969,14 +975,13 @@ class GatewayService:
                     events.append(denial)
             if risk.detector_errors:
                 events.append(
-                    make_event(
+                    inspection_incomplete(
                         ectx,
-                        event_type="detector_error",
-                        category="policy_violation",
-                        severity=Severity.LOW,
-                        title="Detector failed during inspection: inspection incomplete, not treated as safe",
-                        evidence={"errors": list(risk.detector_errors), "decision": decision.value},
+                        risk.detector_errors,
+                        surface="tool_args",
+                        consequence="the call is not treated as safe",
                         action_taken=action,
+                        decision=decision.value,
                     )
                 )
             await store(tx, events)
@@ -1386,8 +1391,7 @@ class GatewayService:
             s.metrics.memory_entries.labels(provenance.TRUSTED).inc(entries.trusted)
             s.metrics.memory_entries.labels(provenance.UNTRUSTED).inc(entries.untrusted)
         value, out_risk = await scan_output(payload, engine=s.detection, ctx=out_ctx)
-        for err in out_risk.detector_errors:
-            s.metrics.detector_errors.labels(label(err.split(":", 1)[0])).inc()
+        s.metrics.count_detector_failures(out_risk.failed_detectors)
         processed = process_output(
             value, obligations=d.result.obligations, risk=out_risk, digest=settled.output_sha256 or ""
         )
@@ -1431,16 +1435,12 @@ class GatewayService:
                 )
             if processed.risk.detector_errors:
                 events.append(
-                    make_event(
+                    inspection_incomplete(
                         ectx,
-                        event_type="detector_error",
-                        category="policy_violation",
-                        severity=Severity.LOW,
-                        title="Detector failed during output inspection: output treated as untrusted",
-                        evidence={
-                            "errors": list(processed.risk.detector_errors),
-                            "surface": "tool_output",
-                        },
+                        processed.risk.detector_errors,
+                        surface="tool_output",
+                        consequence="the output is treated as untrusted",
+                        action_taken="observed",
                     )
                 )
             events.extend(

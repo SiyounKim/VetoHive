@@ -10,6 +10,9 @@ The classifier reads attacker-controlled text, so it is treated as an attack sur
 * Bounded input size, output tokens, wall-clock timeout and a per-tenant daily token budget
   (denial-of-wallet protection). Failures are fail-safe: no findings, plus a detector error that
   is recorded on the event.
+* A provider that keeps not answering is asked only now and then, so that calls do not all wait
+  for it. Content that was not classified for this reason counts as a detector error like any
+  other: whoever slows the classifier down gains nothing by it.
 """
 
 from __future__ import annotations
@@ -25,7 +28,7 @@ from typing import Any
 from honeybee.detection.base import DetectionContext, Finding, Surface
 from honeybee.detection.normalize import flatten_text
 from honeybee.domain import Severity
-from honeybee.llm.base import ChatMessage, ChatRequest, LLMProvider, ProviderError
+from honeybee.llm.base import ChatMessage, ChatRequest, ChatResponse, LLMProvider, ProviderError
 
 ALLOWED_CATEGORIES = {
     "prompt_injection",
@@ -53,8 +56,17 @@ SYSTEM_PROMPT = (
 MAX_OUTPUT_TOKENS = 1024
 
 
+# After this many slow failures in a row, one call in this many seconds tries the provider again.
+SLOW_FAILURES = 3
+PAUSE_SECONDS = 30.0
+
+
 class ClassifierOutputError(ValueError):
     pass
+
+
+class ClassifierPausedError(RuntimeError):
+    """The provider has not answered in time lately; this call did not wait for it."""
 
 
 def parse_classifier_output(text: str) -> tuple[float, list[str], str]:
@@ -124,6 +136,8 @@ class LLMClassifierDetector:
         self.max_input_chars = max_input_chars
         self.budget = budget
         self.surfaces = surfaces
+        self._slow_failures = 0
+        self._ask_again_at = 0.0
 
     def build_request(self, content: str) -> ChatRequest:
         nonce = secrets.token_hex(8)
@@ -141,18 +155,38 @@ class LLMClassifierDetector:
             json_output=True,
         )
 
+    def _check_pause(self) -> None:
+        if self._slow_failures >= SLOW_FAILURES:
+            now = time.monotonic()
+            if now < self._ask_again_at:
+                raise ClassifierPausedError(self.provider.name)
+            self._ask_again_at = now + PAUSE_SECONDS  # this call tries, the others go on
+
+    async def _ask(self, request: ChatRequest) -> ChatResponse:
+        started = time.monotonic()
+        try:
+            response = await asyncio.wait_for(self.provider.chat(request), timeout=self.timeout)
+        except Exception:
+            # Failures that cost no time are no reason to stop asking.
+            slow = time.monotonic() - started >= self.timeout / 2
+            self._slow_failures = self._slow_failures + 1 if slow else 0
+            self._ask_again_at = time.monotonic() + PAUSE_SECONDS
+            raise
+        self._slow_failures = 0
+        return response
+
     async def scan_async(self, value: Any, ctx: DetectionContext) -> Sequence[Finding]:
         if ctx.surface not in self.surfaces:
             return []
         content = flatten_text(value, limit=self.max_input_chars)
         if len(content.strip()) < 12:
             return []
+        self._check_pause()
         if self.budget is not None and not self.budget.try_consume(
             ctx.tenant_id or "-", len(content) // 4 + MAX_OUTPUT_TOKENS
         ):
             raise ProviderError(self.provider.name, "classifier daily token budget exhausted")
-        request = self.build_request(content)
-        response = await asyncio.wait_for(self.provider.chat(request), timeout=self.timeout)
+        response = await self._ask(self.build_request(content))
         likelihood, categories, rationale = parse_classifier_output(response.text)
         if likelihood < 0.5 or categories == ["none"]:
             return []

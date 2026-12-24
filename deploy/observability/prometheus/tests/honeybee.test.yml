@@ -177,8 +177,9 @@ tests:
         severity: warning
       exp_annotations:
         summary: Detector dlp failed on api-gateway:8000
-        description: Inspection is incomplete, so side-effecting and egress calls wait for a reviewer or are refused
-          (RR-26). Agents will look blocked until the detector recovers.
+        description: Inspection is incomplete, so side-effecting and egress calls wait for a reviewer or are refused,
+          and prompts are not forwarded (RR-26). A policy can exempt ordinary work from this while only a classifier
+          is down (advisory_detectors).
   - eval_time: 20m
     alertname: HoneybeeDetectorFailing
     exp_alerts: []

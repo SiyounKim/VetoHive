@@ -26,6 +26,8 @@ log = logging.getLogger("honeybee.detection")
 # Upper bound for full-length scanning; request and connector size limits are far below it.
 MAX_FULL_SCAN_CHARS = 4_000_000
 
+ASYNC_TIMEOUT_SECONDS = 4.0
+
 
 class AsyncDetector(Protocol):
     name: str
@@ -39,7 +41,7 @@ class DetectionEngine:
         detectors: Sequence[Detector],
         async_detectors: Sequence[AsyncDetector] = (),
         *,
-        async_timeout_seconds: float = 4.0,
+        async_timeout_seconds: float = ASYNC_TIMEOUT_SECONDS,
     ):
         self.detectors = list(detectors)
         self.async_detectors = list(async_detectors)
@@ -137,7 +139,7 @@ def build_default_engine(
     use_ml: bool = False,
     async_detectors: Sequence[AsyncDetector] = (),
     extra: Sequence[Detector] = (),
-    async_timeout_seconds: float = 4.0,
+    async_timeout_seconds: float = ASYNC_TIMEOUT_SECONDS,
 ) -> DetectionEngine:
     """The deterministic detectors, plus the local classifier when ``use_ml`` (opt-in).
 

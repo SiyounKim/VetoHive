@@ -531,7 +531,8 @@ async def test_prompts_stay_here_when_their_inspection_is_incomplete(
         ("failed", ["inspection_incomplete"]),
     ]
     errors = (await admin.ok("get", "/v1/admin/events?event_type=detector_error"))["events"]
-    assert [e["evidence"]["forwarded"] for e in errors] == [True, False]
+    prompts = [e["evidence"] for e in errors if e["evidence"]["surface"] == "llm_prompt"]
+    assert [e["forwarded"] for e in prompts] == [True, False]
 
 
 async def test_large_prompts_use_the_llm_body_limit(

@@ -91,7 +91,7 @@ production secrets; `deploy/gen-secrets.sh` writes them as files for Compose.
 |---|---|---|
 | `HONEYBEE_LLM_CLASSIFIER_PROVIDER` | none | Optional AI classifier: `anthropic`, `openai`, `gemini`, `local` or `mock`. Off when unset. It can only raise risk ([ADR-0004](adr/0004-monotonic-risk-escalation.md)) |
 | `HONEYBEE_LLM_CLASSIFIER_MODEL` | none | Model for the classifier. Set both or neither; the provider must be configured (its key or URL set), or the process does not start |
-| `HONEYBEE_LLM_CLASSIFIER_TIMEOUT_SECONDS` | `4.0` | A slower answer counts as a detector failure (fails closed, RR-26) |
+| `HONEYBEE_LLM_CLASSIFIER_TIMEOUT_SECONDS` | `4.0` | A slower answer counts as a detector failure ([what waits then](policy-language.md#while-a-classifier-is-down), RR-26). After three slow failures in a row the provider is asked once every 30 seconds |
 | `HONEYBEE_LLM_CLASSIFIER_MAX_INPUT_CHARS` | `6000` | Longest text sent to the classifier |
 | `HONEYBEE_LLM_CLASSIFIER_DAILY_TOKENS` | `2000000` | Classifier tokens per tenant per day, per process |
 | `HONEYBEE_ML_CLASSIFIER_ENABLED` | `false` | Local statistical injection classifier, trained on synthetic data. At its tuned thresholds about 8% of benign texts get a low signal ([evaluation.md](evaluation.md)) |

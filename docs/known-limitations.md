@@ -44,7 +44,7 @@ Honeybee bounds what an agent can do; it does not make a manipulated agent safe.
 - **A patient attacker can still shed the taint labels** (RR-5).
   - Since H3a, opening a new session no longer does it: what an agent took in counts in its other sessions for an hour. An agent whose own code is compromised can wait that hour out, move between signed sessions whose tokens it holds, or act through a second agent on the same host.
   - The same rule holds back honest work. An agent that names its own sessions and serves several people waits for approvals in all of them once one conversation has read untrusted content and confidential data. Have your backend sign the session ids ([policy-language.md](policy-language.md#information-flow-across-sessions)).
-- **LLM completions do not taint the session** (RR-27). An agent in restricted mode can still use the LLM proxy (RR-20).
+- **An LLM completion is as trusted as its prompt** (RR-27). It taints the session when an injection is found in it or when it could not be inspected. Text that the agent got around the gateway and put into a prompt is not recognised as untrusted unless a detector finds something in it. An agent in restricted mode can still use the LLM proxy (RR-20).
 - **Approvers can be fooled.** The dashboard shows the evidence and the manipulation signals, but a reviewer who approves a malicious operation lets it run (RR-9). A policy can ask for up to five people. People who trust each other's judgement make the same mistake, though, and an administrator can use two accounts.
 - **Tool metadata must be accurate.** Honeybee cannot tell what a tool really does. A tool registered as `read` that deletes data defeats the approval rules (RR-4).
 - **A compromised gateway exposes every connector credential** it holds (RR-2). An attacker with database write access and the audit HMAC key can rewrite the audit chain (RR-6).
@@ -61,7 +61,10 @@ Honeybee bounds what an agent can do; it does not make a manipulated agent safe.
 - **Events record OWASP Top 10 for LLM Applications 2025 IDs.**
   - The 2026 list renumbered most risks. [threat-mappings.md](threat-mappings.md) has the crosswalk.
   - Moving events to 2026 IDs changes the export schema.
-- **While any detector fails,** every side-effecting or egress call waits for a reviewer or is refused (RR-26). This is fail-closed by design, but it stops work.
+- **While a detector fails, work waits** (RR-26).
+  - By default, every side-effecting or egress call waits for a reviewer or is refused, and no prompt is forwarded. A policy can exempt ordinary operations while only a trained classifier is down ([policy-language.md](policy-language.md#while-a-classifier-is-down)). Sensitive operations always wait.
+  - During such an outage, whatever the agent reads counts as untrusted, so its mail waits, and for `label_carryover_minutes` afterwards too.
+  - The failure of any other detector holds every side effect, whatever the policy says.
 
 ## Reliability
 

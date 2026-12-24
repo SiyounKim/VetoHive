@@ -293,6 +293,10 @@ class Metrics:
     def set_build_info(self, version: str, surface: str) -> None:
         self.build_info.labels(version, surface).set(1)
 
+    def count_detector_failures(self, detectors: Iterable[str]) -> None:
+        for name in detectors:
+            self.detector_errors.labels(label(name)).inc()
+
     def start_at_zero(
         self,
         *,

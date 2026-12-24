@@ -334,6 +334,32 @@ def _unvalidated_write(tool: ToolFacts, settings: PolicySettings) -> tuple[str, 
     return "unvalidated_write", settings.unvalidated_write_action, message
 
 
+def sensitive_because(inp: PolicyInput, tool: ToolFacts, settings: PolicySettings) -> str | None:
+    """Why this operation needs every detector's opinion, or None for an ordinary one.
+
+    An ordinary operation can be undone, stays inside, touches nothing that is trusted or read
+    later, and nothing speaks against it. A wrong one costs a correction, not a customer.
+    """
+    if tool.side_effect == SideEffect.IRREVERSIBLE:
+        return "it cannot be undone"
+    if is_privileged_write(tool) or tool.category == ToolCategory.MEMORY_WRITE:
+        return "what it writes is trusted or read later"
+    if tool.side_effect >= SideEffect.WRITE:
+        if tool.data_classification >= settings.unvalidated_write_min_classification:
+            return f"it writes to a system with {tool.data_classification.value} data"
+        if inp.agent.restricted_mode:
+            return "the agent is in restricted mode"
+    if tool.egress:
+        if inp.session.effective_labels & TAINT_LABELS:
+            return "it sends something out after untrusted content"
+        exposure = max(inp.session.effective_classification, _read_classification(tool))
+        if exposure >= settings.untrusted_egress_min_classification:
+            return f"it could send out {exposure.value} data"
+    if inp.risk.level >= Severity.MEDIUM:
+        return "another detector found something"
+    return None
+
+
 def _duplicates(inp: PolicyInput, settings: PolicySettings) -> Reason | None:
     """Whether carrying this call out could repeat an operation (honeybee.gateway.duplicates)."""
     assert inp.tool is not None
@@ -557,13 +583,21 @@ def _authorize(inp: PolicyInput, policy: CompiledPolicy, capability: str) -> Dec
             )
         )
 
+    lifted: list[Reason] = []
     if (
         not inp.risk.inspection_complete
         and settings.incomplete_inspection_action != "allow"
         and (tool.side_effect >= SideEffect.WRITE or tool.egress)
     ):
         message = "Inspection incomplete (a detector failed or timed out): the call is not treated as safe"
-        if settings.incomplete_inspection_action == "deny":
+        advice_only = settings.only_advice_is_missing(inp.risk.failed_detectors)
+        sensitive = sensitive_because(inp, tool, settings) if advice_only else None
+        if sensitive is not None:
+            message += f", because {sensitive}"
+        if advice_only and sensitive is None:
+            note = "A classifier failed or timed out. An ordinary operation does not wait for its advice"
+            lifted.append(Reason("risk", "inspection_incomplete_ordinary", note, Decision.ALLOW))
+        elif settings.incomplete_inspection_action == "deny":
             return DecisionResult(
                 decision=Decision.DENY,
                 reasons=(Reason("risk", "inspection_incomplete", message, Decision.DENY),),
@@ -571,13 +605,13 @@ def _authorize(inp: PolicyInput, policy: CompiledPolicy, capability: str) -> Dec
                 capability_source=capability,
                 policy_version=policy.version,
             )
-        approvals.append(Reason("risk", "inspection_incomplete", message, Decision.REQUIRE_APPROVAL))
+        else:
+            approvals.append(Reason("risk", "inspection_incomplete", message, Decision.REQUIRE_APPROVAL))
 
     holds = [("flow", *flow) for flow in _untrusted_flows(inp, tool, settings)]
     unvalidated = _unvalidated_write(tool, settings)
     if unvalidated is not None:
         holds.append(("context", *unvalidated))
-    lifted: list[Reason] = []
     for layer, code, action, message in holds:
         if code in released:
             note = f"Trusted records confirm it (rule {released[code]}). Otherwise held: {message}"

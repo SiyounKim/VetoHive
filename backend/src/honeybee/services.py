@@ -17,7 +17,12 @@ from honeybee.audit import AuditLogger
 from honeybee.clock import Clock, SystemClock
 from honeybee.config import Settings, parse_key_ring
 from honeybee.db.session import Database
-from honeybee.detection.engine import AsyncDetector, DetectionEngine, build_default_engine
+from honeybee.detection.engine import (
+    ASYNC_TIMEOUT_SECONDS,
+    AsyncDetector,
+    DetectionEngine,
+    build_default_engine,
+)
 from honeybee.detection.taxonomy import CATEGORIES
 from honeybee.egress import Resolver
 from honeybee.eventbus import EventBus
@@ -117,7 +122,14 @@ class Services:
             ),
             keyring=KeyRing(parse_key_ring(settings.encryption_keys.get_secret_value())),
             audit=AuditLogger({1: audit_key}),
-            detection=build_default_engine(use_ml=settings.ml_classifier_enabled, async_detectors=detectors),
+            detection=build_default_engine(
+                use_ml=settings.ml_classifier_enabled,
+                async_detectors=detectors,
+                # Longer than the classifier's own limit, which says what was slow.
+                async_timeout_seconds=max(
+                    ASYNC_TIMEOUT_SECONDS, settings.llm_classifier_timeout_seconds + 0.5
+                ),
+            ),
             policies=PolicyStore(),
             limiter=limiter,
             connectors=connectors
