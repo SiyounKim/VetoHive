@@ -118,6 +118,7 @@ def test_a_release_rule_cannot_reward_risk() -> None:
         ("session.labels", "contains", "untrusted_content", False),
         ("session.sensitive_resources", "all_in", ["customer:c-1"], True),
         ("session.sensitive_resources", "contains_any", ["customer:c-1"], False),
+        ("session.sensitive_resources", "not_all_in", ["customer:c-1"], False),
         ("session.max_classification", "neq", "restricted", False),
     ):
         conditions = [*RELEASE["conditions"], {"attr": attr, "op": op, "value": value}]
@@ -140,6 +141,8 @@ def test_a_release_rule_cannot_reward_risk() -> None:
         {"attr": "args.level", "op": "gt", "value_from": "risk.level"},
         {"attr": "args.names", "op": "all_in", "value_from": "session.labels"},
         {"attr": "args.names", "op": "all_in", "value": []},
+        {"attr": "args.names", "op": "not_all_in", "value": []},
+        {"attr": "args.names", "op": "not_all_in", "value": "acme.example"},
     ],
 )
 def test_what_a_condition_cannot_compare(condition: dict[str, Any]) -> None:

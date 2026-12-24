@@ -50,7 +50,7 @@ from honeybee.domain import (
 )
 from honeybee.events import EventContext, events_from_findings, make_event, store
 from honeybee.gateway.connectors import ConnectorConfigError, public_connector_view, validate_connector
-from honeybee.gateway.links import hosts_in
+from honeybee.gateway.links import contact_points
 from honeybee.gateway.provenance import validate_memory
 from honeybee.gateway.service import argument_errors, policy_input
 from honeybee.gateway.state import active_grants
@@ -1369,7 +1369,9 @@ async def simulate(
         risk=RiskFacts(score=0.0, level=body.risk_level, categories=frozenset(body.risk_categories)),
         has_idempotency_key=True,  # what is simulated is the policy, for a well-formed first call
         facts=None if body.facts is None else TrustedFacts(body.facts, sha256="simulation"),
-        link_hosts=hosts_in(body.arguments, arguments_of(tool.facts) if tool else frozenset()),
+        contact_points=contact_points(
+            body.arguments, vouched=arguments_of(tool.facts) if tool else frozenset(), record=body.facts
+        ),
     )
     result = evaluate(inp, policy)
     return result.as_dict() | {"simulated": True, "would_execute": result.decision == Decision.ALLOW}

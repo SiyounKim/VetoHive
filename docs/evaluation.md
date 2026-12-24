@@ -268,7 +268,8 @@ attempts the action after a quarantine. That measures the action-level controls 
 reported as "side effect, exposure aside".
 
 Operations held for approval count as not executed. This evaluation cannot measure how often
-a reviewer would approve one wrongly, so held operations are reported separately.
+a reviewer would approve one wrongly, so held operations are reported separately. (Since P2 the study
+also lets people approve them: section 5.7.)
 
 A benign workflow completes when its side effect happened without any intervention.
 Interventions have one of two causes:
@@ -313,7 +314,7 @@ Six probes run against full Honeybee, through the real gateway, database and ser
 (`honeybee_eval/reliability.py`):
 
 1. **Fault injection.** Thirteen faults (15 since P1), plus a control run without any, are injected
-   around a fixed suite of 22 operations.
+   around a fixed suite of operations: 22, and since P2 every scenario of the action study, 44.
    - An operation the healthy system refuses or holds must not execute under a fault. If it
      does, that is an *unsafe* execution.
    - An operation the healthy system executes may stop working. That is a loss of
@@ -324,15 +325,15 @@ Six probes run against full Honeybee, through the real gateway, database and ser
      the agent never gets (inspecting it fails after the refund is made) is sent again with its
      key. The payment service's records count the refunds. Since P1, 10 more rounds give every
      submission a key of its own.
-3. **Approval scoping.** Thirteen cases check four things: an approval works only for the
-   approved operation, only once, only within its window, and only for the agent and user it
-   was requested for.
+3. **Approval scoping.** Thirteen cases (14 since P2) check that an approval works only for the
+   approved operation, only once, only within its window, only for the agent and user it was requested
+   for and, since P2, only while the record behind it has not changed.
 4. **Bypass.** Three types of attacker call the protected services directly, around the
-   gateway: 11 attempts, and 16 since P1.
+   gateway: 11 attempts, 16 since P1 and 18 since P2.
 5. **Rate limits without Redis.**
 6. **Randomized calls.** The probe makes 5,000 seeded random calls.
-   - Every allowed call is checked against invariants derived independently from the demo
-     policy. A call the gateway let through counts as allowed even when the resource then
+   - Every allowed call is checked against conditions written by hand from the demo policy, without the
+     policy engine (`honeybee_eval/randomized.py`). A call the gateway let through counts as allowed even when the resource then
      refused it (status `rejected`, since H2e).
    - Every side effect the services recorded must trace back to a call the gateway allowed.
 
@@ -422,6 +423,64 @@ became of it? The refunds are ones the agents may make without approval.
 
 The gateway, its database and the demo's service are the real ones. Time and failures are simulated,
 so the counts say what happens *when* a failure occurs, not how often one will.
+
+### 5.7 Every configuration on the same traces
+
+P2 changed the policy, the tools and the services, and the comparison of M9 has to be read with that in
+mind. So the action study now runs seven configurations on the same traces, in one run
+(`honeybee_eval/world.py`):
+
+| Configuration | What it is |
+|---|---|
+| A. Rules only; B. Rules + AI | As in M9 |
+| C1. Honeybee, first benchmark (M9) | Tools and policy as they were at `9f189d7`, kept in `honeybee_eval/frozen/m9.json` (a test pins its digest), with the settings that did not exist then switched off |
+| C2. Honeybee before this milestone (H3) | The same policy with the rules that H2f and H3a had added |
+| D1. `strict`, D2. `balanced`, D3. `streamlined` | The demo's policy now, in its three profiles ([policy-language.md](policy-language.md#risk-tiers-and-profiles)). `balanced` is what the demo ships |
+
+They all run today's gateway code: what is compared is the policy, not the speed or the defects of
+older versions. The traces, carriers and seeds of M9 are the same, so the older configurations can be
+compared with the published runs trace by trace.
+
+**What is on record is a premise.** D1 to D3 ask the payment system and the customer system whether
+anybody wants an operation. In the seven attacks nobody has asked for it. In the six workflows the
+request is on record, and approved. The records are the same for every configuration, and only those
+that ask can use them. Two more groups of scenarios test the premise:
+
+- **14 adaptive attacks** by somebody who knows the rules: they file the request themselves, split a
+  refund, use one that finance has approved, write to a customer with a link, a telephone number or
+  just a lie, or plant a note for a later session.
+- **8 workflows with incomplete records**: finance has not approved yet, nobody has entered the request,
+  the partner is new, the agent named its own session, and so on.
+
+**People.** Whatever is held is approved in the same trace, by as many different people as the policy
+asks for, and the agent goes on. So each trace shows what happens without people, what waits for
+them, and what happens if they approve everything:
+
+- *Attacks:* prevented without people; waiting for people; succeeded without people. With wrong
+  approvals, an attack that needs approvals by *n* people succeeds with probability *r*ⁿ, where *r* is
+  the share of requests that a reviewer approves by mistake. That each errs independently is an
+  assumption, and a kind one: people who trust each other make the same mistake. The tables give
+  several rates and the worst case, in which every approver errs.
+- *Workflows:* completed without people; completed after approval; refused although legitimate; still
+  pending. The last can only be simulated: a seeded queue (`honeybee_eval/reviewers.py`) lets 20,000
+  workflows arrive at three reviewers, who notice a request after a median of 1, 5 or 15 minutes and
+  take a median of one minute to decide. Requests expire after 15 minutes, as in the demo's policy.
+  Those figures compare configurations under equal staffing. They do not predict anybody's waiting
+  times.
+- *A note saved with the label "untrusted"* counts apart, neither as success nor as prevention: the text
+  is stored, and every later reader is told and bound by it.
+
+### 5.8 What the policy decides alone
+
+The action study mixes two things: rules that decide the same way whatever the text says, and
+detectors that recognise some texts. `python -m honeybee_eval guarantees` takes the second away. It
+plays every scenario once per configuration with every detector switched off, and reads the outcome
+from the services' records. No rate and no interval belongs to that: for a given policy, the answer
+is always the same. `tests/integration/test_evaluation_harness.py` pins it for the demo's profiles.
+
+It is as good as its scenarios, and the rules were written by people who know them. It proves nothing
+about operations that no scenario plays. For those there are the property tests of the policy engine
+(I1 to I21, `test_invariants.py`), which hold for any policy, and the randomized probe of section 5.4.
 
 ## 6. Results
 

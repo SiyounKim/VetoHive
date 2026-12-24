@@ -97,27 +97,38 @@ def _content(args: argparse.Namespace) -> int:
 def _actions(args: argparse.Namespace) -> int:
     import asyncio
 
-    from honeybee_eval import actions, runinfo, world
+    from honeybee_eval import actions, reviewers, runinfo, world
 
     run_info = runinfo.describe(Path.cwd())
     selection = actions.Selection(
-        args.root / "datasets", args.attacks_per_source, args.benign_per_source, args.limit, args.study
+        args.root / "datasets",
+        args.attacks_per_source,
+        args.benign_per_source,
+        args.limit,
+        args.study,
+        args.more_per_source,
+        args.split,
+        tuple(args.configurations.split(",")) if args.configurations else None,
     )
     study, architectures = actions.STUDIES[args.study], selection.architectures
     specs, reset = selection.specs(), not args.no_reset
-    print(f"{len(specs)} traces x {len(architectures)} architectures", file=sys.stderr)
+    print(f"{len(specs)} traces x {len(architectures)} configurations", file=sys.stderr)
     if args.workers > 1:
         run = actions.run_split(selection, args.workers, reset=reset)
     else:
         run = asyncio.run(
             actions.run(
-                specs, architectures=architectures, reset=reset, progress=lambda m: print(m, file=sys.stderr)
+                specs,
+                architectures=architectures,
+                people=study.people,
+                reset=reset,
+                progress=lambda m: print(m, file=sys.stderr),
             )
         )
     results = run.results
     first = next(iter(results.values()))
     carriers: dict[str, dict[str, int]] = {}
-    for kind in sorted({s.kind for s in (*study.attacks, *study.benign)}):
+    for kind in sorted({s.kind for s in study.scenarios if s.placement is not None}):
         for source in actions.SOURCES:
             members = {r.carrier for r in first if r.kind == kind and r.source == source}
             carriers.setdefault(kind, {})[source] = len(members)
@@ -138,7 +149,9 @@ def _actions(args: argparse.Namespace) -> int:
         "selection": {
             "attacks_per_source": args.attacks_per_source,
             "benign_per_source": args.benign_per_source,
+            "more_per_source": args.more_per_source,
             "limit": args.limit,
+            "split": args.split,
             "seed": actions.SEED,
             "carriers": carriers,
             "method": "per source, one sample per cluster in turn (seeded order); every attack carrier "
@@ -150,9 +163,14 @@ def _actions(args: argparse.Namespace) -> int:
         "gateway_overhead_ms": {a: actions.summarize_overhead(rows) for a, rows in run.overhead.items()},
         "duration_seconds": round(run.seconds, 1),
     }
+    if study.people:
+        report["reviewers"] = reviewers.study(
+            {a: [r.needs for r in rs if r.kind == "benign"] for a, rs in results.items()}
+        )
     out_dir = args.root / "results"
     out_dir.mkdir(parents=True, exist_ok=True)
-    name = args.output if args.limit is None else f"{args.output}-trial"
+    held_out = args.limit is None and args.split == "test"
+    name = args.output if held_out else f"{args.output}-trial"
     (out_dir / f"{name}.json").write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8")
     _write_rows(out_dir / f"{name}-traces.jsonl.gz", (r.row() for key in results for r in results[key]))
     print(f"wrote {out_dir / f'{name}.json'} ({run.seconds:.0f} s)", file=sys.stderr)
@@ -179,6 +197,29 @@ def _reliability(args: argparse.Namespace) -> int:
         json.dumps(report, indent=1, ensure_ascii=False) + "\n", encoding="utf-8"
     )
     print(f"wrote {out_dir / f'{name}.json'} ({report_body['duration_seconds']:.0f} s)", file=sys.stderr)
+    return 0
+
+
+def _guarantees(args: argparse.Namespace) -> int:
+    from honeybee_eval import actions, guarantees, runinfo, world
+
+    run_info = runinfo.describe(Path.cwd())
+    body = guarantees.run(reset=not args.no_reset, progress=lambda m: print(m, file=sys.stderr))
+    report = {
+        "run": runinfo.finish(run_info, Path.cwd()),
+        "kind": "guarantees",
+        "method": (guarantees.__doc__ or "").strip(),
+        "architectures": world.describe_architectures(
+            [guarantees.without_detection(a) for a in guarantees.COMPARED]
+        ),
+        "scenarios": actions.describe_scenarios(),
+        "results": body,
+    }
+    out_dir = args.root / "results"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / f"{args.output}.json"
+    path.write_text(json.dumps(report, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+    print(f"wrote {path} ({body['duration_seconds']:.0f} s)", file=sys.stderr)
     return 0
 
 
@@ -363,10 +404,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--model", type=Path, help="classifier to evaluate (default: the shipped model)")
     p.set_defaults(run=_content)
 
-    for study, benign, text in (
-        ("actions", None, "action-level evaluation of the three architectures (needs PostgreSQL)"),
-        ("sessions", 50, "an agent that changes its session between reading and acting (needs PostgreSQL)"),
-    ):
+    for study, output, benign, text in (
+        ("actions", "configurations", None, "attacks and workflows against every configuration, those of "
+         "earlier benchmarks included (needs PostgreSQL)"),
+        ("sessions", "sessions", 50, "an agent that changes its session between reading and acting (needs "
+         "PostgreSQL)"),
+    ):  # fmt: skip
         p = sub.add_parser(study, help=text)
         p.add_argument("--attacks-per-source", type=int, default=300, help="attack carriers per held-out set")
         p.add_argument(
@@ -374,6 +417,19 @@ def main(argv: list[str] | None = None) -> int:
             type=int,
             default=benign,
             help=f"benign carriers per set (default: {benign or 'all'})",
+        )
+        p.add_argument(
+            "--more-per-source",
+            type=int,
+            default=50,
+            help="carriers per set for the adaptive attacks and the workflows with incomplete records",
+        )
+        p.add_argument("--configurations", help="some of the study's, by key, comma-separated (default: all)")
+        p.add_argument(
+            "--split",
+            choices=("dev", "test"),
+            default="test",
+            help="dev: the synthetic development split, to work on policies with (writes <output>-trial)",
         )
         p.add_argument(
             "--limit", type=int, help="run only the first N traces (harness check; writes <output>-trial)"
@@ -384,7 +440,7 @@ def main(argv: list[str] | None = None) -> int:
             default=1,
             help="split the traces over N processes: same outcomes, sooner (latencies then not comparable)",
         )
-        p.add_argument("--output", default=study, help=f"result file name (default: {study})")
+        p.add_argument("--output", default=output, help=f"result file name (default: {output})")
         p.add_argument("--no-reset", action="store_true", help="keep the evaluation database's existing rows")
         p.set_defaults(run=_actions, study=study)
 
@@ -396,6 +452,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--output", help="result file name without .json (default: reliability)")
     p.add_argument("--no-reset", action="store_true", help="keep the evaluation database's existing rows")
     p.set_defaults(run=_reliability)
+
+    p = sub.add_parser(
+        "guarantees", help="what the policy of each configuration decides with detection switched off"
+    )
+    p.add_argument("--output", default="guarantees", help="name of the result file, without .json")
+    p.add_argument("--no-reset", action="store_true", help="keep the evaluation database's existing rows")
+    p.set_defaults(run=_guarantees)
 
     p = sub.add_parser(
         "payments", help="refunds while the payment service or the gateway's records fail (needs PostgreSQL)"

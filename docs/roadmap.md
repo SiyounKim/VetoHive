@@ -24,13 +24,11 @@ Priorities:
 
 ## Next: hardening
 
-The hardening milestones H2 and H3 are done, and the milestone "security hardening and benchmark improvement" is under way ([milestones.md](milestones.md)). Its first part is done: receipts state the whole decision, calls of unknown outcome are settled instead of repeated, and the same operation is not carried out twice (RR-23, RR-24, RR-25). What is left of it, the most important first:
+The hardening milestones H2 and H3 are done, and the milestone "security hardening and benchmark improvement" is under way ([milestones.md](milestones.md)). Three parts are done. Receipts state the whole decision, calls of unknown outcome are settled instead of repeated, and the same operation is not carried out twice (RR-23, RR-24, RR-25). Sensitive writes need a record of the business or a person, memory carries its provenance, and critical operations can need several people (RR-1, RR-3, RR-9, RR-28). Policies can state when a person is asked by risk. What is left of it, the most important first:
 
-1. **Memory with provenance, and authorization that knows the business context** (RR-28, RR-1, RR-3), with two-person approval for operations a tenant marks critical (RR-9).
-2. **Risk-based policies** that hold fewer legitimate workflows without letting more attacks through.
-3. **Webhook notifications sent from the event outbox** rather than an in-memory queue (RR-12), so a restart or a full queue no longer loses them, and faults injected at the network level (RR-11, RR-26).
-4. **An evaluation of every earlier configuration on identical traces**, with autonomous prevention and dependence on people reported apart.
-5. **Python from upstream in the API image** (RR-29), instead of Debian's 3.13.5, so its security fixes arrive when Python releases them.
+1. **Webhook notifications sent from the event outbox** rather than an in-memory queue (RR-12), so a restart or a full queue no longer loses them, and faults injected at the network level (RR-11, RR-26).
+2. **An evaluation of every earlier configuration on identical traces**, with autonomous prevention and dependence on people reported apart.
+3. **Python from upstream in the API image** (RR-29), instead of Debian's 3.13.5, so its security fixes arrive when Python releases them.
 
 ## Enforcement
 

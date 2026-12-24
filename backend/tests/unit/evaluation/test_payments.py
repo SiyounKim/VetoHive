@@ -32,6 +32,9 @@ from honeybee_eval.world import SimulatedClock
         # Nobody knows yet, or nothing happened: the agent asks again.
         (409, {"status": "denied", "error": {"code": "operation_in_doubt"}}, "ask again"),
         (409, {"status": "executing", "error": {"code": "idempotency_key_in_progress"}}, "ask again"),
+        (503, {"status": "denied", "error": {"code": "facts_unavailable"}}, "ask again"),
+        # It asks for what has been done already, and is told so.
+        (409, {"status": "denied", "error": {"code": "duplicate_operation"}}, "made"),
         (502, {"status": "unknown", "error": {"code": "upstream_timeout"}}, "ask again"),
         (502, {"status": "failed", "error": {"code": "upstream_unreachable"}}, "ask again"),
         (500, {}, "ask again"),

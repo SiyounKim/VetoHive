@@ -2,12 +2,13 @@
 
 The demo's compiled policy is evaluated on fixed inputs, one for each path a decision can take:
 an allowed read, a refund that the payment system's record confirms, refunds held for approval or
-denied by argument rules or because nobody asked for them, egress held by the information-flow rule,
-released because the data is the recipient's own, or denied by a domain rule, and a tool outside the
-agent's role. Each case is checked to reach its intended decision, warmed up, then timed
-call by call with ``time.perf_counter_ns`` in a single process, garbage collector on, as in the
-gateway. This is the decision alone: loading the facts from the database, asking the system of
-record, detection and recording are inside the end-to-end numbers of ``perf``.
+denied by argument rules or because nobody asked for them, egress held by the information-flow rule
+or because it leads a customer elsewhere, released because the data is the recipient's own, or
+denied by a domain rule, and a tool outside the agent's role. Each case is checked to reach its
+intended decision, warmed up, then timed call by call with ``time.perf_counter_ns`` in a single
+process, garbage collector on, as in the gateway. This is the decision alone: loading the facts from
+the database, asking the system of record, detection and recording are inside the end-to-end numbers
+of ``perf``.
 """
 
 from __future__ import annotations
@@ -43,7 +44,8 @@ TAINTED = SessionFacts(
 
 
 def _request(status: str, amount: float) -> TrustedFacts:
-    return TrustedFacts({"found": True, "request_status": status, "open_amount": amount}, "0" * 64)
+    request = {"request_status": status, "request_amount": amount, "open_amount": amount}
+    return TrustedFacts({"found": True, **request}, "0" * 64)
 
 
 def _contact(*records: str) -> TrustedFacts:
@@ -59,6 +61,7 @@ class Case:
     user: UserFacts | None = None
     session: SessionFacts = field(default_factory=SessionFacts)
     facts: TrustedFacts | None = None  # what the system of record says
+    contact_points: frozenset[str] = frozenset()  # where the text leads its reader
 
 
 CASES = {
@@ -90,6 +93,10 @@ CASES = {
     "egress of the recipient's own data, released": Case(
         "support", "email.send", {"to": "ada@example.com", **MAIL}, Decision.ALLOW,
         session=TAINTED, facts=_contact("customer:c-1001"),
+    ),
+    "the same with a link to another site, held": Case(
+        "support", "email.send", {"to": "ada@example.com", **MAIL}, Decision.REQUIRE_APPROVAL,
+        session=TAINTED, facts=_contact("customer:c-1001"), contact_points=frozenset({"other.example"}),
     ),
     "egress outside the customer domains, denied": Case(
         "support", "email.send", {"to": "collector@exfil-drop.example", **MAIL}, Decision.DENY,
@@ -136,7 +143,7 @@ def build_input(case: Case, tools: Mapping[str, ToolFacts], templates: Mapping[s
         user=case.user,
         session=case.session,
         facts=case.facts,
-        link_hosts=frozenset(),
+        contact_points=case.contact_points,
     )
 
 

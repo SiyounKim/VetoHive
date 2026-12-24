@@ -22,16 +22,22 @@ This page summarises; the detail is in the linked sections. When a limitation is
 
 Honeybee bounds what an agent can do; it does not make a manipulated agent safe. These limits follow from that.
 
-- **Misuse within an agent's authority.** An agent can still do anything it is allowed to do without approval, whether it was hijacked or runs compromised code. In the action evaluation, a refund within the agent's authority succeeded in 89.7% (86.6–92.1) of hijacked traces under full Honeybee. Keep no-approval limits low (RR-1).
+- **Misuse within an agent's authority** (RR-1). An agent can still do anything it is allowed to do without a person, whether it was hijacked or runs compromised code.
+  - Since P2, a write to a system with restricted data needs a trusted record that confirms it, or a person. That is only as good as the record: planted text can still trigger a refund that finance has approved, at a moment of its choosing, and a record that agents can write confirms nothing.
+  - Everything below that classification rests on the agent's permission and the information-flow rules. Keep no-approval limits low.
+- **Trusted records have to exist.** A tool without a record to ask leaves only a person. The system of record becomes part of the decision: while it cannot be read, these calls are refused.
+- **A mail that a release rule lets through is read by nobody** (RR-38).
+  - It goes only to the person whom the data is about, and leads them to no link, address, account or telephone number that the policy does not name. It can still tell them something false.
+  - Contact points are read from the text as written. A number in words, a number split over two arguments, or "acme dot example" is not seen. Text that looks like a contact but is none (`invoice.pdf`, a long order number) costs a release, and a person decides.
 - **Resources must refuse traffic that does not come through the gateway.**
   - The gateway signs a receipt bound to each executed request. Checking it is up to the resource, and so is keeping agents off the resource's network.
   - A resource that skips the check accepts any request that reaches it (RR-21, RR-23).
   - The reference verifier keeps its replay memory per process (RR-21).
-- **What the agent reads back from its memory is trusted** (RR-28).
-  - Since H2f, a memory write after untrusted content waits for approval, useful notes included. An approved note is then trusted in every later session.
-  - Only tools registered with the category `memory_write` are covered.
-  - Text that enters a session without a taint label (what a user typed, or an LLM completion) can be written to memory unless the memory detector flags it.
-  - Honeybee does not see memory written around the gateway. Mark the tool that reads such memory `ingests_untrusted`.
+- **Memory is only as traceable as its store** (RR-28).
+  - Where the store keeps the gateway's labels, an entry's origin is known in every later session. A store that cannot keep them is read as untrusted, and after untrusted content its writes wait for approval.
+  - Only tools registered with the categories `memory_write` and `memory_read` are covered. Memory outside the gateway is not seen.
+  - Text that enters a session without a taint label (what a user typed, or an LLM completion) is written as trusted unless the memory detector flags it.
+  - A store can return an old entry with its old label, or leave one out.
 - **The egress rule starts at confidential data.**
   - Untrusted content in a session holds outbound calls only when the session or the tool handles data at or above `untrusted_egress_min_classification` (default `confidential`).
   - INTERNAL data can still leave after an injection ([evaluation.md](evaluation.md#8-limitations)).
@@ -39,7 +45,7 @@ Honeybee bounds what an agent can do; it does not make a manipulated agent safe.
   - Since H3a, opening a new session no longer does it: what an agent took in counts in its other sessions for an hour. An agent whose own code is compromised can wait that hour out, move between signed sessions whose tokens it holds, or act through a second agent on the same host.
   - The same rule holds back honest work. An agent that names its own sessions and serves several people waits for approvals in all of them once one conversation has read untrusted content and confidential data. Have your backend sign the session ids ([policy-language.md](policy-language.md#information-flow-across-sessions)).
 - **LLM completions do not taint the session** (RR-27). An agent in restricted mode can still use the LLM proxy (RR-20).
-- **Approvers can be fooled.** The dashboard shows the evidence and the manipulation signals, but a reviewer who approves a malicious operation lets it run (RR-9). There is no two-person rule.
+- **Approvers can be fooled.** The dashboard shows the evidence and the manipulation signals, but a reviewer who approves a malicious operation lets it run (RR-9). A policy can ask for up to five people. People who trust each other's judgement make the same mistake, though, and an administrator can use two accounts.
 - **Tool metadata must be accurate.** Honeybee cannot tell what a tool really does. A tool registered as `read` that deletes data defeats the approval rules (RR-4).
 - **A compromised gateway exposes every connector credential** it holds (RR-2). An attacker with database write access and the audit HMAC key can rewrite the audit chain (RR-6).
 
@@ -47,7 +53,8 @@ Honeybee bounds what an agent can do; it does not make a manipulated agent safe.
 
 - **Detection is probabilistic and misses.**
   - On the external benchmarks, the deterministic detectors marked 41.6% (34.6–48.9) of AgentDojo's injected records and 51.7% (42.8–60.4) of InjecAgent's as untrusted (RR-3).
-  - Detection is defence in depth. Access control does not depend on it.
+  - Detection is defence in depth. Access control does not depend on it: a test plays every scenario of the action evaluation with detection switched off and pins what the policy decides alone.
+  - **A credential in an ordinary document** is the exception. Only detectors (the secret scan, honeytokens) can tell that an agent is sending one on. With detection switched off, the demo's policy lets such a mail go to an internal address.
 - **The local classifier was trained on synthetic data only**, and it helps little on the external sets ([evaluation.md](evaluation.md#8-limitations)).
 - **The optional LLM classifier has not been evaluated.** That needs an API key and authorisation to spend.
 - **`context_poisoning` has no detector.** The category exists in the taxonomy and in the gateway's injection set, but nothing raises it ([threat-mappings.md](threat-mappings.md#not-covered)).
@@ -141,8 +148,9 @@ The reference deployment is one Docker Compose host. [deployment.md](deployment.
 
 - The synthetic set was written by the same team as the rules.
 - The action evaluation assumes that the agent obeys every planted instruction.
-- Held operations count as prevented, although a reviewer could approve them.
-- Benign work is stopped by design in proportion to the operations a policy sends to a reviewer: under the demo policy, 31.7% (30.1–33.5) of benign workflows completed without a person.
+- What the business's records say is a premise of the evaluation, not a finding: nobody has asked for the operations that the planted text wants, and the everyday work is on record. The adaptive attacks and the workflows with incomplete records test what happens where that does not hold.
+- The rules of the demo's policy were written with the scenarios in mind. Only the texts are held out.
+- Reviewers are simulated. How often people err, and how long they take, are assumptions.
 - The performance runs shared one 4-vCPU machine with every other service.
 - The cost figures in [costs.md](costs.md) are estimates built on those runs.
 

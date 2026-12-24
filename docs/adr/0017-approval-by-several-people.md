@@ -22,7 +22,7 @@ If several reasons apply, the largest number counts. The default is 1 everywhere
   records. If the record changes meanwhile, the approval is void for all of them.
 - **The number is checked again when the call runs**, against the policy that is active then. An approval
   given by one person does not count for a policy that asks for two by now (`approval_insufficient`).
-  The next request opens a new approval.
+  The next request opens a new approval. Property test I21 holds the engine to that.
 - **The clock starts with the first approval.** The window in which the call may run
   (`approval_execute_window_seconds`) begins when the last person has approved. The rule that an
   approval must be younger than the operation's last execution uses the first decision, the oldest

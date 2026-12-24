@@ -14,7 +14,9 @@ import uvicorn
 
 from honeybee_demo import netcheck, receipts
 from honeybee_demo.__main__ import _env, _verify, main
+from honeybee_demo.client import DemoError
 from honeybee_demo.netcheck import RAW_SOCKETS, parse_target, probe, raw_socket_checks, run_checks
+from honeybee_demo.seed import SeededTenant
 from tests.tls_helpers import CA_NAME, https_server, make_pki
 
 
@@ -159,6 +161,26 @@ def test_netcheck_raw_socket_exit_status(
     )
     assert main(["netcheck", "--no-raw-sockets"]) == 1
     assert f"0/{n} expectations held" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("asked", "profile"), [([], "balanced"), (["--profile", "strict"], "strict")])
+def test_the_seed_command_passes_the_profile_on(
+    asked: list[str], profile: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    chosen: list[str] = []
+
+    async def seed(*_: Any, **kw: Any) -> SeededTenant:
+        chosen.append(kw["profile"])
+        raise DemoError("not in this test")
+
+    monkeypatch.setattr("honeybee_demo.__main__.seed", seed)
+    monkeypatch.setenv("HONEYBEE_DEMO_ADMIN_PASSWORD", "x")
+    monkeypatch.setenv("DEMO_SERVICE_TOKEN", "x")
+    command = ["seed", "--tenant", "acme", "--admin-email", "a@acme.example", "--services-url", "http://s"]
+    assert main([*command, "--out", str(tmp_path / "c.json"), *asked]) == 2
+    assert chosen == [profile] and not (tmp_path / "c.json").exists()
+    with pytest.raises(SystemExit):
+        main([*command, "--profile", "lenient"])
 
 
 def test_run_without_a_credentials_file_says_to_seed_first(

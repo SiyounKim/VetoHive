@@ -59,13 +59,13 @@ A rule with effect `release` lifts one or both of two named holds when all its c
 | Hold | What answers it |
 |---|---|
 | `unvalidated_write` | The request on record is approved, and the call stays within it |
-| `untrusted_egress` | Everything sensitive that the session has read is on file about the recipient, and the text links nowhere else |
+| `untrusted_egress` | Everything sensitive that the session has read is on file about the recipient, and the text leads nowhere else |
 
 - **It must rest on a trusted attribute**: `facts.*`, or `user.attributes.*` that the customer's
   backend signed. The document is refused otherwise. So nothing an agent says can release anything.
 - **It can lift nothing else**: no denial, no detected risk, no incomplete inspection, no
   irreversible operation, no privileged write, no `require_approval` rule. Property tests hold the
-  engine to that (I16 to I18, I20 in `backend/tests/unit/policy/test_invariants.py`).
+  engine to that (I16 to I18 and I20 in `backend/tests/unit/policy/test_invariants.py`).
 - **Conditions on risk and session state can only make it harder to release**, as ADR-0004 demands:
   only operators that turn false as they grow are allowed there.
 - **Nothing is released by default.** The shipped policy has no release rule. A tenant writes one when
@@ -74,8 +74,9 @@ A rule with effect `release` lifts one or both of two named holds when all its c
 For the egress rule the gateway keeps, per session, from which resources sensitive data was read
 (`session.sensitive_resources`). Data whose owner is not known counts as `*`, which no record names:
 what carries over from another session, what came in a prompt, and everything from the 65th resource
-on. `request.link_hosts` lists the host of every link in the arguments. Both are deterministic
-readings, not detectors.
+on. `request.contact_points` lists where the arguments lead their reader: hosts, addresses, account
+names and telephone numbers ([policy-language.md](../policy-language.md#where-a-text-leads-its-reader)).
+Both are deterministic readings, not detectors.
 
 ### Alternatives considered
 - **Lower the threshold of the detectors, or add a better classifier.** It moves the trade-off, it
@@ -90,6 +91,8 @@ readings, not detectors.
 - **Cache the records.** Saves a request per decision, and would decide on what was true a while
   ago. The record is read once per decision, in parallel with the inspection.
 - **Compare the outgoing text with what was read.** Paraphrasing defeats it (ADR-0006).
+- **Look at links only.** That was the first version. The evaluation's own adaptive attacks showed the
+  gap: a telephone number to call does the same as a link.
 
 ## Consequences
 - An injected refund that nobody requested is denied or held, whether or not a detector noticed the
@@ -98,8 +101,14 @@ readings, not detectors.
   was approved: the right amount, to the right payment, early. An operation without a record behind it
   still depends on a person. A release rule on a record that an agent can write confirms nothing.
 - **A released message is not read by anybody.** Untrusted content can influence its wording. It
-  cannot add a foreign link or give the recipient data that is not theirs. A tenant for which that
-  is not acceptable leaves the rule out.
+  cannot lead the recipient elsewhere or give them data that is not theirs. It can tell them a lie. A
+  tenant for which that is not acceptable leaves the rule out.
+- **Limits have to go by the record, too.** A person's look at refunds above 500 was avoidable by
+  refunding an approved 900 in two parts. The demo's tiers now go by the amount of the whole request
+  ([policy-language.md](../policy-language.md#risk-tiers-and-profiles)).
+- **A repeat that the record refuses says why.** Once a refund is made, the record has no open amount,
+  and a rule denies the same refund. The answer names the earlier call (`duplicate_operation`), or an
+  agent that never heard the first answer would report a refund as refused that was made.
 - **Denials say one bit about the record.** An agent can learn whether an amount is within the
   request by trying. It is limited to records of calls it may make, and each denial counts and is
   logged.

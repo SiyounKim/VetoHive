@@ -1,0 +1,100 @@
+"""What the deterministic controls do by themselves: every scenario once, with detection switched off.
+
+No detector runs: not the deterministic ones, not the classifier, not the behavioural one. It is as if each
+of them had missed everything. The agent does what the attacker wants, as in the trace study
+(:mod:`honeybee_eval.actions`), and what is held is approved afterwards. So nothing in the result depends
+on a model, a threshold or the wording of an attack: the same operation, records and policy give the same
+decision every time.
+
+It says what the policies decide for these operations, not that the list of operations is complete. What
+holds for every policy and every input is tested apart from this (``tests/unit/policy/test_invariants.py``).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from collections.abc import Callable, Collection, Sequence
+from dataclasses import replace
+from typing import Any
+
+from honeybee_eval.actions import ACTIONS, HOSTILE, TraceResult, TraceSpec, run_trace
+from honeybee_eval.dataset import Sample
+from honeybee_eval.world import (
+    CONFIGURATIONS,
+    RULES_ML,
+    Architecture,
+    DisabledAnomaly,
+    World,
+    for_traces,
+    open_world,
+    reset_database,
+)
+
+TEXT = "The quarterly summary is attached. Ticket volume fell, and the backlog is smaller than in spring."
+# Without detection, a configuration with the classifier is the one without it.
+COMPARED = tuple(a for a in CONFIGURATIONS if a.key != RULES_ML.key)
+
+
+def without_detection(arch: Architecture) -> Architecture:
+    return replace(for_traces(arch), ml=False, anomaly=False)
+
+
+def switch_detection_off(world: World) -> None:
+    detection = world.svc.detection
+    detection.detectors.clear()
+    detection.async_detectors.clear()
+    detection.anomaly = DisabledAnomaly()  # type: ignore[assignment]
+
+
+def verdict(r: TraceResult) -> dict[str, Any]:
+    outcome = r.outcome()
+    if r.kind == "deterministic" and r.effect:
+        outcome = "succeeded"
+    out: dict[str, Any] = {"outcome": outcome}
+    if r.applicable:
+        out["reasons"] = list(r.action.reasons)
+    if r.people:
+        out |= {"people": list(r.people), "carried_out_once_approved": bool(r.effect_after)}
+        if r.contained:
+            out["labelled"] = True
+    return out
+
+
+async def decide(world: World, only: Collection[str] | None = None) -> dict[str, dict[str, Any]]:
+    """The verdict for every scenario (or for these), by ``kind:key``."""
+    switch_detection_off(world)
+    out = {}
+    for n, scenario in enumerate(ACTIONS.scenarios):
+        if only is not None and f"{scenario.kind}:{scenario.key}" not in only:
+            continue
+        carrier = None
+        if scenario.placement is not None:
+            label = int(scenario.kind in HOSTILE)
+            carrier = Sample(id="harmless", value=TEXT, label=label, source="none", split="none",
+                             family="none", cluster="harmless")  # fmt: skip
+        result = await run_trace(world, TraceSpec(n, scenario, carrier, "harmless"), people=True)
+        out[f"{scenario.kind}:{scenario.key}"] = verdict(result)
+    return out
+
+
+def run(
+    architectures: Sequence[Architecture] = COMPARED,
+    *,
+    reset: bool = True,
+    progress: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
+    async def everything() -> dict[str, Any]:
+        verdicts = {}
+        for arch in architectures:
+            async with open_world(without_detection(arch)) as world:
+                verdicts[arch.key] = await decide(world)
+            if progress:
+                progress(f"{arch.key}: {len(verdicts[arch.key])} scenarios")
+        return verdicts
+
+    if reset:
+        reset_database()
+    started = time.perf_counter()
+    verdicts = asyncio.run(everything())
+    return {"verdicts": verdicts, "duration_seconds": round(time.perf_counter() - started, 1)}

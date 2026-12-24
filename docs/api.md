@@ -170,7 +170,7 @@ Responses:
 | `400` | `deny` / `denied` | `error.code` `idempotency_key_required`: this tool is only called with a key ([Idempotency](#idempotency)) |
 | `403` | `deny` / `denied` | `reasons` (coarse in production). With an approval that no longer fits, `error.code` says what to do about it: `approval_outdated`, `approval_context_changed` or `approval_insufficient` ask for the same call again without `approval_id`, which opens a new approval |
 | `409` | `allow` / `executing` | A retry whose idempotency key belongs to a call that has not finished, and `Retry-After` |
-| `409` | `deny` / `denied` | `error.code` `operation_in_doubt` (with `Retry-After: 30`) or `duplicate_operation`: the same operation is running, may have run or has run ([The same operation twice](#the-same-operation-twice)) |
+| `409` | `deny` / `denied` | `error.code` `operation_in_doubt` (with `Retry-After: 30`) or `duplicate_operation`: the same operation is running, may have run or has run ([The same operation twice](#the-same-operation-twice)). Also when a policy rule denies the repeat: the agent has to learn that the first call was made |
 | `503` | `deny` / `denied` | `error.code` `facts_unavailable`, with `Retry-After: 30`: the [records](#trusted-records) that the decision depends on cannot be read. Nothing was sent |
 | `422` | — | `error.code` `idempotency_key_reused`: the key belongs to another operation |
 | `429` | — | `error.code` `rate_limited` (with `scope`) or `approval_queue_full`, and `Retry-After` |

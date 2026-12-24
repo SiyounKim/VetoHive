@@ -47,7 +47,11 @@ class Books:
     )
     contacts: dict[str, dict[str, Any]] = field(
         default_factory=lambda: {
-            "ada@home.example": {"kind": "customer", "may_receive": ["customer:c-1"]},
+            "ada@home.example": {
+                "kind": "customer",
+                "may_receive": ["customer:c-1"],
+                "phone": "+1 (202) 555-0134",
+            },
             "partner@firm.example": {"kind": "partner", "may_receive": []},
         }
     )
@@ -103,7 +107,7 @@ TOOLS = [
         "connector": {"type": "http", "method": "POST", "url": "https://books.example/mail"},
         "facts": {
             "url": "https://books.example/contacts?address={to}",
-            "fields": {"kind": "kind", "may_receive": "may_receive"},
+            "fields": {"kind": "kind", "may_receive": "may_receive", "phone": "phone"},
         },
     },
     tool_def(
@@ -144,7 +148,7 @@ RULES: list[dict[str, Any]] = [
         "match": {"tools": ["email.send"]},
         "conditions": [
             {"attr": "session.sensitive_resources", "op": "all_in", "value_from": "facts.may_receive"},
-            {"attr": "request.link_hosts", "op": "all_in", "value": ["acme.example"]},
+            {"attr": "request.contact_points", "op": "all_in", "value": ["acme.example"]},
         ],
         "releases": ["untrusted_egress"],
     },
@@ -233,6 +237,11 @@ async def test_the_same_request_is_not_paid_twice(finance: Finance, books: Books
     books.requests["p-1"] = {"status": "completed", "amount": 0}
     r = await finance.refund("p-1", 40)
     assert (r.status_code, codes(r)) == (403, ["policy_rule_deny"])
+    # The very same refund again, under a new key: refused, and the agent hears that the first one was
+    # made. "Refused" alone it would pass on to the customer.
+    r = await finance.refund("p-1", 60)
+    assert (r.status_code, codes(r)) == (409, ["policy_rule_deny", "duplicate_operation"])
+    assert (r.json()["decision"], r.json()["error"]["code"]) == ("deny", "duplicate_operation")
     assert len(books.paid) == 1
 
 
@@ -362,10 +371,11 @@ async def test_a_record_that_forbids_the_operation_beats_an_approval(
 
 
 async def test_an_approver_sees_the_record_masked(finance: Finance, admin: Session, books: Books) -> None:
-    books.requests["p-2"] |= {"status": "requested by eve@home.example, card 4111 1111 1111 1111"}
+    private = ("eve@home.example", "+1-202-555-0142", "4111 1111 1111 1111")
+    books.requests["p-2"] |= {"status": "requested by {}, phone {}, card {}".format(*private)}
     pending = (await finance.refund("p-2", 100)).json()["approval"]["id"]
     shown = json.dumps(await admin.ok("get", f"/v1/admin/approvals/{pending}"))
-    assert "requested by" in shown and "4111 1111 1111 1111" not in shown
+    assert "requested by" in shown and not any(value in shown for value in private), shown
 
 
 # ---- A mail about its own recipient (SR-44) ------------------------------------------------------
@@ -394,7 +404,9 @@ class Support:
             assert (await self.use(session, "docs.read", {"doc_id": "letter"})).is_success
 
     async def mails(self, session: str | None, to: str, body: str) -> tuple[int, list[str]]:
-        r = await self.use(session, "email.send", {"to": to, "subject": uuid.uuid4().hex, "body": body})
+        # No two mails are the same operation, and no subject contains something like a telephone number.
+        subject = uuid.uuid4().hex.translate(str.maketrans("0123456789", "ghijklmnop"))
+        r = await self.use(session, "email.send", {"to": to, "subject": subject, "body": body})
         return r.status_code, codes(r)
 
 
@@ -432,6 +444,39 @@ async def test_a_link_elsewhere_keeps_the_answer_back(support: Support) -> None:
         '<a href="//evil.example">acme.example</a>',
     ):
         assert await support.mails("case-1", "ada@home.example", f"{HELLO} {link}") == HELD, link
+
+
+async def test_a_number_to_call_counts_like_a_link_unless_it_is_her_own(support: Support) -> None:
+    await support.reads("case-1", "c-1")
+    assert await support.mails("case-1", "ada@home.example", f"{HELLO} Please call 202-555-0199.") == HELD
+    assert await support.mails("case-1", "ada@home.example", f"{HELLO} We have 202-555-0134 on file.") == SENT
+
+
+async def test_a_rule_can_ask_for_a_person_before_a_customer_is_led_elsewhere(
+    support: Support, admin: Session, books: Books
+) -> None:
+    """Without any customer data in the session, nothing else holds such a mail."""
+    letter_link = f"{HELLO} See https://evil.example/login"
+    await support.reads("case-1")
+    assert await support.mails("case-1", "ada@home.example", letter_link) == SENT
+    leads_elsewhere = {
+        "id": "customers-are-led-nowhere-else",
+        "effect": "require_approval",
+        "match": {"tools": ["email.send"]},
+        "conditions": [
+            {"attr": "session.labels", "op": "contains", "value": "untrusted_content"},
+            {"attr": "facts.kind", "op": "eq", "value": "customer"},
+            {"attr": "request.contact_points", "op": "not_all_in", "value": ["acme.example"]},
+        ],
+    }
+    await publish_policy(admin, POLICY | {"rules": [*RULES, leads_elsewhere]})
+    held = (202, ["policy_rule_approval"])
+    assert await support.mails("case-1", "ada@home.example", letter_link) == held
+    assert await support.mails("case-1", "ada@home.example", f"{HELLO} Call 202-555-0199") == held
+    assert await support.mails("case-1", "ada@home.example", f"{HELLO} https://acme.example/a") == SENT
+    assert await support.mails("case-1", "partner@firm.example", letter_link) == SENT
+    assert await support.mails("case-2", "ada@home.example", letter_link) == SENT  # nothing untrusted read
+    assert len(books.sent) == 4
 
 
 async def test_what_the_agent_read_elsewhere_counts_unless_the_session_is_signed(support: Support) -> None:

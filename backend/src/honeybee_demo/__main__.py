@@ -44,7 +44,7 @@ from typing import Any
 import httpx
 
 from honeybee_demo.client import DemoError, ServicesOperator
-from honeybee_demo.seed import DEFAULT_LLM_MODEL, SeededTenant, seed
+from honeybee_demo.seed import BALANCED, DEFAULT_LLM_MODEL, PROFILES, SeededTenant, seed
 
 
 def _env(name: str, *, required: bool = True) -> str | None:
@@ -156,6 +156,7 @@ async def _seed(args: argparse.Namespace, password: str) -> SeededTenant:
             services_admin_token=_env("DEMO_ADMIN_TOKEN", required=False),
             llm_model=None if args.no_llm else args.llm_model,
             deception=not args.no_deception,
+            profile=args.profile,
         )
 
 
@@ -194,6 +195,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--llm-model", default=DEFAULT_LLM_MODEL, help="provider:model the assistant may use")
     p.add_argument("--no-llm", action="store_true", help="leave the LLM proxy disabled")
     p.add_argument("--no-deception", action="store_true", help="plant no decoys")
+    p.add_argument(
+        "--profile", choices=PROFILES, default=BALANCED,
+        help="how often a person has to look (default: balanced, the one the scenario expects)",
+    )  # fmt: skip
     p.add_argument("--out", help="credentials file (default .demo/<tenant>.json)")
 
     p = sub.add_parser("run", help="run the scenario against a seeded tenant")

@@ -84,7 +84,9 @@ CONDITIONS: list[dict[str, Any]] = [
     {"attr": "args.amount", "op": "gt", "value_from": "facts.approved_amount"},
     {"attr": "facts.found", "op": "neq", "value": True},
     {"attr": "session.sensitive_resources", "op": "contains_any", "value": ["customer:c-1", "*"]},
-    {"attr": "request.link_hosts", "op": "contains", "value": "evil.example"},
+    {"attr": "request.contact_points", "op": "contains", "value": "evil.example"},
+    {"attr": "request.contact_points", "op": "not_all_in", "value": ["acme.example"]},
+    {"attr": "session.sensitive_resources", "op": "not_all_in", "value": ["customer:c-1"]},
 ]
 # A release rule needs one of the first list; the second may only narrow it further.
 TRUSTED_CONDITIONS: list[dict[str, Any]] = [
@@ -99,7 +101,7 @@ NARROWING_CONDITIONS: list[dict[str, Any]] = [
     {"attr": "risk.categories", "op": "not_contains", "value": "prompt_injection"},
     {"attr": "session.labels", "op": "not_contains", "value": "injection_observed"},
     {"attr": "session.max_classification", "op": "lte", "value": "confidential"},
-    {"attr": "request.link_hosts", "op": "all_in", "value": ["acme.example"]},
+    {"attr": "request.contact_points", "op": "all_in", "value": ["acme.example"]},
     {"attr": "args.amount", "op": "lte", "value": 50},
     {"attr": "facts.disputed", "op": "not_exists"},
 ]
@@ -260,7 +262,7 @@ def inputs(draw: st.DrawFn) -> PolicyInput:
         has_idempotency_key=draw(st.booleans()),
         earlier_call=earlier,
         facts=draw(st.sampled_from([None, *RECORDS])),
-        link_hosts=draw(
+        contact_points=draw(
             st.sampled_from([None, frozenset(), frozenset({"acme.example"}), frozenset({"evil.example"})])
         ),
     )

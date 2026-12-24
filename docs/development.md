@@ -20,7 +20,7 @@ How to set up a working copy, run the checks CI runs, and change Honeybee withou
 |---|---|
 | `backend/src/honeybee/` | The platform. `api/` (HTTP routes), `gateway/`, `policy/`, `detection/`, `response.py`, `llm/`, `deception/`, `auth/`, `security/`, `db/` and the `honeybee` command (`cli.py`) |
 | `backend/src/honeybee_demo/` | The synthetic Acme Retail services, the demo agent and the seeding command |
-| `backend/src/honeybee_eval/` | The M9 evaluation harness |
+| `backend/src/honeybee_eval/` | The evaluation harness |
 | `backend/migrations/` | Alembic migrations, applied by `honeybee migrate` as the schema owner |
 | `backend/tests/` | `unit/` needs nothing running. `integration/` needs PostgreSQL |
 | `dashboard/` | The Next.js console. `tests/unit/` uses Vitest, `tests/e2e/` uses Playwright |
@@ -147,7 +147,21 @@ npm test
 
 ## Evaluation
 
-The M9 harness (`python -m honeybee_eval`) rebuilds the datasets, trains the local classifier and runs the content, action, reliability and performance evaluations. It needs its own database. [evaluation.md](evaluation.md) has the commands and the method.
+The harness (`python -m honeybee_eval`) rebuilds the datasets, trains the local classifier and runs the content, action, reliability, payment and performance evaluations. It needs its own database. [evaluation.md](evaluation.md) has the commands and the method.
+
+A change to the policy engine, the demo's policy or the gateway's pipeline should be tried against the harness before it is committed. Two runs take a minute or less and need only the committed synthetic data:
+
+```bash
+uv run python -m honeybee_eval guarantees --output guarantees-trial
+```
+
+It plays every scenario once, with detection switched off, against the demo's three profiles and the earlier configurations, and prints what the policy decides alone. `tests/integration/test_evaluation_harness.py` pins those decisions for the profiles, so an unintended change fails the tests.
+
+```bash
+uv run python -m honeybee_eval actions --split dev --attacks-per-source 4 --benign-per-source 4 --more-per-source 2 --configurations m9,balanced --workers 3
+```
+
+It runs a few traces of the action evaluation on development data, with detection on, under the policy of M9 and today's. Use the held-out data (`--split test`, the default) only to report results, never to tune a rule or a threshold. Files named `*-trial*` are ignored by git.
 
 Results are committed under `evaluation/results/`, with the commit they ran on. Report only numbers from such runs.
 

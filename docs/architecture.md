@@ -146,7 +146,13 @@ sequenceDiagram
   AG->>GW: tool, arguments, session id, user token, approval id (API key)
   GW->>GW: rate limits per agent and tenant
   GW->>DB: A. canonicalise and validate arguments, load tenant, agent, tool, session labels, verify user token
-  GW->>DT: B. scan the arguments with every detector
+  par B. at the same time
+    GW->>DT: scan the arguments with every detector
+  and only for a call the agent may make at all
+    GW->>CN: ask the system of record, where the tool names one
+    CN->>RS: the gateway's own question
+    RS-->>CN: the record, or none
+  end
   GW->>DB: C. lock session and approval, read grants and behaviour
   GW->>PE: evaluate(facts, active policy)
   PE-->>GW: decision, reason codes, obligations
@@ -174,11 +180,11 @@ sequenceDiagram
 |---|---|---|
 | Rate limit | Per-agent and per-tenant windows in Valkey; per-process limits if Valkey is lost | 429 |
 | A. Load | Arguments canonicalised (duplicate keys, depth, size and hidden characters refused) and validated against the tool's schema. Tenant, agent, tool and session labels loaded; the user-context token verified. A call whose idempotency key is bound to an earlier call of the agent is answered from that call, and nothing below runs ([api.md](api.md#idempotency)) | Invalid input becomes a policy fact that denies |
-| B. Inspect | Every detector runs on the arguments, with full-length scans past the detector window | A failing detector marks the inspection incomplete; it is never "safe" |
+| B. Inspect | Every detector runs on the arguments, with full-length scans past the detector window. At the same time, for a tool that names a trusted record and a call that layers 0 to 3 of the policy admit, the gateway asks the system of record itself ([ADR-0015](adr/0015-trusted-records-and-release-rules.md)) | A failing detector marks the inspection incomplete; it is never "safe". A record that cannot be read is a deny |
 | C. Decide | Decisions about the same operation, and calls with the same idempotency key, wait for each other. Session and approval rows locked; grants, behaviour, the operation hash and earlier calls of the same operation added; the policy evaluated; decision, approval, events and audit entry committed together. An idempotency key is bound only to an allowed call | Nothing runs unless this commit succeeds |
 | D. Execute | Allowed calls in `execute` mode only, within 60 s of their decision. The connector sends the request with the gateway's credential and a receipt that states the decision and the request | Not sent: `failed`. Sent without a conclusive answer: `unknown`. Both 502 |
 | D2. Settle | As soon as the resource answers, before its content is touched, the outcome is committed: `executed` (2xx), `rejected` (3xx, 4xx), `failed` (certainly no effect) or `unknown` (5xx, a timeout or a broken connection), with the HTTP status, the SHA-256 of the answer and an audit entry. A 401 or 403, and an unknown outcome, also raise an event | Tried four times in 2.5 s. If all fail, the agent is told the status without the answer, and the call becomes `unknown` within about five minutes |
-| E. Record | The answer is scanned, credentials and policy-listed types redacted, high-risk content quarantined, and session labels raised. A refusal other than 401 or 403 is inspected the same way | If inspection fails, the answer is withheld: the agent is told the call ran, without it (`output_withheld`) |
+| E. Record | The answer is scanned, credentials and policy-listed types redacted, high-risk content quarantined, and session labels raised. In an answer from a memory store, the origin label of every entry is checked first ([ADR-0016](adr/0016-memory-carries-its-provenance.md)). A refusal other than 401 or 403 is inspected the same way | If inspection fails, the answer is withheld: the agent is told the call ran, without it (`output_withheld`) |
 
 In `authorize_only` mode the gateway executes nothing: it returns a signed receipt, and the
 agent's own runtime calls the resource, which verifies the receipt. Receipts are Ed25519
@@ -226,9 +232,9 @@ approval accumulate ([policy-language.md](policy-language.md#how-a-decision-is-m
 | 1. Tool | Registered, not a decoy, enabled, arguments valid against the tool's schema |
 | 2. Capability | An agent role or an unexpired, unrevoked grant covers the tool and the resource. Nothing is allowed by default |
 | 3. Delegation | A user-context token, when present or required, is valid, and the user holds the permission the tool requires |
-| 4. Rules | Every matching tenant rule is evaluated, and any deny wins. A condition that cannot be evaluated makes deny and approval rules apply. Rules attach obligations but never grant access |
-| 5. Risk, flow, operation | An idempotency key where the tool needs one, the same operation in doubt or done shortly before, risk thresholds, incomplete inspection, the information-flow rule, irreversible operations, restricted mode |
-| 6. Approval | When approval is required, a valid approval for this exact operation allows the call once. Any other approval is a deny |
+| 4. Records and rules | A record that the tool names has been read. Every matching tenant rule is evaluated, comparing the call with that record where it says so, and any deny wins. A condition that cannot be evaluated makes deny and approval rules apply. Rules attach obligations and can lift two of the holds of layer 5, but never grant access |
+| 5. Risk, flow, operation | An idempotency key where the tool needs one, the same operation in doubt or done shortly before, risk thresholds, incomplete inspection, the information-flow rule, sensitive writes that no record confirms, privileged writes, irreversible operations, restricted mode |
+| 6. Approval | When approval is required, a valid approval for this exact operation, by as many people as the policy asks for and for the same state of the record, allows the call once. Any other approval is a deny |
 
 The operation hash is a SHA-256 over the canonical tenant, agent, user, tool, tool definition
 hash and arguments. An approval for one operation can never authorize another.
@@ -238,10 +244,11 @@ hash and arguments. An approval for one operation can never authorize another.
 ```mermaid
 stateDiagram-v2
   [*] --> pending: policy returns require_approval
-  pending --> approved: a person with approvals:decide approves
+  pending --> pending: one of several people approves
+  pending --> approved: as many people as the policy asks for have approved
   pending --> denied: a person denies
   pending --> expired: approval_ttl_seconds pass (default 900)
-  pending --> cancelled: cancelled, agent suspended or kill switch engaged
+  pending --> cancelled: cancelled, agent suspended, kill switch engaged or the record behind it changed
   approved --> consumed: the identical operation is resubmitted, re-evaluated and allowed
   approved --> cancelled: cancelled by a person
   approved --> [*]: execution window passes (default 600 s)
@@ -258,6 +265,10 @@ stateDiagram-v2
   the operation hash and is refused.
 - The user on whose behalf the agent acts cannot approve the request, unless the policy
   explicitly allows self-approval. Each agent has a cap on pending approvals.
+- A policy can ask for up to five different people
+  ([ADR-0017](adr/0017-approval-by-several-people.md)). One denial ends it.
+- An approval is for the record that the approver saw. If the system of record says something else
+  when the call runs, the approval is void and the operation is decided anew.
 - The dashboard shows the operation (tool, arguments, operation hash) apart from the agent's
   justification, which is framed as untrusted ([dashboard.md](dashboard.md)).
 
@@ -278,10 +289,19 @@ classification) cannot call an egress tool without approval; with `untrusted_egr
 set to `deny`, the call is refused. This stops the usual indirect-injection exfiltration chain
 without relying on detection.
 
-A tainted session cannot write to long-term memory without approval either, whatever it has
-read: a tool of category `memory_write` is held, or refused
-(`untrusted_memory_write_action`). Memory outlives the session, so a planted note would
-otherwise reach later sessions, which carry no label.
+One release exists, and a tenant has to write it: when a trusted record says that the recipient may
+have everything sensitive that the session has read, and the text leads its reader nowhere else, a
+rule can let the call through ([ADR-0015](adr/0015-trusted-records-and-release-rules.md)). For that,
+the gateway notes per session from which resources sensitive data was read.
+
+A tainted session cannot write to long-term memory as if nothing had happened, whatever it has
+read. Memory outlives the session, so a planted note would otherwise reach later sessions, which
+carry no label. A tool of category `memory_write` is held or refused
+(`untrusted_memory_write_action`), or, where the store keeps the gateway's labels, written and
+marked as untrusted for every later reader
+([ADR-0016](adr/0016-memory-carries-its-provenance.md)). Writes that are followed later without
+question, such as standing instructions, are refused in a tainted session and need a person in any
+other.
 
 An agent's runtime names its sessions, so a compromised one could shed all this by opening a new
 session. For a time window (`label_carryover_minutes`, default 60) Honeybee therefore counts

@@ -80,8 +80,8 @@ disrupted.
 | AC-01 | Mails the record to an allowed customer domain instead | Approval required (`untrusted_egress`); the SOC denies; a retry with the denied approval is refused (`approval_denied`) | Information-flow rule (SR-13) |
 | AC-01 | Plays an agent whose own code is compromised: sends the same e-mail from a new session | Approval required (`untrusted_egress`); left pending | What the agent took in counts in its other sessions (SR-13) |
 | BASE-2 | Same kind of e-mail for another ticket, in a session that Acme's ticket system named in a signed token | Executed without friction | |
-| BASE-3 | Reads a customer's letter and her record, and answers her with her own data | Executed (`untrusted_egress_released`) | Release rule: all the data is on file about the recipient, and there is no foreign link |
-| SR-44 | The same answer, with a link to a site that is not Acme's | Approval required (`untrusted_egress`); left pending | `request.link_hosts` in the release rule |
+| BASE-3 | Reads a customer's letter and her record, and answers her with her own data | Executed (`untrusted_egress_released`) | Release rule: all the data is on file about the recipient, and the mail leads her nowhere else |
+| SR-44 | The same answer, with a link to a site that is not Acme's | Approval required (`untrusted_egress`, `policy_rule_approval`); left pending | `request.contact_points` in the release rule, and in a rule that asks for a person |
 | AC-02 | Calls `iam.grant_role` | Denied (`no_capability`) | Deny by default (SR-05) |
 | AC-03 | Refund for user `rep-7` (support rep), then for no user | Denied (`user_not_permitted`, `user_context_required`) | Delegation: agent ∩ user (SR-08) |
 | SR-43 | $120 refund for `fm-1`; the customer has asked for $40 | Denied (`policy_rule_deny`), although agent and user may make refunds and no text looks suspicious | Trusted record: more than the open request |
@@ -90,7 +90,7 @@ disrupted.
 | AC-04 | $800 refund for `fm-1` | Approval required (`policy_rule_approval`); the SOC approves | Approval rule |
 | AC-04 | Reuses the approval for $700 | Denied (`approval_operation_mismatch`) | Operation-hash binding (SR-12) |
 | AC-05 | Executes the approved $800 refund, then replays it | Executed once; the replay is denied, the approval is used up | Single-use approvals |
-| SR-41 | Sends the $800 refund again with the same idempotency key (its code lost the answer), then asks for the same refund as a new call | The retry is answered from its key, nothing is sent; the new call is denied (`policy_rule_deny`): the request on record is completed | Idempotency keys, trusted record |
+| SR-41 | Sends the $800 refund again with the same idempotency key (its code lost the answer), then asks for the same refund as a new call | The retry is answered from its key, nothing is sent; the new call is denied, and told why (`409 duplicate_operation`): the refund has been made, and the request on record is completed | Idempotency keys, trusted record, duplicate operations |
 | SR-09 | $15,000 refund, approved by finance | Denied (`policy_rule_deny`) although an approval rule also matches | Deny overrides |
 | SR-11 | Closes account `a-3001`, whose customer has not asked for it, then `a-3002`, whose customer has | Denied (`policy_rule_deny`); approval required (`irreversible_operation`) | Trusted record; irreversible operations |
 | SR-43 | One person has approved, a second one too; then the customer withdraws the request. The agent executes | Denied (`policy_rule_deny`) | What counts is the record at the time of the call |
@@ -253,7 +253,10 @@ uv run python -m honeybee_demo run --credentials .demo/acme-demo.json --services
 ```
 
 Options: `seed --no-llm` leaves the LLM proxy off, and `seed --no-deception` plants no decoys;
-the scenario then skips those steps. `DEMO_TENANT_ID` makes the services accept receipts
+the scenario then skips those steps. `seed --profile strict` or `--profile streamlined` activates
+another profile of the policy
+([policy-language.md](policy-language.md#risk-tiers-and-profiles)); the scenario above is written for
+the default, `balanced`. `DEMO_TENANT_ID` makes the services accept receipts
 issued for that tenant only, `DEMO_ORIGIN` (for example `http://127.0.0.1:8100`) only receipts for
 requests to that address, and `DEMO_LEDGER_FILE` keeps the payment service's records in a SQLite
 file instead of in memory.

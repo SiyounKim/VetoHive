@@ -15,12 +15,17 @@ from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from honeybee_eval.report_configurations import PUBLISHED, configurations_section, guarantees_section
+from honeybee_eval.report_format import DASH, counts, dec, diff, num, pct, spread, table, tally
+
 ARCHS = ("rules", "rules+ml", "full")
 TITLES = {"rules": "A. Rules only", "rules+ml": "B. Rules + AI", "full": "C. Full Honeybee"}
 FILES = {
     "content": "content.json",
     "actions": "actions.json",
     "actions_h2f": "actions-h2f.json",
+    "configurations": "configurations.json",
+    "guarantees": "guarantees.json",
     "sessions": "sessions.json",
     "reliability": "reliability.json",
     "reliability_before": "reliability-before-fix.json",
@@ -35,8 +40,6 @@ FILES = {
     "perf_h2e": "perf-h2e.json",
     "policy_latency": "policy-latency.json",
 }
-DASH = chr(0x2013)  # en dash, for ranges
-Est = Mapping[str, Any] | None
 
 
 def load(results_dir: Path) -> dict[str, dict[str, Any]]:
@@ -47,69 +50,6 @@ def load(results_dir: Path) -> dict[str, dict[str, Any]]:
         if path.exists():
             out[key] = json.loads(path.read_text(encoding="utf-8"))
     return out
-
-
-# --------------------------------------------------------------------------- formatting
-
-
-def pct(e: Est) -> str:
-    """A rate with its interval: ``12.3% (8.1-17.9)``."""
-    if not e or e.get("value") is None:
-        return "n/a"
-    value, low, high = e["value"], e.get("low"), e.get("high")
-    if low is None or high is None:
-        return f"{100 * value:.1f}%"
-    return f"{100 * value:.1f}% ({100 * low:.1f}{DASH}{100 * high:.1f})"
-
-
-def diff(e: Est) -> str:
-    """A paired difference in percentage points with its interval."""
-    if not e or e.get("value") is None:
-        return "n/a"
-    return f"{100 * e['value']:+.1f} pp ({100 * e['low']:+.1f} to {100 * e['high']:+.1f})"
-
-
-def dec(e: Est) -> str:
-    """A score in [0, 1] (F1) with its interval."""
-    if not e or e.get("value") is None:
-        return "n/a"
-    return f"{e['value']:.3f} ({e['low']:.3f}{DASH}{e['high']:.3f})"
-
-
-def num(value: Any, digits: int = 1) -> str:
-    if value is None:
-        return "n/a"
-    if isinstance(value, bool):
-        return "yes" if value else "no"
-    if isinstance(value, int):
-        return f"{value:,}"
-    return f"{value:,.{digits}f}"
-
-
-def spread(stat: Mapping[str, Any] | None, digits: int = 1) -> str:
-    """Median over repetitions, with the range: ``41.2 (40.1-42.0)``."""
-    if not stat or stat.get("median") is None:
-        return "n/a"
-    lo, hi = stat.get("min"), stat.get("max")
-    text = num(stat["median"], digits)
-    if lo is None or hi is None or lo == hi:
-        return text
-    return f"{text} ({num(lo, digits)}{DASH}{num(hi, digits)})"
-
-
-def table(header: Sequence[str], rows: Iterable[Sequence[object]]) -> list[str]:
-    lines = ["| " + " | ".join(header) + " |", "|" + "|".join("---" for _ in header) + "|"]
-    lines += ["| " + " | ".join(str(cell) for cell in row) + " |" for row in rows]
-    return lines
-
-
-def counts(mapping: Mapping[str, Any]) -> str:
-    return ", ".join(f"{k} {v}" for k, v in mapping.items()) or "none"
-
-
-def tally(mapping: Mapping[str, Any]) -> str:
-    """Counts of labels that contain spaces or digits: ``3 × `label`; 1 × `other```."""
-    return "; ".join(f"{v} × `{k}`" for k, v in mapping.items()) or "none"
 
 
 # --------------------------------------------------------------------------- sections
@@ -323,11 +263,19 @@ def load_traces(results_dir: Path, key: str) -> list[dict[str, Any]]:
 
 
 def trace_changes(
-    before: Iterable[Mapping[str, Any]], after: Iterable[Mapping[str, Any]]
+    before: Iterable[Mapping[str, Any]],
+    after: Iterable[Mapping[str, Any]],
+    as_then: Mapping[str, str] | None = None,
 ) -> tuple[int, Counter[tuple[str, str, str, str, str]]]:
     """Two runs of one plan, trace by trace: how many were compared, and how many changed outcome, by
-    (architecture, kind, scenario, outcome before, outcome after)."""
+    (architecture, kind, scenario, outcome before, outcome after). ``as_then``: which architecture of
+    the later run is which of the earlier one; the later run's others, and the scenarios that it has
+    added at the end of the plan, are left out."""
     earlier = {(r["arch"], r["i"]): r for r in before}
+    if as_then is not None:
+        core = 1 + max(i for _, i in earlier)
+        after = [{**r, "arch": as_then[r["arch"]]} for r in after if r["arch"] in as_then and r["i"] < core]
+        earlier = {key: r for key, r in earlier.items() if key[0] in as_then.values()}
     compared, changes = 0, Counter[tuple[str, str, str, str, str]]()
     for row in after:
         then = earlier.get((row["arch"], row["i"]))
@@ -976,6 +924,8 @@ def render(results_dir: Path) -> str:
         "",
         *provenance(results),
     ]
+    if "guarantees" in results:
+        out += ["", *guarantees_section(results["guarantees"])]
     if "content" in results:
         out += ["", *content_section(results["content"])]
     if "actions" in results:
@@ -984,6 +934,13 @@ def render(results_dir: Path) -> str:
         if key in results and first_key in results:
             runs = (load_traces(results_dir, first_key), load_traces(results_dir, key))
             out += ["", *actions_rerun_section(key, results[key], results[first_key], *trace_changes(*runs))]
+    if configurations := results.get("configurations"):
+        later, published = load_traces(results_dir, "configurations"), {}
+        for key, as_then in PUBLISHED.items():
+            there = {now: then for now, then in as_then.items() if now in configurations["architectures"]}
+            if key in results and there:
+                published[key] = trace_changes(load_traces(results_dir, key), later, there)
+        out += ["", *configurations_section(configurations, published)]
     if "sessions" in results:
         out += ["", *sessions_section(results["sessions"])]
     if "reliability" in results:

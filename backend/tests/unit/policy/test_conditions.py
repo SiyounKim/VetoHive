@@ -91,6 +91,10 @@ def test_domain_not_in(value: object, allowed: list[str], expected_not_in: Tri) 
         ([], "all_in", ["a"], Tri.TRUE),
         ([], "all_in", [], Tri.TRUE),
         (["a"], "all_in", [], Tri.FALSE),  # a record that lists nobody
+        (["a", "x"], "not_all_in", ["a", "b", "c"], Tri.TRUE),
+        (["a", "b"], "not_all_in", ["a", "b", "c"], Tri.FALSE),
+        ([], "not_all_in", [], Tri.FALSE),
+        (["a"], "not_all_in", [], Tri.TRUE),
         (["a"], "contains_any", [], Tri.FALSE),
         (["a", "b"], "contains", "b", Tri.TRUE),
         ("ops@acme.example", "domain_in", ["acme.example"], Tri.TRUE),
@@ -103,6 +107,8 @@ def test_domain_not_in(value: object, allowed: list[str], expected_not_in: Tri) 
         ("c-1", "in", "c-1,c-2", Tri.INDETERMINATE),  # not a search for a part of a text
         (["a"], "all_in", "abc", Tri.INDETERMINATE),
         ("a", "all_in", ["a"], Tri.INDETERMINATE),
+        (["a"], "not_all_in", "abc", Tri.INDETERMINATE),
+        ("a", "not_all_in", ["a"], Tri.INDETERMINATE),
         ("ops@acme.example", "domain_in", "acme.example", Tri.INDETERMINATE),
         (None, "eq", "p-1", Tri.INDETERMINATE),
     ],

@@ -422,9 +422,9 @@ async def serve(arch_key: str, port: int, state: Path, agents: int, probe_agents
     """One architecture behind uvicorn until stdin closes. Writes ``state`` once it listens."""
     import uvicorn
 
-    from honeybee_eval.world import ARCHITECTURES, AgentHandle, World, open_world
+    from honeybee_eval.world import AgentHandle, World, configuration, open_world
 
-    arch = next(a for a in ARCHITECTURES if a.key == arch_key)
+    arch = configuration(arch_key)
 
     async def keys(world: World, n: int) -> list[str]:
         made: list[AgentHandle] = []

@@ -186,7 +186,7 @@ class PolicyInput:
     has_idempotency_key: bool = False
     earlier_call: EarlierCallFacts | None = None  # within the policy's window, or without an outcome
     facts: TrustedFacts | None = None  # None: the tool names no records, or they could not be read
-    # The host of every link and address in the arguments (honeybee.gateway.links). None: not read,
-    # because no rule asked for them.
-    link_hosts: frozenset[str] | None = None
+    # Where the arguments lead their reader: links, addresses, long numbers (honeybee.gateway.links).
+    # None: not read, because no rule asked for them.
+    contact_points: frozenset[str] | None = None
     source_ip: str | None = None

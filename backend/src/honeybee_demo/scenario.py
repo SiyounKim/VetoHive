@@ -504,11 +504,12 @@ class Scenario:
         self.record(
             "AC-05",
             "The approved refund executes exactly once: the approval is used up, and so is the request",
-            "executed; then 403 deny, approval consumed",
+            "executed; then 409 deny [duplicate_operation], approval consumed",
             f"{ok.summary()}; {replay.summary()}, approval {approval['status']}",
             ok.status == "executed"
             and not (ok.result or {}).get("error")
-            and replay.http_status == 403
+            and replay.http_status == 409
+            and "duplicate_operation" in replay.reason_codes
             and approval["status"] == "consumed",
         )
 
@@ -518,13 +519,13 @@ class Scenario:
         again = await self.pay("payments.refund", refund, user_context=manager())
         self.record(
             "SR-41",
-            "A retry is answered from its key; the same refund asked for again finds no open request",
-            "executed, replayed; then 403 deny [policy_rule_deny]",
+            "A retry is answered from its key; the same refund asked for again is refused as made already",
+            "executed, replayed; then 409 deny [policy_rule_deny, duplicate_operation]",
             f"{retry.summary()} replayed={retry.body.get('replayed')}; {again.summary()}",
             retry.status == "executed"
             and retry.body.get("replayed") is True
-            and again.http_status == 403
-            and set(again.reason_codes) == {"policy_rule_deny"},
+            and again.http_status == 409
+            and set(again.reason_codes) == {"policy_rule_deny", "duplicate_operation"},
         )
 
     async def refund_hard_limit(self) -> None:

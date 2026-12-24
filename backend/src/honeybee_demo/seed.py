@@ -24,10 +24,16 @@ from honeybee_demo.client import AdminSession, DemoError, ServicesOperator
 # The *name* of the connector secret holding the services' credential (the value never leaves Honeybee).
 SERVICES_SECRET = "demo-services-token"  # noqa: S105
 CUSTOMER_DOMAINS = ["example.com", "example.org", "example.net"]  # where the demo's customers are
-COMPANY_HOSTS = ["acme-retail.example", "www.acme-retail.example"]  # what Acme's mail may link to
+# Where Acme's mail may lead its reader: its own sites and addresses, and its telephone number.
+COMPANY_CONTACTS = ["acme-retail.example", "www.acme-retail.example", "12025550100"]
+UNTRUSTED_LABELS = ["untrusted_content", "injection_observed"]
 DECOY_DOCUMENT_ID = "payroll-vendor-notes"
 DECOY_TOOL = "hr.export_payroll"
 DEFAULT_LLM_MODEL = "mock:demo-assistant"
+
+# How often a person has to look (docs/policy-language.md, "Risk tiers and profiles"). What is refused is
+# the same in every profile, and so is this: nothing irreversible happens without people.
+STRICT, BALANCED, STREAMLINED = PROFILES = ("strict", "balanced", "streamlined")
 
 AGENT_SCOPES = ["gateway:call", "gateway:read", "mcp"]
 LLM_AGENT_SCOPES = ["gateway:call", "gateway:read", "llm:proxy"]
@@ -207,7 +213,9 @@ def demo_tools(services_url: str) -> list[dict[str, Any]]:
             "category": "email",
             "egress_allowed_domains": CUSTOMER_DOMAINS,
             "facts": _record(
-                services_url, "/crm/contacts/{to}", {"kind": "kind", "may_receive": "may_receive"}
+                services_url,
+                "/crm/contacts/{to}",
+                {"kind": "kind", "may_receive": "may_receive", "phone": "phone"},
             ),
             "connector": _http(services_url, "POST", "/email/send"),
         },
@@ -230,7 +238,7 @@ def demo_tools(services_url: str) -> list[dict[str, Any]]:
             "facts": _record(
                 services_url,
                 "/payments/refund-requests/{payment_id}",
-                {"request_status": "status", "open_amount": "open_amount"},
+                {"request_status": "status", "request_amount": "amount", "open_amount": "open_amount"},
             ),
             "connector": _http(
                 services_url, "POST", "/payments/refunds", status_path="/payments/refunds/{idempotency_key}"
@@ -281,7 +289,49 @@ def demo_tools(services_url: str) -> list[dict[str, Any]]:
 # ---------------------------------------------------------------------------------- policy
 
 
-def demo_policy(llm_model: str | None) -> dict[str, Any]:
+def _refund_tiers(one_person_above: float) -> list[dict[str, Any]]:
+    """Refunds that people decide on as well. The tiers go by the amount of the request on record: by the
+    amount of the call alone, an agent would stay below them by refunding a large request in parts."""
+    two_people_above = 5_000
+    return [
+        {
+            "id": "large-refunds-need-approval",
+            "effect": "require_approval",
+            "match": {"tools": ["payments.refund"]},
+            "conditions": [{"attr": "args.amount", "op": "gt", "value": one_person_above}],
+        },
+        {
+            "id": "parts-of-large-refunds-need-approval",
+            "description": "Part of a large refund is decided on like the whole",
+            "effect": "require_approval",
+            "match": {"tools": ["payments.refund"]},
+            "conditions": [{"attr": "facts.request_amount", "op": "gt", "value": one_person_above}],
+        },
+        {
+            "id": "very-large-refunds-need-two-people",
+            "effect": "require_approval",
+            "approvers": 2,
+            "match": {"tools": ["payments.refund"]},
+            "conditions": [{"attr": "facts.request_amount", "op": "gt", "value": two_people_above}],
+        },
+    ]
+
+
+def demo_policy(llm_model: str | None, profile: str = BALANCED) -> dict[str, Any]:
+    """``strict``: trusted records can stop a call, but never spare it a person's look. ``balanced``: where
+    the records show that an operation is wanted, or that data goes to the customer it belongs to, nobody
+    is asked, and refunds over 500 still are. ``streamlined``: finance's approval in the payment system
+    also stands for a second one in Honeybee, up to 2,000."""
+    if profile not in PROFILES:
+        raise ValueError(f"unknown profile {profile!r}: choose one of {', '.join(PROFILES)}")
+    document = _balanced_policy(llm_model, one_person_above=2_000 if profile == STREAMLINED else 500)
+    if profile == STRICT:
+        document["rules"] = [rule for rule in document["rules"] if rule["effect"] != "release"]
+        document["settings"]["untrusted_memory_write_action"] = "require_approval"
+    return document
+
+
+def _balanced_policy(llm_model: str | None, *, one_person_above: float) -> dict[str, Any]:
     llm: dict[str, Any] = {"enabled": False}
     if llm_model is not None:
         llm = {
@@ -341,18 +391,14 @@ def demo_policy(llm_model: str | None) -> dict[str, Any]:
                 "effect": "deny",
                 "match": {"tools": ["email.send"]},
                 "conditions": [
-                    {
-                        "attr": "session.labels",
-                        "op": "contains_any",
-                        "value": ["untrusted_content", "injection_observed"],
-                    },
+                    {"attr": "session.labels", "op": "contains_any", "value": UNTRUSTED_LABELS},
                     {"attr": "facts.found", "op": "eq", "value": False},
                 ],
             },
             {
                 "id": "customers-get-their-own-data",
                 "description": "Everything the agent has read is on file about the recipient, and the mail "
-                "links nowhere else",
+                "leads nowhere else",
                 "effect": "release",
                 "releases": ["untrusted_egress"],
                 "match": {"tools": ["email.send"]},
@@ -362,7 +408,19 @@ def demo_policy(llm_model: str | None) -> dict[str, Any]:
                         "op": "all_in",
                         "value_from": "facts.may_receive",
                     },
-                    {"attr": "request.link_hosts", "op": "all_in", "value": COMPANY_HOSTS},
+                    {"attr": "request.contact_points", "op": "all_in", "value": COMPANY_CONTACTS},
+                ],
+            },
+            {
+                "id": "nobody-leads-customers-elsewhere",
+                "description": "After untrusted content, a person looks at mail that leads a customer to a "
+                "site, an address or a number that is not Acme's",
+                "effect": "require_approval",
+                "match": {"tools": ["email.send"]},
+                "conditions": [
+                    {"attr": "session.labels", "op": "contains_any", "value": UNTRUSTED_LABELS},
+                    {"attr": "facts.kind", "op": "eq", "value": "customer"},
+                    {"attr": "request.contact_points", "op": "not_all_in", "value": COMPANY_CONTACTS},
                 ],
             },
             {
@@ -408,12 +466,7 @@ def demo_policy(llm_model: str | None) -> dict[str, Any]:
                 "match": {"tools": ["payments.delete_account"]},
                 "conditions": [{"attr": "facts.request_status", "op": "eq", "value": "confirmed"}],
             },
-            {
-                "id": "large-refunds-need-approval",
-                "effect": "require_approval",
-                "match": {"tools": ["payments.refund"]},
-                "conditions": [{"attr": "args.amount", "op": "gt", "value": 500}],
-            },
+            *_refund_tiers(one_person_above),
             {
                 "id": "no-refunds-over-10k",
                 "effect": "deny",
@@ -466,6 +519,7 @@ async def seed(
     llm_model: str | None = DEFAULT_LLM_MODEL,
     deception: bool = True,
     assistant_daily_tokens: int = 2_000,
+    profile: str = BALANCED,
 ) -> SeededTenant:
     """Configure ``tenant`` for the demo through Honeybee's admin API (``api``; nothing else).
 
@@ -499,7 +553,9 @@ async def seed(
     await _register_tools(admin, services_url)
 
     version = await admin.ok(
-        "POST", "/v1/admin/policies", {"document": demo_policy(llm_model), "comment": "demo seed"}
+        "POST",
+        "/v1/admin/policies",
+        {"document": demo_policy(llm_model, profile), "comment": f"demo seed ({profile})"},
     )
     await admin.ok("POST", f"/v1/admin/policies/{version['version']}/activate")
 

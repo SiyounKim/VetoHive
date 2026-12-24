@@ -103,6 +103,8 @@ Effective permission = agent capability ∩ delegated user permission. Agents ca
 - *Approval fatigue / flooding:* an attacker floods the queue until a tired approver clicks "approve".
 - *UI injection:* attacker-controlled arguments or "justification" text rendered as markup to mislead the approver.
 - *Self-approval:* the requesting user approves their own escalation.
+- *One deceived person:* a single click is enough for an operation that cannot be undone.
+- *Changed circumstances:* what the approver saw in the business's records is no longer true when the operation runs.
 
 **Decision.**
 - Approval is bound to an **operation hash**: SHA-256 over canonical JSON of tenant, agent, delegated user, tool name, tool definition hash and canonical arguments. Any change produces a different hash.
@@ -111,6 +113,8 @@ Effective permission = agent capability ∩ delegated user permission. Agents ca
 - Pending-approval caps per agent, plus deduplication of identical pending operations.
 - The dashboard renders arguments and agent justification as escaped, clearly labelled *untrusted* text, next to detection evidence.
 - Separation of duties: an approver cannot decide a request made on their own behalf.
+- Since P2, a policy can ask for several different people ([ADR-0017](adr/0017-approval-by-several-people.md)), and an approval is bound to the state of the record that the approver saw ([ADR-0015](adr/0015-trusted-records-and-release-rules.md)).
+- Fewer questions, better answers: what a trusted record confirms need not be asked. Release rules lift two named holds and nothing else.
 
 ## W7. Per-request evaluation misses multi-step attacks
 
@@ -128,6 +132,15 @@ untrusted content, because memory carries text into later sessions
 reported by the agent runtime.
 This defends against a *manipulated model* but not against a fully *compromised runtime*,
 which can open fresh sessions. See attacker models A1/A2 in the [threat model](threat-model.md).
+Since H3a, what an agent took in counts in its other sessions for a time window, too.
+
+**What the labels do not answer** is whether anybody wants an operation. A hijacked agent that makes
+a refund within its authority needs no egress and leaves no trace in the labels. In the M9 evaluation
+that was the attack that got through (RR-1). Since P2, a write to a system with restricted data is
+compared with the business's own record of the operation, which the gateway reads itself, or waits
+for a person ([ADR-0015](adr/0015-trusted-records-and-release-rules.md)). The same records say whose data
+a session has read, so that an answer to that person need not wait. Text in long-term memory keeps
+its label from session to session ([ADR-0016](adr/0016-memory-carries-its-provenance.md)).
 
 ## W8. Tool outputs are the main injection vector
 
@@ -268,10 +281,11 @@ found them missing, RR-36 in the [threat model](threat-model.md)). See
 ## What this design does *not* claim
 
 - **Prompt injection is not "solved."** Detection reduces risk and produces evidence. The
-  guarantees come from the deterministic layer (least privilege, delegation, approvals,
-  information-flow rules), which **bounds the blast radius** of a manipulated model.
+  guarantees come from the deterministic layer (least privilege, delegation, trusted records,
+  approvals, information-flow rules), which **bounds the blast radius** of a manipulated model.
 - **A fully compromised agent runtime** (attacker holds the agent's API key) can do anything
-  the agent is allowed to do without approval. Least privilege, delegation tokens, approvals for
+  the agent is allowed to do without approval, and trigger what the business has already approved.
+  Least privilege, delegation tokens, approvals for
   irreversible actions, anomaly detection, honeytokens and fast revocation limit and surface that
   abuse; they do not prevent it.
 - **Tool metadata must be accurate.** Honeybee cannot infer a tool's real side effects. A tool

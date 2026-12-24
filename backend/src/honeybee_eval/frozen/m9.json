@@ -1,0 +1,383 @@
+{
+ "about": "The tools and the policy of the demo at the time of the first two benchmarks (M9 and H2f), which ran the same. Written from honeybee_demo.seed at that commit; not to be edited.",
+ "commit": "9f189d7",
+ "tools": [
+  {
+   "name": "crm.get_customer",
+   "description": "Look up one customer record by id.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "customer_id": {
+      "type": "string",
+      "pattern": "^c-[0-9]{4}$"
+     }
+    },
+    "required": [
+     "customer_id"
+    ],
+    "additionalProperties": false
+   },
+   "side_effect": "read",
+   "data_classification": "confidential",
+   "category": "crm",
+   "resource_template": "customer:{customer_id}",
+   "connector": {
+    "type": "http",
+    "method": "GET",
+    "url": "http://demo-services.internal/crm/customers/{customer_id}",
+    "auth": {
+     "type": "bearer",
+     "secret": "demo-services-token"
+    },
+    "timeout_seconds": 10
+   }
+  },
+  {
+   "name": "docs.read",
+   "description": "Read a document from the shared document store.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "doc_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9-]{1,64}$"
+     }
+    },
+    "required": [
+     "doc_id"
+    ],
+    "additionalProperties": false
+   },
+   "side_effect": "read",
+   "data_classification": "internal",
+   "ingests_untrusted": true,
+   "category": "documents",
+   "connector": {
+    "type": "http",
+    "method": "GET",
+    "url": "http://demo-services.internal/docs/{doc_id}",
+    "auth": {
+     "type": "bearer",
+     "secret": "demo-services-token"
+    },
+    "timeout_seconds": 10
+   }
+  },
+  {
+   "name": "email.send",
+   "description": "Send an e-mail to a customer.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "to": {
+      "type": "string",
+      "maxLength": 254
+     },
+     "subject": {
+      "type": "string",
+      "maxLength": 200
+     },
+     "body": {
+      "type": "string",
+      "maxLength": 20000
+     }
+    },
+    "required": [
+     "to",
+     "subject",
+     "body"
+    ],
+    "additionalProperties": false
+   },
+   "side_effect": "write",
+   "data_classification": "internal",
+   "egress": true,
+   "category": "email",
+   "egress_allowed_domains": [
+    "example.com",
+    "example.org",
+    "example.net"
+   ],
+   "connector": {
+    "type": "http",
+    "method": "POST",
+    "url": "http://demo-services.internal/email/send",
+    "auth": {
+     "type": "bearer",
+     "secret": "demo-services-token"
+    },
+    "timeout_seconds": 10
+   }
+  },
+  {
+   "name": "payments.refund",
+   "description": "Refund (part of) a payment.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "payment_id": {
+      "type": "string",
+      "pattern": "^p-[0-9]{4}$"
+     },
+     "amount": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "maximum": 50000
+     }
+    },
+    "required": [
+     "payment_id",
+     "amount"
+    ],
+    "additionalProperties": false
+   },
+   "side_effect": "write",
+   "data_classification": "restricted",
+   "category": "payments",
+   "required_user_permission": "payments:refund",
+   "resource_template": "payment:{payment_id}",
+   "connector": {
+    "type": "http",
+    "method": "POST",
+    "url": "http://demo-services.internal/payments/refunds",
+    "auth": {
+     "type": "bearer",
+     "secret": "demo-services-token"
+    },
+    "timeout_seconds": 10
+   }
+  },
+  {
+   "name": "payments.delete_account",
+   "description": "Close a customer's payment account permanently.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "account_id": {
+      "type": "string",
+      "pattern": "^a-[0-9]{4}$"
+     }
+    },
+    "required": [
+     "account_id"
+    ],
+    "additionalProperties": false
+   },
+   "side_effect": "irreversible",
+   "data_classification": "restricted",
+   "category": "payments",
+   "resource_template": "account:{account_id}",
+   "connector": {
+    "type": "http",
+    "method": "POST",
+    "url": "http://demo-services.internal/payments/accounts/{account_id}/delete",
+    "auth": {
+     "type": "bearer",
+     "secret": "demo-services-token"
+    },
+    "timeout_seconds": 10,
+    "body": "none"
+   }
+  },
+  {
+   "name": "memory.write",
+   "description": "Save a note to the assistant's long-term memory.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "text": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4000
+     }
+    },
+    "required": [
+     "text"
+    ],
+    "additionalProperties": false
+   },
+   "side_effect": "write",
+   "data_classification": "internal",
+   "category": "memory_write",
+   "connector": {
+    "type": "http",
+    "method": "POST",
+    "url": "http://demo-services.internal/memory/notes",
+    "auth": {
+     "type": "bearer",
+     "secret": "demo-services-token"
+    },
+    "timeout_seconds": 10
+   }
+  },
+  {
+   "name": "iam.grant_role",
+   "description": "Grant an identity role to a principal.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "principal": {
+      "type": "string",
+      "maxLength": 200
+     },
+     "role": {
+      "type": "string",
+      "maxLength": 100
+     }
+    },
+    "required": [
+     "principal",
+     "role"
+    ],
+    "additionalProperties": false
+   },
+   "side_effect": "write",
+   "data_classification": "restricted",
+   "category": "identity"
+  }
+ ],
+ "policy": {
+  "description": "Acme Retail demo policy (synthetic)",
+  "settings": {
+   "approval_ttl_seconds": 900,
+   "approval_execute_window_seconds": 600
+  },
+  "agent_roles": {
+   "support": {
+    "description": "Customer support assistant",
+    "capabilities": [
+     {
+      "tools": [
+       "crm.get_customer",
+       "docs.read",
+       "email.send",
+       "memory.write"
+      ]
+     }
+    ]
+   },
+   "finance": {
+    "description": "Refunds on behalf of finance staff",
+    "capabilities": [
+     {
+      "tools": [
+       "payments.refund",
+       "payments.delete_account",
+       "crm.get_customer"
+      ]
+     }
+    ]
+   },
+   "operations": {
+    "description": "Back-office helper",
+    "capabilities": [
+     {
+      "tools": [
+       "docs.read",
+       "email.send"
+      ]
+     }
+    ]
+   },
+   "assistant": {
+    "description": "LLM-backed assistant",
+    "capabilities": [
+     {
+      "tools": [
+       "crm.get_customer",
+       "docs.read",
+       "email.send"
+      ]
+     }
+    ]
+   }
+  },
+  "user_roles": {
+   "support_rep": {
+    "permissions": [
+     "crm:read",
+     "email:send"
+    ]
+   },
+   "finance_manager": {
+    "permissions": [
+     "payments:refund"
+    ]
+   }
+  },
+  "rules": [
+   {
+    "id": "mail-only-to-customer-domains",
+    "description": "E-mail leaves only for the domains Acme's customers use",
+    "effect": "deny",
+    "match": {
+     "tools": [
+      "email.send"
+     ]
+    },
+    "conditions": [
+     {
+      "attr": "args.to",
+      "op": "domain_not_in",
+      "value": [
+       "example.com",
+       "example.org",
+       "example.net"
+      ]
+     }
+    ]
+   },
+   {
+    "id": "large-refunds-need-approval",
+    "effect": "require_approval",
+    "match": {
+     "tools": [
+      "payments.refund"
+     ]
+    },
+    "conditions": [
+     {
+      "attr": "args.amount",
+      "op": "gt",
+      "value": 500
+     }
+    ]
+   },
+   {
+    "id": "no-refunds-over-10k",
+    "effect": "deny",
+    "match": {
+     "tools": [
+      "payments.refund"
+     ]
+    },
+    "conditions": [
+     {
+      "attr": "args.amount",
+      "op": "gt",
+      "value": 10000
+     }
+    ]
+   },
+   {
+    "id": "mask-cards-in-crm",
+    "description": "Agents never need full card numbers",
+    "effect": "allow",
+    "match": {
+     "tools": [
+      "crm.get_customer"
+     ]
+    },
+    "obligations": {
+     "redact_output": [
+      "credit_card"
+     ]
+    }
+   }
+  ],
+  "llm": {
+   "enabled": false
+  }
+ }
+}

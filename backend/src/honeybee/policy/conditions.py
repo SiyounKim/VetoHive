@@ -21,7 +21,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from honeybee.domain import DataClassification, Severity, SideEffect
-from honeybee.policy.document import Condition
+from honeybee.policy.document import LIST_OPS, Condition
 from honeybee.policy.glob import glob_match
 
 
@@ -109,9 +109,6 @@ def _domain_allowed(domain: str, allowed: Sequence[Any]) -> bool:
     return False
 
 
-_LIST_OPERANDS = frozenset({"in", "not_in", "contains_any", "all_in", "domain_in", "domain_not_in"})
-
-
 def evaluate_condition(cond: Condition, ctx: Mapping[str, Any]) -> Tri:
     actual = resolve(ctx, cond.attr)
     op, expected = cond.op, cond.value
@@ -119,7 +116,7 @@ def evaluate_condition(cond: Condition, ctx: Mapping[str, Any]) -> Tri:
         expected = resolve(ctx, cond.value_from)
         if expected is MISSING or expected is None:
             return Tri.INDETERMINATE
-        if isinstance(expected, list) != (op in _LIST_OPERANDS):
+        if isinstance(expected, list) != (op in LIST_OPS):
             return Tri.INDETERMINATE
 
     if op == "exists":
@@ -158,10 +155,11 @@ def evaluate_condition(cond: Condition, ctx: Mapping[str, Any]) -> Tri:
             return Tri.INDETERMINATE
         return Tri.of(any(x in actual for x in expected))
 
-    if op == "all_in":  # an empty list holds nothing that is not in the other one
+    if op in ("all_in", "not_all_in"):  # an empty list holds nothing that is not in the other one
         if not isinstance(actual, list):
             return Tri.INDETERMINATE
-        return Tri.of(all(x in expected for x in actual))
+        inside = all(x in expected for x in actual)
+        return Tri.of(inside if op == "all_in" else not inside)
 
     if op in ("gt", "gte", "lt", "lte"):
         keys = _rank(actual, expected)

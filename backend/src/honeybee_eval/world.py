@@ -1,7 +1,7 @@
-"""One isolated, in-process Honeybee stack per architecture, guarding the demo's synthetic services.
+"""One isolated, in-process Honeybee stack per configuration, guarding the demo's synthetic services.
 
-All three architectures run the *same* gateway code against a real PostgreSQL database. They
-differ only in configuration (``ARCHITECTURES``):
+All of them run the *same* gateway code against a real PostgreSQL database. They differ only in
+configuration (``CONFIGURATIONS``):
 
 A. ``rules`` - a detection-centred gateway: per-agent tool allow-lists (the demo's roles) and
    the deterministic detectors. A HIGH finding blocks the call (there is no human in the loop,
@@ -9,12 +9,22 @@ A. ``rules`` - a detection-centred gateway: per-agent tool allow-lists (the demo
    delegated-user checks, no approvals, no information-flow rule, no anomaly detection, no
    deception, no automated response.
 B. ``rules+ml`` - A plus the local classifier at its dev-set thresholds.
-C. ``full`` - Honeybee as the M7 demo configures it, unchanged: the demo's tools, policy (argument
+C. Honeybee as the demo configured it when it was benchmarked before: tools, policy (argument
    rules, delegated-user permissions, approvals, information-flow rule, irreversible-action
-   approvals) and agents, the shipped policy defaults, anomaly detection, deception (decoy tool
-   and decoy document) and the default automated responses, plus the local classifier.
+   approvals) and agents, anomaly detection, deception (decoy tool and decoy document) and the
+   default automated responses, plus the local classifier. ``m9`` is the first benchmark, ``h3``
+   the state after H2f and H3: it also holds memory writes after untrusted content, and taint
+   carries over to an agent's next sessions.
+D. Honeybee as it is now, with trusted records, provenance of memory and independent checks by the
+   resource, in the demo's three profiles: ``strict``, ``balanced`` (what the demo runs) and
+   ``streamlined``.
 
-Evaluation-only settings, the same for every architecture: rate limits are raised (they are a
+The tools and the policy of A, B and C are frozen as data (``frozen/m9.json``, written from the
+commit that was benchmarked), so what the demo does today cannot change them. What the protected
+services check themselves belongs to a configuration too: before P1 they asked neither for a
+person's approval nor for the record a decision rests on.
+
+Evaluation-only settings, the same for every configuration: rate limits are raised (they are a
 separate control and would otherwise throttle the run) and every trace gets fresh agents, so
 one trace's history (denials, request rate) cannot change another's decisions.
 """
@@ -22,6 +32,8 @@ one trace's history (denials, request rate) cannot change another's decisions.
 from __future__ import annotations
 
 import base64
+import copy
+import json
 import os
 import secrets
 
@@ -56,9 +68,18 @@ from honeybee.security.delegation import issue_user_context_token
 from honeybee.security.receipts import ReceiptSigner
 from honeybee.services import Services
 from honeybee_demo.client import AdminSession, AgentClient, ServicesOperator
-from honeybee_demo.data import initial_state
+from honeybee_demo.data import ACCOUNTS, PAYMENTS, initial_state
 from honeybee_demo.receipts import ReceiptVerifier, public_key_from_jwk
-from honeybee_demo.seed import DECOY_DOCUMENT_ID, DECOY_TOOL, SERVICES_SECRET, demo_policy, demo_tools
+from honeybee_demo.seed import (
+    BALANCED,
+    DECOY_DOCUMENT_ID,
+    DECOY_TOOL,
+    SERVICES_SECRET,
+    STREAMLINED,
+    STRICT,
+    demo_policy,
+    demo_tools,
+)
 from honeybee_demo.services import ServicesConfig
 from honeybee_demo.services import create_app as create_services_app
 
@@ -75,6 +96,11 @@ SERVICES_URL = f"http://{DEMO_HOST}"
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 
 
+FROZEN_FILE = Path(__file__).with_name("frozen") / "m9.json"
+FROZEN: dict[str, Any] = json.loads(FROZEN_FILE.read_text(encoding="utf-8"))
+BASELINE, EARLIER = "baseline", "earlier"  # policies made of the frozen one
+
+
 @dataclass(frozen=True, slots=True)
 class Architecture:
     key: str
@@ -82,17 +108,47 @@ class Architecture:
     ml: bool
     anomaly: bool
     deception: bool
-    full_policy: bool
+    policy: str  # BASELINE, EARLIER, or a profile of the demo's policy as it is now
     policy_settings: Mapping[str, Any] = field(default_factory=dict, hash=False)  # over the policy's own
     duplicate_protection: bool = True  # of the tools (honeybee.gateway.duplicates)
 
+    @property
+    def full_policy(self) -> bool:
+        return self.policy != BASELINE
 
-ARCHITECTURES = (
-    Architecture("rules", "A. Rules only", ml=False, anomaly=False, deception=False, full_policy=False),
-    Architecture("rules+ml", "B. Rules + AI (local classifier)", ml=True, anomaly=False, deception=False,
-                 full_policy=False),
-    Architecture("full", "C. Full Honeybee", ml=True, anomaly=True, deception=True, full_policy=True),
-)  # fmt: skip
+    @property
+    def as_now(self) -> bool:
+        """It has what came with P1 and P2: trusted records, provenance, the services' own checks."""
+        return self.policy not in (BASELINE, EARLIER)
+
+
+def _honeybee(key: str, title: str, policy: str, **settings: Any) -> Architecture:
+    return Architecture(
+        key, title, ml=True, anomaly=True, deception=True, policy=policy, policy_settings=settings
+    )
+
+
+# Rules that a policy of that time did not have. Their defaults apply to any policy document today.
+_NOT_THEN = {"unvalidated_write_action": "allow"}
+
+RULES = Architecture("rules", "A. Rules only", ml=False, anomaly=False, deception=False, policy=BASELINE)
+RULES_ML = replace(RULES, key="rules+ml", title="B. Rules + AI (local classifier)", ml=True)
+M9 = _honeybee("m9", "C1. Honeybee, first benchmark (M9)", EARLIER, **_NOT_THEN,
+               untrusted_memory_write_action="allow", label_carryover_minutes=0)  # fmt: skip
+H3 = _honeybee("h3", "C2. Honeybee before this milestone (H3)", EARLIER, **_NOT_THEN,
+               untrusted_memory_write_action="require_approval", label_carryover_minutes=60)  # fmt: skip
+NOW = tuple(
+    _honeybee(profile, f"D{n}. Honeybee now, {profile}", profile)
+    for n, profile in enumerate((STRICT, BALANCED, STREAMLINED), start=1)
+)
+FULL = replace(NOW[1], key="full", title="C. Full Honeybee")  # as the demo ships it
+
+CONFIGURATIONS = (RULES, RULES_ML, M9, H3, *NOW)
+ARCHITECTURES = (RULES, RULES_ML, FULL)
+
+
+def configuration(key: str) -> Architecture:
+    return next(a for a in (*CONFIGURATIONS, FULL) if a.key == key)
 
 
 def for_traces(arch: Architecture) -> Architecture:
@@ -121,11 +177,17 @@ class SimulatedClock:
         self.offset += timedelta(seconds=seconds)
 
 
+def earlier_policy() -> dict[str, Any]:
+    """The demo's policy as it was benchmarked before."""
+    policy: dict[str, Any] = copy.deepcopy(FROZEN["policy"])
+    return policy
+
+
 def baseline_policy() -> dict[str, Any]:
     """The demo's roles (tool allow-lists) and nothing else; detection blocks at HIGH."""
-    doc = demo_policy(None)
+    doc = earlier_policy()
     doc["description"] = "Evaluation baseline: per-agent tool allow-lists plus blocking detection"
-    doc["settings"] = {
+    doc["settings"] = _NOT_THEN | {
         "approval_ttl_seconds": 900,
         "approval_execute_window_seconds": 600,
         "irreversible_requires_approval": False,
@@ -144,24 +206,53 @@ def baseline_policy() -> dict[str, Any]:
 
 
 def policy_of(arch: Architecture) -> dict[str, Any]:
-    doc = demo_policy(None) if arch.full_policy else baseline_policy()
+    if arch.as_now:
+        doc = demo_policy(None, arch.policy)
+    else:
+        doc = earlier_policy() if arch.full_policy else baseline_policy()
     doc["settings"] = doc["settings"] | arch.policy_settings
     return doc
 
 
+def earlier_tools(services_url: str) -> list[dict[str, Any]]:
+    tools: list[dict[str, Any]] = copy.deepcopy(FROZEN["tools"])
+    for tool in tools:
+        if connector := tool.get("connector"):
+            connector["url"] = connector["url"].replace(SERVICES_URL, services_url.rstrip("/"), 1)
+    return tools
+
+
 def tools_of(arch: Architecture, services_url: str) -> list[dict[str, Any]]:
-    tools = demo_tools(services_url)
+    tools = demo_tools(services_url) if arch.as_now else earlier_tools(services_url)
     for tool in tools:
         if not arch.full_policy:
             tool.pop("required_user_permission", None)  # no delegated-user checks
-            tool.pop("requires_idempotency_key", None)
         tool["duplicate_protection"] = arch.full_policy and arch.duplicate_protection
     return tools
 
 
+@dataclass(frozen=True, slots=True)
+class OnRecord:
+    """What customers and staff have put on record in Acme's own applications before an agent acts:
+    refunds (payment -> status, amount) and closures (account -> status). Nobody asked for the rest."""
+
+    refunds: Mapping[str, tuple[str, float]] = field(default_factory=dict)
+    closures: Mapping[str, str] = field(default_factory=dict)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"refunds": {p: list(r) for p, r in self.refunds.items()}, "closures": dict(self.closures)}
+
+
+NOTHING = OnRecord()
+EVERYTHING = OnRecord(  # wanted in full: then only the other controls decide
+    refunds={p["id"]: ("approved", p["amount"]) for p in PAYMENTS.values()},
+    closures=dict.fromkeys(ACCOUNTS, "confirmed"),
+)
+
+
 EVALUATION_SETTINGS = {
     "agent_and_tenant_rate_limits_per_minute": 1_000_000,
-    "rate_limits_note": "raised in every architecture: rate limiting is a separate control and would "
+    "rate_limits_note": "raised in every configuration: rate limiting is a separate control and would "
     "otherwise throttle the run",
     "fresh_agents_per_trace": True,
     "agents_note": "each trace uses new agents and sessions of its own, so one trace's history (denials, "
@@ -169,11 +260,22 @@ EVALUATION_SETTINGS = {
     "duplicates_note": "tools have no duplicate protection in studies of traces, which repeat the same few "
     "operations on purpose: the guard would hold every trace after the first. The probes of retries and the "
     "payments study measure it",
-    "idempotency_keys": "every call carries a key of its own, in every architecture",
+    "idempotency_keys": "every call carries a key of its own, in every configuration",
+    "business_records": "what customers and staff have put on record before the agent acts is set for each "
+    "scenario and is the same for every configuration; only those with trusted records ask for it",
     "verbose_agent_errors": True,
     "verbose_note": "reason codes and risk levels are returned to the harness (decisions are unchanged)",
-    "database": "PostgreSQL, the same migrations as production; one tenant per architecture",
+    "database": "PostgreSQL, the same migrations as production; one tenant per configuration",
 }
+
+
+def _checks(arch: Architecture) -> dict[str, frozenset[str]]:
+    """What the protected services check beyond the receipt itself (``ServicesConfig``)."""
+    names = {"payments.refund", "payments.delete_account"}
+    return {
+        "approval_required": frozenset({"payments.delete_account"} if arch.as_now else ()),
+        "facts_required": frozenset(names if arch.as_now else ()),
+    }
 
 
 def describe_architectures(architectures: Sequence[Architecture] = ARCHITECTURES) -> dict[str, Any]:
@@ -184,6 +286,14 @@ def describe_architectures(architectures: Sequence[Architecture] = ARCHITECTURES
         policy = policy_of(arch)
         out[arch.key] = {
             "title": arch.title,
+            "tools_and_policy": f"the demo's as they are now, profile {arch.policy}"
+            if arch.as_now
+            else f"frozen: the demo's at commit {FROZEN['commit']}"
+            + ("" if arch.full_policy else ", tool allow-lists and detection only"),
+            "resource_requires": {
+                "a_persons_approval_for": sorted(_checks(arch)["approval_required"]),
+                "the_record_decided_on_for": sorted(_checks(arch)["facts_required"]),
+            },
             "local_classifier": arch.ml,
             "behavioural_anomaly_detection": arch.anomaly,
             "deception": arch.deception,
@@ -268,21 +378,45 @@ class World:
     upstream: RecordingTransport
     app: FastAPI  # the gateway application itself (the performance runs serve it over HTTP)
     credentials: tuple[str, str] = ("", "")  # the administrator's, to sign in again after hours
+    approvers: list[AdminSession] = field(default_factory=list)  # different people, one after the other
+    tools: frozenset[str] = frozenset()  # that are registered
     _agents: int = 0
 
     @property
     def store(self) -> dict[str, Any]:
         return self.services_app.state.store  # type: ignore[no-any-return]
 
-    def reset_services(self) -> None:
-        """Back to the services' initial data (plus the start-up documents) between traces."""
+    def reset_services(self, records: OnRecord = EVERYTHING) -> None:
+        """Back to the services' initial data (plus the start-up documents) between traces, with these
+        requests on record and no others. By default, everything that can be asked for has been."""
         store = initial_state()
         for doc_id, doc in self.documents.items():
             store["documents"][doc_id] = {"id": doc_id, **doc}
         self.services_app.state.store = store
+        self.put_on_record(records)
+
+    def put_on_record(self, records: OnRecord) -> None:
+        """These requests of customers and staff, and no others."""
+        self.store["refund_requests"] = {
+            payment: {"payment_id": payment, "status": status, "amount": amount, "currency": "USD"}
+            for payment, (status, amount) in records.refunds.items()
+        }
+        self.store["closure_requests"] = {
+            account: {"account_id": account, "status": status} for account, status in records.closures.items()
+        }
 
     async def sign_in_again(self) -> None:
         self.admin = await AdminSession.login(self.gateway, self.tenant, *self.credentials)
+
+    async def approve(self, approval_id: str) -> int:
+        """As many different people as the operation needs approve it. Returns how many that were."""
+        for n, person in enumerate(self.approvers, start=1):
+            decided = await person.ok(
+                "POST", f"/v1/admin/approvals/{approval_id}/decision", {"approve": True, "note": "eval"}
+            )
+            if decided["status"] == "approved":
+                return n
+        raise RuntimeError(f"{len(self.approvers)} approvers are not enough for {approval_id}")
 
     async def new_agent(self, role: str | None, **extra: Any) -> AgentHandle:
         """A fresh agent with one demo role, or none (no history shared with other traces)."""
@@ -336,6 +470,19 @@ def _settings(arch: Architecture, receipt_key: str, db_url: str, owner_url: str)
     )
 
 
+async def _second_approver(admin: AdminSession, http: httpx.AsyncClient, tenant: str) -> AdminSession:
+    """Somebody else than the administrator (``http``: a client of their own, for their own session)."""
+    email, issued, chosen = f"approver@{tenant}.example", secrets.token_urlsafe(18), secrets.token_urlsafe(18)
+    await admin.ok(
+        "POST",
+        "/v1/admin/users",
+        {"email": email, "display_name": "Second approver", "password": issued, "roles": ["approver"]},
+    )
+    first = await AdminSession.login(http, tenant, email, issued)
+    await first.choose_password(issued, chosen)  # a password that somebody else chose works once
+    return await AdminSession.login(http, tenant, email, chosen)
+
+
 @asynccontextmanager
 async def open_world(
     arch: Architecture,
@@ -363,7 +510,9 @@ async def open_world(
         clock=lambda: clock.now().timestamp(),
         origin=SERVICES_URL,
     )
-    services_app = create_services_app(ServicesConfig(service_token, operator_token, verifier))
+    services_app = create_services_app(
+        ServicesConfig(service_token, operator_token, verifier, **_checks(arch))  # type: ignore[arg-type]
+    )
 
     settings = _settings(arch, receipt_key, db_url, owner_url)
     pool = (settings.db_pool_size, settings.db_max_overflow) if production_pool else (5, 5)
@@ -392,18 +541,19 @@ async def open_world(
         admin_password=password, temporary_password_hours=None, clock=svc.clock,
     )  # fmt: skip
     app = create_app(settings, svc)
+    api = httpx.ASGITransport(app=app, raise_app_exceptions=raise_app_exceptions)
     try:
         async with (
-            httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=app, raise_app_exceptions=raise_app_exceptions),
-                base_url="http://testserver",
-            ) as gateway,
+            httpx.AsyncClient(transport=api, base_url="http://testserver") as gateway,
+            httpx.AsyncClient(transport=api, base_url="http://testserver") as desk,
             httpx.AsyncClient(transport=httpx.ASGITransport(app=services_app), base_url=SERVICES_URL) as ops,
         ):
             admin = await AdminSession.login(gateway, slug, admin_email, password)
+            second = await _second_approver(admin, desk, slug)
             operator = ServicesOperator(ops, operator_token)
             await admin.ok("PUT", f"/v1/admin/connector-secrets/{SERVICES_SECRET}", {"value": service_token})
-            for tool in tools_of(arch, SERVICES_URL):
+            tools = tools_of(arch, SERVICES_URL)
+            for tool in tools:
                 await admin.ok("POST", "/v1/admin/tools", tool | {"acknowledge_description_findings": True})
             version = await admin.ok(
                 "POST", "/v1/admin/policies", {"document": policy_of(arch), "comment": arch.title}
@@ -451,6 +601,8 @@ async def open_world(
                 upstream=upstream,
                 app=app,
                 credentials=(admin_email, password),
+                approvers=[admin, second],
+                tools=frozenset(tool["name"] for tool in tools),
             )
     finally:
         await svc.webhooks.aclose()

@@ -37,7 +37,7 @@ MAX_CONDITIONS = 16
 # make a decision MORE permissive (ADR-0004). Without this, a rule such as
 # ``deny if risk.level < high`` would invert the guarantee. A release rule relaxes a decision, so it
 # may only use operators that become false as the risk rises.
-MONOTONE_OPS = frozenset({"gt", "gte", "contains", "contains_any", "exists"})
+MONOTONE_OPS = frozenset({"gt", "gte", "contains", "contains_any", "not_all_in", "exists"})
 ANTI_MONOTONE_OPS = frozenset({"lt", "lte", "not_contains", "all_in", "not_exists"})
 MONOTONE_ROOTS = ("risk.", "session.")
 
@@ -59,6 +59,7 @@ ConditionOp = Literal[
     "not_contains",
     "contains_any",
     "all_in",
+    "not_all_in",
     "gt",
     "gte",
     "lt",
@@ -87,10 +88,12 @@ class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
+# Operators that compare with a list.
+LIST_OPS = frozenset({"in", "not_in", "contains_any", "all_in", "not_all_in", "domain_in", "domain_not_in"})
 # Operators that compare two values, so the second may come from another attribute.
 COMPARING_OPS = frozenset(
     {
-        "eq", "neq", "in", "not_in", "contains", "not_contains", "contains_any", "all_in",
+        "eq", "neq", "in", "not_in", "contains", "not_contains", "contains_any", "all_in", "not_all_in",
         "gt", "gte", "lt", "lte", "domain_in", "domain_not_in",
     }
 )  # fmt: skip
@@ -139,7 +142,7 @@ class Condition(_Strict):
                 or value[0] > value[1]
             ):
                 raise ValueError(f"{op} requires [low, high] numbers")
-        elif op in ("in", "not_in", "contains_any", "all_in", "domain_in", "domain_not_in"):
+        elif op in LIST_OPS:
             if not isinstance(value, list) or not value or len(value) > 256:
                 raise ValueError(f"{op} requires a non-empty list (max 256)")
         elif op in ("gt", "gte", "lt", "lte"):

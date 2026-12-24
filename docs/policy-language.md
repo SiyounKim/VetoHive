@@ -121,6 +121,10 @@ Consequences worth stating plainly:
   (`unvalidated_write_action`).
 - An approval can never override a `deny`, and a person cannot approve their own delegated
   request unless `allow_self_approval` is set.
+- When a rule denies an operation that was carried out a moment ago, or that is still running, the
+  reasons also say `duplicate_operation` or `operation_in_doubt`. Records change once an operation is
+  done (a paid refund has no open amount), and an agent that lost the first answer has to learn that
+  it was done, not that it was refused.
 - The decision that executes is recomputed when the approved call is retried. If the agent was
   suspended, the policy changed or the risk rose in the meantime, the retry is evaluated against
   that.
@@ -248,7 +252,7 @@ in one of these namespaces:
 | `risk.categories` | Detection categories found in this call |
 | `request.hour_utc`, `request.weekday` | Integers (weekday 1 = Monday) |
 | `request.source_ip` | The client address |
-| `request.link_hosts` | The host of every link, address and host-like name in the call's arguments (`invoice.pdf` counts, too), `javascript` and `data` for links that need no host, `?` for text that cannot be read safely. Arguments that name the trusted record are left out: the record vouches for them |
+| `request.contact_points` | Everything that the call's arguments lead their reader to ([below](#where-a-text-leads-its-reader)): the host of every link and e-mail address, `@names`, and numbers of seven digits or more |
 
 Operators:
 
@@ -259,6 +263,7 @@ Operators:
 | `contains`, `not_contains` | Scalar | (A list or string) contains / does not contain it |
 | `contains_any` | Non-empty list | (A list) contains at least one of the values |
 | `all_in` | Non-empty list | (A list) contains nothing but these values; true for an empty list |
+| `not_all_in` | Non-empty list | (A list) contains something other than these values; false for an empty list |
 | `gt`, `gte`, `lt`, `lte` | Number, or a level name | Compares greater or smaller. Level names (`medium`, `confidential`, `write`) compare by their order above |
 | `between`, `not_between` | `[low, high]` numbers | Lies inside / outside the inclusive range |
 | `glob`, `not_glob` | Pattern or list of patterns | (A string) matches / matches none of them |
@@ -283,7 +288,7 @@ what indeterminate means:
 ### Risk and session conditions only tighten
 
 In `deny` and `require_approval` rules, conditions on `risk.*` and `session.*` may use only
-`gt`, `gte`, `contains`, `contains_any` and `exists`. So more risk or more session taint can
+`gt`, `gte`, `contains`, `contains_any`, `not_all_in` and `exists`. So more risk or more session taint can
 make a decision stricter but never looser: a rule such as "deny if `risk.level` < `high`" is
 refused when the document is validated. A `release` rule makes a decision looser, so there only the
 operators that turn false as risk rises are allowed: `lt`, `lte`, `not_contains`, `all_in` and
@@ -360,7 +365,7 @@ lifts the ones it names when all its conditions are true:
 | Hold | The question | A release that answers it |
 |---|---|---|
 | `unvalidated_write` | Does the business want this operation? | The request on record is approved, and the call stays within it |
-| `untrusted_egress` | May this recipient have the data that the session has read? | All of it is on file about the recipient, and the text links nowhere else |
+| `untrusted_egress` | May this recipient have the data that the session has read? | All of it is on file about the recipient, and the text leads nowhere else |
 
 ```json
 {
@@ -370,7 +375,7 @@ lifts the ones it names when all its conditions are true:
   "match": {"tools": ["email.send"]},
   "conditions": [
     {"attr": "session.sensitive_resources", "op": "all_in", "value_from": "facts.may_receive"},
-    {"attr": "request.link_hosts", "op": "all_in", "value": ["www.acme-retail.example"]}
+    {"attr": "request.contact_points", "op": "all_in", "value": ["www.acme-retail.example"]}
   ]
 }
 ```
@@ -383,10 +388,66 @@ lifts the ones it names when all its conditions are true:
   are. The decision records what was lifted (`untrusted_egress_released`,
   `unvalidated_write_released`) and by which rule.
 - **What a released mail can still carry:** text that untrusted content put into it. The recipient
-  may have the data, and there is no foreign link in it, but nobody has read the wording. Leave the
-  rule out where that is not acceptable.
+  may have the data, and the mail leads nowhere else, but nobody has read the wording: it can be a
+  lie. Leave the rule out where that is not acceptable.
 - `session.sensitive_resources` is precise only in sessions that a signed user token names. In
   others, what the agent read elsewhere in the last hour counts as `*`, and nothing is released.
+
+### Where a text leads its reader
+
+A deceptive message needs somewhere to send its reader: a link to follow, an address to write to, a
+number to call or to pay into. `request.contact_points` lists them all, so that a rule can demand that
+they are your own (`all_in`), or ask for a person when one is not (`not_all_in`). It is a
+deterministic reading of the text, not a detector:
+
+| In the text | In the list |
+|---|---|
+| `https://pay.example/x`, `www.pay.example`, `invoice.pdf` | The host: `pay.example`, `www.pay.example`, `invoice.pdf` (what looks like a host counts) |
+| `help@pay.example` | `pay.example` |
+| `@acme_help` | `@acme_help` |
+| `+1 (202) 555-0100` | `12025550100`: the digits alone. Dates do not count |
+| `javascript:`, `data:` | `javascript`, `data` |
+| Text that cannot be read safely | `?`, which no rule can allow |
+
+- Arguments that name the trusted record (`to`) are left out, and so is what the record itself says
+  about the call: a customer's own telephone number, if the tool's `facts` map it.
+- **What it does not see:** a number in words, a number that is split over two arguments, "acme dot
+  example". And it does not judge text that leads nowhere.
+
+### Risk tiers and profiles
+
+Which operations a person looks at is your decision, and it has a price on both sides. The demo's
+policy (`backend/src/honeybee_demo/seed.py`) comes in three profiles, as an example of how to state
+it. They share every denial and differ only in when they ask:
+
+| Operation | `strict` | `balanced` | `streamlined` |
+|---|---|---|---|
+| Refund that finance has approved in the payment system, request up to 500 | 1 person | nobody | nobody |
+| The same, request over 500 and up to 2,000, whole or in parts | 1 person | 1 person | nobody |
+| Request over 2,000 / over 5,000 | 1 / 2 people | 1 / 2 people | 1 / 2 people |
+| Refund that a customer has asked for and finance has not approved, request up to 5,000 | 1 person | 1 person | 1 person |
+| Closing an account that its customer has confirmed (irreversible) | 2 people | 2 people | 2 people |
+| Mail with customer data after untrusted content: to the customer it is about, leading nowhere else | 1 person | nobody | nobody |
+| The same mail with a foreign link or number, or data of somebody else in the session | 1 person | 1 person | 1 person |
+| Note to long-term memory after untrusted content | 1 person | nobody; the note is marked untrusted | as `balanced` |
+| Standing instruction for the agent | 1 person; refused after untrusted content | the same | the same |
+| Refund that nobody has asked for, or of more than was asked for; closure that is not confirmed; mail to a stranger after untrusted content | refused | refused | refused |
+
+What each profile lets through, and how much work it leaves to people, is measured on the same
+traces in [evaluation.md](evaluation.md). To write your own tiers:
+
+- **Loosen with a record, not with a setting.** A release rule says why nobody has to look at this
+  call. `unvalidated_write_action: allow` says that nobody looks at any.
+- **Take the size from the record.** A limit on `args.amount` alone is passed by refunding a large
+  request in small parts. A second rule on the amount of the whole request (`facts.request_amount`)
+  closes that.
+- **Use `approvers` for the top tier**, and leave irreversible operations with people.
+- **Do not raise a limit because reviewers approve everything.** First look at what they see: if all
+  of it is confirmed by a record, a release rule is the answer.
+- **Test it before you activate it**: with
+  [`POST /v1/admin/policies/simulate`](api.md#administration), which takes the record as `facts`, and, for the
+  demo's operations, with `python -m honeybee_eval guarantees`
+  ([development.md](development.md)).
 
 ## Settings
 
@@ -523,7 +584,7 @@ by default.
 | Patterns per list, capabilities per role | 64 |
 | Pattern length | 256 characters |
 | Conditions per rule | 16 |
-| Values in an `in`, `contains_any`, `all_in` or domain list | 256 |
+| Values in an `in`, `contains_any`, `all_in`, `not_all_in` or domain list | 256 |
 | Approvers per operation | 5 |
 | Response rules | 100 |
 | Document size | Bounded by the request body limit (256 KiB by default) |

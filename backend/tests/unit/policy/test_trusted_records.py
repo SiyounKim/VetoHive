@@ -15,6 +15,7 @@ from honeybee.policy import (
     CarriedFacts,
     CompiledPolicy,
     DecisionResult,
+    EarlierCallFacts,
     PolicyInput,
     RiskFacts,
     SessionFacts,
@@ -95,6 +96,23 @@ def test_what_the_record_does_not_confirm_does_not_run(
     assert outcome(refund(amount, facts)) == expected
 
 
+@pytest.mark.parametrize(
+    ("outcome_open", "code"), [(False, "duplicate_operation"), (True, "operation_in_doubt")]
+)
+def test_whoever_repeats_an_operation_hears_what_became_of_it(outcome_open: bool, code: str) -> None:
+    """The record has no open amount any more because the refund was made. Without that reason, an agent
+    would take the refusal for an answer about its first call."""
+    earlier = EarlierCallFacts(outcome_open=outcome_open, at=later(minutes=-5))
+    again = replace(refund(100.01), earlier_call=earlier)
+    r = evaluate(again, REFUNDS)
+    assert (r.decision, r.reason_codes) == (Decision.DENY, ["policy_rule_deny", code])
+    assert {reason.effect for reason in r.reasons} == {Decision.DENY}
+    # Nothing was done before: the rule alone answers, also for a call that lacks its key.
+    keyed = replace(TOOLS["billing.refund"], requires_idempotency_key=True)
+    first = replace(refund(100.01), tool=keyed, has_idempotency_key=False)
+    assert outcome(first) == (Decision.DENY, ["policy_rule_deny"])
+
+
 def test_the_agents_own_words_release_nothing() -> None:
     """The record says what counts, not an argument that looks like it."""
     x = inp("billing.refund", args={"amount": 100, "status": "approved"}, facts=REQUESTED)
@@ -170,7 +188,7 @@ OWN_DATA = rule(
     "release",
     "email.send",
     {"attr": "session.sensitive_resources", "op": "all_in", "value_from": "facts.may_receive"},
-    {"attr": "request.link_hosts", "op": "all_in", "value": ["acme.example"]},
+    {"attr": "request.contact_points", "op": "all_in", "value": ["acme.example"]},
     {"attr": "session.labels", "op": "not_contains", "value": "injection_observed"},
     releases=["untrusted_egress"],
 )
@@ -181,7 +199,7 @@ HAS_READ_ADA = SessionFacts(UNTRUSTED, CONFIDENTIAL, resources={"customer:c-1": 
 
 def mail(session: SessionFacts = HAS_READ_ADA, facts: TrustedFacts | None = ADA, **kw: Any) -> DecisionResult:
     x = inp("email.send", args={"to": "ada@example.com"}, session=session, facts=facts)
-    return evaluate(replace(x, **{"link_hosts": frozenset({"acme.example"}), **kw}), MAIL)
+    return evaluate(replace(x, **{"contact_points": frozenset({"acme.example"}), **kw}), MAIL)
 
 
 def test_an_answer_with_the_recipients_own_data_is_released() -> None:
@@ -214,13 +232,30 @@ def test_what_is_not_sensitive_does_not_count_as_somebody_elses_data() -> None:
     assert mail(replace(HAS_READ_ADA, resources=more)).decision == Decision.ALLOW
 
 
-@pytest.mark.parametrize(
-    "links", [frozenset({"acme.example", "evil.example"}), frozenset({"?"}), None], ids=str
-)
-def test_a_link_elsewhere_or_unread_links_keep_the_mail_back(links: frozenset[str] | None) -> None:
-    r = mail(link_hosts=links)
+ELSEWHERE = [frozenset({"acme.example", "evil.example"}), frozenset({"12025550199"}), frozenset({"?"}), None]
+
+
+@pytest.mark.parametrize("points", ELSEWHERE, ids=str)
+def test_mail_that_leads_elsewhere_or_was_not_read_is_kept_back(points: frozenset[str] | None) -> None:
+    r = mail(contact_points=points)
     assert (r.decision, r.reason_codes) == HELD
-    assert mail(link_hosts=frozenset()).decision == Decision.ALLOW
+    assert mail(contact_points=frozenset()).decision == Decision.ALLOW
+
+
+@pytest.mark.parametrize("points", ELSEWHERE, ids=str)
+def test_a_rule_asks_for_a_person_where_mail_leads_elsewhere(points: frozenset[str] | None) -> None:
+    """Also without any data in the session that has to be kept."""
+    leads_elsewhere = rule(
+        "require_approval",
+        "email.send",
+        {"attr": "session.labels", "op": "contains", "value": "untrusted_content"},
+        {"attr": "request.contact_points", "op": "not_all_in", "value": ["acme.example"]},
+    )
+    p = policy(rules=[leads_elsewhere])
+    x = inp("email.send", args={"to": "ada@example.com"}, session=SessionFacts(UNTRUSTED))
+    assert evaluate(replace(x, contact_points=points), p).decision == Decision.REQUIRE_APPROVAL
+    assert evaluate(replace(x, contact_points=frozenset({"acme.example"})), p).decision == Decision.ALLOW
+    assert evaluate(replace(x, contact_points=points, session=SessionFacts()), p).decision == Decision.ALLOW
 
 
 def test_a_recipient_without_a_record_receives_nothing() -> None:

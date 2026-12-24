@@ -67,7 +67,7 @@ from honeybee.gateway import duplicates, idempotency, provenance, trusted
 from honeybee.gateway.connectors import Answer, ConnectorError, ExecutionContext, unusable_in_url
 from honeybee.gateway.credentials import secret_resolver
 from honeybee.gateway.idempotency import BoundCall
-from honeybee.gateway.links import hosts_in
+from honeybee.gateway.links import contact_points
 from honeybee.gateway.outcomes import (
     NOT_RECORDED,
     SEND_WITHIN,
@@ -176,7 +176,7 @@ class _Loaded:
     session_signed: bool  # named by the user token's ``sid``, not by the agent
     bound: BoundCall | None = None  # the call this request's idempotency key is bound to
     question: _Question | None = None
-    reads_links: bool = False  # some rule asks where the links in the arguments lead
+    reads_contacts: bool = False  # some rule asks where the arguments lead their reader
     vouched: frozenset[str] = frozenset()  # the arguments that name the trusted record
 
 
@@ -187,7 +187,7 @@ class _Inspected:
     risk: RiskAssessment
     det_ctx: DetectionContext
     facts: TrustedFacts | None  # None: the tool names no records, or they could not be read
-    link_hosts: frozenset[str] | None  # None: no rule asks
+    contact_points: frozenset[str] | None  # None: no rule asks
 
 
 @dataclass(frozen=True, slots=True)
@@ -410,8 +410,11 @@ class GatewayService:
             for err in risk.detector_errors:
                 s.metrics.detector_errors.labels(label(err.split(":", 1)[0])).inc()
             inspect_span.set_attribute("honeybee.detector_errors", len(risk.detector_errors))
-            links = hosts_in(args, loaded.vouched) if loaded.reads_links else None
-            inspected = _Inspected(risk=risk, det_ctx=det_ctx, facts=facts, link_hosts=links)
+            points = None
+            if loaded.reads_contacts:
+                record = facts.values if facts is not None else None
+                points = contact_points(args, vouched=loaded.vouched, record=record)
+            inspected = _Inspected(risk=risk, det_ctx=det_ctx, facts=facts, contact_points=points)
 
         with phase(s.tracer, s.metrics, "tool_call", "decide"):  # phase C
             decided = await self._decide(
@@ -648,7 +651,7 @@ class GatewayService:
             session_signed=sid is not None,
             bound=bound,
             question=question,
-            reads_links="request.link_hosts" in policy.attributes,
+            reads_contacts="request.contact_points" in policy.attributes,
             vouched=trusted.arguments_of(tool.facts) if tool else frozenset(),
         )
 
@@ -819,7 +822,7 @@ class GatewayService:
                 has_idempotency_key=call.idempotency_key is not None,
                 earlier_call=earlier,
                 facts=facts,
-                link_hosts=inspected.link_hosts,
+                contact_points=inspected.contact_points,
                 source_ip=source_ip,
             )
             result = evaluate(inp, policy)

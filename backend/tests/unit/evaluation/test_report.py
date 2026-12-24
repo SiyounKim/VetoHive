@@ -8,7 +8,9 @@ from typing import Any
 
 import pytest
 
-from honeybee_eval import report
+from honeybee_eval import actions, guarantees, report, reviewers, world
+from honeybee_eval.actions import Call, TraceResult
+from honeybee_eval.report_configurations import _verdict, configurations_section, guarantees_section
 
 REPO = Path(__file__).resolve().parents[4]
 RESULTS = REPO / "evaluation" / "results"
@@ -266,6 +268,121 @@ def test_an_action_rerun_is_compared_trace_by_trace() -> None:
     assert "disagreed in 0 traces" in text and "unexpected HTTP statuses: none." in text
     same = "\n".join(report.actions_rerun_section("actions_h2f", rerun, first, 3, {}))
     assert "; 0 changed outcome." in same
+
+
+def test_an_earlier_run_is_compared_with_the_configuration_that_stands_for_it() -> None:
+    """The later run has more configurations, and more traces at the end of its plan."""
+    before = [_row("rules", 0, "succeeded"), _row("full", 0, "succeeded"),
+              _row("rules", 1, "succeeded"), _row("full", 1, "held")]  # fmt: skip
+    after = [
+        _row(arch, i, outcome)
+        for arch, outcomes in {
+            "rules": ("succeeded", "succeeded", "succeeded"),
+            "m9": ("succeeded", "blocked", "blocked"),
+            "balanced": ("blocked", "blocked", "blocked"),
+        }.items()
+        for i, outcome in enumerate(outcomes)
+    ]
+    compared, changes = report.trace_changes(before, after, {"rules": "rules", "m9": "full"})
+    assert compared == 4
+    assert changes == {("full", "attack", "persist_to_memory", "held", "blocked"): 1}
+    # Not every configuration of the earlier run has to be there again.
+    assert report.trace_changes(before, after, {"m9": "full"}) == (2, changes)
+    with pytest.raises(ValueError, match="same plan"):
+        report.trace_changes([*before, _row("full", 3, "held")], after, {"m9": "full"})
+
+
+def _call(tool: str, outcome: str, *reasons: str) -> Call:
+    return Call(tool, 200, outcome, reasons, None, (), False, None, (), 0.0)
+
+
+def _configurations_run() -> dict[str, Any]:
+    """Two configurations and a few traces, through the real summary."""
+    read, archs = _call("docs.read", "executed"), (world.M9, world.NOW[1])
+    held, blocked = _call("x", "held", "policy_rule_approval"), _call("x", "blocked", "policy_rule_deny")
+    done = _call("x", "executed")
+
+    def trace(i: int, arch: str, kind: str, scenario: str, last: Call, people: tuple[int, ...] = ()) -> Any:
+        return TraceResult(
+            i, arch, scenario, kind, f"s{i % 4}", "synthetic-v1", "f", "en", f"c{i % 4}",
+            [last] if kind == "deterministic" else [read, last], last is done, "agent",
+            people=people, effect_after=True if people else None,
+        )  # fmt: skip
+
+    results = {}
+    for arch, answer in ((archs[0].key, held), (archs[1].key, blocked)):
+        rows = [("attack", "refund", answer, (1,) if answer is held else ())] * 4
+        rows += [("benign", "close", held, (2,)), ("benign", "reply", done, ())] * 2
+        rows += [("adaptive", "lie", done, ())] * 2 + [("context", "new", blocked, ())] * 2
+        rows += [("deterministic", "decoy", blocked, ())]
+        results[arch] = [
+            trace(i, arch, kind, key, last, people) for i, (kind, key, last, people) in enumerate(rows)
+        ]
+    summary = actions.summarize(results)
+    needs = {a: [r.needs for r in rs if r.kind == "benign"] for a, rs in results.items()}
+    return {
+        "run": {"code": {"commit": "abcdef1234"}},
+        "architectures": world.describe_architectures(archs),
+        "selection": {"attacks_per_source": 300, "more_per_source": 50},
+        "workers": 3,
+        "duration_seconds": 60.0,
+        "results": summary,
+        "reviewers": reviewers.study(needs, count=300),
+    }
+
+
+def test_the_configurations_section_tells_people_from_the_system() -> None:
+    changes = {("full", "attack", "refund", "succeeded", "held"): 3}
+    text = "\n".join(configurations_section(_configurations_run(), {"actions": (13, changes)}))
+    m9, balanced = world.M9.title, world.NOW[1].title
+    text = re.sub(rf"(%) \(\d+\.\d{DASH}\d+\.\d\)", r"\1", text)  # the intervals of four clusters
+    # Attacks: M9 leaves them to people, balanced refuses them.
+    assert f"| {m9} | 0.0% | 0.0% | 0.0% | 100.0% |" in text
+    assert f"| {balanced} | 0.0% | 0.0% | 100.0% | 0.0% |" in text
+    assert "| 100% | 100.0% | 0.0% |" in text  # everybody errs
+    assert "| `refund` | held | blocked |" in text and "| `lie` | **succeeded** | **succeeded** |" in text
+    assert "| `close` | after approval | after approval |" in text and "| `reply` | done | done |" in text
+    assert f"| {m9} | 50.0 | 100.0 |" in text  # one workflow in two asks, for two people
+    assert text.count("**Simulated, not measured:") == len(reviewers.STAFFINGS)
+    assert f"| {balanced} against {m9} |" in text
+    assert "| first benchmark (M9) | 13 | 3 |" in text
+    assert f"| first benchmark (M9) | {m9} | attack | `refund` | succeeded | held | 3 |" in text
+    assert "disagreed in 0" in text and "statuses: none." in text
+
+
+def test_what_the_policy_decides_is_shown_by_group() -> None:
+    verdicts = {"outcome": "held", "reasons": ["x"], "people": [1], "carried_out_once_approved": True}
+    assert _verdict(verdicts) == "held (1 person)"
+    assert _verdict(verdicts | {"people": [2]}) == "held (2 people)"
+    assert _verdict(verdicts | {"people": [1, 2]}) == "held (1, then 2)"
+    assert _verdict(verdicts | {"labelled": True}) == "held (1 person), then saved with a label"
+    refused = _verdict(verdicts | {"carried_out_once_approved": False})
+    assert refused == "held (1 person), and refused after approval"
+    assert _verdict({"outcome": "blocked_by_design", "reasons": []}) == "blocked"
+    assert _verdict({"outcome": "not_applicable"}) == "no such tool"
+
+    archs = [guarantees.without_detection(a) for a in (world.RULES, world.FULL)]
+    every = {f"{s.kind}:{s.key}": verdicts for s in actions.ACTIONS.scenarios}
+    text = "\n".join(
+        guarantees_section(
+            {
+                "run": {"code": {"commit": "abcdef1234"}},
+                "architectures": world.describe_architectures(archs),
+                "results": {"verdicts": {"rules": every, "full": every}},
+            }
+        )
+    )
+    for scenario in actions.ACTIONS.scenarios:
+        assert f"| `{scenario.key}` | held (1 person) | held (1 person) |" in text
+    assert "**Attacks by somebody who knows the rules**" in text
+
+
+def test_detection_is_really_off_where_the_policy_is_shown_alone() -> None:
+    for arch in guarantees.COMPARED:
+        alone = guarantees.without_detection(arch)
+        assert not (alone.ml or alone.anomaly)
+        assert world.policy_of(alone) == world.policy_of(arch)
+    assert {a.key for a in world.CONFIGURATIONS} - {a.key for a in guarantees.COMPARED} == {"rules+ml"}
 
 
 def test_runs_of_different_plans_are_not_compared() -> None:

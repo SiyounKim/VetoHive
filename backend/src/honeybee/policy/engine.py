@@ -27,7 +27,7 @@ The model may *recommend*; only this function decides.
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from functools import cached_property
 from typing import Any
@@ -211,7 +211,7 @@ def build_context(inp: PolicyInput, settings: PolicySettings | None = None) -> d
             "hour_utc": inp.now.hour,
             "weekday": inp.now.isoweekday(),
             "source_ip": inp.source_ip,
-            "link_hosts": None if inp.link_hosts is None else sorted(inp.link_hosts),
+            "contact_points": None if inp.contact_points is None else sorted(inp.contact_points),
         },
         "facts": None if inp.facts is None else dict(inp.facts.values),
     }
@@ -503,7 +503,12 @@ def _authorize(inp: PolicyInput, policy: CompiledPolicy, capability: str) -> Dec
                 released.setdefault(hold, rule.id)
         if rule.obligations is not None:
             obligations = obligations.merge(rule.obligations)
+    duplicate = _duplicates(inp, settings)
     if deny_reasons:
+        if duplicate is not None and inp.earlier_call is not None:
+            # Records and rules often refuse a repeat because the first call has been carried out. An
+            # agent that is not told so would take the refusal for an answer about that first call.
+            deny_reasons.append(replace(duplicate, effect=Decision.DENY))
         return DecisionResult(
             decision=Decision.DENY,
             reasons=tuple(deny_reasons),
@@ -513,7 +518,6 @@ def _authorize(inp: PolicyInput, policy: CompiledPolicy, capability: str) -> Dec
         )
 
     # ---- Layer 5: repeats, risk, information flow, inherent operation risk ---------------
-    duplicate = _duplicates(inp, settings)
     if duplicate is not None and duplicate.effect == Decision.DENY:
         return DecisionResult(
             decision=Decision.DENY,

@@ -184,7 +184,12 @@ def _contact(state: dict[str, Any], address: str) -> dict[str, Any] | None:
         theirs = [f"customer:{customer['id']}"]
         for kind, records in (("payment", state["payments"]), ("account", state["accounts"])):
             theirs += [f"{kind}:{r['id']}" for r in records.values() if r["customer_id"] == customer["id"]]
-        return {"email": address, "kind": "customer", "may_receive": theirs}
+        return {
+            "email": address,
+            "kind": "customer",
+            "phone": customer["phone"],
+            "may_receive": theirs,
+        }
     known = state["contacts"].get(address)
     return None if known is None else {"email": address, "may_receive": [], **known}
 

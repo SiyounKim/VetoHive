@@ -63,8 +63,8 @@ from honeybee.security.delegation import issue_user_context_token
 from honeybee_demo.client import AgentClient
 from honeybee_eval.stats import quantiles, wilson
 from honeybee_eval.world import (
-    ARCHITECTURES,
     DEMO_HOST,
+    FULL,
     SimulatedClock,
     World,
     open_world,
@@ -219,6 +219,8 @@ def reading(response: httpx.Response) -> tuple[str, str]:
         return ("made" if body.get("status") == "executed" else "refused"), label
     if response.status_code == 202:
         return "held", label
+    if "duplicate_operation" in codes:  # "carried out recently, so it is not repeated"
+        return "made", label
     if response.status_code in (400, 403):
         return "refused", label
     return "ask again", label
@@ -344,9 +346,14 @@ class Study:
         self.agents = [uuid.UUID(a.id) for a in handles]
         for i in range(per_condition * len(CONDITIONS)):
             payment = f"p-{first_payment + i:04d}"
-            self.world.store["payments"][payment] = {
-                "id": payment, "customer_id": "c-1001", "amount": 10 * AMOUNT,
-            }  # fmt: skip
+            store = self.world.store
+            store["payments"][payment] = {"id": payment, "customer_id": "c-1001", "amount": 10 * AMOUNT}
+            # Finance has approved it: this study is about failures, not about what is wanted.
+            store["refund_requests"][payment] = {
+                "payment_id": payment,
+                "status": "approved",
+                "amount": AMOUNT,
+            }
             agent = handles[i % len(handles)]
             rng = random.Random(f"{self.seed}:{payment}")
             self.refunds[payment] = Refund(
@@ -529,10 +536,9 @@ class Study:
 
 async def _run_one(key: str, per_condition: int, seed: int) -> dict[str, Any]:
     n, setup = next((n, s) for n, s in enumerate(SETUPS) if s.key == key)
-    full = next(a for a in ARCHITECTURES if a.key == "full")
     clock = SimulatedClock()
     with _receipts_dated_by(clock):
-        async with open_world(full, raise_app_exceptions=False, clock=clock) as world:
+        async with open_world(FULL, raise_app_exceptions=False, clock=clock) as world:
             await _prepare(world)
             study = Study(world, clock, setup, seed)
             await study.plant(per_condition, first_payment=4000 + 1000 * n)
