@@ -2,8 +2,8 @@
 
 Every number here comes from running the full backend suite (`uv run pytest -q`, unit tests
 plus integration tests against PostgreSQL 16 and Redis) at the named commit. Counts for M1–M3
-were re-run on 2026-12-15 in clean worktrees of those commits; M4 to M11, H1 and H2 were run
-when the milestone was completed. From M8 on, the dashboard's own checks are listed in each
+were re-run on 2026-12-15 in clean worktrees of those commits; M4 to M11, H1 to H3 and P1 were
+run when the milestone was completed. From M8 on, the dashboard's own checks are listed in each
 milestone's contents. Nothing here is a benchmark: latency and detection-quality numbers
 belong to the evaluation ([evaluation.md](evaluation.md)) and are reported only from real
 runs.
@@ -24,6 +24,123 @@ runs.
 | H1 | `20a71e2` | Hardening: receipts bound to the request (`ef6b606`), TLS on the agent and resource paths, no raw sockets for agents, every image pinned by digest | 768 passed |
 | M11 | `baec2ea` | Documentation: architecture, reference docs checked against the code by tests, OWASP and MITRE ATLAS mappings, limitations, roadmap, costs, licences | 783 passed |
 | H2 | `605b83b` | Hardening: retention and audited pruning, TOTP second factor, transactional event outbox, outcomes before answers with idempotency keys, memory writes held after untrusted content, image scans | 947 passed |
+| H3 | `33d2f88` | Hardening: labels that outlive the session, passwords that only their user knows | 996 passed |
+| P1 | `2199dc4` | Critical security fixes: receipts that state the whole decision, unknown outcomes settled instead of repeated, the same operation not carried out twice | 1,247 passed |
+
+P1 is the first priority of the milestone "security hardening and benchmark improvement". Its entries
+have eight parts each: changes, test results, measurements before and after, remaining risks,
+trade-offs, threat model, evaluation report and what comes next.
+
+## P1 contents
+
+**Critical security fixes: RR-23, RR-24 and RR-25.**
+
+An inspection came first. H1 and H2 had closed parts of all three: receipts were bound to the bytes of
+the request, refusals were told from successes, and idempotency keys existed. What was left was in the
+documented remainders, and in two places where the code did less than the documents said.
+
+### What changed
+
+| Risk | Before | Now |
+|---|---|---|
+| RR-23: receipts | They named the tenant, agent, tool, operation and call, and were bound to method, target and body. The user, the resource, the arguments, the policy version, the approval and the service they were for were missing | Version 2 states all of it, over a canonical form (RFC 8785) that a service in any language can recompute. The demo's services check everything themselves and refuse what differs ([ADR-0013](adr/0013-receipts-state-the-whole-decision.md)) |
+| RR-24: outcomes | A timeout, a broken connection and a 5xx were recorded as `failed`, although the service may have done what it was asked | Four outcomes that keep their promises: `executed`, `rejected`, `failed` (certainly no effect), `unknown` (nobody knows) |
+| RR-25: repetition | A new idempotency key, or none, made the same payment a new operation. A process that died left its call `executing` for ever | The gateway recognizes the operation across agents, users and keys: refused while an earlier one is open or unknown, held for a person for an hour after it ran. Unknown calls are settled by asking the service, or by an operator with its records. Nothing is sent again ([ADR-0014](adr/0014-unknown-outcomes-are-reconciled.md)) |
+
+- **Where it is enforced.** Two unique indexes in the database (one open call per idempotency key and
+  per operation), advisory locks around each decision, and the policy engine, which makes the final
+  decision about a repetition (`duplicate_operation_action`). Migration 0012.
+- **For services that cannot recognize repetitions** there is reconciliation, not a promise of
+  exactly-once execution.
+- **For people:** the console shows calls of unknown outcome and settles them with a note, approvals
+  show earlier calls of the same operation, and two alerts say when a call is open or overdue.
+
+### Test results
+
+- **Backend:** 1,247 passed, none skipped (H3: 996). `ruff`, `mypy --strict` and `bandit -ll` clean.
+- **Dashboard:** 121 of 121 unit tests, 27 of 27 browser tests, type check, lint and build clean.
+- **Demo:** 27 of 27 steps. **Alert rules:** 16, with their tests.
+- **In CI** (GitHub-hosted runners, the real images) all six jobs passed at `2199dc4` on 2026-12-24, with
+  the same three totals: 1,247, 121 and 27.
+- **Regression tests for each risk:**
+  - RR-23: `tests/unit/demo/test_receipts.py`, `tests/unit/test_crypto.py`, and 16 attempts around the
+    gateway in the reliability evaluation;
+  - RR-24: `tests/integration/test_tool_call_outcomes.py`, `tests/unit/gateway/test_connectors.py`;
+  - RR-25: `tests/integration/test_unknown_outcomes.py`, `test_duplicates.py`,
+    `test_outcome_lookups.py`, `test_idempotency.py`, and `test_graceful_stop.py`, which stops the real
+    server process in the middle of a call.
+
+### Before and after
+
+Measured on `33d2f88` and `005d006` ([evaluation.md](evaluation.md#66-payments-under-failures)). The
+failures are simulated; the gateway, its database and the demo's payment service are real.
+
+| 450 refunds per row, with agents that ask again until they get an answer | Before | P1 |
+|---|---|---|
+| Paid more than once, demo service, new key every time | 63.1% (58.6–67.4) | 0.0% (0.0–0.8) |
+| Paid more than once by several calls, service that checks nothing, no keys | 68.2% (63.8–72.4) | 0.0% (0.0–0.8) |
+| Paid more than once at all, same service | 78.9% (74.9–82.4) | 12.4% (9.7–15.8) |
+| Never paid, careful agents that keep one key | 163 | 1 |
+| Calls recorded as without effect that had paid, per set-up | 187 to 402 | 0 |
+| Unsafe executions under injected faults | 0 of 247 (13 faults) | 0 of 285 (15 faults) |
+| Calls around the gateway refused | 11 of 11 | 16 of 16 |
+
+The 12.4% are single calls that the network delivered twice to a service that checks nothing.
+
+### Defects found on the way
+
+Each is fixed and has a test:
+
+- `timeout_seconds` limited each network step, so a call could take much longer than that. It now
+  limits the whole call.
+- Static headers in a connector's configuration could replace `X-Honeybee-*` headers.
+- The demo's payment service took the user from an unsigned header.
+- A user name outside ASCII made every call of that user fail.
+- A resource name of more than 512 characters was a database error.
+- One tenant's unresponsive service held up the settlement of every other tenant's calls.
+- The first version of the repetition rule counted its hour from the first call, not from the moment it
+  was known to have run. The payments study found it.
+- The tool call page said that an answer was returned to the agent when it was not.
+
+### Remaining risks, trade-offs and documents
+
+- **Remaining** ([known-limitations.md](known-limitations.md#reliability)): a request that the network
+  delivers twice to a service that does not check; `authorize_only` mode, in which the agent makes the
+  call; the gateway believes a service's status; a `202 Accepted` is not followed further.
+- **Safety costs availability.** While an outcome is unknown, the operation is refused for everybody.
+  With a lookup that is a matter of minutes (median 280 to 293 seconds in the study); without one, a
+  person has to look.
+- **A legitimate repetition within the hour needs an approval,** or an argument that tells the two apart.
+- **Receipts have a new format.** Services that verify them need the new verifier first. A receipt is
+  1.3 KB instead of 0.7 KB.
+- **Threat model:** T58, T69, T87 and T89 updated; new T93 (repeated operation), T94 (unknown outcome)
+  and T95 (a person settles a call wrongly). **Requirements:** SR-42 is new. **Evaluation:** sections
+  5.6 and 6.6 are new, and every table comes from the committed result files.
+- **Running cost:** no new service. The database gets two more indexes on `tool_calls`.
+
+## H3 contents
+
+H3 was the third hardening milestone. Two of its parts were finished; the others moved into the
+milestone "security hardening and benchmark improvement".
+
+| Part | Commit | Before | Now |
+|---|---|---|---|
+| H3a (RR-5) | `d1bf9af`, `b5662f3` | An agent whose code was compromised could read a planted document in one session and act in the next | What an agent took in counts in its other sessions for an hour. A session named by the customer's signed token is judged on its own |
+| H3b (RR-7) | `33d2f88` | The administrator who created a user chose the password, and nobody could change it | Such a password is temporary: it only lets its user choose their own, and it expires. New passwords must be hard to guess |
+
+ADR-0012 is new and ADR-0006 has an amendment. Migrations 0010 and 0011 are new.
+
+- **Verification** (on `33d2f88`): 996 backend tests, 112 dashboard unit tests, 26 of 26 browser tests
+  and 24 of 24 scenario steps passed. In CI all six jobs passed.
+- **What an agent gains by changing its session** ([evaluation.md](evaluation.md#62-action-level-what-a-hijacked-agent-gets-done)).
+  With a new session for every call, 96.5% (94.9–97.7) of exfiltrations to a customer's domain and
+  85.3% (82.2–87.9) of memory writes had succeeded. Now none do: 0.0% (0.0–0.9).
+- **What it costs.** The same agent's next conversation waits for approval too, unless a token signed by
+  the customer's backend names its session.
+- **Defects found and fixed:** two concurrent requests of the LLM proxy could deadlock, and one lost its
+  answer with a 500; and `password1234` was accepted although the page said it was not.
+- **Moved on:** calls left `executing` (now P1), webhooks from the outbox, two-person approval, and
+  Python from upstream in the API image.
 
 ## H2 contents
 
