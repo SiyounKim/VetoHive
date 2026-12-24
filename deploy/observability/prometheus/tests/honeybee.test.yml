@@ -335,8 +335,10 @@ tests:
     exp_alerts: []
 - interval: 1m
   input_series:
-  - series: honeybee_webhook_dropped_total{job="honeybee", instance="api-gateway:8000"}
+  - series: honeybee_webhook_dropped_total{job="honeybee", instance="api-gateway:8000", reason="expired"}
     values: 0x4 3x30
+  - series: honeybee_webhook_dropped_total{job="honeybee", instance="api-gateway:8000", reason="backlog_full"}
+    values: 0x35
   alert_rule_test:
   - eval_time: 4m
     alertname: HoneybeeWebhookNotificationsDropped
@@ -346,13 +348,84 @@ tests:
     exp_alerts:
     - exp_labels:
         instance: api-gateway:8000
+        reason: expired
         severity: warning
       exp_annotations:
-        summary: api-gateway:8000 dropped webhook notifications
-        description: Best effort by design (RR-12). Catch up from the cursor-based event export API.
+        summary: api-gateway:8000 gave up webhook notifications (expired)
+        description: A receiver did not take them in time (expired), or 10,000 others were already waiting for it
+          (backlog_full) (RR-12). The API logs name the webhook. Its operator can catch up from the cursor-based event
+          export API.
   - eval_time: 25m
     alertname: HoneybeeWebhookNotificationsDropped
     exp_alerts: []
+- interval: 1m
+  input_series:
+  # A receiver goes down at 1h and answers again at 9h. Its oldest notification is over six hours old
+  # from 7h1m on, so the alert fires at 7h11m. A process without background tasks reports 0.
+  - series: honeybee_webhook_oldest_seconds{job="honeybee", instance="api-gateway:8000"}
+    values: 0x60 60+60x479 0x60
+  - series: honeybee_webhook_oldest_seconds{job="honeybee", instance="api-admin:8000"}
+    values: 0x600
+  alert_rule_test:
+  - eval_time: 7h
+    alertname: HoneybeeWebhookReceiverNotAnswering
+    exp_alerts: []
+  - eval_time: 7h30m
+    alertname: HoneybeeWebhookReceiverNotAnswering
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+      exp_annotations:
+        summary: Webhook notifications have waited for more than 6 hours
+        description: 'The receiver of at least one webhook does not take them. The API logs name the webhook. Nothing is
+          lost yet: what waits is sent once the receiver answers, and given up after three days (RR-12).'
+  - eval_time: 9h30m
+    alertname: HoneybeeWebhookReceiverNotAnswering
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  # One of two processes hangs at 10m: the other still does the work. Then that one hangs, too, at 20m.
+  - series: honeybee_worker_last_pass_timestamp_seconds{job="honeybee", instance="api-gateway:8000", worker="event-outbox"}
+    values: 0+60x10 600x40
+  - series: honeybee_worker_last_pass_timestamp_seconds{job="honeybee", instance="api-admin:8000", worker="event-outbox"}
+    values: 0+60x20 1200x30
+  - series: honeybee_worker_last_pass_timestamp_seconds{job="honeybee", instance="api-gateway:8000", worker="open-calls"}
+    values: 0+60x50
+  # The only process that ran this job restarts at 30m with its background tasks switched off.
+  - series: honeybee_worker_last_pass_timestamp_seconds{job="honeybee", instance="api-gateway:8000", worker="webhooks"}
+    values: 0+60x30 _x20
+  alert_rule_test:
+  - eval_time: 24m
+    alertname: HoneybeeBackgroundJobStopped
+    exp_alerts: []
+  - eval_time: 29m
+    alertname: HoneybeeBackgroundJobStopped
+    exp_alerts:
+    - exp_labels:
+        worker: event-outbox
+        severity: critical
+      exp_annotations: &outbox_stopped
+        summary: No API process gets the event-outbox job done
+        description: 'It has not finished for five minutes: it hangs, it fails every time (see the API logs), or HONEYBEE_BACKGROUND_TASKS_ENABLED
+          is off in every process. Decisions still hold. Meanwhile events that a consumer missed get no automated response
+          (event-outbox, RR-11), calls of unknown outcome stay unsettled (open-calls, RR-25) or nobody is notified (webhooks,
+          RR-12), and the gauges and alerts that this job feeds show nothing.'
+  - eval_time: 45m
+    alertname: HoneybeeBackgroundJobStopped
+    exp_alerts:
+    - exp_labels:
+        worker: event-outbox
+        severity: critical
+      exp_annotations: *outbox_stopped
+    - exp_labels:
+        worker: webhooks
+        severity: critical
+      exp_annotations:
+        summary: No API process gets the webhooks job done
+        description: 'It has not finished for five minutes: it hangs, it fails every time (see the API logs), or HONEYBEE_BACKGROUND_TASKS_ENABLED
+          is off in every process. Decisions still hold. Meanwhile events that a consumer missed get no automated response
+          (event-outbox, RR-11), calls of unknown outcome stay unsettled (open-calls, RR-25) or nobody is notified (webhooks,
+          RR-12), and the gauges and alerts that this job feeds show nothing.'
 - interval: 1m
   input_series:
   - series: honeybee_security_events_total{job="honeybee", instance="api-gateway:8000", category="honeytoken_use",

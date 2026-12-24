@@ -147,6 +147,7 @@ class Services:
         from honeybee.outbox import EventOutbox
         from honeybee.plugins import enabled_modules
         from honeybee.response import CONSUMER, ResponseEngine
+        from honeybee.webhooks import CONSUMER as NOTIFICATIONS
         from honeybee.webhooks import WebhookDispatcher
 
         if self.response is not None:
@@ -158,9 +159,9 @@ class Services:
             private_hosts=frozenset(self.settings.webhook_private_hosts),
             ssl_context=None if webhook_client else outbound_ssl_context(self.settings.outbound_ca_file),
         )
-        self.response = ResponseEngine(self, notify=self.webhooks.notify)
+        self.response = ResponseEngine(self, self.webhooks)
         self.bus.subscribe(CONSUMER, self.response.on_events)
-        self.bus.subscribe("webhooks", self.webhooks.on_events)
+        self.bus.subscribe(NOTIFICATIONS, self.webhooks.on_events)
         for module in enabled_modules(self.settings):
             module.install(self)
         self.outbox = EventOutbox(self)
@@ -177,7 +178,7 @@ class Services:
     async def aclose(self) -> None:
         if self.open_calls is not None:
             await self.open_calls.aclose()
-        if self.outbox is not None:  # before the webhooks: its worker delivers to their queue
+        if self.outbox is not None:
             await self.outbox.aclose()
         if self.webhooks is not None:
             await self.webhooks.aclose()

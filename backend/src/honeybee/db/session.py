@@ -21,6 +21,9 @@ log = logging.getLogger("honeybee.db")
 
 # Session.info key under which ``events.store`` records the security events a transaction wrote.
 COMMITTED_EVENTS_KEY = "hb_events"
+# ... and under which code leaves functions to call after the commit (never on rollback). They must
+# not wait or raise: waking a worker for the rows just written, say.
+AFTER_COMMIT_KEY = "hb_after_commit"
 EventPublisher = Callable[[list[Any]], Awaitable[None]]
 
 
@@ -66,6 +69,8 @@ class Database:
                 await session.execute(select(func.set_config("app.tenant_id", str(tenant_id), True)))
                 yield session
             committed = session.info.pop(COMMITTED_EVENTS_KEY, None)
+            for call in session.info.pop(AFTER_COMMIT_KEY, ()):
+                call()
         await self._publish(committed)
 
     @asynccontextmanager

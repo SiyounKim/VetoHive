@@ -981,6 +981,10 @@ class GatewayService:
                 )
             await store(tx, events)
 
+            if new_approval and approval_out is not None and s.webhooks is not None:
+                await s.webhooks.announce_approval(
+                    tx, approval_out, agent=agent.slug, reasons=result.reason_codes
+                )
             await meter_usage(
                 tx,
                 tenant_id=tid,

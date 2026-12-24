@@ -591,12 +591,12 @@ grants or keys, notify. Nothing is ever sent against an external system.
 
 | Route | Permission | Purpose |
 |---|---|---|
-| `GET /v1/admin/webhooks` | `webhooks:manage` | Webhook endpoints and delivery status |
-| `POST /v1/admin/webhooks` | `webhooks:manage` | Add an endpoint: URL (https in production), minimum severity, event types. Returns the signing secret once |
-| `PATCH /v1/admin/webhooks/{webhook_id}` | `webhooks:manage` | Change or disable an endpoint |
-| `DELETE /v1/admin/webhooks/{webhook_id}` | `webhooks:manage` | Remove an endpoint |
+| `GET /v1/admin/webhooks` | `webhooks:manage` | Webhook endpoints and delivery status: `last_status`, `failure_count` (failed attempts in a row), `retry_at` (a receiver that is down is left alone until then), how many notifications are `waiting` and since when (`oldest_waiting_at`) |
+| `POST /v1/admin/webhooks` | `webhooks:manage` | Add an endpoint: URL (https in production), minimum severity, event types. Returns the signing secret once. At most 20 per tenant |
+| `PATCH /v1/admin/webhooks/{webhook_id}` | `webhooks:manage` | Change or disable an endpoint. A new URL makes what is waiting due at once; disabling drops it |
+| `DELETE /v1/admin/webhooks/{webhook_id}` | `webhooks:manage` | Remove an endpoint and what is waiting for it |
 | `POST /v1/admin/webhooks/{webhook_id}/rotate-secret` | `webhooks:manage` | New signing secret, shown once |
-| `POST /v1/admin/webhooks/{webhook_id}/test` | `webhooks:manage` | Send a test notification and report the result |
+| `POST /v1/admin/webhooks/{webhook_id}/test` | `webhooks:manage` | Send a test notification now, once, and report the result. If it arrives, what is waiting follows at once |
 
 Deliveries are `POST` requests with the JSON body `{"id", "type", "created_at", "tenant_id",
 "data"}` and these headers:
@@ -604,12 +604,32 @@ Deliveries are `POST` requests with the JSON body `{"id", "type", "created_at", 
 | Header | Content |
 |---|---|
 | `X-Honeybee-Signature` | `t=<unix seconds>,v1=<hex HMAC-SHA256(secret, "<t>." + body)>` |
-| `X-Honeybee-Delivery-Id` | Unique per delivery: use it to drop duplicates |
+| `X-Honeybee-Delivery-Id` | Unique per notification and the same at every attempt: use it to drop duplicates |
 | `X-Honeybee-Webhook-Id`, `X-Honeybee-Notification` | Endpoint id and notification type |
 
 Receivers should recompute the signature and refuse timestamps more than 300 seconds old;
-`honeybee.webhooks.verify_signature` is a reference implementation. Delivery is best effort
-(at most 3 attempts, 5 s timeout); the export API is the reliable path (RR-12).
+`honeybee.webhooks.verify_signature` is a reference implementation.
+
+**Types.** `security_event` (an event of the export API), `incident.opened`, `incident.notify`
+(a response rule with the `notify` action, sent whatever the minimum severity says),
+`response_action.proposed`, `response_action.executed`, `webhook.test`, and `approval.requested`.
+`event_types` filters by these types, and for events also by event type or category; empty means
+all of them. `approval.requested` is the exception. It is sent only to webhooks that name it,
+whatever their minimum severity, and holds the approval, the tool, the agent, the reasons, the
+number of approvers and the deadline, but not the arguments.
+
+**Delivery** is at least once, in no promised order (RR-12,
+[ADR-0007](adr/0007-post-commit-event-bus.md#amendment-p4-notifications-wait-in-the-database)).
+A notification waits in the database until the receiver answers with 2xx within 10 seconds.
+
+- After a timeout, a broken connection, 408, 425, 429 or 5xx, nothing more is sent to the
+  receiver for 5 seconds, then for twice as long each time, up to 15 minutes. Then it gets
+  everything that waits.
+- Any other answer, a redirect included, refuses that notification. It is sent again after 1
+  minute, then after twice as long each time, up to 6 hours, while the others go on. After three
+  refusals in a row the receiver is left alone as above.
+- What nobody took within three days is dropped, as is what goes beyond 10,000 notifications
+  waiting for one webhook. The export API still has the events.
 
 ## Deception
 

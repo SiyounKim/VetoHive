@@ -801,9 +801,34 @@ class Webhook(Base):
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     created_by: Mapped[str] = mapped_column(String(128))
     created_at: Mapped[datetime] = _created()
-    last_delivery_at: Mapped[datetime | None]
+    last_delivery_at: Mapped[datetime | None]  # the last attempt, whatever came of it
     last_status: Mapped[str | None] = mapped_column(String(64))
-    failure_count: Mapped[int] = mapped_column(Integer, default=0)
+    failure_count: Mapped[int] = mapped_column(Integer, default=0)  # attempts that failed in a row
+    retry_at: Mapped[datetime | None]  # the receiver did not answer: nothing is sent before then
+
+
+class WebhookDelivery(Base):
+    """A notification that a webhook has not taken yet (RR-12, ADR-0007).
+
+    Written in the transaction of what it reports. ``honeybee.webhooks`` sends it and deletes the
+    row once the receiver has taken it, or when its time is up.
+    """
+
+    __tablename__ = "webhook_deliveries"
+    __table_args__ = (
+        Index("ix_webhook_deliveries_due", "webhook_id", "next_attempt_at"),
+        Index("ix_webhook_deliveries_expiry", "webhook_id", "expires_at"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()  # the same at every attempt: receivers recognize repeats by it
+    tenant_id: Mapped[uuid.UUID] = _tenant_fk()
+    webhook_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("webhooks.id", ondelete="CASCADE"))
+    type: Mapped[str] = mapped_column(String(64))
+    body: Mapped[str] = mapped_column(Text)  # the JSON that is signed and sent
+    refusals: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    next_attempt_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    created_at: Mapped[datetime] = _created()
+    expires_at: Mapped[datetime]
 
 
 class UsageDaily(Base):

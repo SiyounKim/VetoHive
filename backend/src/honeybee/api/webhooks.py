@@ -2,6 +2,9 @@
 
 Only administrators hold ``webhooks:manage`` by default: a webhook decides where security
 data goes, so creating one is as sensitive as reading every event.
+
+What waits for a webhook goes to the address, and is signed with the secret, that it has when it is
+sent. Switching a webhook off or deleting it drops what is waiting.
 """
 
 from __future__ import annotations
@@ -14,17 +17,17 @@ from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from honeybee.api.deps import get_services, require
 from honeybee.api.errors import ApiError
 from honeybee.auth.users import UserPrincipal
-from honeybee.db.models import Webhook
+from honeybee.db.models import Webhook, WebhookDelivery
 from honeybee.domain import Severity
 from honeybee.egress import is_blocked_ip
 from honeybee.services import Services, random_secret
-from honeybee.webhooks import secret_context, secret_fingerprint
+from honeybee.webhooks import MAX_WEBHOOKS, forget_waiting, secret_context, secret_fingerprint
 
 router = APIRouter(prefix="/v1/admin/webhooks", tags=["webhooks"])
 
@@ -79,7 +82,7 @@ def _check_event_types(values: list[str]) -> list[str]:
     return sorted(set(values))
 
 
-def _view(w: Webhook) -> dict[str, Any]:
+def _view(w: Webhook, waiting: int | None = None, oldest: datetime | None = None) -> dict[str, Any]:
     def iso(v: datetime | None) -> str | None:
         return v.isoformat() if v else None
 
@@ -96,7 +99,8 @@ def _view(w: Webhook) -> dict[str, Any]:
         "last_delivery_at": iso(w.last_delivery_at),
         "last_status": w.last_status,
         "failure_count": w.failure_count,
-    }
+        "retry_at": iso(w.retry_at),
+    } | ({} if waiting is None else {"waiting": waiting, "oldest_waiting_at": iso(oldest)})
 
 
 async def _audit(services: Services, tx: AsyncSession, p: UserPrincipal, action: str, w: Webhook,
@@ -126,9 +130,23 @@ async def list_webhooks(
     request: Request, p: UserPrincipal = Depends(require("webhooks:manage"))
 ) -> dict[str, Any]:
     services = get_services(request)
+    waiting = (
+        select(
+            WebhookDelivery.webhook_id,
+            func.count().label("waiting"),
+            func.min(WebhookDelivery.created_at).label("oldest"),
+        )
+        .group_by(WebhookDelivery.webhook_id)
+        .subquery()
+    )
+    stmt = (
+        select(Webhook, func.coalesce(waiting.c.waiting, 0), waiting.c.oldest)
+        .outerjoin(waiting, waiting.c.webhook_id == Webhook.id)
+        .order_by(Webhook.created_at)
+    )
     async with services.db.tenant_tx(p.tenant_id) as tx:
-        rows = (await tx.execute(select(Webhook).order_by(Webhook.created_at))).scalars().all()
-    return {"webhooks": [_view(w) for w in rows]}
+        rows = (await tx.execute(stmt)).all()
+    return {"webhooks": [_view(w, count, oldest) for w, count, oldest in rows]}
 
 
 @router.post("", status_code=201)
@@ -155,6 +173,8 @@ async def create_webhook(
         failure_count=0,
     )
     async with services.db.tenant_tx(p.tenant_id) as tx:
+        if (await tx.execute(select(func.count()).select_from(Webhook))).scalar_one() >= MAX_WEBHOOKS:
+            raise ApiError(409, "too_many_webhooks", f"A tenant can have {MAX_WEBHOOKS} webhooks")
         tx.add(w)
         await tx.flush()
         await _audit(services, tx, p, "webhook.create", w, {"url": body.url, "min_severity": w.min_severity})
@@ -183,6 +203,7 @@ async def update_webhook(
             w.name = body.name
         if body.url is not None:
             w.url = body.url
+            w.retry_at = None  # it may be the correction that what is waiting needs
         if body.min_severity is not None:
             w.min_severity = body.min_severity.value
         if body.event_types is not None:
@@ -190,7 +211,9 @@ async def update_webhook(
         if body.enabled is not None:
             w.enabled = body.enabled
             if body.enabled:
-                w.failure_count = 0
+                w.failure_count, w.retry_at = 0, None
+            else:
+                await tx.execute(forget_waiting([w.id]))
         await _audit(services, tx, p, "webhook.update", w, {k: str(v) for k, v in changes.items()})
     return _view(w)
 

@@ -110,7 +110,7 @@ class OpenCalls(Worker):
         batch: int = BATCH,
         max_tenants: int = MAX_TENANTS,
     ) -> None:
-        super().__init__("open-calls", interval_seconds=interval_seconds)
+        super().__init__("open-calls", services.metrics, interval_seconds=interval_seconds)
         self.s = services
         self.batch = max(1, batch)
         self.max_tenants = max(1, max_tenants)

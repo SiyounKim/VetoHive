@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from collections import Counter
 from typing import Any
 
 import httpx
@@ -11,13 +12,12 @@ import pytest
 from sqlalchemy import select, text
 
 from honeybee.bootstrap import provision_tenant
-from honeybee.db.models import DeceptionAsset, EventOutbox, SecurityEvent
+from honeybee.db.models import DeceptionAsset, EventOutbox, SecurityEvent, WebhookDelivery
 from honeybee.db.session import Database
 from honeybee.domain import Severity
 from honeybee.events import EventContext, EventRef, make_event, store
 from honeybee.outbox import BACKOFF_MAX_SECONDS, LEASE_SECONDS, claim
 from honeybee.services import Services
-from honeybee.webhooks import Notification
 from tests.conftest import unique_slug
 from tests.integration.conftest import (
     ADMIN_PASSWORD,
@@ -228,8 +228,13 @@ async def test_a_redelivered_event_takes_effect_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     agent, asset_id = await decoy_setup(admin)
-    sent: list[Notification] = []
-    monkeypatch.setattr(services.response, "_notify", sent.append)
+    hook = {"name": "SOC", "url": "https://siem.example/hook", "min_severity": "info"}
+    await admin.ok("post", "/v1/admin/webhooks", hook)
+
+    async def notified() -> dict[str, int]:
+        async with services.db.tenant_tx(tenant.id) as tx:
+            return dict(Counter((await tx.execute(select(WebhookDelivery.type))).scalars()))
+
     with monkeypatch.context() as m:
         m.setattr(services.db, "on_committed_events", None)
         await touch_decoy(client, agent)
@@ -240,16 +245,17 @@ async def test_a_redelivered_event_takes_effect_once(
     failures = await asyncio.gather(services.bus.publish(refs), services.bus.publish(refs))
     assert failures == [{}, {}]
     assert await trigger_count(services, tenant.id, asset_id) == 1
-    assert [n.type for n in sent].count("incident.notify") == 1
+    once = await notified()
+    assert (once["security_event"], once["incident.opened"], once["incident.notify"]) == (1, 1, 1)
     assert await contained(admin, agent) == (True, 1)
     [row] = await outbox_rows(services, tenant.id)
-    assert sorted(row.done) == ["deception", "response"]  # the consumers that claim; webhooks does not
+    assert sorted(row.done) == ["deception", "response", "webhooks"]  # each claimed it with its effects
 
-    # The worker then delivers the row: only the webhook consumer has not handled it.
+    # The worker finds the row handled, and removes it.
     assert await services.outbox.drain_tenant(tenant.id, lookahead_seconds=60) == 1
     assert await outbox_rows(services, tenant.id) == []
     assert await trigger_count(services, tenant.id, asset_id) == 1
-    assert [n.type for n in sent].count("incident.notify") == 1
+    assert await notified() == once
 
 
 async def test_claims_skip_handled_and_finished_events(

@@ -1,6 +1,6 @@
 # ADR-0007: Post-commit event bus and synchronous automated response
 
-**Status:** Accepted · **Date:** 2026-12-15 · **Amended:** 2026-12-17 (H2: transactional outbox)
+**Status:** Accepted · **Date:** 2026-12-15 · **Amended:** 2026-12-17 (H2: transactional outbox), 2026-12-24 (P4: durable notifications)
 
 ## Context
 Security events are written in the same transaction as the decision that produced them.
@@ -104,3 +104,59 @@ delivery.
   reference deployment runs them in both API processes.
 - Webhook notifications are still effectively at most once (an in-memory queue). The
   cursor-based export API remains the reliable integration path for SIEMs.
+  *Superseded in P4 (below): notifications are durable now.*
+
+## Amendment (P4): notifications wait in the database
+
+### Context
+
+Since H2 every event reaches its automated response, but the people who should hear about it
+were not sure to. Notifications waited in the memory of the process that produced them (RR-12).
+A restart lost them, a full queue dropped them, and after three attempts within seconds a
+receiver that was down never got them. And no notification said that an approval was waiting.
+
+### Decision
+
+- **A notification is a row, written in the transaction of what it reports.** The new table
+  `webhook_deliveries` holds one row per notification and webhook. The response engine writes
+  the rows together with the incident and the containment, so neither exists without the other.
+  The webhook consumer claims the events it queues, as the other consumers do, so an event that
+  is delivered again is not notified again.
+- **A worker sends the rows and deletes each once the receiver has answered with 2xx.** Every
+  API process with background tasks runs it. It passes every 5 seconds, and at once when its own
+  process has written a row. A process leases what it takes for two minutes, so two processes
+  share the work, and the rows of a stopped one are sent by another.
+- **At least once, in no promised order.** A process that stops between the answer and the
+  deletion sends the notification again, with the same id. Receivers recognize repeats by it.
+- **A receiver that is down is left alone, not hammered.** After a timeout, a broken
+  connection, 408, 425, 429 or 5xx, nothing is sent to it for 5 seconds, then for twice as long
+  each time, up to 15 minutes, however much is waiting. Then it gets everything. Any other
+  answer refuses one notification. That one waits by itself (1 minute, doubled up to 6 hours),
+  so one that a receiver cannot read does not hold up the rest. After three refusals in a row
+  the receiver counts as down.
+- **The queue is bounded.** What nobody took within three days is dropped, and so is what goes
+  beyond 10,000 notifications waiting for one webhook. Both are counted, and an alert reports
+  them.
+- **The webhook's current settings count.** What waits goes to the address, and is signed with
+  the secret, that the webhook has when it is sent. A correction makes it due at once. Switching
+  a webhook off or deleting it drops what waits, and stops a batch that is being sent.
+- **Each webhook has its own sender**, at most 32 at once in a process and 4 per tenant, and an
+  attempt ends after 10 seconds whatever the receiver does. A slow receiver holds up no other.
+- **Approval requests can be sent, to webhooks that ask for them.** `approval.requested` names
+  the operation, the agent, the reasons and the deadline. It does not contain the arguments: the
+  receiver may be a chat room. It is dropped when the approval expires.
+- **Every worker shows that it is alive.** `honeybee_worker_last_pass_timestamp_seconds` says
+  when each one last finished a pass, and `HoneybeeBackgroundJobStopped` fires when no process
+  does. That closes the gap named above, that a backlog gauge nobody updates stays at 0.
+
+### Consequences
+
+- An incident and the notification about it are written together or not at all. If the database
+  refuses the notification, the incident waits for the next delivery of its events. The rows are
+  ASCII text of a type the database accepts, so nothing in an event's content can cause that.
+- A tenant with webhooks pays one more short transaction for each request that produces events:
+  the rows, instead of an entry in a queue. A tenant without webhooks pays for the query that
+  finds that out.
+- Notifications are copies of redacted events. They stay in the database until they are taken,
+  for three days at most.
+- A restart no longer loses a notification. Losing the database would.

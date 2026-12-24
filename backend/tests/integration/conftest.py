@@ -15,11 +15,13 @@ from typing import Any, ClassVar
 
 import httpx
 import pytest
+from sqlalchemy import delete
 
 from honeybee.app import create_app
 from honeybee.bootstrap import provision_tenant
 from honeybee.clock import FixedClock
 from honeybee.config import Settings
+from honeybee.db.models import Webhook
 from honeybee.db.session import Database
 from honeybee.gateway.connectors import ConnectorRegistry, ExecutionContext
 from honeybee.security.delegation import issue_user_context_token
@@ -182,7 +184,7 @@ class TenantInfo:
 
 
 @pytest.fixture
-async def tenant(owner_database: Database, services: Services) -> TenantInfo:
+async def tenant(owner_database: Database, services: Services) -> AsyncIterator[TenantInfo]:
     slug = unique_slug("acme")
     email = f"admin@{slug}.example"
     result = await provision_tenant(
@@ -195,7 +197,11 @@ async def tenant(owner_database: Database, services: Services) -> TenantInfo:
         temporary_password_hours=None,
         clock=services.clock,
     )
-    return TenantInfo(result.tenant_id, slug, email, result.admin_user_id)
+    yield TenantInfo(result.tenant_id, slug, email, result.admin_user_id)
+    # The database outlives the test, and the webhook worker serves every tenant in it: what waits
+    # for this one's receivers must not reach the sink of a later test.
+    async with services.db.tenant_tx(result.tenant_id) as tx:
+        await tx.execute(delete(Webhook))
 
 
 class Session:

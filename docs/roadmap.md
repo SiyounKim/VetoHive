@@ -26,7 +26,7 @@ Priorities:
 
 The hardening milestones H2 and H3 are done, and the milestone "security hardening and benchmark improvement" is under way ([milestones.md](milestones.md)). Three parts are done. Receipts state the whole decision, calls of unknown outcome are settled instead of repeated, and the same operation is not carried out twice (RR-23, RR-24, RR-25). Sensitive writes need a record of the business or a person, memory carries its provenance, and critical operations can need several people (RR-1, RR-3, RR-9, RR-28). Policies can state when a person is asked by risk. What is left of it, the most important first:
 
-1. **Webhook notifications sent from the event outbox** rather than an in-memory queue (RR-12), so a restart or a full queue no longer loses them, and faults injected at the network level (RR-11, RR-26).
+1. **Detector failures that do not stop ordinary work** (RR-26), and faults injected at the network level (RR-11, RR-26).
 2. **An evaluation of every earlier configuration on identical traces**, with autonomous prevention and dependence on people reported apart.
 3. **Python from upstream in the API image** (RR-29), instead of Debian's 3.13.5, so its security fixes arrive when Python releases them.
 
@@ -57,7 +57,6 @@ The hardening milestones H2 and H3 are done, and the milestone "security hardeni
 | Then | Batched Merkle checkpoints for the audit chain, so appends no longer serialise per tenant | RR-10 |
 | Then | Sharded token-budget counters | RR-18 |
 | Then | Alerts raised from the event stream as well as from Prometheus | RR-31 |
-| Later | An alert when no process runs the event outbox worker: its gauges then read 0, so the backlog alert cannot fire | RR-11 |
 | Later | Honeytoken index and LLM scan cache shared between replicas | RR-13, RR-16 |
 
 ## Identity and access

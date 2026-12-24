@@ -83,8 +83,11 @@ reveals nothing about a single tenant.
 | `honeybee_event_redeliveries_total` | | Events the outbox worker delivered, rather than the delivery right after commit: a consumer had failed, the process had stopped, or the event came from the CLI |
 | `honeybee_event_outbox_pending` | | Committed events, all tenants, that not every consumer has handled yet. Normally 0 |
 | `honeybee_event_outbox_oldest_seconds` | | Age of the oldest of them, by the database clock (0 when none wait) |
-| `honeybee_webhook_deliveries_total` | `outcome` | Webhook delivery outcomes |
-| `honeybee_webhook_dropped_total` | | Notifications dropped because the queue was full |
+| `honeybee_webhook_deliveries_total` | `outcome` (`delivered`, `refused`, `unavailable`) | Attempts to deliver a webhook notification: taken, refused by the receiver, or the receiver was down |
+| `honeybee_webhook_dropped_total` | `reason` (`expired`, `backlog_full`) | Notifications given up: not taken within three days, or 10,000 others were waiting for the same webhook |
+| `honeybee_webhook_pending` | | Notifications, all tenants, that an enabled webhook has not taken yet |
+| `honeybee_webhook_oldest_seconds` | | Age of the oldest of them, by the database clock (0 when none wait) |
+| `honeybee_worker_last_pass_timestamp_seconds` | `worker` (`event-outbox`, `open-calls`, `webhooks`) | When a background worker of this process last finished a pass without an error (Unix time). Absent until then, and in a process without background tasks |
 | `honeybee_response_actions_total` | `action`, `status` | Automated response actions |
 | `honeybee_llm_requests_total` | `outcome` | Proxied LLM requests |
 | `honeybee_llm_tokens_total` | `provider`, `direction` | Tokens reported by providers |
@@ -104,16 +107,19 @@ exports these series at 0 from start-up (`Metrics.start_at_zero`):
 - detector errors, for every configured detector;
 - consumer failures, for every event consumer;
 - refusals by resources, for 401 and 403, and withheld answers, for every reason;
-- outcomes of calls, for every status, and lookups, for every result.
+- outcomes of calls, for every status, and lookups, for every result;
+- notifications given up, for both reasons.
 
 This was found on the running stack: the critical-event alert stayed silent after the demo's
 decoy and honeytoken events, and fires since the fix. A small gap remains (RR-31).
 
-**Outbox gauges.** The two `honeybee_event_outbox_*` gauges come from the database, through
-`hb_auth.outbox_backlog()`, which returns counts only. The outbox worker refreshes them every
-10 seconds, so only processes with `HONEYBEE_BACKGROUND_TASKS_ENABLED` report them, and every
-such process reports the same values: alert on `max()`. A process without background tasks
-exports them at 0, whatever the backlog.
+**Backlog gauges.** The two `honeybee_event_outbox_*` gauges come from the database, through
+`hb_auth.outbox_backlog()`, which returns counts only; `honeybee_webhook_pending` and
+`honeybee_webhook_oldest_seconds` come from `hb_auth.webhook_backlog()` in the same way. The
+workers refresh them every 5 to 10 seconds, so only processes with
+`HONEYBEE_BACKGROUND_TASKS_ENABLED` report them, and every such process reports the same
+values: alert on `max()`. A process without background tasks exports them at 0, whatever the
+backlog. If no process runs the workers, `HoneybeeBackgroundJobStopped` says so.
 
 **Probes.** `/healthz` reports that the process is alive. `/readyz` also checks the database,
 and answers 503 when it is unavailable. Valkey being unreachable shows as `degraded` but does
@@ -123,7 +129,7 @@ they fail.
 
 ## Alerts
 
-`deploy/observability/prometheus/rules/honeybee.yml` holds 16 rules. Severity `critical`
+`deploy/observability/prometheus/rules/honeybee.yml` holds 18 rules. Severity `critical`
 means act now; `warning` means a control is degraded or a limit is close. The RR references
 point to the residual risks in the [threat model](threat-model.md) that an alert watches.
 
@@ -141,7 +147,9 @@ point to the residual risks in the [threat model](threat-model.md) that an alert
 | `HoneybeeToolOutputWithheld` | warning | In the last 10 minutes, a call ran but its answer was withheld from the agent: it could not be read, or inspecting it failed | RR-25, RR-26 |
 | `HoneybeeCallOutcomeUnknown` | warning | In the last 15 minutes, a call got no conclusive answer, or its outcome could not be recorded: it may or may not have had its effect | RR-25 |
 | `HoneybeeToolCallsOverdue` | critical | Calls without a recorded outcome have not been marked as such for 10 minutes: the job that does it keeps failing | RR-25 |
-| `HoneybeeWebhookNotificationsDropped` | warning | Any notification was dropped in the last 15 minutes | RR-12 |
+| `HoneybeeWebhookReceiverNotAnswering` | warning | A notification has waited for a webhook's receiver for more than 6 hours | RR-12 |
+| `HoneybeeWebhookNotificationsDropped` | warning | Any notification was given up in the last 15 minutes | RR-12 |
+| `HoneybeeBackgroundJobStopped` | critical | No API process has finished a pass of a background job for 5 minutes, or none runs it, for 2 minutes | RR-11, RR-12, RR-25 |
 | `HoneybeeCriticalSecurityEvent` | critical | Any critical security event in the last 5 minutes, such as decoy or honeytoken use | Attacks |
 | `HoneybeeResourceRefusedGateway` | warning | In the last 10 minutes, a protected resource refused the gateway's authorization (401 or 403): usually a signing key or credential out of step after a rotation, or a request altered on its way | RR-24, T70 |
 | `HoneybeeAuthenticationFailuresHigh` | warning | More than one failed authentication per second, for 10 minutes | Credential guessing |
@@ -152,8 +160,8 @@ The Compose stack has no Alertmanager. Firing alerts show in Prometheus and in G
 "Firing alerts" tile, which counts the firing `Honeybee*` alerts. To send notifications, add Alertmanager and an `alerting` section to
 `prometheus.yml`.
 
-**Rule tests.** `deploy/observability/prometheus/tests/honeybee.test.yml` holds 18 `promtool`
-test groups that cover all 16 alerts. Each alert is tested both firing and staying silent.
+**Rule tests.** `deploy/observability/prometheus/tests/honeybee.test.yml` holds 20 `promtool`
+test groups that cover all 18 alerts. Each alert is tested both firing and staying silent.
 One group shows the zero-start problem: a counter first scraped at 1 raises no alert. Run the
 tests from `deploy/`, with the observability overlay in `COMPOSE_FILE`:
 
@@ -161,14 +169,14 @@ tests from `deploy/`, with the observability overlay in `COMPOSE_FILE`:
 docker compose run --rm -T --no-deps --entrypoint promtool --workdir /etc/prometheus/tests prometheus test rules honeybee.test.yml
 ```
 
-They passed with promtool 2.45.3 here, most recently in H2e with all 16 groups. CI runs them
+They passed with promtool 2.45.3 here, most recently in P4 with all 20 groups. CI runs them
 with Prometheus 3.17.0, and also checks that the critical-event alert fires on the demo stack.
 
 ## Grafana dashboard
 
 "Honeybee overview" (`deploy/observability/grafana/dashboards/honeybee-overview.json`, uid
 `honeybee-overview`) is Grafana's home dashboard. It is provisioned read-only into the folder
-"Honeybee", with Prometheus as its only data source, also read-only. It has 24 panels in five
+"Honeybee", with Prometheus as its only data source, also read-only. It has 28 panels in five
 rows:
 
 | Row | Panels |
@@ -176,7 +184,7 @@ rows:
 | Selected time range | Tool calls, denied, held for approval, critical security events, p95 gateway overhead, firing alerts |
 | Decisions | Decisions per minute; why calls were denied or held (reason codes, most frequent first) |
 | Gateway performance | Gateway overhead (median and p95); p95 time per pipeline phase; requests per minute by API surface; server errors per minute |
-| Degraded controls | Detector failures, rate-limit fallbacks, event consumer failures, dropped notifications, events awaiting delivery and the oldest one's age (both current values), calls a resource refused, answers withheld; security events by severity; database connections in use, with the 90% threshold |
+| Degraded controls | Detector failures, rate-limit fallbacks, event consumer failures, dropped notifications, events awaiting delivery and the oldest one's age (both current values), calls a resource refused, answers withheld; current values for webhook notifications waiting and the oldest one's age, calls without a recorded outcome, and the background job that has gone longest without a pass; security events by severity; database connections in use, with the 90% threshold |
 | LLM proxy | Tokens per minute; requests by outcome |
 
 Colours match the console: allowed, denied and held use the console's three categorical

@@ -13,10 +13,8 @@ per attempt up to 15 minutes, until every consumer has handled the event. It nev
 
 Delivery is at least once. A consumer whose effects are database writes claims each event in
 the same transaction as its effects (:func:`claim`). A second delivery finds the event claimed
-and changes nothing, so automated response and the deception bookkeeping take effect exactly
-once. The webhook consumer only queues notifications in memory: a redelivered event can be
-notified twice, and a notification still queued when the process stops is lost (the cursor-based
-export API is the reliable integration).
+and changes nothing, so automated response, the notifications to webhooks and the deception
+bookkeeping take effect exactly once.
 
 Scheduling uses the database clock (``now()``), not the clocks of the replicas. Every replica
 may run the worker: a claim takes rows with ``FOR UPDATE SKIP LOCKED`` and leases them for two
@@ -134,7 +132,7 @@ class EventOutbox(Worker):
         batch: int = BATCH,
         max_tenants: int = MAX_TENANTS,
     ) -> None:
-        super().__init__("event-outbox", interval_seconds=interval_seconds)
+        super().__init__("event-outbox", services.metrics, interval_seconds=interval_seconds)
         self.s = services
         self.batch = max(1, batch)
         self.max_tenants = max(1, max_tenants)

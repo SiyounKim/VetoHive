@@ -145,13 +145,46 @@ groups:
             unknown outcome after five minutes, and that keeps failing (see the API logs). Until
             then nobody is told about them, and the same operations are refused (RR-25).
 
-      - alert: HoneybeeWebhookNotificationsDropped
-        expr: sum by (instance) (increase(honeybee_webhook_dropped_total[15m])) > 0
+      - alert: HoneybeeWebhookReceiverNotAnswering
+        expr: max(honeybee_webhook_oldest_seconds) > 6 * 3600
+        for: 10m
         labels:
           severity: warning
         annotations:
-          summary: "{{ $labels.instance }} dropped webhook notifications"
-          description: Best effort by design (RR-12). Catch up from the cursor-based event export API.
+          summary: "Webhook notifications have waited for more than 6 hours"
+          description: >-
+            The receiver of at least one webhook does not take them. The API logs name the webhook.
+            Nothing is lost yet: what waits is sent once the receiver answers, and given up after three
+            days (RR-12).
+
+      - alert: HoneybeeWebhookNotificationsDropped
+        expr: sum by (instance, reason) (increase(honeybee_webhook_dropped_total[15m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} gave up webhook notifications ({{ $labels.reason }})"
+          description: >-
+            A receiver did not take them in time (expired), or 10,000 others were already waiting for it
+            (backlog_full) (RR-12). The API logs name the webhook. Its operator can catch up from the
+            cursor-based event export API.
+
+      - alert: HoneybeeBackgroundJobStopped
+        expr: |
+          time() - max by (worker) (honeybee_worker_last_pass_timestamp_seconds) > 300
+            or absent(honeybee_worker_last_pass_timestamp_seconds{worker="event-outbox"})
+            or absent(honeybee_worker_last_pass_timestamp_seconds{worker="open-calls"})
+            or absent(honeybee_worker_last_pass_timestamp_seconds{worker="webhooks"})
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "No API process gets the {{ $labels.worker }} job done"
+          description: >-
+            It has not finished for five minutes: it hangs, it fails every time (see the API logs), or
+            HONEYBEE_BACKGROUND_TASKS_ENABLED is off in every process. Decisions still hold. Meanwhile
+            events that a consumer missed get no automated response (event-outbox, RR-11), calls of
+            unknown outcome stay unsettled (open-calls, RR-25) or nobody is notified (webhooks, RR-12),
+            and the gauges and alerts that this job feeds show nothing.
 
   - name: honeybee-security
     rules:

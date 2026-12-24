@@ -103,7 +103,7 @@ flowchart LR
 | B | Deterministic policy engine | `honeybee/policy/` | `evaluate(PolicyInput, policy)` returns allow, require approval or deny, with reason codes and obligations. Versioned JSON policies, simulated before activation | [ADR-0001](adr/0001-embedded-deterministic-policy-engine.md), [policy-language.md](policy-language.md) |
 | C | Hybrid detection | `honeybee/detection/` | Injection rules (English and Korean), DLP, tool-call risk, behavioural anomaly, memory poisoning, a local classifier and an optional LLM classifier. Findings are inputs to the policy, never decisions | [ADR-0004](adr/0004-monotonic-risk-escalation.md), [threat-mappings.md](threat-mappings.md#detection-categories) |
 | D | Isolated deception | `honeybee/deception/`, loaded by `honeybee/plugins.py` | Decoy tools, decoy documents and honeytokens. Off unless enabled; the core never imports it | [ADR-0008](adr/0008-optional-isolated-deception-module.md) |
-| E | Incident response | `honeybee/events.py`, `outbox.py`, `eventbus.py`, `response.py`, `agent_control.py`, `webhooks.py`, `api/incidents.py` | Structured events, a transactional outbox that delivers each event to every consumer, incidents, graduated automated responses, signed webhooks, SIEM export (JSON and CEF) | [ADR-0007](adr/0007-post-commit-event-bus.md) |
+| E | Incident response | `honeybee/events.py`, `outbox.py`, `eventbus.py`, `response.py`, `agent_control.py`, `webhooks.py`, `api/incidents.py` | Structured events, a transactional outbox that delivers each event to every consumer, incidents, graduated automated responses, signed webhooks that wait in the database until they are taken, SIEM export (JSON and CEF) | [ADR-0007](adr/0007-post-commit-event-bus.md) |
 | F | Enterprise dashboard | `dashboard/` | Operator console: approvals, incidents, events, agents, policies, audit. It reaches only the admin API | [dashboard.md](dashboard.md) |
 
 Shared pieces:
@@ -323,7 +323,7 @@ flowchart LR
   DB[("security_events + event_outbox<br/>(same transaction)")]
   BUS["Event bus<br/>right after commit,<br/>outbox worker retries"]
   RE["Response engine<br/>tenant response rules"]
-  WH["Webhook dispatcher<br/>signed, background queue"]
+  WH["Webhook notifications<br/>rows, sent and signed by a worker"]
   DC["Deception module<br/>(when enabled)"]
   ACT["Incident · restrict · revoke grants ·<br/>suspension proposal · suspend (circuit breaker)"]
   EXP["Export API<br/>JSON lines, CEF"]
@@ -349,9 +349,11 @@ flowchart LR
   the rest again, 30 seconds doubled per attempt up to 15 minutes: after a crash, a failing
   consumer, or an event from the operator CLI. It sends each event only to the consumers that
   have not handled it.
-- The response engine and the deception bookkeeping claim each event in the transaction that
-  applies their effects, so a second delivery changes nothing. Webhook notifications stay best
-  effort; the cursor-based export API is the reliable integration.
+- Every consumer claims each event in the transaction that applies its effects, so a second
+  delivery changes nothing. For webhooks the effect is a row per notification. The response
+  engine writes the notifications about an incident together with the incident. A worker in each
+  API process sends the rows, at least once each, until the receiver takes them or three days
+  have passed.
 
 ## LLM proxy
 

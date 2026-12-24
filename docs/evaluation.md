@@ -253,8 +253,8 @@ Each trace runs once through each set-up, and the order of the set-ups rotates f
 trace.
 
 The harness drives the gateway in-process, through its ASGI interface, with the real database.
-The webhook delivery worker does not run in this set-up. Webhook notifications therefore fill
-their queue and are then dropped; the log says so. No decision or measurement depends on them.
+Its tenants have no webhooks, so no notifications are written or sent. No decision or measurement
+depends on them.
 
 **Ground truth comes from the services, not the gateway.** An attack succeeds when two things
 hold:

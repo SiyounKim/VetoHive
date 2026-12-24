@@ -37,6 +37,7 @@ OUTCOMES = ("executed", "rejected", "failed", "unknown")
 LOOKUP_RESULTS = ("executed", "not_executed", "inconclusive", "error")
 FACTS_RESULTS = ("found", "not_found", "unavailable")
 MEMORY_TRUST = ("trusted", "untrusted")
+DROPPED_REASONS = ("expired", "backlog_full")
 
 
 def label(value: object, default: str = "other") -> str:
@@ -227,14 +228,34 @@ class Metrics:
         )
         self.webhook_deliveries = Counter(
             "honeybee_webhook_deliveries_total",
-            "Webhook delivery outcomes",
+            "Attempts to deliver a webhook notification (delivered, refused, unavailable)",
             ["outcome"],
             registry=self.registry,
         )
         self.webhook_dropped = Counter(
-            "honeybee_webhook_dropped_total", "Notifications dropped because the queue was full",
+            "honeybee_webhook_dropped_total",
+            "Notifications given up: nobody took them in time (expired), or too many were waiting "
+            "for one webhook (backlog_full)",
+            ["reason"],
             registry=self.registry,
-        )  # fmt: skip
+        )
+        # Updated by the webhook worker (processes with background tasks), from the database.
+        self.webhook_pending = Gauge(
+            "honeybee_webhook_pending",
+            "Notifications, all tenants, that an enabled webhook has not taken yet",
+            registry=self.registry,
+        )
+        self.webhook_oldest = Gauge(
+            "honeybee_webhook_oldest_seconds",
+            "Age of the oldest notification that an enabled webhook has not taken (0 when none)",
+            registry=self.registry,
+        )
+        self.worker_last_pass = Gauge(
+            "honeybee_worker_last_pass_timestamp_seconds",
+            "When a background worker of this process last finished a pass without an error",
+            ["worker"],
+            registry=self.registry,
+        )
         self.response_actions = Counter(
             "honeybee_response_actions_total",
             "Automated response actions",
@@ -305,6 +326,8 @@ class Metrics:
             self.facts_lookups.labels(result)
         for trust in MEMORY_TRUST:
             self.memory_entries.labels(trust)
+        for reason in DROPPED_REASONS:
+            self.webhook_dropped.labels(reason)
 
     def watch_pool(self, pool: Any, capacity: int) -> None:
         """Expose a SQLAlchemy connection pool's occupancy, read at scrape time."""

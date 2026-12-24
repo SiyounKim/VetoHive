@@ -78,15 +78,18 @@ Three `SECURITY DEFINER` functions in the `hb_auth` schema bridge that gap. They
 Everything after the lookup (comparing the key's hash, loading the session or user) runs under
 row-level security in that tenant's context.
 
-Two background workers have the same problem: they must find work in every tenant. Three more
-functions, built the same way, answer with tenant ids and counts only. The workers then work in
-each tenant's own context ([`event_outbox`](#event_outbox), [`tool_calls`](#tool_calls)).
+The background workers have the same problem: they must find work in every tenant. Five more
+functions, built the same way, answer with ids and counts only. The workers then work in each
+tenant's own context ([`event_outbox`](#event_outbox), [`tool_calls`](#tool_calls),
+[`webhook_deliveries`](#webhook_deliveries)).
 
 | Function | Returns |
 |---|---|
 | `hb_auth.outbox_due_tenants(p_due, p_limit)` | Ids of tenants with outbox rows due by `p_due`, the longest-waiting first |
 | `hb_auth.outbox_backlog()` | How many rows wait, across all tenants, and the oldest one's age in seconds |
 | `hb_auth.open_calls(p_overdue, p_now, p_limit)` | Ids of tenants with calls that were let through before `p_overdue` and still have no outcome, or with outcome lookups due at `p_now`, and how many of each; the longest-waiting tenant first |
+| `hb_auth.webhooks_due(p_due, p_limit)` | Tenant and webhook ids: webhooks with a notification to send by `p_due`, unless their receiver is being left alone, or with one whose time is up; the one tried longest ago first |
+| `hb_auth.webhook_backlog()` | How many notifications wait for enabled webhooks, across all tenants, and the oldest one's age in seconds |
 
 ## What is stored, and how
 
@@ -159,6 +162,7 @@ what they point to and so writes stay cheap: `security_events.tool_call_id`,
 | `0011_password_change` | `users.password_change_required` and `users.password_expires_at`. Every existing user has to choose a new password; the old ones still sign in and do not expire |
 | `0012_unknown_outcomes` | The `unknown` status and the reconciliation and lookup columns of `tool_calls`; `effect_sha256` with the unique index `uq_tool_calls_open_operation`; the three duplicate-protection columns of `tools`; `hb_auth.open_calls`. Calls that failed after they may have been sent become `unknown`, so they turn up for reconciliation. It locks `tool_calls` while it updates those rows |
 | `0013_trusted_context` | `tools.facts`, `tools.privileged` and `tools.memory`; `agent_sessions.resources`; `approvals.facts`, `approvals.facts_sha256` and `approvals.approvers_required`; `approval_decisions` (with its row-level security), filled with the decisions made so far |
+| `0014_webhook_deliveries` | `webhook_deliveries` (with its row-level security), `webhooks.retry_at`, and the two `hb_auth` functions the webhook worker uses. It starts empty: what the old version had in memory is lost when it stops |
 
 Apply them with `honeybee migrate` (the Compose `migrate` service runs it as `honeybee_owner`
 before the API starts). Each migration has a downgrade; downgrading `0002` removes the
@@ -197,7 +201,8 @@ runs. Each run handles one tenant at a time, in one transaction per tenant, and 
   from then on, so no release rule can take it for anybody's.
   `agent_exposures` has one row per agent and is not pruned either.
 - **Configuration is not pruned.** Users, agents, keys, grants, tools, policy versions,
-  webhooks and deception assets stay until they are deleted.
+  webhooks and deception assets stay until they are deleted. Notifications that wait for a
+  webhook need no window: the worker drops them after three days.
 - **Plain links can dangle.** An event kept longer than its tool call refers to a tool call that
   is gone (see [Relationships](#relationships)).
 - **A wrong clock deletes nothing.** The cutoffs come from the clock of the machine that runs
@@ -668,7 +673,7 @@ Committed security events that not every consumer has handled yet (RR-11, [ADR-0
 |---|---|---|---|
 | `event_id` | bigint | no | PK; → `security_events.id` |
 | `tenant_id` | uuid | no | → `tenants.id` |
-| `done` | text[] | no | Consumers that have handled the event: `response`, `webhooks`, `deception` |
+| `done` | text[] | no | Consumers that have handled the event: `response`, `webhooks`, `deception`. A consumer that writes to the database adds itself in the same transaction |
 | `attempts` | integer | no | Raised when the delivery right after commit fails, and each time the worker claims the row |
 | `next_attempt_at` | timestamptz | no | When the worker may deliver it: 30 seconds after the insert, then 30 seconds doubled per attempt, at most 15 minutes. A claim leases the row for 2 minutes |
 | `created_at` | timestamptz | no |  |
@@ -794,9 +799,28 @@ Tenant notification endpoints (SOC, SIEM, chat).
 | `enabled` | boolean | no |  |
 | `created_by` | varchar(128) | no |  |
 | `created_at` | timestamptz | no |  |
-| `last_delivery_at` | timestamptz | yes |  |
-| `last_status` | varchar(64) | yes |  |
-| `failure_count` | integer | no |  |
+| `last_delivery_at` | timestamptz | yes | The last attempt, whatever came of it |
+| `last_status` | varchar(64) | yes | What the receiver answered, or why there was no answer |
+| `failure_count` | integer | no | Attempts that failed in a row |
+| `retry_at` | timestamptz | yes | The receiver did not answer: nothing is sent to it before then |
+
+### `webhook_deliveries`
+
+Notifications that a webhook has not taken yet (RR-12, [ADR-0007](adr/0007-post-commit-event-bus.md#amendment-p4-notifications-wait-in-the-database)). A row is written in the transaction of what it reports, and deleted once the receiver has answered with 2xx, when its time is up, or with its webhook. The worker in the API processes sends the rows (`honeybee/webhooks.py`). At most 10,000 wait for one webhook.
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `id` | uuid | no | PK. The notification's id, the same at every attempt |
+| `tenant_id` | uuid | no | → `tenants.id` |
+| `webhook_id` | uuid | no | → `webhooks.id` |
+| `type` | varchar(64) | no | `security_event`, `incident.opened`, `approval.requested` and so on ([api.md](api.md#webhooks)) |
+| `body` | text | no | The JSON that is signed and sent: a redacted event, or ids and facts about an incident, a response action or an approval. No tool arguments |
+| `refusals` | integer | no | How often the receiver refused this notification |
+| `next_attempt_at` | timestamptz | no | When the worker may send it. Taking it leases the row for 2 minutes |
+| `created_at` | timestamptz | no |  |
+| `expires_at` | timestamptz | no | Dropped after this: 3 days, or for a request for approval the approval's own end |
+
+Indexes on `tenant_id`, `(webhook_id, next_attempt_at)` and `(webhook_id, expires_at)`.
 
 ### `deception_assets`
 

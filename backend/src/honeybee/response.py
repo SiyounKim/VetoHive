@@ -19,9 +19,9 @@ Events produced by responses (``event_type == "response_action"``) never trigger
 responses cannot feed back into themselves.
 
 Events arrive through the transactional outbox, at least once (RR-11). The engine claims each
-event in the transaction that applies its response, so a redelivered event changes nothing,
-and it raises when a response fails, so the outbox delivers those events again later. A
-redelivered event is judged by the policy active when it is delivered.
+event in the transaction that applies its response and queues the notifications about it, so a
+redelivered event changes nothing, and it raises when a response fails, so the outbox delivers
+those events again later. A redelivered event is judged by the policy active when it is delivered.
 """
 
 from __future__ import annotations
@@ -29,7 +29,6 @@ from __future__ import annotations
 import hashlib
 import logging
 import uuid
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
@@ -50,7 +49,7 @@ from honeybee.events import EventContext, EventRef, export_event, make_event, st
 from honeybee.outbox import claim
 from honeybee.policy.document import ResponseRule
 from honeybee.services import Services
-from honeybee.webhooks import Notification
+from honeybee.webhooks import Notification, Recipient, WebhookDispatcher
 
 log = logging.getLogger("honeybee.response")
 
@@ -89,13 +88,14 @@ def _lock_key(tenant_id: uuid.UUID) -> int:
 class _Run:
     tenant_id: uuid.UUID
     now: datetime
+    recipients: list[Recipient] = field(default_factory=list)
     notifications: list[Notification] = field(default_factory=list)
 
 
 class ResponseEngine:
-    def __init__(self, services: Services, notify: Callable[[Notification], None] | None = None):
+    def __init__(self, services: Services, webhooks: WebhookDispatcher):
         self.s = services
-        self._notify = notify
+        self._webhooks = webhooks
 
     async def on_events(self, refs: list[EventRef]) -> None:
         """Event-bus consumer. Raises after trying every tenant if any tenant's response failed."""
@@ -126,8 +126,9 @@ class ResponseEngine:
             return
         run = _Run(tenant_id, s.clock.now())
         async with s.db.tenant_tx(tenant_id) as tx:
-            # Lock order (agents, then incidents/breaker, then the audit head inside the helpers)
-            # matches the admin API's (agent, then audit head), so the two cannot deadlock.
+            # Lock order (agents, then incidents/breaker, webhooks, and last the audit head inside the
+            # helpers) matches the admin API's (agent or webhook, then audit head), so the two cannot
+            # deadlock.
             agent_ids = sorted(
                 {r.agent_id for r, acts in plans if r.agent_id and AGENT_ACTIONS & acts.keys()}, key=str
             )
@@ -138,6 +139,7 @@ class ResponseEngine:
                 )
                 agents = {a.id: a for a in rows.scalars()}
             await tx.execute(select(func.pg_advisory_xact_lock(_lock_key(tenant_id))))
+            run.recipients = await self._webhooks.recipients(tx)
             # After the locks, so a concurrent delivery of the same events has committed or
             # rolled back: an event it handled is no longer returned, and is skipped here.
             claimed = await claim(tx, CONSUMER, [r.id for r, _ in plans])
@@ -166,7 +168,6 @@ class ResponseEngine:
                 if "notify" in acts:
                     run.notifications.append(
                         Notification(
-                            tenant_id,
                             "incident.notify",
                             Severity(event.severity),
                             {
@@ -179,9 +180,7 @@ class ResponseEngine:
                             force=True,
                         )
                     )
-        if self._notify is not None:
-            for n in run.notifications:
-                self._notify(n)
+            await self._webhooks.enqueue(tx, tenant_id, run.recipients, run.notifications)
 
     # ------------------------------------------------------------------ incidents
     async def _incident(
@@ -227,7 +226,6 @@ class ResponseEngine:
             )
             run.notifications.append(
                 Notification(
-                    run.tenant_id,
                     "incident.opened",
                     Severity(incident.severity),
                     {"incident": _incident_ref(incident), "event": export_event(event)},
@@ -400,7 +398,6 @@ class ResponseEngine:
         )
         run.notifications.append(
             Notification(
-                run.tenant_id,
                 "response_action.proposed",
                 Severity(event.severity),
                 {
@@ -442,7 +439,6 @@ class ResponseEngine:
             )
         run.notifications.append(
             Notification(
-                run.tenant_id,
                 "response_action.executed",
                 Severity(event.severity),
                 {

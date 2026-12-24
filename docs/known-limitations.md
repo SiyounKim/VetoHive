@@ -69,7 +69,9 @@ Honeybee bounds what an agent can do; it does not make a manipulated agent safe.
   - Every committed event reaches every consumer at least once, through a transactional outbox. While a consumer is broken, though, its effects wait: decisions hold, but no incident is opened and no agent is restricted until it works again.
   - After a crash between commit and delivery, the response waits at least 30 seconds, until a worker in a running API process delivers the events. With background tasks off in every API process, nothing delivers them.
   - A delayed event is judged by the policy active when it is delivered.
-  - Webhook delivery is best effort (RR-12). A redelivered event can be notified twice.
+- **A webhook notification can arrive twice, late or not at all** (RR-12). It waits in the database and is sent until the receiver takes it.
+  - A process that stops between the receiver's answer and noting it sends the notification again, with the same id.
+  - What a receiver does not take within three days is dropped, as is what goes beyond 10,000 notifications waiting for it. The export API still has the events.
 - **Honeybee does not promise exactly-once execution** (RR-25, [ADR-0014](adr/0014-unknown-outcomes-are-reconciled.md)). The gateway sends an operation again only when it knows that the earlier one had no effect. What it cannot control:
   - The network can deliver one request twice. A resource that checks the receipt or the idempotency key performs it once; one that checks neither performs it twice. In the [study of payments under failures](evaluation.md#66-payments-under-failures) this is the only way left to pay twice.
   - In `authorize_only` mode the agent calls the resource, so only the resource can prevent a repetition.

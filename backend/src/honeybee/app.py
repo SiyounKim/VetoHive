@@ -203,14 +203,12 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
         if getattr(app.state, "services", None) is None:
             _attach(app, Services.from_settings(settings))
         svc: Services = app.state.services
-        background = settings.background_tasks_enabled
-        if background and svc.webhooks is not None:
-            svc.webhooks.start()
         workers = (
             svc.outbox,  # redelivers events a consumer missed (RR-11)
             svc.open_calls,  # settles calls whose outcome is not known (RR-25)
+            svc.webhooks,  # sends the notifications that are waiting (RR-12)
         )
-        if background:
+        if settings.background_tasks_enabled:
             for worker in workers:
                 if worker is not None:
                     worker.start()
