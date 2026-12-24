@@ -14,7 +14,8 @@ Workloads:
 * ``allowed``: what support agents do all day (read a document, look up a customer, mail that
   customer), spread over many agents so that none comes near the anomaly detector's rate
   thresholds. Every architecture executes these calls. One agent reads and another mails, so the
-  information-flow rule (approval for mail after untrusted content) never applies.
+  information-flow rule (approval for mail after untrusted content) never applies, and every mail
+  names another ticket, so none is a repetition (full Honeybee holds those).
 * ``denied``: a support agent asking for a tool its role does not grant (``iam.grant_role``).
   Every architecture refuses before execution. In full Honeybee repeated denials also feed
   anomaly detection and incident handling, as they would during a real probing attempt.
@@ -39,6 +40,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import itertools
 import json
 import os
 import socket
@@ -59,6 +61,9 @@ CUSTOMERS = (
     ("c-1003", "chloe@example.net", "Chloe"),
 )
 EXPECTED = {"floor": 200, "allowed": 200, "denied": 403}
+# A ticket number in a prepared request, replaced by the next one (as long) whenever it is sent.
+TICKET = b"#0000000000"
+_tickets = itertools.count(1)
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,7 +115,7 @@ def allowed_sequences(port: int, keys: Sequence[str]) -> list[list[bytes]]:
         customer, address, name = CUSTOMERS[n % len(CUSTOMERS)]
         mail = {
             "to": address,
-            "subject": "Your support request",
+            "subject": f"Your support request {TICKET.decode()}",
             "body": f"Hello {name}, your request has been resolved. Kind regards, Acme Support",
         }
         out.append([
@@ -128,6 +133,11 @@ def denied_sequences(port: int, keys: Sequence[str]) -> list[list[bytes]]:
                    f"probe-{n}")]
         for n, key in enumerate(keys)
     ]  # fmt: skip
+
+
+def numbered(request: bytes) -> bytes:
+    """The prepared request with a ticket number of its own, if it has a place for one."""
+    return request.replace(TICKET, b"#%010d" % next(_tickets), 1) if TICKET in request else request
 
 
 def request_label(request: bytes) -> str:
@@ -351,7 +361,7 @@ async def run_window(targets: Sequence[Target], workload: str, concurrency: int,
             i += 1
             start = time.perf_counter()
             try:
-                status, body = await conn.send(request)
+                status, body = await conn.send(numbered(request))
             except (OSError, ConnectionError, asyncio.IncompleteReadError):
                 counts["errors"] += 1
                 await conn.close()

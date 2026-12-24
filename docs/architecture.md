@@ -99,7 +99,7 @@ flowchart LR
 
 | | Component | Code | What it does | Design record |
 |---|---|---|---|---|
-| A | Provider-independent gateway | `honeybee/gateway/`, `honeybee/llm/`, `honeybee/api/gateway.py`, `honeybee/api/llm.py`, `honeybee/api/mcp.py` | The tool-call pipeline, the LLM proxy and the MCP endpoint. Connectors execute allowed calls and hold the resource credentials | [ADR-0002](adr/0002-gateway-executes-tool-calls.md), [ADR-0009](adr/0009-llm-proxy-and-mcp-endpoint.md) |
+| A | Provider-independent gateway | `honeybee/gateway/`, `honeybee/llm/`, `honeybee/api/gateway.py`, `honeybee/api/llm.py`, `honeybee/api/mcp.py` | The tool-call pipeline, the LLM proxy and the MCP endpoint. Connectors execute allowed calls and hold the resource credentials. `duplicates.py` recognizes repeated operations; `outcomes.py` finds calls without a known outcome and asks the resources about them | [ADR-0002](adr/0002-gateway-executes-tool-calls.md), [ADR-0009](adr/0009-llm-proxy-and-mcp-endpoint.md), [ADR-0014](adr/0014-unknown-outcomes-are-reconciled.md) |
 | B | Deterministic policy engine | `honeybee/policy/` | `evaluate(PolicyInput, policy)` returns allow, require approval or deny, with reason codes and obligations. Versioned JSON policies, simulated before activation | [ADR-0001](adr/0001-embedded-deterministic-policy-engine.md), [policy-language.md](policy-language.md) |
 | C | Hybrid detection | `honeybee/detection/` | Injection rules (English and Korean), DLP, tool-call risk, behavioural anomaly, memory poisoning, a local classifier and an optional LLM classifier. Findings are inputs to the policy, never decisions | [ADR-0004](adr/0004-monotonic-risk-escalation.md), [threat-mappings.md](threat-mappings.md#detection-categories) |
 | D | Isolated deception | `honeybee/deception/`, loaded by `honeybee/plugins.py` | Decoy tools, decoy documents and honeytokens. Off unless enabled; the core never imports it | [ADR-0008](adr/0008-optional-isolated-deception-module.md) |
@@ -111,7 +111,7 @@ Shared pieces:
 | Package | What it holds |
 |---|---|
 | `honeybee/auth/` | Agent API keys, dashboard users and sessions, their passwords (`passwords.py`, [ADR-0012](adr/0012-temporary-passwords.md)) and the TOTP second factor (`mfa.py`, [ADR-0010](adr/0010-totp-second-factor.md)), role-based access control |
-| `honeybee/security/` | AES-256-GCM encryption, keyed hashes, user-context (delegation) tokens, decision receipts, password strength and hashing, TOTP codes (RFC 6238) |
+| `honeybee/security/` | AES-256-GCM encryption, keyed hashes, user-context (delegation) tokens, decision receipts (`receipts.py`, [ADR-0013](adr/0013-receipts-state-the-whole-decision.md)), password strength and hashing, TOTP codes (RFC 6238) |
 | `honeybee/db/` | Models and tenant-scoped transactions under row-level security |
 | `honeybee/audit.py` | The per-tenant HMAC chain |
 | `honeybee/ratelimit.py` | Rate limits in Valkey, with an in-process fallback |
@@ -119,6 +119,8 @@ Shared pieces:
 | `honeybee/telemetry.py`, `metrics.py`, `logs.py` | Traces, Prometheus metrics and logs, all without content |
 | `honeybee/cli.py` | `serve`, `migrate`, `create-tenant`, `verify-audit`, `prune`, `reset-password`, `reset-mfa`, `gen-secrets` |
 | `honeybee/retention.py` | Retention windows and the pruning run |
+| `honeybee/canonical.py` | Canonical arguments, the operation hash, and RFC 8785 JSON for the digests that others recompute |
+| `honeybee/worker.py` | The loop that background jobs run in: the event outbox and the calls of unknown outcome |
 
 Two packages sit beside the product: `honeybee_demo` (synthetic protected services, the demo
 agent and the network check; [demo-scenario.md](demo-scenario.md)) and `honeybee_eval` (the
@@ -154,10 +156,10 @@ sequenceDiagram
     GW-->>AG: 403, 202 with an approval id, or 200 with a receipt
   else allow
     GW->>CN: D. execute with the gateway's credential
-    CN->>RS: HTTPS to the fixed target, receipt bound to this request
-    RS-->>CN: HTTP status and answer (untrusted)
+    CN->>RS: HTTPS to the fixed target, receipt for this decision and this request
+    RS-->>CN: HTTP status and answer (untrusted), or none
     GW->>DB: D2. record the outcome, HTTP status, output digest, audit entry
-    alt failed, refused (401 or 403), or an answer that cannot be read
+    alt failed, unknown, refused (401 or 403), or an answer that cannot be read
       GW-->>AG: 502, or 200 with the outcome and no result
     else an answer to inspect
       GW->>DT: E. scan the output
@@ -173,14 +175,45 @@ sequenceDiagram
 | Rate limit | Per-agent and per-tenant windows in Valkey; per-process limits if Valkey is lost | 429 |
 | A. Load | Arguments canonicalised (duplicate keys, depth, size and hidden characters refused) and validated against the tool's schema. Tenant, agent, tool and session labels loaded; the user-context token verified. A call whose idempotency key is bound to an earlier call of the agent is answered from that call, and nothing below runs ([api.md](api.md#idempotency)) | Invalid input becomes a policy fact that denies |
 | B. Inspect | Every detector runs on the arguments, with full-length scans past the detector window | A failing detector marks the inspection incomplete; it is never "safe" |
-| C. Decide | Session and approval rows locked; grants, behaviour and the operation hash added; the policy evaluated; decision, approval, events and audit entry committed together. An idempotency key is checked again under a lock on the agent and key, and bound only to an allowed call | Nothing runs unless this commit succeeds |
-| D. Execute | Allowed calls in `execute` mode only. The connector sends the request with the gateway's credential and a receipt bound to the method, target and body | No answer, or a 5xx: `failed`, 502 |
-| D2. Settle | As soon as the resource answers, before its content is touched, the outcome is committed: `executed` (2xx), `rejected` (3xx, 4xx) or `failed`, with the HTTP status, the SHA-256 of the answer and an audit entry. A 401 or 403 also raises an event | If this commit fails, the call stays `executing`: the agent gets 500, and a retry with its key 409 (RR-25) |
+| C. Decide | Decisions about the same operation, and calls with the same idempotency key, wait for each other. Session and approval rows locked; grants, behaviour, the operation hash and earlier calls of the same operation added; the policy evaluated; decision, approval, events and audit entry committed together. An idempotency key is bound only to an allowed call | Nothing runs unless this commit succeeds |
+| D. Execute | Allowed calls in `execute` mode only, within 60 s of their decision. The connector sends the request with the gateway's credential and a receipt that states the decision and the request | Not sent: `failed`. Sent without a conclusive answer: `unknown`. Both 502 |
+| D2. Settle | As soon as the resource answers, before its content is touched, the outcome is committed: `executed` (2xx), `rejected` (3xx, 4xx), `failed` (certainly no effect) or `unknown` (5xx, a timeout or a broken connection), with the HTTP status, the SHA-256 of the answer and an audit entry. A 401 or 403, and an unknown outcome, also raise an event | Tried four times in 2.5 s. If all fail, the agent is told the status without the answer, and the call becomes `unknown` within about five minutes |
 | E. Record | The answer is scanned, credentials and policy-listed types redacted, high-risk content quarantined, and session labels raised. A refusal other than 401 or 403 is inspected the same way | If inspection fails, the answer is withheld: the agent is told the call ran, without it (`output_withheld`) |
 
 In `authorize_only` mode the gateway executes nothing: it returns a signed receipt, and the
 agent's own runtime calls the resource, which verifies the receipt. Receipts are Ed25519
-signatures that expire after 120 seconds; the public key is at `GET /v1/gateway/receipt-keys`.
+signatures that expire after at most 120 seconds; the public key is at
+`GET /v1/gateway/receipt-keys`. A receipt states the whole decision (tenant, agent, user, tool,
+resource, arguments, policy version, approval) and, for a call that the gateway sends, the whole
+request (service, method, target, body, idempotency key), so the resource can check what it is
+about to do without trusting anything else in the request
+([ADR-0013](adr/0013-receipts-state-the-whole-decision.md)).
+
+### When nobody knows whether a call ran
+
+A request that was sent and not answered conclusively may have had its effect. Such a call is
+`unknown`: it is never sent again, its idempotency key and approval stay used, and the same
+operation is refused for every agent until the call is settled
+([ADR-0014](adr/0014-unknown-outcomes-are-reconciled.md)).
+
+```mermaid
+stateDiagram-v2
+  [*] --> executing: allowed, decision committed
+  executing --> executed: 2xx
+  executing --> rejected: 3xx or 4xx
+  executing --> failed: never sent, so certainly no effect
+  executing --> unknown: sent without a conclusive answer, or no outcome recorded for 5 minutes
+  unknown --> executed: the resource's records show it
+  unknown --> failed: the records do not, and the request can no longer arrive (210 s)
+```
+
+Calls are settled by the gateway's own question to the resource, where the tool declares one
+(`outcome_lookup`; it carries a receipt that authorizes nothing else), or by an analyst who
+compares the call with the resource's books and says so in the console. Once an operation ran, the
+same operation within the next hour needs a person, who sees the earlier calls. The gateway
+promises that it sends an operation at most once, not that it runs exactly once: a resource can
+still perform one request twice if the network delivers it twice, unless it checks the receipt or
+the idempotency key (RR-25).
 
 ## How a decision is made
 
@@ -194,7 +227,7 @@ approval accumulate ([policy-language.md](policy-language.md#how-a-decision-is-m
 | 2. Capability | An agent role or an unexpired, unrevoked grant covers the tool and the resource. Nothing is allowed by default |
 | 3. Delegation | A user-context token, when present or required, is valid, and the user holds the permission the tool requires |
 | 4. Rules | Every matching tenant rule is evaluated, and any deny wins. A condition that cannot be evaluated makes deny and approval rules apply. Rules attach obligations but never grant access |
-| 5. Risk, flow, operation | Risk thresholds, incomplete inspection, the information-flow rule, irreversible operations, restricted mode |
+| 5. Risk, flow, operation | An idempotency key where the tool needs one, the same operation in doubt or done shortly before, risk thresholds, incomplete inspection, the information-flow rule, irreversible operations, restricted mode |
 | 6. Approval | When approval is required, a valid approval for this exact operation allows the call once. Any other approval is a deny |
 
 The operation hash is a SHA-256 over the canonical tenant, agent, user, tool, tool definition
@@ -417,7 +450,7 @@ arguments or outputs. The details are in [observability.md](observability.md):
 
 - `/metrics` needs a token;
 - incoming trace context is ignored unless trusted;
-- 14 alert rules have `promtool` tests, both firing and silent.
+- 16 alert rules have `promtool` tests, both firing and silent.
 
 ## Technology
 
@@ -439,13 +472,16 @@ Licences of the runtime dependencies and images are listed in
 | ADR | Decision | Status |
 |---|---|---|
 | [ADR-0001](adr/0001-embedded-deterministic-policy-engine.md) | Embedded deterministic policy engine instead of an OPA sidecar | Accepted |
-| [ADR-0002](adr/0002-gateway-executes-tool-calls.md) | The gateway executes tool calls (credential brokering) | Accepted, amended in H1 |
+| [ADR-0002](adr/0002-gateway-executes-tool-calls.md) | The gateway executes tool calls (credential brokering) | Accepted, amended in H1 and P1 |
 | [ADR-0003](adr/0003-postgres-row-level-security.md) | PostgreSQL row-level security for tenant isolation | Accepted |
 | [ADR-0004](adr/0004-monotonic-risk-escalation.md) | Detection may only escalate authorization decisions | Accepted, amended in M9 |
 | [ADR-0005](adr/0005-tamper-evident-audit-chain.md) | Tamper-evident audit log via a per-tenant HMAC chain | Accepted, amended in M11 and H2 |
-| [ADR-0006](adr/0006-session-information-flow-labels.md) | Session information-flow labels | Accepted, amended in M11 |
+| [ADR-0006](adr/0006-session-information-flow-labels.md) | Session information-flow labels | Accepted, amended in M11, H2 and H3 |
 | [ADR-0007](adr/0007-post-commit-event-bus.md) | Post-commit event bus and synchronous automated response | Accepted, amended in H2 (transactional outbox) |
 | [ADR-0008](adr/0008-optional-isolated-deception-module.md) | Deception as an optional, isolated module | Accepted |
 | [ADR-0009](adr/0009-llm-proxy-and-mcp-endpoint.md) | Provider-independent LLM proxy and MCP endpoint | Accepted |
 | [ADR-0010](adr/0010-totp-second-factor.md) | TOTP second factor for dashboard sign-in | Accepted |
-| [ADR-0011](adr/0011-outcome-before-answer-and-idempotency-keys.md) | Record a tool call's outcome before inspecting the answer, and idempotency keys for retries | Accepted |
+| [ADR-0011](adr/0011-outcome-before-answer-and-idempotency-keys.md) | Record a tool call's outcome before inspecting the answer, and idempotency keys for retries | Accepted, amended in P1 |
+| [ADR-0012](adr/0012-temporary-passwords.md) | A password that someone else chose is temporary | Accepted |
+| [ADR-0013](adr/0013-receipts-state-the-whole-decision.md) | Receipts state the whole decision, and the resource checks all of it | Accepted |
+| [ADR-0014](adr/0014-unknown-outcomes-are-reconciled.md) | Unknown outcomes are reconciled, and the same operation is not repeated | Accepted |

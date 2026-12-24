@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fmtCompact, fmtDateTime, fmtPct, fmtRelative, fmtUsd, humanize, shortId } from "@/lib/format";
+import { answerLabel, fmtCompact, fmtDateTime, fmtPct, fmtRelative, fmtUsd, humanize, shortId } from "@/lib/format";
 
 describe("formatting", () => {
   it("shows times in UTC", () => {
@@ -28,5 +28,22 @@ describe("formatting", () => {
     expect(fmtRelative("2026-12-15T11:00:00Z", now)).toBe("1 hour ago");
     expect(fmtRelative("2026-12-17T12:00:00Z", now)).toBe("in 2 days");
     expect(fmtRelative(null, now)).toBe("never");
+  });
+});
+
+describe("answerLabel", () => {
+  const call = { status: "executed", error_code: null, output_quarantined: false, reconciliation: null };
+  it.each([
+    [call, "Returned to the agent"],
+    [{ ...call, output_quarantined: true }, "Quarantined (not returned to the agent as trusted content)"],
+    [{ ...call, error_code: "output_withheld" }, "Withheld: it could not be inspected"],
+    [{ ...call, error_code: "response_too_large" }, "None returned to the agent"],
+    [{ ...call, reconciliation: { by: "system:lookup" } }, "None returned to the agent"], // it ran, unanswered
+    [{ ...call, status: "rejected", error_code: "upstream_rejected" }, "Returned to the agent"],
+    [{ ...call, status: "rejected", error_code: "upstream_unauthorized" }, "None returned to the agent"],
+    [{ ...call, status: "unknown", error_code: "upstream_timeout" }, "None returned to the agent"],
+    [{ ...call, status: "denied" }, "None returned to the agent"],
+  ])("%j", (c, label) => {
+    expect(answerLabel(c)).toBe(label);
   });
 });

@@ -24,12 +24,13 @@ Priorities:
 
 ## Next: hardening
 
-The hardening milestone H2 is done ([milestones.md](milestones.md#h2-contents)). H3 is under way. Done so far: labels that outlive the session, so that an agent cannot shed them by opening a new one (H3a, RR-5), and passwords that only their user knows, chosen at the first sign-in (H3b, RR-7). What is left of it, the most important first:
+The hardening milestones H2 and H3 are done, and the milestone "security hardening and benchmark improvement" is under way ([milestones.md](milestones.md)). Its first part is done: receipts state the whole decision, calls of unknown outcome are settled instead of repeated, and the same operation is not carried out twice (RR-23, RR-24, RR-25). What is left of it, the most important first:
 
-1. **A job for calls left `executing`** past the connector timeout (RR-25): it marks them as unknown and raises an event, so an operator reconciles them with the resource.
-2. **Webhook notifications sent from the event outbox** rather than an in-memory queue (RR-12), so a restart or a full queue no longer loses them.
-3. **Two-person approval** for operations a tenant marks critical (RR-9).
-4. **Python from upstream in the API image** (RR-29), instead of Debian's 3.13.5, so its security fixes arrive when Python releases them.
+1. **Memory with provenance, and authorization that knows the business context** (RR-28, RR-1, RR-3), with two-person approval for operations a tenant marks critical (RR-9).
+2. **Risk-based policies** that hold fewer legitimate workflows without letting more attacks through.
+3. **Webhook notifications sent from the event outbox** rather than an in-memory queue (RR-12), so a restart or a full queue no longer loses them, and faults injected at the network level (RR-11, RR-26).
+4. **An evaluation of every earlier configuration on identical traces**, with autonomous prevention and dependence on people reported apart.
+5. **Python from upstream in the API image** (RR-29), instead of Debian's 3.13.5, so its security fixes arrive when Python releases them.
 
 ## Enforcement
 
@@ -39,6 +40,7 @@ The hardening milestone H2 is done ([milestones.md](milestones.md#h2-contents)).
 | Then | Carry a completion's inspection status into the agent's session | RR-27 |
 | Then | A policy switch that stops LLM use in restricted mode | RR-20 |
 | Then | A shared replay store (for example Valkey `SET NX` with the receipt expiry) in the reference receipt verifier | RR-21 |
+| Then | Follow a `202 Accepted` to its end: poll the resource until the operation is done | RR-24 |
 | Later | External secret managers for connector credentials, and connectors in separate sandboxes | RR-2 |
 | Later | An audit key held in a KMS, and write-once export of chain heads | RR-6 |
 

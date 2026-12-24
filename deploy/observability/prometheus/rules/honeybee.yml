@@ -120,6 +120,31 @@ groups:
             gateway could not read them (unreadable) or inspecting them failed (inspection_failed;
             see HoneybeeDetectorFailing and the API logs) (RR-25). The tool-call log shows which.
 
+      - alert: HoneybeeCallOutcomeUnknown
+        expr: sum by (instance) (increase(honeybee_security_events_total{category="outcome_unknown"}[15m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} does not know whether some calls had their effect"
+          description: >-
+            Calls were let through and sent, and got no conclusive answer: an error, a timeout, a
+            broken connection, or an outcome that could not be recorded (RR-25). They are not sent
+            again, and the same operations are refused meanwhile. The gateway asks the resource
+            itself where the tool says how. Settle the others in the console: filter the tool calls
+            by "Outcome unknown" and compare them with the resource's own records.
+
+      - alert: HoneybeeToolCallsOverdue
+        expr: max(honeybee_tool_calls_overdue) > 0
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Calls have had no recorded outcome for more than 15 minutes"
+          description: >-
+            Calls left behind by a stopped process or a database failure should be marked as of
+            unknown outcome after five minutes, and that keeps failing (see the API logs). Until
+            then nobody is told about them, and the same operations are refused (RR-25).
+
       - alert: HoneybeeWebhookNotificationsDropped
         expr: sum by (instance) (increase(honeybee_webhook_dropped_total[15m])) > 0
         labels:

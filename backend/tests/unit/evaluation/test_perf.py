@@ -60,6 +60,17 @@ def test_no_agent_of_the_allowed_workload_both_reads_and_mails() -> None:
         assert to.rsplit("@", 1)[1] in {"example.com", "example.org", "example.net"}  # customer domains
 
 
+def test_every_mail_is_another_operation_and_nothing_else_changes() -> None:
+    """Full Honeybee holds a repeated operation for approval; a mailer does not repeat itself."""
+    read, _, mail = perf.allowed_sequences(8000, KEYS)[0]
+    assert perf.numbered(read) == read
+    first, second = perf.numbered(mail), perf.numbered(mail)
+    assert len({first, second, mail}) == 3 and len(first) == len(second) == len(mail)
+    one, other = _body(first), _body(second)
+    assert one["arguments"].pop("subject") != other["arguments"].pop("subject")  # type: ignore[attr-defined]
+    assert one == other
+
+
 def test_workers_never_share_an_agent_and_cover_every_request() -> None:
     sequences = perf.allowed_sequences(8000, KEYS)
     plans = [perf.worker_requests(sequences, w, 4) for w in range(4)]

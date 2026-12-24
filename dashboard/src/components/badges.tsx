@@ -80,6 +80,7 @@ const STATE_TONE: Record<string, Tone> = {
   // tool calls
   executed: "good",
   executing: "info",
+  unknown: "serious",
   pending_approval: "warning",
   authorized: "info",
   failed: "critical",
@@ -93,6 +94,11 @@ const STATE_TONE: Record<string, Tone> = {
   archived: "neutral",
 };
 
+/** Where the state's name alone would not say what is meant. */
+const STATE_LABEL: Record<string, string> = {
+  unknown: "Outcome unknown",
+};
+
 export function StateBadge({ state, label }: { state: string; label?: string }) {
-  return <StatusBadge tone={STATE_TONE[state] ?? "neutral"} label={label ?? humanize(state)} />;
+  return <StatusBadge tone={STATE_TONE[state] ?? "neutral"} label={label ?? STATE_LABEL[state] ?? humanize(state)} />;
 }

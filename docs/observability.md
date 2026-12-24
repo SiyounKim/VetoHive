@@ -65,7 +65,10 @@ reveals nothing about a single tenant.
 | `honeybee_phase_seconds` | `pipeline`, `phase` | Each pipeline phase (histogram). Tool calls: `rate_limit`, `load`, `inspect`, `decide`, `execute`, `settle`, `record` |
 | `honeybee_upstream_seconds` | | Connector execution time (histogram) |
 | `honeybee_upstream_refusals_total` | `status` (`401`, `403`) | Calls a protected resource refused because it did not accept the gateway's credential, receipt or authority for them (RR-24) |
-| `honeybee_tool_output_withheld_total` | `reason` (`unreadable`, `inspection_failed`) | Calls that ran, whose answer the agent did not get: the gateway could not read it, or inspecting it failed (RR-25) |
+| `honeybee_tool_output_withheld_total` | `reason` (`unreadable`, `inspection_failed`, `not_recorded`) | Answers the agent did not get: the gateway could not read them, inspecting them failed, or the call's outcome could not be recorded (RR-25) |
+| `honeybee_tool_call_outcomes_total` | `status` (`executed`, `rejected`, `failed`, `unknown`) | Calls sent to a resource, by what became of them (RR-25) |
+| `honeybee_outcome_lookups_total` | `result` (`executed`, `not_executed`, `inconclusive`, `error`) | The gateway's own questions to a resource about a call of unknown outcome |
+| `honeybee_tool_calls_overdue` | | Calls, all tenants, let through more than five minutes ago without a recorded outcome, as the job that marks them last found them. Set by processes with background tasks. Above 0 for longer means that marking them fails |
 | `honeybee_idempotent_replays_total` | `outcome` (`replayed`, `in_progress`, `key_reused`) | Calls answered from the earlier call their idempotency key is bound to, without reaching the resource |
 | `honeybee_findings_total` | `category`, `severity` | Detector findings |
 | `honeybee_detector_errors_total` | `detector` | Detector failures |
@@ -98,7 +101,8 @@ exports these series at 0 from start-up (`Metrics.start_at_zero`):
 - security events, for every category and severity;
 - detector errors, for every configured detector;
 - consumer failures, for every event consumer;
-- refusals by resources, for 401 and 403, and withheld answers, for both reasons.
+- refusals by resources, for 401 and 403, and withheld answers, for every reason;
+- outcomes of calls, for every status, and lookups, for every result.
 
 This was found on the running stack: the critical-event alert stayed silent after the demo's
 decoy and honeytoken events, and fires since the fix. A small gap remains (RR-31).
@@ -117,7 +121,7 @@ they fail.
 
 ## Alerts
 
-`deploy/observability/prometheus/rules/honeybee.yml` holds 14 rules. Severity `critical`
+`deploy/observability/prometheus/rules/honeybee.yml` holds 16 rules. Severity `critical`
 means act now; `warning` means a control is degraded or a limit is close. The RR references
 point to the residual risks in the [threat model](threat-model.md) that an alert watches.
 
@@ -133,6 +137,8 @@ point to the residual risks in the [threat model](threat-model.md) that an alert
 | `HoneybeeEventConsumerFailing` | critical | Any event consumer failed in the last 10 minutes; the outbox delivers the events again | RR-11 |
 | `HoneybeeEventDeliveryBacklog` | critical | A committed event has waited more than 5 minutes for a consumer, for 5 minutes | RR-11 |
 | `HoneybeeToolOutputWithheld` | warning | In the last 10 minutes, a call ran but its answer was withheld from the agent: it could not be read, or inspecting it failed | RR-25, RR-26 |
+| `HoneybeeCallOutcomeUnknown` | warning | In the last 15 minutes, a call got no conclusive answer, or its outcome could not be recorded: it may or may not have had its effect | RR-25 |
+| `HoneybeeToolCallsOverdue` | critical | Calls without a recorded outcome have not been marked as such for 10 minutes: the job that does it keeps failing | RR-25 |
 | `HoneybeeWebhookNotificationsDropped` | warning | Any notification was dropped in the last 15 minutes | RR-12 |
 | `HoneybeeCriticalSecurityEvent` | critical | Any critical security event in the last 5 minutes, such as decoy or honeytoken use | Attacks |
 | `HoneybeeResourceRefusedGateway` | warning | In the last 10 minutes, a protected resource refused the gateway's authorization (401 or 403): usually a signing key or credential out of step after a rotation, or a request altered on its way | RR-24, T70 |
@@ -144,8 +150,8 @@ The Compose stack has no Alertmanager. Firing alerts show in Prometheus and in G
 "Firing alerts" tile, which counts the firing `Honeybee*` alerts. To send notifications, add Alertmanager and an `alerting` section to
 `prometheus.yml`.
 
-**Rule tests.** `deploy/observability/prometheus/tests/honeybee.test.yml` holds 16 `promtool`
-test groups that cover all 14 alerts. Each alert is tested both firing and staying silent.
+**Rule tests.** `deploy/observability/prometheus/tests/honeybee.test.yml` holds 18 `promtool`
+test groups that cover all 16 alerts. Each alert is tested both firing and staying silent.
 One group shows the zero-start problem: a counter first scraped at 1 raises no alert. Run the
 tests from `deploy/`, with the observability overlay in `COMPOSE_FILE`:
 

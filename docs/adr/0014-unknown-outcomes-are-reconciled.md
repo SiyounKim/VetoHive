@@ -59,7 +59,7 @@ For a tool that can change something, the gateway recognizes the operation: tena
 
 - **While an earlier one is open or unknown, a second one is denied** (`operation_in_doubt`), and no
   approval overrides that. The policy engine decides it, below every other rule that denies; a
-  property test holds it to that (I13 in [requirements.md](../requirements.md)).
+  property test holds it to that (I13 in `backend/tests/unit/policy/test_invariants.py`).
 - **After it ran, a repetition within the policy's window (60 minutes) needs a person**, or is
   refused, as the tenant chooses. The approver sees the earlier calls. The window starts when it
   became known that the operation ran, not when it was asked for: otherwise an agent that waited
@@ -106,4 +106,5 @@ A tool can demand a key from the agent (`requires_idempotency_key`).
   share of updates that need no index work fell from over 95% to about 45%, which means more work for
   vacuum.
 - The upgrade marks earlier calls that failed after they may have been sent as `unknown`. They then
-  turn up for reconciliation: old ones can be settled in one go with the resource's books at hand.
+  turn up for reconciliation. There is no bulk function: a long list is worked off through the API,
+  with the resource's books at hand.

@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useState } from "react";
+import { Suspense, useState, type ReactNode } from "react";
 import { useAuth } from "@/components/auth";
 import { SeverityBadge, StateBadge, StatusBadge } from "@/components/badges";
 import { ConfirmDialog } from "@/components/dialog";
@@ -11,7 +11,7 @@ import { api, apiPath } from "@/lib/api";
 import { useApi } from "@/lib/use-api";
 import { useSearchState } from "@/lib/use-search-state";
 import { fmtDateTime, fmtRelative } from "@/lib/format";
-import type { Approval, Severity } from "@/lib/types";
+import type { Approval, EarlierCall, Severity } from "@/lib/types";
 
 type Action = { kind: "approve" | "deny" | "cancel"; approval: Approval };
 
@@ -51,6 +51,23 @@ function Reasons({ reasons }: { reasons: unknown[] }) {
           <Mono>{r.code}</Mono>
           {r.rule && !(r.message ?? "").includes(r.rule) && <span className="ml-1 text-xs text-ink-2">rule {r.rule}</span>}
           {r.message && <div className="text-xs text-ink-2">{r.message}</div>}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** The same operation was let through before: approving can repeat what it did. */
+function EarlierCalls({ calls, agentId }: { calls: EarlierCall[]; agentId: string }) {
+  return (
+    <ul className="space-y-1">
+      {calls.map((c) => (
+        <li key={c.id} className="flex flex-wrap items-center gap-2">
+          <TextLink href={`/tool-calls/${c.id}`}>Call {c.seq}</TextLink>
+          <StateBadge state={c.status} />
+          <span className="text-xs text-ink-2">
+            {fmtRelative(c.created_at)}, by {c.agent_id === agentId ? "this agent" : "another agent"}
+          </span>
         </li>
       ))}
     </ul>
@@ -117,6 +134,9 @@ function ApprovalCard({ approval, onAct, canDecide }: { approval: Approval; onAc
             ["On behalf of", approval.user_subject ? <UntrustedText text={approval.user_subject} label="Delegated user" /> : "No end user"],
             ["Resource", approval.resource ? <Mono>{approval.resource}</Mono> : "–"],
             ["Why approval is needed", <Reasons key="r" reasons={approval.reasons} />],
+            ...(approval.earlier_calls.length
+              ? ([["Same operation before", <EarlierCalls key="e" calls={approval.earlier_calls} agentId={approval.agent_id} />]] as [string, ReactNode][])
+              : []),
             [
               "Risk",
               <span key="risk" className="flex flex-wrap items-center gap-2">
@@ -238,6 +258,11 @@ function Approvals() {
             You are authorizing exactly the operation shown (operation hash{" "}
             <span className="font-mono">{action.approval.operation_hash.slice(0, 12)}…</span>) for agent{" "}
             {action.approval.agent_slug ?? action.approval.agent_id}. You cannot approve operations requested on your own behalf.
+            {action.approval.earlier_calls.some((c) => c.status === "executed") && (
+              <strong className="mt-2 block font-semibold text-ink">
+                The same operation has already been carried out. Approving it means carrying it out again.
+              </strong>
+            )}
           </>
         )}
         {action?.kind === "cancel" && "The agent will not be able to use this approval."}

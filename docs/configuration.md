@@ -77,7 +77,7 @@ production secrets; `deploy/gen-secrets.sh` writes them as files for Compose.
 | `HONEYBEE_VERBOSE_AGENT_ERRORS` | `true` outside production | Return reason codes, rule ids and risk to agents. Coarse in production (RR-14) |
 | `HONEYBEE_MAX_REQUEST_BYTES` | `262144` | Largest request body (except the LLM proxy) |
 | `HONEYBEE_MAX_JSON_DEPTH` | `32` | Deepest JSON nesting in gateway requests |
-| `HONEYBEE_CONNECTOR_TIMEOUT_SECONDS` | `10.0` | Timeout for calls to protected resources |
+| `HONEYBEE_CONNECTOR_TIMEOUT_SECONDS` | `10.0` | Time limit for a whole call to a protected resource, unless the tool sets its own `timeout_seconds` (at most 60) |
 | `HONEYBEE_CONNECTOR_PRIVATE_HOSTS` | none | Host names of protected resources on private networks. Other private addresses are refused; link-local and cloud metadata addresses always are (T16) |
 | `HONEYBEE_DEFAULT_AGENT_RATE_PER_MINUTE` | `120` | Requests per agent per minute, unless the agent sets its own |
 | `HONEYBEE_DEFAULT_TENANT_RATE_PER_MINUTE` | `2400` | Requests per tenant per minute |
@@ -130,7 +130,7 @@ Base URLs are operator configuration: tenants and agents cannot choose where cal
 | `HONEYBEE_LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING` or `ERROR` |
 | `HONEYBEE_ACCESS_LOG` | `true` | One line per request: route template, status, duration, request id. Never raw paths or query strings |
 | `HONEYBEE_WEBHOOK_PRIVATE_HOSTS` | none | Host names on private networks that webhooks may target, such as an internal SIEM collector (T43) |
-| `HONEYBEE_BACKGROUND_TASKS_ENABLED` | `true` | Run the background workers in this process: webhook delivery, and the event outbox worker that delivers committed events a consumer missed (every 10 seconds). Leave it on in at least one API process, or nothing redelivers them |
+| `HONEYBEE_BACKGROUND_TASKS_ENABLED` | `true` | Run the background workers in this process: webhook delivery, the event outbox worker that delivers committed events a consumer missed (every 10 seconds), and the one that looks after calls without a known outcome (every 15 seconds). Leave it on in at least one API process, or nothing does this work |
 
 ## TLS
 

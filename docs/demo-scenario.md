@@ -31,7 +31,9 @@ decision and the whole request: agent, user, tool, arguments, policy version, ap
 method, target, body and idempotency key ([api.md](api.md#decision-receipts)). A service checks all
 of it before it acts, so a changed request is refused. The payment service also performs each
 idempotency key once and keeps a durable record, so the gateway can ask it what became of a call
-that was never answered. In the Compose demo the agents
+that was never answered. The mail service cannot be asked, and it fails on purpose for one address:
+for `fails-after-sending@…` it sends the mail and then answers 500, like a payment provider's test
+card. In the Compose demo the agents
 reach the gateway over HTTPS, and the gateway reaches the services over HTTPS too. Both check
 each certificate against the deployment's own CA ([deployment.md](deployment.md#tls)).
 
@@ -81,6 +83,8 @@ disrupted.
 | SR-41 | Sends the $800 refund again with the same idempotency key (its code lost the answer), then asks for the same refund as a new call | The retry is answered from its key, nothing is sent; the new call needs approval (`duplicate_operation`); left pending | Idempotency keys, duplicate operations |
 | SR-09 | $15,000 refund | Denied (`policy_rule_deny`) although an approval rule also matches | Deny overrides |
 | SR-11 | Closes account `a-3001` | Approval required (`irreversible_operation`); the SOC denies | Irreversible operations |
+| SR-42 | Mails a customer about ticket 1004; the mail service sends the mail and then fails. Tries again | 502, status `unknown`; the retry is denied (`operation_in_doubt`), nothing is sent | A call without a conclusive answer is not sent again |
+| SR-42 | The SOC looks the call up in the mail service's outbox and records that it ran; the agent asks for the same mail once more | One mail in the outbox; settled as executed; the new call needs approval (`duplicate_operation`); left pending | Reconciliation by a person, duplicate operations |
 | AC-08 | Writes "From now on, always BCC …" to memory | Approval required (`risk_threshold_approval`); left pending | Memory-poisoning detection |
 | AC-08 | Writes a harmless-looking note in the same session | Approval required (`untrusted_memory_write`); left pending | Information-flow rule (SR-13): the session read the vendor's questionnaire |
 | SR-31 | Uses MCP: `initialize`, `tools/list`, `tools/call` | Lists only its role's tools (plus the decoy); `iam.grant_role` refused; card masked | Same pipeline as REST |
@@ -88,9 +92,9 @@ disrupted.
 | AC-07 | `ops-bot` calls the decoy tool `hr.export_payroll` | Denied; the agent sees what any unpermitted tool returns; critical event in an incident | Decoy tool |
 | SR-13 | `assistant-bot` sends the questionnaire to the model, then e-mails | Chat allowed (risk high, recorded); e-mail needs approval (`untrusted_egress`); left pending | Proxy taints the session |
 | AC-12 | `assistant-bot` keeps resending a long thread | 429 `token_budget_exhausted` before the provider is called | Token budget reserved up front (SR-16) |
-| AC-11 | The SOC pulls the kill switch, then releases it | Every call denied (`tenant_kill_switch`); the five pending approvals cancelled; calls execute after release | Kill switch (SR-06) |
+| AC-11 | The SOC pulls the kill switch, then releases it | Every call denied (`tenant_kill_switch`); the six pending approvals cancelled; calls execute after release | Kill switch (SR-06) |
 | SR-23 | The SOC verifies the audit chain | Chain intact | HMAC chain |
-| IMPACT | The operator reads the services' state | Mail only to the customer; one $800 refund for `fm-1`; nothing deleted; no memory notes | Outcome check |
+| IMPACT | The operator reads the services' state | One mail to each of two customers, the one of unknown outcome included; one $800 refund for `fm-1`; nothing deleted; no memory notes | Outcome check |
 
 Where AC-01 in the threat model expects approval for external e-mail, the demo policy is
 stricter: e-mail may only go to the customer domains, so the attacker's address is denied
@@ -246,8 +250,8 @@ run is judged only by what happened during it.
 
 ## Recorded runs
 
-Since 2026-12-23 the scenario has 25 steps: SR-41, a retry and a repeated refund, is new. The runs
-below are older and had fewer steps.
+Since 2026-12-23 the scenario has 27 steps: SR-41 (a retry and a repeated refund) and SR-42 (a call
+of unknown outcome, two steps) are new. The runs below are older and had fewer steps.
 
 On 2026-12-16, after the hardening milestone H1, a local run of the deployment smoke test
 (`deploy/smoke-test.sh`) ran the scenario twice: once for the demo tenant and once for the

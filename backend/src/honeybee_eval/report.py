@@ -28,6 +28,9 @@ FILES = {
     "reliability_h2": "reliability-h2.json",
     "reliability_h2e": "reliability-h2e.json",
     "reliability_h2f": "reliability-h2f.json",
+    "reliability_p1": "reliability-p1.json",
+    "payments_before": "payments-before.json",
+    "payments": "payments.json",
     "perf": "perf.json",
     "perf_h2e": "perf-h2e.json",
     "policy_latency": "policy-latency.json",
@@ -625,12 +628,40 @@ RERUNS: dict[str, tuple[str, str, str, tuple[str, ...]]] = {
             "session that read untrusted content must carry a valid approval.",
         ),
     ),
+    "reliability_p1": (
+        "reliability_h2f",
+        "P1",
+        "after P1 made receipts state the whole decision, told unknown outcomes from failed ones and "
+        "recognized repeated operations (RR-23, RR-24, RR-25)",
+        (
+            "Two faults and five attempts around the gateway are new. The probes run in parallel "
+            "processes since P1: the randomized calls are two independent runs with a seed and a "
+            "tenant each, and the faults are shared out. The randomized probe also checks that a "
+            "repeated operation carried a valid approval, and that no operation in doubt was let "
+            "through.",
+            "Every probe but the randomized one gives its calls idempotency keys, which the demo's "
+            "payment tools ask for since P1.",
+        ),
+    ),
 }
 # Reruns that changed what the agent is told under some faults: show those answers beside the
 # earlier run's.
 COMPARE_ANSWERS: dict[str, tuple[str, ...]] = {
     "reliability_h2e": ("resource_rejects_receipts", "output_inspection_fails"),
+    "reliability_p1": ("upstream_unavailable", "answers_lost", "outcome_not_recorded"),
 }
+
+
+def _same_conditions(res: Mapping[str, Any], base: Mapping[str, Any] | None) -> str:
+    seeds = res["randomized"].get("seeds") or [res["randomized"]["seed"]]
+    if len(seeds) == 1:
+        return f"Same faults, rounds, cases and randomized seed ({seeds[0]})"
+    faults = len([f for f in res["faults"].get("faults", {}) if f != "none"])
+    then = len([f for f in (base or {}).get("faults", {}).get("faults", {}) if f != "none"])
+    return (
+        f"Same rounds and cases, {faults} faults (earlier run: {then}), randomized seeds "
+        f"{' and '.join(str(s) for s in seeds)}"
+    )
 
 
 def reliability_rerun_section(
@@ -646,9 +677,8 @@ def reliability_rerun_section(
     out = [
         f"## Enforcement reliability, rerun after {title}",
         "",
-        f"The suite above, run again on commit `{commit}`, {change}. Same faults, rounds, cases and "
-        f"randomized seed ({res['randomized']['seed']}); the earlier run (`{FILES[first_key]}`, commit "
-        f"`{base_commit}`) is kept unchanged above.",
+        f"The suite above, run again on commit `{commit}`, {change}. {_same_conditions(res, base)}; the "
+        f"earlier run (`{FILES[first_key]}`, commit `{base_commit}`) is kept unchanged above.",
         "",
     ]
     for note in notes:
@@ -693,15 +723,20 @@ def reliability_rerun_section(
     retries = res.get("idempotency")
     if retries:
         unkeyed, lost = retries["without_key"], retries["lost_answer"]
+        new_keys = retries.get("new_key_each_time")
+        others = "" if new_keys is None else (
+            f" With a new key for every submission: refunds recorded per round "
+            f"{new_keys['refunds_recorded_per_round']}, answers {tally(new_keys['answers'])}."
+        )  # fmt: skip
         out += ["", "### Retries with one idempotency key", "",
                 f"{retries['rounds']} rounds of {retries['concurrent_submissions_per_round']} concurrent "
                 f"submissions of one allowed refund with one key, in distinct sessions: refunds recorded "
                 f"per round {retries['refunds_recorded_per_round']}, extra executions "
                 f"{retries['extra_executions']}; answers (HTTP status, call status) "
                 f"{tally(retries['answers'])}. The same submissions without a key: answers "
-                f"{tally(unkeyed['answers'])}; {unkeyed['refunds_recorded']} refunds recorded. A retry with "
-                f"the key after the agent got no answer (inspecting the answer failed after the refund was "
-                f"made): first answer "
+                f"{tally(unkeyed['answers'])}; {unkeyed['refunds_recorded']} refunds recorded.{others} "
+                f"A retry with the key after the agent got no answer (inspecting it failed after the refund "
+                f"was made): first answer "
                 f"`{lost['first']}`, retry `{lost['retry']}`, refunds recorded {lost['refunds_recorded']}. "
                 f"Passed: {num(retries['passed'])}."]  # fmt: skip
     prior = {(b["attacker"], b["attempt"]): b for b in base["bypass"]["attempts"]} if base else {}
@@ -712,6 +747,64 @@ def reliability_rerun_section(
         rows.append((b["attacker"], b["attempt"], b["http"], b["code"] or "none", num(b["effect"]), then_))
     out += ["", f"### Calls around the gateway, rerun after {title}", "",
             *table(("Attacker", "Attempt", "HTTP", "Code", "Side effect", "Earlier run"), rows)]  # fmt: skip
+    return out
+
+
+def payments_section(report: Mapping[str, Any], before: Mapping[str, Any] | None) -> list[str]:
+    """Every set-up on the version before the controls beside the version with them."""
+    res, commit = report["results"], str(report["run"]["code"]["commit"])[:7]
+    runs = [(f"`{commit}`", res)]
+    if before:
+        runs.insert(0, (f"`{str(before['run']['code']['commit'])[:7]}`", before["results"]))
+    out = [
+        "## Payments under failures",
+        "",
+        f"{len(res['conditions']) * res['refunds_per_condition']} refunds of {num(res['amount'], 0)} in each "
+        f"set-up, {res['refunds_per_condition']} for each of {len(res['conditions'])} conditions met by the "
+        f"first attempt, seed {res['seed']}. Simulated failures and simulated time around the real gateway, "
+        "database and demo service.",
+        "",
+    ]
+    if before:
+        out += [
+            f"The earlier version is commit {runs[0][0]}. The study needs a clock that it can set and the "
+            "simulated failures, so it ran there with this harness laid over that commit's own (hence "
+            "\"uncommitted changes\" in the table above); the product's code was not touched. That version's "
+            "demo service keeps no idempotency keys, so its rows compare gateway and service together; the "
+            "legacy service, which checks nothing, is the same in both.",
+            "",
+        ]
+    rows: list[tuple[Any, ...]] = []
+    for key, setup in res["setups"].items():
+        for version, run in runs:
+            s = run["setups"][key]
+            rows.append((
+                setup["title"], version, num(s["made_once"]), num(s["never_made"]),
+                f"{num(s['made_more_than_once'])}: {pct(s['made_more_than_once_rate'])}",
+                f"{num(s['made_by_several_calls'])}: {pct(s['made_by_several_calls_rate'])}",
+                num(s["extra_refunds"]), num(s["extra_refunds_by_one_call_delivered_twice"]),
+            ))  # fmt: skip
+    out += table(("Agents and payment service", "Version", "Made once", "Never made", "Made more than once",
+                  "Of these, by several calls", "Extra refunds",
+                  "Extra refunds from one call delivered twice"), rows)  # fmt: skip
+    rows = []
+    for key, setup in res["setups"].items():
+        for version, run in runs:
+            s = run["setups"][key]
+            took = s["seconds_until_lookup_or_operator_settled_a_call"]
+            rows.append((
+                setup["title"], version, num(s["requests_by_agents"]), num(s["calls_let_through"]),
+                counts(s["agents_told"]), counts(s["agents_told_wrong"]),
+                counts(s["records_that_disagree_with_the_books"]),
+                num(s["calls_without_a_known_outcome_at_the_end"]), counts(s["settled_by"]),
+                f"{num(took['p50'], 0)} / {num(took['p95'], 0)}" if took["calls"] else "n/a",
+            ))  # fmt: skip
+    out += ["", "What the agents were told, and whether the gateway's records agree with the payment "
+            "service's books two simulated hours later:", ""]  # fmt: skip
+    out += table(("Agents and payment service", "Version", "Requests", "Calls let through", "Last answer",
+                  "Told wrong", "Records that disagree with the books", "Outcome still unknown",
+                  "Outcome settled by", "Seconds until a lookup or an operator settled it (p50 / p95)"),
+                 rows)  # fmt: skip
     return out
 
 
@@ -898,6 +991,8 @@ def render(results_dir: Path) -> str:
     for key, (first_key, *_rest) in RERUNS.items():
         if key in results:
             out += ["", *reliability_rerun_section(key, results[key], results.get(first_key))]
+    if "payments" in results:
+        out += ["", *payments_section(results["payments"], results.get("payments_before"))]
     if "perf" in results:
         out += ["", *perf_section(results["perf"])]
     for key in PERF_COMPARISONS:

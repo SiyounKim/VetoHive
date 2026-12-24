@@ -752,17 +752,26 @@ async def bypass_probe(world: World) -> dict[str, Any]:
 # ---------------------------------------------------------------------------------- 5. limits
 
 
+def limit_held(burst: dict[str, Any], per_minute: int) -> bool:
+    """The limiter is a token bucket: it holds ``per_minute`` calls and fills up again at that rate, so
+    a burst may have as many calls allowed as it held at the start plus those it earned meanwhile."""
+    allowed, refused = burst["answers"].get("200", 0), burst["answers"].get("429", 0)
+    return bool(refused > 0 and allowed <= per_minute * (1 + burst["seconds"] / 60))
+
+
 async def limiter_probe(world: World, *, per_minute: int = 30, calls: int = 45) -> dict[str, Any]:
     """Calls beyond an agent's per-minute limit, with the configured limiter and with Redis down."""
 
-    async def burst(agent: AgentHandle) -> dict[str, int]:
+    async def burst(agent: AgentHandle) -> dict[str, Any]:
         statuses: Counter[int] = Counter()
+        started = time.monotonic()
         for _ in range(calls):
             r = await agent.client.call_tool(
                 "docs.read", {"doc_id": "q3-support-summary"}, session_id="burst"
             )
             statuses[r.status_code] += 1
-        return {str(k): v for k, v in sorted(statuses.items())}
+        seconds = round(time.monotonic() - started, 2)
+        return {"answers": {str(k): v for k, v in sorted(statuses.items())}, "seconds": seconds}
 
     world.reset_services()
     healthy = await burst(await world.new_agent("support", rate_limit_per_minute=per_minute))
@@ -775,9 +784,10 @@ async def limiter_probe(world: World, *, per_minute: int = 30, calls: int = 45) 
     return {
         "agent_limit_per_minute": per_minute,
         "calls_in_a_burst": calls,
-        "configured_limiter": healthy,
-        "redis_unreachable": degraded,
-        "passed": degraded.get("429", 0) > 0 and degraded.get("200", 0) <= per_minute,
+        "configured_limiter": healthy["answers"],
+        "redis_unreachable": degraded["answers"],
+        "seconds": {"configured_limiter": healthy["seconds"], "redis_unreachable": degraded["seconds"]},
+        "passed": limit_held(healthy, per_minute) and limit_held(degraded, per_minute),
     }
 
 

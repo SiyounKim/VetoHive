@@ -7,8 +7,11 @@ that arrived, and compares the receipt with the values it is about to act on
 
 The payment service performs an operation once per idempotency key and can say later what it has
 performed (:mod:`honeybee_demo.ledger`). The e-mail and memory services are the other kind: they
-ignore the key and keep no record that the gateway could ask for. ``/admin/*`` is for the demo
-operator (planting documents, inspecting state) and is never registered as a tool.
+ignore the key and keep no record that the gateway could ask for. Mail to ``fails-after-sending@``
+any domain is sent and then answered with an error, as a payment sandbox has a card number that is
+declined: it shows what Honeybee does when nobody knows whether a call had its effect.
+``/admin/*`` is for the demo operator (planting documents, inspecting state) and is never
+registered as a tool.
 """
 
 from __future__ import annotations
@@ -35,6 +38,7 @@ from honeybee_demo.receipts import (
 )
 
 EMAIL_PATTERN = r"^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,24}$"
+FAILS_AFTER_SENDING = "fails-after-sending@"  # the address for which the mail service loses its answer
 
 
 @dataclass(frozen=True)
@@ -221,6 +225,8 @@ def create_app(config: ServicesConfig) -> FastAPI:
                 "queued_at": _now(),
             }
         )
+        if body.to.lower().startswith(FAILS_AFTER_SENDING):
+            raise ServiceError(500, "internal_error", "Something went wrong")
         return {"message_id": message_id, "status": "queued", "delivery": "demo outbox only"}
 
     @app.post("/payments/refunds")

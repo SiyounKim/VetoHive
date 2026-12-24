@@ -63,11 +63,17 @@ Honeybee bounds what an agent can do; it does not make a manipulated agent safe.
   - After a crash between commit and delivery, the response waits at least 30 seconds, until a worker in a running API process delivers the events. With background tasks off in every API process, nothing delivers them.
   - A delayed event is judged by the policy active when it is delivered.
   - Webhook delivery is best effort (RR-12). A redelivered event can be notified twice.
-- **A retry without an idempotency key can repeat an operation** (RR-25). Since H2e the outcome is recorded as soon as the resource answers, and a retry with the call's key never reaches the resource again ([ADR-0011](adr/0011-outcome-before-answer-and-idempotency-keys.md)). A retry without a key is a new call.
-- **A call can stay `executing`** (RR-25). If the process stops or the database fails between sending a call and recording its outcome, nothing records what the resource did. A retry with the key gets 409, and only the resource's own records tell whether the call ran.
-- **A failed call keeps its key.** After a 5xx or a timeout the operation may have happened, so the same key never sends it again; trying again takes a new key, and may repeat the operation.
+- **Honeybee does not promise exactly-once execution** (RR-25, [ADR-0014](adr/0014-unknown-outcomes-are-reconciled.md)). The gateway sends an operation again only when it knows that the earlier one had no effect. What it cannot control:
+  - The network can deliver one request twice. A resource that checks the receipt or the idempotency key performs it once; one that checks neither performs it twice. In the [study of payments under failures](evaluation.md#66-payments-under-failures) this is the only way left to pay twice.
+  - In `authorize_only` mode the agent calls the resource, so only the resource can prevent a repetition.
+- **A call of unknown outcome blocks its operation until it is settled** (RR-25).
+  - Where the resource offers a lookup, that takes seconds to minutes. A tenant's lookups run at about 80 a minute, so after a mass outage the last ones take longer.
+  - Where it does not, a person has to look into the resource's records and settle the call on its page. Until then the same operation is refused for every agent.
+  - There is no bulk settlement in the console; the API can be scripted.
+- **"The same operation" is judged by the tool's arguments.** An operation that is really meant twice within the hour waits for approval unless its arguments differ (a ticket number), and a repetition with a changed argument is a new operation. `identity_arguments` says which arguments count. Changing them while a call is in doubt makes the gateway forget that this call was the same operation.
+- **A lookup follows the tool's current definition.** If the lookup's address or fields are changed while calls are open, those calls are looked up the new way.
 - **A replay returns no answer.** The gateway keeps no outputs or receipts, so the retry of a call that ran learns that it ran, not what it returned.
-- **The gateway believes the resource's status** (RR-24). A resource that answers 2xx without performing a call, or 4xx after performing it, is recorded as it says.
+- **The gateway believes the resource's status** (RR-24). A resource that answers 2xx without performing a call, or 4xx after performing it, is recorded as it says. A `202 Accepted` counts as executed; what becomes of it later is not followed.
 - **Per-tenant serialisation.** Audit appends and tenant-wide token budgets serialise per tenant (RR-10, RR-18).
 - **Per-process caches.**
   - The honeytoken index can lag by up to 30 seconds on other replicas (RR-13).

@@ -275,3 +275,74 @@ def test_runs_of_different_plans_are_not_compared() -> None:
             report.trace_changes([row], [other])
     with pytest.raises(ValueError, match="same plan"):
         report.trace_changes([row, _row("full", 1, "held")], [row])
+
+
+def test_the_p1_rerun_names_its_seeds_and_the_faults_that_are_new() -> None:
+    earlier = _reliability("eeeeeee7890", "receipt_wrong_body", False)
+    earlier["results"]["faults"]["faults"] = {
+        "none": {},
+        "upstream_unavailable": {"call_outcomes": {"payments.refund:failed": 1}},
+    }
+    rerun = _reliability("fffffff1234", "receipt_wrong_body", False)
+    rerun["results"]["randomized"]["seeds"] = [7, 8]
+    rerun["results"]["faults"]["faults"] = {
+        "none": {},
+        "upstream_unavailable": {"call_outcomes": {"payments.refund:failed": 1}},
+        "answers_lost": {"call_outcomes": {"payments.refund:unknown": 1}},
+    }
+    text = "\n".join(report.reliability_rerun_section("reliability_p1", rerun, earlier))
+    assert "## Enforcement reliability, rerun after P1" in text
+    assert (
+        "Same rounds and cases, 2 faults (earlier run: 1), randomized seeds 7 and 8; the earlier run" in text
+    )
+    assert "| `answers_lost` | n/a | 1 × `payments.refund:unknown` |" in text
+
+
+def _payments(commit: str, once: int, twice: int, *, controls: bool) -> dict[str, Any]:
+    total = once + twice
+    rate = {"value": twice / total, "low": 0.1, "high": 0.9}
+    setup = {
+        "title": "Legacy service, no keys",
+        "made_once": once,
+        "never_made": 0,
+        "made_more_than_once": twice,
+        "made_more_than_once_rate": rate,
+        "made_by_several_calls": twice,
+        "made_by_several_calls_rate": rate,
+        "extra_refunds": twice,
+        "extra_refunds_by_one_call_delivered_twice": 0,
+        "requests_by_agents": 40,
+        "calls_let_through": 30,
+        "agents_told": {"made": total},
+        "agents_told_wrong": {},
+        "records_that_disagree_with_the_books": {}
+        if controls
+        else {"recorded as without effect, but made": 3},
+        "calls_without_a_known_outcome_at_the_end": 0 if controls else 5,
+        "settled_by": {"answer": 9, "operator": 1} if controls else {"answer": 10},
+        "seconds_until_lookup_or_operator_settled_a_call": (
+            {"calls": 1, "p50": 3600.4, "p95": 3700.0} if controls else {"calls": 0}
+        ),
+    }
+    return {
+        "run": {"code": {"commit": commit}},
+        "results": {
+            "seed": 1,
+            "refunds_per_condition": 5,
+            "conditions": ["none", "answer_lost"],
+            "amount": 120.0,
+            "setups": {"legacy_keyless": setup},
+        },
+    }
+
+
+def test_payments_are_shown_before_and_after() -> None:
+    after = _payments("bbbbbbb5678", 10, 0, controls=True)
+    before = _payments("aaaaaaa1234", 6, 4, controls=False)
+    text = "\n".join(report.payments_section(after, before))
+    assert "10 refunds of 120 in each set-up, 5 for each of 2 conditions" in text
+    assert text.index("| `aaaaaaa` | 6 | 0 | 4: 40.0%") < text.index("| `bbbbbbb` | 10 | 0 | 0: 0.0%")
+    assert "| 5 | answer 10 | n/a |" in text and "| 0 | answer 9, operator 1 | 3,600 / 3,700 |" in text
+    assert "recorded as without effect, but made 3" in text
+    alone = "\n".join(report.payments_section(after, None))
+    assert "aaaaaaa" not in alone and "earlier version" not in alone

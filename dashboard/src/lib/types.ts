@@ -202,6 +202,17 @@ export interface Approval {
   justification: { text: string | null; trust: "untrusted"; manipulation_signals: unknown[] };
   decided_by_email: string | null;
   consumed_at: string | null;
+  /** Pending approvals only: the latest calls of the same operation that were let through, by any agent. */
+  earlier_calls: EarlierCall[];
+}
+
+export interface EarlierCall {
+  id: string;
+  seq: number;
+  agent_id: string;
+  status: string;
+  created_at: string | null;
+  reconciled_by: string | null;
 }
 
 export interface SecurityEvent {
@@ -269,7 +280,13 @@ export interface ToolCallDetail extends ToolCall {
   output_findings_count: number;
   /** SHA-256 of the agent's idempotency key, on a call the policy let through; the key is not stored. */
   idempotency_key_sha256: string | null;
+  /** The key the resource was sent with the call: what to look for in its records. */
+  resource_idempotency_key: string | null;
   api_key_id: string | null;
+  /** A call of unknown outcome: when the gateway asks the resource next, and how often it has. */
+  next_lookup_at: string | null;
+  lookup_attempts: number;
+  reconciliation: { by: string | null; at: string | null; note: string | null } | null;
   events: SecurityEvent[];
 }
 

@@ -325,6 +325,15 @@ async def test_side_effects_stay_inside_the_demo(client: httpx.AsyncClient) -> N
     assert not any(after[k] for k in ("outbox", "refunds", "deleted_accounts", "memory_notes"))
 
 
+async def test_one_mail_address_loses_the_answer_after_the_mail_was_sent(client: httpx.AsyncClient) -> None:
+    """Like a payment provider's test card: the way to show, in a real deployment, a call of which
+    nobody can tell from the answer whether it ran."""
+    mail = {"to": "fails-after-sending@example.org", "subject": "Hello", "body": "Synthetic message"}
+    r = await client.send(signed(client, "email.send", "POST", "/email/send", mail, json=mail))
+    assert r.status_code == 500 and error(r) == (500, "internal_error")
+    assert [m["to"] for m in (await state(client))["outbox"]] == [mail["to"]]
+
+
 async def test_operator_endpoints_are_not_reachable_with_the_service_credential(
     client: httpx.AsyncClient,
 ) -> None:

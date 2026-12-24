@@ -279,6 +279,62 @@ tests:
     exp_alerts: []
 - interval: 1m
   input_series:
+  # Other events, and one of a call of unknown outcome at 5m.
+  - series: honeybee_security_events_total{job="honeybee", instance="api-gateway:8000", category="outcome_unknown",
+      severity="medium"}
+    values: 0x4 1x30
+  - series: honeybee_security_events_total{job="honeybee", instance="api-gateway:8000", category="outcome_unknown",
+      severity="high"}
+    values: 0x35
+  - series: honeybee_security_events_total{job="honeybee", instance="api-admin:8000", category="policy_violation",
+      severity="medium"}
+    values: 0+1x35
+  alert_rule_test:
+  - eval_time: 4m
+    alertname: HoneybeeCallOutcomeUnknown
+    exp_alerts: []
+  - eval_time: 6m
+    alertname: HoneybeeCallOutcomeUnknown
+    exp_alerts:
+    - exp_labels:
+        instance: api-gateway:8000
+        severity: warning
+      exp_annotations:
+        summary: api-gateway:8000 does not know whether some calls had their effect
+        description: 'Calls were let through and sent, and got no conclusive answer: an error, a timeout, a broken
+          connection, or an outcome that could not be recorded (RR-25). They are not sent again, and the same operations
+          are refused meanwhile. The gateway asks the resource itself where the tool says how. Settle the others in
+          the console: filter the tool calls by "Outcome unknown" and compare them with the resource''s own records.'
+  - eval_time: 25m
+    alertname: HoneybeeCallOutcomeUnknown
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  # The job finds overdue calls from 5m on and cannot mark them until 20m. A process without
+  # background tasks reports 0 all the time. A single pass that finds some (at 2m) is normal.
+  - series: honeybee_tool_calls_overdue{job="honeybee", instance="api-gateway:8000"}
+    values: 0x1 3 0x1 3x15 0x10
+  - series: honeybee_tool_calls_overdue{job="honeybee", instance="api-admin:8000"}
+    values: 0x30
+  alert_rule_test:
+  - eval_time: 13m
+    alertname: HoneybeeToolCallsOverdue
+    exp_alerts: []
+  - eval_time: 16m
+    alertname: HoneybeeToolCallsOverdue
+    exp_alerts:
+    - exp_labels:
+        severity: critical
+      exp_annotations:
+        summary: Calls have had no recorded outcome for more than 15 minutes
+        description: Calls left behind by a stopped process or a database failure should be marked as of unknown
+          outcome after five minutes, and that keeps failing (see the API logs). Until then nobody is told about them,
+          and the same operations are refused (RR-25).
+  - eval_time: 25m
+    alertname: HoneybeeToolCallsOverdue
+    exp_alerts: []
+- interval: 1m
+  input_series:
   - series: honeybee_webhook_dropped_total{job="honeybee", instance="api-gateway:8000"}
     values: 0x4 3x30
   alert_rule_test:

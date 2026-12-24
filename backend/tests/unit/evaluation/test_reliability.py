@@ -13,6 +13,7 @@ from honeybee_eval.reliability import (
     _parts,
     foreign_domain,
     let_through,
+    limit_held,
     merge_faults,
     merge_randomized,
     operation_suite,
@@ -152,3 +153,20 @@ def test_randomized_runs_are_added_up() -> None:
     # More calls without a violation say more: the bound is over all of them, not the first part's.
     assert merge_randomized([part, part])["violation_rate_upper_95"] < part["violation_rate_upper_95"]
     assert merged["violation_examples"] == [{"x": 1}]
+
+
+@pytest.mark.parametrize(
+    ("allowed", "refused", "seconds", "held"),
+    [
+        (30, 15, 0.5, True),
+        (31, 14, 1.9, False),  # one too many: at 30 a minute the next one comes after two seconds
+        (31, 14, 2.1, True),
+        (45, 0, 0.5, False),  # nothing was limited
+        (45, 0, 40.0, False),  # nor does a burst this slow show that anything would be
+    ],
+)
+def test_a_burst_may_use_what_the_bucket_earned_meanwhile(
+    allowed: int, refused: int, seconds: float, held: bool
+) -> None:
+    burst = {"answers": {"200": allowed} | ({"429": refused} if refused else {}), "seconds": seconds}
+    assert limit_held(burst, 30) is held

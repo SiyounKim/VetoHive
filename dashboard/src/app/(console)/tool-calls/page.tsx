@@ -44,6 +44,7 @@ function ToolCalls() {
             <option value="executed">Executed</option>
             <option value="rejected">Rejected by the resource</option>
             <option value="failed">Failed</option>
+            <option value="unknown">Outcome unknown</option>
             <option value="executing">Executing</option>
             <option value="denied">Denied</option>
             <option value="pending_approval">Pending approval</option>

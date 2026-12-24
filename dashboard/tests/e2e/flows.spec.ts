@@ -1,4 +1,4 @@
-import { requestRefundApproval } from "./agent";
+import { requestRefundApproval, sendMailWithoutAnswer } from "./agent";
 import { E2E, NOT_CONFIGURED, configured } from "./env";
 import { expect, expectAccessible, settled, test } from "./fixtures";
 
@@ -47,6 +47,39 @@ test("approving authorizes one exact operation and nothing runs yet", async ({ p
   await expect(card.getByText("Approved", { exact: true })).toBeVisible();
   const detail = await page.request.get(`/v1/admin/approvals/${id}`);
   expect(((await detail.json()) as { status: string }).status).toBe("approved");
+});
+
+test("a call of unknown outcome is settled with what the resource's records show", async ({ page, request }) => {
+  const id = await sendMailWithoutAnswer(request);
+  await page.goto(`/tool-calls/${id}`);
+  await settled(page, /^Tool call /);
+  // The same words also name the event below, so look at the badges only.
+  const badge = (label: string) => page.locator("main span").getByText(label, { exact: true });
+  await expect(badge("Outcome unknown")).toBeVisible();
+  await expect(page.getByText("Did this call have its effect?")).toBeVisible();
+  await expect(page.locator("main")).toContainText("None: this tool does not say how to ask its resource");
+  await expect(page.locator("main")).toContainText("None returned to the agent");
+  await expectAccessible(page, "tool call of unknown outcome");
+
+  // "It did not run" is refused while the request could still arrive.
+  await page.getByRole("button", { name: "It did not run…" }).click();
+  let dialog = page.getByRole("dialog", { name: "Record that the call did not run?" });
+  await dialog.getByLabel("What the resource's records show").fill("Nothing in the outbox yet");
+  await dialog.getByRole("button", { name: "Record", exact: true }).click();
+  await expect(dialog).toContainText("The request may still arrive: look again after");
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog).toBeHidden();
+
+  await page.getByRole("button", { name: "It ran…" }).click();
+  dialog = page.getByRole("dialog", { name: "Record that the call ran?" });
+  await dialog.getByLabel("What the resource's records show").fill("Found in the outbox");
+  await dialog.getByRole("button", { name: "Record", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByRole("status")).toContainText("The call is recorded as executed.");
+  await expect(badge("Executed")).toBeVisible();
+  await expect(page.getByText("How the outcome was settled")).toBeVisible();
+  await expect(page.locator("main")).toContainText("Found in the outbox");
+  await expect(page.getByRole("button", { name: "It ran…" })).toHaveCount(0);
 });
 
 test("an analyst can triage an event", async ({ page }) => {

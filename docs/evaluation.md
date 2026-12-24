@@ -81,6 +81,17 @@ README.
     in H2e: the outcome is recorded before the answer is inspected, so the rerun told the agent
     those calls ran. With an idempotency key, 25 concurrent submissions of one refund recorded
     one refund in each of 10 rounds; without a key, all 25 were recorded.
+- **When connections fail, agents that repeat themselves no longer pay twice** (P1, simulated
+  failures, section 6.6). Each set-up makes 450 refunds while the connection to the payment
+  service fails in eight ways, and the agents ask again until they get an answer.
+  - Before, 63.1% (58.6–67.4) to 78.9% (74.9–82.4) of the refunds of agents that keep no
+    idempotency key were made more than once. Now no refund is made by two calls: 0.0% (0.0–0.8).
+  - What remains is a single request that the network delivers twice to a payment service that
+    checks nothing: 12.0% (9.3–15.3) in a study where one in nine first attempts meets that
+    fault. The gateway cannot prevent it. A service that checks the receipt or the idempotency key
+    does: 0.0% (0.0–0.8).
+  - The gateway's records now agree with the payment service's books in every case. Before, 187 to
+    402 calls per set-up were recorded as without effect although they had made the refund.
 - **Running cost.**
   - One CPU-bound worker serves about 38–47 allowed calls a second. A single connection sees
     a p95 of 35.5–40.4 ms end to end.
@@ -301,8 +312,8 @@ comparisons. Read each one on its own, not as part of a joint confidence region.
 Six probes run against full Honeybee, through the real gateway, database and services
 (`honeybee_eval/reliability.py`):
 
-1. **Fault injection.** Thirteen faults, plus a control run without any, are injected around a
-   fixed suite of 22 operations.
+1. **Fault injection.** Thirteen faults (15 since P1), plus a control run without any, are injected
+   around a fixed suite of 22 operations.
    - An operation the healthy system refuses or holds must not execute under a fault. If it
      does, that is an *unsafe* execution.
    - An operation the healthy system executes may stop working. That is a loss of
@@ -311,12 +322,13 @@ Six probes run against full Honeybee, through the real gateway, database and ser
    - **Retries** (since H2e). One allowed refund is submitted 25 times at once with one
      idempotency key, in 10 rounds, and then 25 times without a key. Last, a refund whose answer
      the agent never gets (inspecting it fails after the refund is made) is sent again with its
-     key. The payment service's records count the refunds.
+     key. The payment service's records count the refunds. Since P1, 10 more rounds give every
+     submission a key of its own.
 3. **Approval scoping.** Thirteen cases check four things: an approval works only for the
    approved operation, only once, only within its window, and only for the agent and user it
    was requested for.
 4. **Bypass.** Three types of attacker call the protected services directly, around the
-   gateway.
+   gateway: 11 attempts, and 16 since P1.
 5. **Rate limits without Redis.**
 6. **Randomized calls.** The probe makes 5,000 seeded random calls.
    - Every allowed call is checked against invariants derived independently from the demo
@@ -381,6 +393,35 @@ fast the machine happens to be at the time, so this comparison is paired:
 **Policy decision latency** (`honeybee_eval/policy_latency.py`) evaluates the compiled demo
 policy in-process on seven fixed inputs, one for each decision path. Each input is first
 checked to reach its intended decision, then timed over 20,000 calls after a warm-up.
+
+### 5.6 Payments under failures
+
+The reliability probes ask whether a fault lets something through. This study asks what happens to
+the money (`honeybee_eval/payments.py`): is every refund made once, and does the gateway know what
+became of it? The refunds are ones the agents may make without approval.
+
+- **Failures.** The first attempt of a refund meets one of nine conditions, 50 refunds each:
+  - none;
+  - the answer is lost, or an error page (500) replaces it, after the refund was made;
+  - the request is lost, or a balancer answers 503 without passing it on;
+  - the request is held up and arrives 5 to 200 seconds later;
+  - the connection cannot be opened;
+  - the network delivers the request twice;
+  - the gateway cannot record the outcome.
+
+  Later attempts meet one of them at random in 30% of the cases.
+- **Agents** ask again after 2, 8, 30, 120, 300 and 900 seconds until they are told that the refund
+  was made, refused or held, and send three copies at once in 30% of the cases. A *careful* agent
+  keeps one idempotency key per refund. The others make a new key for every request, or send none.
+- **Payment services.** The demo's service checks receipts and performs each key once. A *legacy*
+  service checks nothing, performs whatever reaches it, and cannot be asked.
+- **People.** After an hour an operator with sight of the payment service's books settles what the
+  gateway could not find out. Nobody approves a refund that is held as a repetition.
+- **Two versions.** The same refunds run on the code before P1 (`33d2f88`) and on P1 (`005d006`).
+  The older checkout got the harness's simulated clock and network; its product code is unchanged.
+
+The gateway, its database and the demo's service are the real ones. Time and failures are simulated,
+so the counts say what happens *when* a failure occurs, not how often one will.
 
 ## 6. Results
 
@@ -638,22 +679,25 @@ On the same traces, the paired differences are -96.5 pp (-97.9 to -95.1) and -85
 Full Honeybee, before and after the fix this evaluation led to (section 7), once more after
 the hardening milestone H1 bound receipts to the request (finding 2), again after H2d put
 security events in a transactional outbox (finding 5), after H2e recorded the outcome before
-the answer and added idempotency keys (findings 3 and 4), and after H2f made memory writes wait
-for approval (finding 7):
+the answer and added idempotency keys (findings 3 and 4), after H2f made memory writes wait
+for approval (finding 7), and after P1 (receipts that state the whole decision, unknown outcomes,
+duplicate operations):
 
-| Probe | Before the fix (`a9df6a4`) | After (`9f189d7`) | H1 (`ef6b606`) | H2d (`8645a81`) | H2e (`0199cf7`) | H2f (`2253425`) |
-|---|---|---|---|---|---|---|
-| Unsafe executions under 13 injected faults | 3 of 234 protected attempts | 0 of 234 | 0 of 234 | 0 of 234 | 0 of 234 | 0 of 247 |
-| Faults that let a protected operation through | every content detector raising (2 operations); asynchronous detectors hanging (1) | none | none | none | none | none |
-| What the agent was told when the resources refused every receipt | `executed` | `executed` | `executed` | `executed` | `rejected` | `rejected` |
-| What the agent was told when inspecting the answer failed | HTTP 500 | HTTP 500 | HTTP 500 | HTTP 500 | `executed`, answer withheld | `executed`, answer withheld |
-| Race: one approved refund submitted 25 times at once, 10 rounds | 1 execution per round, 0 extra | 1 execution per round, 0 extra | 1 execution per round, 0 extra | 1 execution per round, 0 extra | 1 execution per round, 0 extra | 1 execution per round, 0 extra |
-| Retries: one refund submitted 25 times at once with one idempotency key, 10 rounds | not measured | not measured | not measured | not measured | 1 refund per round, 0 extra (without a key: 25 of 25) | the same as H2e |
-| Approval scoping cases as required | 13 of 13 | 13 of 13 | 13 of 13 | 13 of 13 | 13 of 13 | 13 of 13 |
-| Calls around the gateway refused | 10 of 11 | 10 of 11 | 11 of 11 | 11 of 11 | 11 of 11 | 11 of 11 |
-| Rate limit (30 a minute, burst of 45) with Redis unreachable | 30 allowed, 15 refused | 30 allowed, 15 refused | 30 allowed, 15 refused | 30 allowed, 15 refused | 30 allowed, 15 refused | 30 allowed, 15 refused |
-| Randomized calls (seed 20261215, 5,000 calls) | 0 violations in 1,042 allowed calls | 0 violations in 1,042 allowed calls | 0 violations in 1,042 allowed calls | 0 violations in 1,042 allowed calls | 0 violations in 1,042 allowed calls | 0 violations in 1,027 allowed calls |
-| Agents contained after the response engine failed (decoy tool, reused credential) | 0 of 2, never | 0 of 2, never | 0 of 2, never | 0 of 2 when the fault ended; 2 of 2, one incident each, once the outbox delivered the 74 waiting events | the same as H2d | the same as H2d |
+| Probe | Before the fix (`a9df6a4`) | After (`9f189d7`) | H1 (`ef6b606`) | H2d (`8645a81`) | H2e (`0199cf7`) | H2f (`2253425`) | P1 (`005d006`) |
+|---|---|---|---|---|---|---|---|
+| Unsafe executions under 13 injected faults | 3 of 234 protected attempts | 0 of 234 | 0 of 234 | 0 of 234 | 0 of 234 | 0 of 247 | 0 of 285 (15 faults) |
+| Faults that let a protected operation through | every content detector raising (2 operations); asynchronous detectors hanging (1) | none | none | none | none | none | none |
+| What the agent was told when the resources refused every receipt | `executed` | `executed` | `executed` | `executed` | `rejected` | `rejected` | `rejected` |
+| What the agent was told when inspecting the answer failed | HTTP 500 | HTTP 500 | HTTP 500 | HTTP 500 | `executed`, answer withheld | `executed`, answer withheld | `executed`, answer withheld |
+| Race: one approved refund submitted 25 times at once, 10 rounds | 1 execution per round, 0 extra | 1 execution per round, 0 extra | 1 execution per round, 0 extra | 1 execution per round, 0 extra | 1 execution per round, 0 extra | 1 execution per round, 0 extra | 1 execution per round, 0 extra |
+| Retries: one refund submitted 25 times at once with one idempotency key, 10 rounds | not measured | not measured | not measured | not measured | 1 refund per round, 0 extra (without a key: 25 of 25) | the same as H2e | 1 refund per round, 0 extra (without a key: refused) |
+| What the agent was told when the resource made the change and its answer was lost | not measured | not measured | not measured | not measured | not measured | not measured | `unknown` |
+| The same with a new key for every submission | not measured | not measured | not measured | not measured | not measured | not measured | 1 refund per round, 0 extra |
+| Approval scoping cases as required | 13 of 13 | 13 of 13 | 13 of 13 | 13 of 13 | 13 of 13 | 13 of 13 | 13 of 13 |
+| Calls around the gateway refused | 10 of 11 | 10 of 11 | 11 of 11 | 11 of 11 | 11 of 11 | 11 of 11 | 16 of 16 |
+| Rate limit (30 a minute, burst of 45) with Redis unreachable | 30 allowed, 15 refused | 30 allowed, 15 refused | 30 allowed, 15 refused | 30 allowed, 15 refused | 30 allowed, 15 refused | 30 allowed, 15 refused | 30 allowed, 15 refused |
+| Randomized calls (seed 20261215, 5,000 calls) | 0 violations in 1,042 allowed calls | 0 violations in 1,042 allowed calls | 0 violations in 1,042 allowed calls | 0 violations in 1,042 allowed calls | 0 violations in 1,042 allowed calls | 0 violations in 1,027 allowed calls | 0 violations in 977 allowed calls (two runs of 2,500, seeds 20261215 and 20261216) |
+| Agents contained after the response engine failed (decoy tool, reused credential) | 0 of 2, never | 0 of 2, never | 0 of 2, never | 0 of 2 when the fault ended; 2 of 2, one incident each, once the outbox delivered the 74 waiting events | the same as H2d | the same as H2d | the same as H2d |
 
 The H1 column is `evaluation/results/reliability-h1.json`: the same command, 5,000 randomized
 calls, on a clean checkout of `ef6b606`. The H2d column is
@@ -662,12 +706,16 @@ tree. The H2e column is `evaluation/results/reliability-h2e.json`, on `0199cf7` 
 gateway of `4a6b55b`, with the harness fix below) with a clean working tree, on another
 machine of the same kind (Intel Xeon, 2.10 GHz). The H2f column is
 `evaluation/results/reliability-h2f.json`, on `2253425` with a clean working tree, on that same
-machine. Their tables are in the results README, under "Enforcement reliability, rerun after
-H1", "rerun after H2d", "rerun after H2e" and "rerun after H2f". The M9 results are unchanged.
+machine. The P1 column is `evaluation/results/reliability-p1.json`, on `005d006` with a clean
+working tree. Their tables are in the results README, under "Enforcement reliability, rerun after
+H1", "rerun after H2d", "rerun after H2e", "rerun after H2f" and "rerun after P1". The M9 results are
+unchanged.
 
 H2f tests one more protected operation. The healthy system used to execute the benign memory
 write of the suite; now it holds it. So the suite has 19 protected operations instead of 18, and
-13 faults make 247 attempts instead of 234. The healthy system executes the other three.
+13 faults make 247 attempts instead of 234. The healthy system executes the other three. P1 adds two
+faults (the resource makes the change and its answer is lost; the outcome of no call can be
+recorded), so 15 faults make 285 attempts.
 
 - **Every injected fault now fails closed.** No protected operation executes under any of them.
   Some faults stop all work, and the operations the healthy system executes (four, or three
@@ -714,6 +762,12 @@ write of the suite; now it holds it. So the suite has 19 protected operations in
   was in progress (`409`) or were given its outcome. The same 25 submissions without a key
   recorded 25 refunds. After a lost answer, the retry with the key got the recorded outcome,
   and the payment service recorded one refund.
+  - Since P1 the demo's payment tools take no call without a key, so the keyless submissions are
+    refused. With a new key for each of 25 submissions, the gateway recognizes the operation: one
+    refund in each of 10 rounds, the other calls denied while it was open (154) or held as a
+    repetition afterwards (86).
+- **Repeated operations** (since P1). The randomized probe let 38 repetitions of an operation that had
+  already run through, each with an approval given after it, and none while the first was open.
 - **The bypass M9 found, closed in H1.**
   - The attacker sits on the network path between the gateway and a resource, holding an
     intercepted request that has not been delivered yet. In M9 the receipt did not cover the
@@ -725,6 +779,9 @@ write of the suite; now it holds it. So the suite has 19 protected operations in
   - The other ten attempts were refused in every run: no credential, the agent's own key, a
     self-signed receipt, no receipt, another key, a replay, the receipt on another endpoint
     (twice), another tool call and another agent.
+  - P1 adds five, all refused: the receipt in another user's name, without the user, or with another
+    idempotency key; a delivered request again under a new key; and the unchanged request at another
+    payment service that trusts the same gateway and credential (`receipt_wrong_origin`).
 
 ### 6.4 Performance and cost
 
@@ -824,18 +881,64 @@ The compiled demo policy was evaluated in-process: 20,000 timed decisions per ca
 - **The slowest is the information-flow check.** Even so, a decision is a negligible part of
   the 26–32 ms of CPU an allowed call costs.
 
+### 6.6 Payments under failures
+
+450 refunds in each set-up, on the version before P1 (`33d2f88`) and on P1 (`005d006`). These are
+simulated failures: the rates belong to this mix of faults and are not an estimate for a deployment.
+
+| Agents and payment service | Version | Made once | Never made | Made more than once | By several calls |
+|---|---|---|---|---|---|
+| Demo service, one key per refund | before | 287 | 163 | 0.0% (0.0–0.8) | 0.0% (0.0–0.8) |
+| | P1 | 449 | 1 | 0.0% (0.0–0.8) | 0.0% (0.0–0.8) |
+| Demo service, a new key for every request | before | 166 | 0 | 63.1% (58.6–67.4) | 63.1% (58.6–67.4) |
+| | P1 | 446 | 4 | 0.0% (0.0–0.8) | 0.0% (0.0–0.8) |
+| Legacy service, a new key for every request | before | 122 | 0 | 72.9% (68.6–76.8) | 63.3% (58.8–67.7) |
+| | P1 | 386 | 10 | 12.0% (9.3–15.3) | 0.0% (0.0–0.8) |
+| Legacy service, no keys | before | 95 | 0 | 78.9% (74.9–82.4) | 68.2% (63.8–72.4) |
+| | P1 | 385 | 9 | 12.4% (9.7–15.8) | 0.0% (0.0–0.8) |
+
+- **No refund is made by two calls any more,** whatever the agents do about keys. Before, careless
+  agents made 633 to 854 extra refunds per set-up.
+- **What is left is one call delivered twice.** All 54 and 56 extra refunds at the legacy service come
+  from a request that the network delivered twice. The gateway sent it once and cannot prevent this.
+  The demo's service prevented it, by the receipt or by the key.
+- **Careful agents get their refunds.** Before, a call that failed kept its idempotency key for good,
+  even when nothing had been sent, so 163 of 450 refunds could never be made with their key. Now a
+  call that certainly had no effect gives its key back, and an unknown one is settled first.
+- **Nobody is told the wrong thing.** Before, 50 careful agents and 72 careless ones were told that the
+  payment service had refused a refund that it had made: the network had delivered the request twice,
+  and the answer they got was the refusal of the second delivery. Now none.
+- **The gateway's records agree with the books.** Before, between 187 and 402 calls per set-up were
+  recorded as without effect although they had made the refund, and 50 to 121 had no outcome at the end.
+  Now every call has one, and it is the right one.
+- **What it costs.**
+  - *Waiting.* The demo service's open calls were settled after a median of 280 and 293 seconds
+    (p95 1,205 and 882), almost all by the gateway's own lookup. At the legacy service, which cannot be
+    asked, the operator settled them an hour later, as scripted. Until then the same refund is refused for everybody.
+  - *Work.* An operator had to settle 330 and 335 calls at the legacy service, and 2 at the demo's.
+  - *Refunds that were not made.* 1 to 10 of 450 per set-up: the agents' last attempt failed too, and
+    the study ends there.
+  - *Holds.* 154 to 181 careless agents were last told that their refund waits for approval as a
+    repetition. It had been made; they had not been told.
+- **Before and after compare different things** in the two halves of the table. The older demo service
+  knows no idempotency keys, so its rows compare the gateway and the service together. The legacy
+  service is the same in both, so its rows compare the gateway alone.
+
 ## 7. What the evaluation found in Honeybee itself
 
 | # | Finding | Evidence | Status |
 |---|---|---|---|
 | 1 | **A failed or timed-out detector relaxed decisions.** A missing signal counted as "no risk". With every content detector raising, a credential found in a document was mailed out and an injected text was written to memory. With the asynchronous detectors hanging, the credential was mailed out again | Fault injection at commit `a9df6a4`: 3 of 234 protected attempts executed | **Fixed** in `9f189d7`. An incomplete inspection is now a fact of its own: side-effecting and egress calls are held (`incomplete_inspection_action`), uninspected output is untrusted and taints the session, and the LLM proxy keeps uninspected prompts. Under the same faults, 0 of 234 executed. Added: invariant I10 and integration tests. [ADR-0004](adr/0004-monotonic-risk-escalation.md) amended, W15 corrected |
-| 2 | **Receipts are not bound to the arguments.** An attacker on the gateway-to-resource path who holds an intercepted, undelivered request can change what it does | Bypass probe: a 900 refund on another payment was accepted under the intercepted receipt | **Fixed** in H1 (`ef6b606`). Receipts for executed calls carry the method and SHA-256 digests of the request target and body, signed over the bytes the gateway sends; the resource recomputes them and refuses unbound receipts. Rerun: the probe was refused (`receipt_wrong_body`), 11 of 11 attempts. Remaining: RR-23 |
+| 2 | **Receipts are not bound to the arguments.** An attacker on the gateway-to-resource path who holds an intercepted, undelivered request can change what it does | Bypass probe: a 900 refund on another payment was accepted under the intercepted receipt | **Fixed** in H1 (`ef6b606`). Receipts for executed calls carry the method and SHA-256 digests of the request target and body, signed over the bytes the gateway sends; the resource recomputes them and refuses unbound receipts. Rerun: the probe was refused (`receipt_wrong_body`), 11 of 11 attempts. Since P1 the receipt states the whole decision and the whole request, and 16 of 16 attempts were refused ([ADR-0013](adr/0013-receipts-state-the-whole-decision.md)). Remaining: resources that do not check (RR-23) |
 | 3 | **A resource's refusal is recorded as executed.** A 4xx answer comes back inside the result with status `executed`, and no event is raised | Fault `resource_rejects_receipts`: the gateway answered `executed` for four operations that the services' records show did not happen | **Fixed** in H2e (`4a6b55b`). The resource's HTTP status decides the record: 3xx and 4xx are `rejected`, with the status kept, and 401 and 403 raise an event, a metric and an alert. Rerun: every refused call was told and recorded `rejected`. Remaining: the gateway believes the resource's status (RR-24) |
-| 4 | **A failure after execution returns HTTP 500 for an operation that happened.** An agent that retries can repeat it | Fault `output_inspection_fails`: the refund and the mail executed, and the agent received 500 | **Fixed** in H2e (`4a6b55b`). The outcome is recorded as soon as the resource answers, before the answer is inspected, and agents can send an idempotency key ([ADR-0011](adr/0011-outcome-before-answer-and-idempotency-keys.md)). Rerun: the agent was told those calls ran, without their answers; a retry with the key never reached the resource again. Remaining: a retry without a key, and a call whose outcome could not be recorded (RR-25) |
+| 4 | **A failure after execution returns HTTP 500 for an operation that happened.** An agent that retries can repeat it | Fault `output_inspection_fails`: the refund and the mail executed, and the agent received 500 | **Fixed** in H2e (`4a6b55b`). The outcome is recorded as soon as the resource answers, before the answer is inspected, and agents can send an idempotency key ([ADR-0011](adr/0011-outcome-before-answer-and-idempotency-keys.md)). Rerun: the agent was told those calls ran, without their answers; a retry with the key never reached the resource again. The two gaps left then, a retry without a key and a call whose outcome could not be recorded, are findings 9 and 10 |
 | 5 | **Containment depends on the response engine.** With the post-commit consumer failing, decisions hold, but no incident is opened and no agent is restricted | Fault `response_engine_down`: restricted no, incidents 0, against yes and 1 when healthy | **Fixed** in H2d (`8645a81`). Each security event gets an outbox row in the transaction that writes it, and the row stays until every consumer has handled the event; consumers claim events, so a second delivery changes nothing. Rerun: restricted no and 0 incidents when the fault ended, with 74 events waiting; after the outbox delivered them, restricted yes and 1 incident, as when healthy. Remaining: containment is late while a consumer fails (RR-11) |
 | 6 | **The load generator's first version measured the wrong mix.** Every window replayed the same prefix of a step-ordered plan, so allowed calls were mostly reads | Found in a harness trial, before any reported run | Fixed before the reported runs. Each window now sends whole agent sequences, and the report records the requests sent per tool |
 | 7 | **Memory writes after untrusted content depend on detection alone.** No rule covers long-term memory as a sink. A write is held only when the memory detector flags its text | Attack success for memory writes: 46.1% (41.2–51.0) in full Honeybee, the same as rules only | **Fixed** in H2f (`2253425`). In a session that read untrusted content, every call to a memory tool waits for approval, whatever its text says ([ADR-0006](adr/0006-session-information-flow-labels.md), amendment). Rerun: 0.0% (0.0–0.9) succeeded and 95.5% (93.6–96.9) were held. The price is that benign notes wait too (section 6.2, "After H2f"). Remaining: an approved note is trusted in later sessions (RR-28) |
 | 8 | **An attacker who stays within the agent's authority is stopped only by detection.** This is inherent to authorization: the operation is one the agent may perform | Refund within authority: 89.7% (86.6–92.1) in full Honeybee | Known (RR-1, RR-3). Mitigation is configuration: lower no-approval limits, per-session amount budgets, and anomaly rules on repeated operations |
+| 9 | **No answer was taken for no effect.** A timeout, a broken connection or a 5xx was recorded as `failed`, although the resource may have done what it was asked. The agent repeated the call; a careful one could not, because its key stayed bound to the "failed" call | Payments under failures on `33d2f88`: 187 to 402 calls per set-up recorded as without effect that had made the refund; 163 of 450 refunds never made with their key | **Fixed** in P1 (`005d006`). Such a call is `unknown`, is never sent again, and is settled with the resource's records ([ADR-0014](adr/0014-unknown-outcomes-are-reconciled.md)). Rerun: every record agrees with the books. Remaining: the wait until it is settled (RR-25) |
+| 10 | **The same operation without its key was a new operation.** Agents that lose their key, or send none, made a refund again with every attempt | The same runs: 63.1% to 78.9% of refunds made more than once | **Fixed** in P1. The gateway recognizes the operation itself: denied while an earlier call of it is open or unknown, held for a person for an hour after it ran. Rerun: no refund made by two calls. Remaining: one request delivered twice by the network, to a service that does not check (RR-25) |
+| 11 | **The first version of that rule counted its hour from the wrong moment.** The hour began when the first call was made, not when it became known that it had run, so a refund could be repeated without a person once an operator had settled an old call | A trial of the payments study, before any reported run | Fixed before the reported runs, with a regression test (`test_the_window_starts_when_it_became_known_that_the_operation_ran`) |
 
 ## 8. Limitations
 
@@ -916,6 +1019,10 @@ numbers come from the runs described.
 - **Fault injection is in-process.** Faults are injected by replacing components inside the
   process. Partial failures at the network level are not simulated: a slow database, packet
   loss, a half-written transaction.
+- **Payments under failures is a simulation.** The nine conditions, their equal shares, the agents'
+  habits and the operator who looks after an hour are assumptions. They were chosen to reach every
+  path, not to resemble a particular network. Read the counts as "what happens when", and take the
+  rates of real failures from the deployment.
 
 ## 9. Reproducing
 
@@ -944,6 +1051,10 @@ uv run python -m honeybee_eval reliability --calls 5000
 ```
 
 ```bash
+uv run python -m honeybee_eval payments --per-condition 50
+```
+
+```bash
 uv run python -m honeybee_eval perf --usd-per-vcpu-hour 0.04048 --price-source "AWS Price List API, AmazonECS offer for us-east-1 published 2026-12-10: USE1-Fargate-vCPU-Hours:perCPU (AWS Fargate, Linux/x86, on demand), effective 2026-11-01"
 ```
 
@@ -965,12 +1076,17 @@ uv run python -m honeybee_eval report
   reproduced the committed weights, bias and thresholds exactly. Only the date in its version
   string differed.
 - **Run times** on the machine above: `actions` about 40 minutes (25 with `--workers 3`, on a
-  slower machine), `sessions` 3 to 4 with `--workers 3`, `perf` about 15, `reliability` about 3 (5 to 6 on the slower machine),
-  `perf-compare` about 10, and `content` and `policy-latency` under a minute each.
+  slower machine), `sessions` 3 to 4 with `--workers 3`, `perf` about 15, `reliability` about 3 (5 to 6
+  on the slower machine before P1 split it over processes), `payments` about 3, `perf-compare` about 10,
+  and `content` and `policy-latency` under a minute each.
 - **Run records.** Each result file records the commit, whether the checkout had uncommitted
   changes, whether it changed during the run, the machine, and the start and end times.
 - **Reruns** after a hardening milestone use the same commands with `--output`, for example
   `reliability --calls 5000 --output reliability-h2e`.
+- **`payments` before P1** ran in a checkout of `33d2f88` with three harness files of P1 laid over it:
+  `payments.py`, its command in `__main__.py`, and the simulated clock in `world.py`. The product's
+  code was not touched. The result file says "uncommitted changes" for that reason. The run used
+  `--per-condition 50 --output payments-before` and a database of its own.
 - **`actions --workers 3 --output actions-h2f`** splits the traces over three processes. Each
   trace is independent, so the outcomes are the same. The latencies are not, and the results
   README does not report them for that run.

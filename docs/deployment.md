@@ -450,7 +450,7 @@ This publishes Grafana on <http://127.0.0.1:3001> (user `admin`, password in
      certificate's expiry with it;
    - Prometheus scrapes both APIs, the gateway over HTTPS.
 2. **Demo stack.**
-   - Create a tenant, then seed it and run the scenario: all 25 steps must come out as
+   - Create a tenant, then seed it and run the scenario: all 27 steps must come out as
      expected. The gateway and the demo services talk HTTPS, and the services check every
      receipt against the request it came with.
    - From the `ops` container, verify the tenant's audit chain, run `reset-mfa` for the
@@ -458,7 +458,7 @@ This publishes Grafana on <http://127.0.0.1:3001> (user `admin`, password in
      password with `reset-password`.
    - Run `netcheck`: the gateway only, and no raw sockets.
 3. **Alert rules.**
-   - Prometheus loads every rule in the rules file (14 today), all healthy, and their
+   - Prometheus loads every rule in the rules file (16 today), all healthy, and their
      `promtool` unit tests pass.
    - The critical-event alert fires for the demo's decoy and honeytoken use.
 4. **Grafana and Jaeger.**

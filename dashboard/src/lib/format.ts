@@ -80,3 +80,16 @@ export function humanize(code: string | null | undefined): string {
 export function shortId(id: string | null | undefined): string {
   return id ? id.slice(0, 8) : "–";
 }
+
+/** What became of the resource's answer to a tool call: whether the agent ever saw it. */
+export function answerLabel(call: {
+  status: string;
+  error_code: string | null;
+  output_quarantined: boolean;
+  reconciliation?: unknown;
+}): string {
+  if (call.output_quarantined) return "Quarantined (not returned to the agent as trusted content)";
+  if (call.error_code === "output_withheld") return "Withheld: it could not be inspected";
+  const returned = call.status === "executed" ? !call.error_code && !call.reconciliation : call.error_code === "upstream_rejected";
+  return returned ? "Returned to the agent" : "None returned to the agent";
+}

@@ -1,20 +1,86 @@
 "use client";
 
 import { useParams } from "next/navigation";
+import { useEffect, useState } from "react";
+import { useAuth } from "@/components/auth";
 import { DecisionBadge, SeverityBadge, StateBadge } from "@/components/badges";
+import { ConfirmDialog } from "@/components/dialog";
 import { JsonBlock, UntrustedText } from "@/components/untrusted";
-import { Card, Chips, EmptyState, ErrorBanner, KeyValues, Loading, Mono, PageHeader, Table, Td, TextLink } from "@/components/ui";
-import { apiPath } from "@/lib/api";
+import { Button, Card, Chips, EmptyState, ErrorBanner, KeyValues, Loading, Mono, Notice, PageHeader, Table, Td, TextLink } from "@/components/ui";
+import { api, apiPath } from "@/lib/api";
 import { useApi } from "@/lib/use-api";
-import { fmtDateTime, fmtMs, humanize } from "@/lib/format";
+import { answerLabel, fmtDateTime, fmtMs, fmtRelative, humanize } from "@/lib/format";
 import type { ToolCallDetail } from "@/lib/types";
+
+type Finding = "executed" | "not_executed";
+const REFRESH_MS = 15_000;
+
+function nextLookup(call: ToolCallDetail): string {
+  const asked = call.lookup_attempts ? `, asked ${call.lookup_attempts}× so far` : "";
+  if (call.next_lookup_at) return `The gateway asks the resource ${fmtRelative(call.next_lookup_at)}${asked}`;
+  if (call.lookup_attempts) return `The gateway asked the resource ${call.lookup_attempts}× without a conclusive answer, and has stopped`;
+  return "None: this tool does not say how to ask its resource";
+}
+
+/** A call that may or may not have had its effect: what to look for, and where to note what was found. */
+function OpenOutcome({ call, onRefresh, onSettle }: { call: ToolCallDetail; onRefresh: () => void; onSettle?: (f: Finding) => void }) {
+  useEffect(() => {
+    // The gateway may settle it meanwhile, when the resource can be asked.
+    const id = window.setInterval(() => {
+      if (document.visibilityState === "visible") onRefresh();
+    }, REFRESH_MS);
+    return () => window.clearInterval(id);
+  }, [onRefresh]);
+
+  return (
+    <Card
+      title="Did this call have its effect?"
+      actions={
+        onSettle && (
+          <>
+            <Button size="sm" onClick={() => onSettle("executed")}>
+              It ran…
+            </Button>
+            <Button size="sm" onClick={() => onSettle("not_executed")}>
+              It did not run…
+            </Button>
+          </>
+        )
+      }
+    >
+      <p className="mb-3 text-sm text-ink">
+        The gateway let this call through and does not know whether the resource performed it. It does not send the call again, and it
+        refuses the same operation until this is settled. Look the call up in the resource&apos;s own records and note what they show.
+      </p>
+      <KeyValues
+        items={[
+          ["Tool call id", <Mono key="t">{call.id}</Mono>],
+          ["Idempotency key sent", call.resource_idempotency_key ? <Mono>{call.resource_idempotency_key}</Mono> : "–"],
+          ["Automatic lookup", nextLookup(call)],
+        ]}
+      />
+    </Card>
+  );
+}
 
 export default function ToolCallDetailPage() {
   const { id } = useParams<{ id: string }>();
-  const { data: call, error } = useApi<ToolCallDetail>(apiPath`/v1/admin/tool-calls/${id}`);
+  const { can } = useAuth();
+  const { data: call, error, reload } = useApi<ToolCallDetail>(apiPath`/v1/admin/tool-calls/${id}`);
+  const [finding, setFinding] = useState<Finding | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
-  if (error) return <ErrorBanner error={error} title="Could not load the tool call" />;
-  if (!call) return <Loading />;
+  if (!call) return error ? <ErrorBanner error={error} title="Could not load the tool call" /> : <Loading />;
+
+  async function settle(note: string) {
+    await api.post(apiPath`/v1/admin/tool-calls/${id}/reconcile`, { outcome: finding, note });
+    setNotice(
+      finding === "executed"
+        ? "The call is recorded as executed."
+        : "The call is recorded as having had no effect. The agent may send it again.",
+    );
+    reload();
+  }
 
   return (
     <>
@@ -29,8 +95,24 @@ export default function ToolCallDetailPage() {
           </>
         }
       />
+      <ErrorBanner error={error} title="Could not refresh the tool call" />
+      {notice && <Notice tone="success">{notice}</Notice>}
       <div className="grid gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
         <div className="space-y-4">
+          {call.status === "unknown" && (
+            <OpenOutcome call={call} onRefresh={reload} onSettle={can("tool_calls:reconcile") ? setFinding : undefined} />
+          )}
+          {call.reconciliation && (
+            <Card title="How the outcome was settled">
+              <KeyValues
+                items={[
+                  ["By", call.reconciliation.by === "system:lookup" ? "The gateway, by asking the resource" : (call.reconciliation.by ?? "–")],
+                  ["When", fmtDateTime(call.reconciliation.at)],
+                  ["The records show", call.reconciliation.note ?? "–"],
+                ]}
+              />
+            </Card>
+          )}
           <Card title="Decision">
             <KeyValues
               items={[
@@ -41,7 +123,7 @@ export default function ToolCallDetailPage() {
                 ["Policy version", call.policy_version ?? "–"],
                 ["Resource answer", call.upstream_status != null ? `HTTP ${call.upstream_status}` : "–"],
                 ["Error", call.error_code ? humanize(call.error_code) : "–"],
-                ["Output", call.output_quarantined ? "Quarantined (not returned to the agent as trusted content)" : "Returned"],
+                ["Output", answerLabel(call)],
               ]}
             />
           </Card>
@@ -112,6 +194,19 @@ export default function ToolCallDetailPage() {
           )}
         </Card>
       </div>
+      <ConfirmDialog
+        open={finding !== null}
+        title={finding === "not_executed" ? "Record that the call did not run?" : "Record that the call ran?"}
+        confirmLabel="Record"
+        variant={finding === "not_executed" ? "danger" : "primary"}
+        reason={{ label: "What the resource's records show", minLength: 3, required: true }}
+        onConfirm={settle}
+        onClose={() => setFinding(null)}
+      >
+        {finding === "not_executed"
+          ? "The agent may then send the operation again, with the same idempotency key and, while its time lasts, the same approval. Be sure that the resource has no record of this call: if it did run, the operation can happen twice."
+          : "The operation is then no longer in doubt. Repeating it within the policy's time window still needs approval."}
+      </ConfirmDialog>
     </>
   );
 }

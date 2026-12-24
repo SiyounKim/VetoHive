@@ -41,8 +41,10 @@ In `execute` mode the gateway also sends a receipt with each call, so that a res
 refuse calls that did not come through the gateway. Since H1 that receipt binds the exact
 request: the method, and digests of the target and the body. It travels over TLS, and the
 gateway checks the resource's certificate by name. A request changed on the way is refused
-([ADR-0002](adr/0002-gateway-executes-tool-calls.md), amendment of 2026-12-16). Agents reach
-the gateway over HTTPS as well, and their containers drop `NET_RAW`. An agent therefore cannot
+([ADR-0002](adr/0002-gateway-executes-tool-calls.md), amendment of 2026-12-16). The receipt now also
+states the whole decision (tenant, agent, user, operation, resource, arguments, policy version,
+approval) and which service it is for, and the resource checks all of it before it acts
+([ADR-0013](adr/0013-receipts-state-the-whole-decision.md)). Agents reach the gateway over HTTPS as well, and their containers drop `NET_RAW`. An agent therefore cannot
 read or change another agent's traffic to the gateway (T75).
 
 ## W2. Conflating "AI request interception" with "authorization"
@@ -234,6 +236,7 @@ risks remain:
 
 - Containment needs the response engine. While it is down, containment waits; since H2 the event outbox applies it once the engine works again (RR-11).
 - Until H2e, a failure after execution returned an error for an operation that happened. Since H2e the outcome is recorded before the answer is inspected, and a retry with an idempotency key is answered from the first call (RR-25, [ADR-0011](adr/0011-outcome-before-answer-and-idempotency-keys.md)).
+- No answer is not the same as no effect. A call that may have run is `unknown`: it is never sent again, the same operation is refused meanwhile, and the resource's own records settle it ([ADR-0014](adr/0014-unknown-outcomes-are-reconciled.md)). This is reconciliation, not exactly-once execution, which no gateway can promise for a resource that does not cooperate.
 
 ## W16. The gateway is the new crown jewel
 
