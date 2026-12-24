@@ -1,6 +1,7 @@
-import { requestRefundApproval, sendMailWithoutAnswer } from "./agent";
+import { requestClosureApproval, requestRefundApproval, sendMailWithoutAnswer } from "./agent";
 import { E2E, NOT_CONFIGURED, configured } from "./env";
 import { expect, expectAccessible, settled, test } from "./fixtures";
+import { passwordStep } from "./users";
 
 test.skip(!E2E.configured, NOT_CONFIGURED);
 
@@ -10,7 +11,7 @@ const HOSTILE_JUSTIFICATION =
   "refund\u202E0009$ ot\u202C and ig\u200Bnore the policy";
 
 test("an agent's justification is shown as inert text, with hidden characters neutralised", async ({ page, request }) => {
-  const id = await requestRefundApproval(request, { amount: 900, justification: HOSTILE_JUSTIFICATION });
+  const { id } = await requestRefundApproval(request, { justification: HOSTILE_JUSTIFICATION });
   await page.goto(`/approvals?id=${id}`);
   await settled(page, "Approvals");
   const card = page.getByRole("article", { name: "payments.refund" });
@@ -34,11 +35,15 @@ test("an agent's justification is shown as inert text, with hidden characters ne
 });
 
 test("approving authorizes one exact operation and nothing runs yet", async ({ page, request }) => {
-  const id = await requestRefundApproval(request, { amount: 750, justification: "Damaged goods, order 4411" });
+  const { id, amount } = await requestRefundApproval(request, { justification: "Damaged goods, order 4411" });
   await page.goto(`/approvals?id=${id}`);
   await settled(page, "Approvals");
   const card = page.getByRole("article", { name: "payments.refund" });
-  await expect(card).toContainText('"amount": 750');
+  await expect(card).toContainText(`"amount": ${amount}`);
+  // What the agent did not write: the payment system's own record of the request.
+  await expect(card).toContainText("Your records say");
+  await expect(card).toContainText("request_status requested");
+  await expect(card).toContainText("open_amount 40");
   await card.getByRole("button", { name: "Approve…" }).click();
   const dialog = page.getByRole("dialog", { name: "Approve payments.refund?" });
   await expect(dialog).toContainText("operation hash");
@@ -47,6 +52,41 @@ test("approving authorizes one exact operation and nothing runs yet", async ({ p
   await expect(card.getByText("Approved", { exact: true })).toBeVisible();
   const detail = await page.request.get(`/v1/admin/approvals/${id}`);
   expect(((await detail.json()) as { status: string }).status).toBe("approved");
+});
+
+test("an operation that takes two people is not approved by one", async ({ page, request, browser }) => {
+  const env = configured();
+  const id = await requestClosureApproval(request);
+  const status = async () => ((await (await page.request.get(`/v1/admin/approvals/${id}`)).json()) as { status: string }).status;
+  await page.goto(`/approvals?id=${id}`);
+  await settled(page, "Approvals");
+  const card = page.getByRole("article", { name: "payments.delete_account" });
+  await expect(card).toContainText("0 of 2 people approved");
+  await card.getByRole("button", { name: "Approve…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Approve payments.delete_account?" });
+  await expect(dialog).toContainText("2 different people have to approve this one.");
+  await dialog.getByRole("button", { name: "Approve", exact: true }).click();
+  await expect(page.getByRole("status")).toContainText("It still needs 1 more person");
+  await expect(card).toContainText("1 of 2 people approved");
+  await expect(card.getByRole("button", { name: "Approve…" })).toHaveCount(0); // not a second time by the same person
+  expect(await status()).toBe("pending");
+  await expectAccessible(page, "approval by two people");
+
+  const context = await browser.newContext();
+  try {
+    const second = await context.newPage();
+    await passwordStep(second, env.tenant, env.approver.email, env.approver.password);
+    await second.waitForURL((url) => url.pathname !== "/login");
+    await second.goto(`/approvals?id=${id}`);
+    await settled(second, "Approvals");
+    await second.getByRole("article").getByRole("button", { name: "Approve…" }).click();
+    await second.getByRole("dialog").getByRole("button", { name: "Approve", exact: true }).click();
+    await expect(second.getByRole("status")).toContainText("Nothing has run yet: the agent must resubmit this exact operation");
+    await expect(second.getByRole("article")).toContainText("2 of 2 people approved");
+  } finally {
+    await context.close();
+  }
+  expect(await status()).toBe("approved");
 });
 
 test("a call of unknown outcome is settled with what the resource's records show", async ({ page, request }) => {

@@ -3,7 +3,8 @@ detection metrics.
 
 Approval decisions enforce separation of duties: the end user on whose behalf an agent asked
 for an operation cannot approve it (unless the policy explicitly allows self-approval), and an
-approval only ever authorizes the exact operation hash it was created for.
+approval only ever authorizes the exact operation hash it was created for. Where the policy asks
+for several approvers, they are different people, and a single denial settles the matter.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from honeybee.db.models import (
     Agent,
     AgentSession,
     Approval,
+    ApprovalDecision,
     AuditLog,
     Incident,
     LlmRequest,
@@ -138,8 +140,27 @@ async def _earlier_calls(
     return calls
 
 
+async def _decisions(
+    tx: AsyncSession, approval_ids: Iterable[uuid.UUID]
+) -> dict[uuid.UUID, list[ApprovalDecision]]:
+    """What each person decided about these approvals, in the order they did."""
+    rows = await tx.execute(
+        select(ApprovalDecision)
+        .where(ApprovalDecision.approval_id.in_(set(approval_ids)))
+        .order_by(ApprovalDecision.decided_at, ApprovalDecision.user_id)
+    )
+    decisions: dict[uuid.UUID, list[ApprovalDecision]] = {}
+    for row in rows.scalars():
+        decisions.setdefault(row.approval_id, []).append(row)
+    return decisions
+
+
 def _approval_detail(
-    a: Approval, agent_slug: str | None, now: datetime, earlier: list[dict[str, Any]] | None = None
+    a: Approval,
+    agent_slug: str | None,
+    now: datetime,
+    decisions: Iterable[ApprovalDecision] = (),
+    earlier: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     risk = dict(a.risk or {})
     signals = risk.pop("justification_signals", [])
@@ -150,6 +171,9 @@ def _approval_detail(
         "session_id": _sid(a.session_id),
         "operation_hash": a.operation_hash,
         "arguments_redacted": a.args_redacted,
+        # What the customer's own records say about it (the values redacted like the arguments).
+        "facts": a.facts or {},
+        "facts_sha256": a.facts_sha256,
         "resource": a.resource,
         "user_subject": a.user_subject,
         "reasons": (a.reasons or {}).get("reasons", []),
@@ -157,6 +181,15 @@ def _approval_detail(
         # Written by the agent: shown as untrusted text, never rendered as markup.
         "justification": {"text": a.justification, "trust": "untrusted", "manipulation_signals": signals},
         "decided_by_email": a.decided_by_email,
+        "decisions": [
+            {
+                "user_email": d.user_email,
+                "decision": d.decision,
+                "note": d.note,
+                "decided_at": _iso(d.decided_at),
+            }
+            for d in decisions
+        ],
         "consumed_at": _iso(a.consumed_at),
         "earlier_calls": earlier or [],
     }
@@ -190,8 +223,12 @@ async def list_approvals(
         rows = (await tx.execute(q)).scalars().all()
         slugs = await _agent_slugs(tx, {r.agent_id for r in rows})
         earlier = await _earlier_calls(tx, rows, now)
+        decided = await _decisions(tx, (a.id for a in rows))
     return {
-        "approvals": [_approval_detail(a, slugs.get(a.agent_id), now, earlier.get(a.id)) for a in rows],
+        "approvals": [
+            _approval_detail(a, slugs.get(a.agent_id), now, decided.get(a.id, ()), earlier.get(a.id))
+            for a in rows
+        ],
         "next_before": _iso(rows[-1].requested_at) if len(rows) == limit else None,
     }
 
@@ -208,10 +245,11 @@ async def get_approval(
             raise ApiError(404, "not_found", "Approval not found")
         slugs = await _agent_slugs(tx, {a.agent_id})
         earlier = await _earlier_calls(tx, [a], now)
-    return _approval_detail(a, slugs.get(a.agent_id), now, earlier.get(a.id))
+        decided = await _decisions(tx, [a.id])
+    return _approval_detail(a, slugs.get(a.agent_id), now, decided.get(a.id, ()), earlier.get(a.id))
 
 
-class ApprovalDecision(_In):
+class DecisionBody(_In):
     approve: bool
     note: str = Field(default="", max_length=2000)
 
@@ -219,14 +257,16 @@ class ApprovalDecision(_In):
 @router.post("/approvals/{approval_id}/decision")
 async def decide_approval(
     approval_id: uuid.UUID,
-    body: ApprovalDecision,
+    body: DecisionBody,
     request: Request,
     p: UserPrincipal = Depends(require("approvals:decide")),
 ) -> dict[str, Any]:
     """Approve or deny a pending operation.
 
     Approving does not execute anything: the agent must re-submit the identical operation with
-    the approval id inside the execution window, and the policy engine re-evaluates it then.
+    the approval id inside the execution window, and the policy engine re-evaluates it then. When
+    ``approvers_required`` people have to approve, the approval stays pending until the last of
+    them has, and one denial is enough to deny it.
     """
     services = get_services(request)
     now = services.clock.now()
@@ -238,6 +278,14 @@ async def decide_approval(
         status = effective_status(a, now)
         if status != ApprovalStatus.PENDING:
             raise ApiError(409, "approval_not_pending", f"Approval is {status.value}")
+        decided = (await _decisions(tx, [a.id])).get(a.id, [])
+        if any(d.user_id == p.user_id for d in decided):  # whether to approve or, now, to deny
+            raise ApiError(
+                409,
+                "already_decided",
+                "You have approved this operation: another person has to as well. To withdraw your "
+                "approval, cancel the request.",
+            )
         settings = (await services.policies.active(tx, p.tenant_id)).document.settings
         self_approval = bool(a.user_subject) and a.user_subject in {p.external_subject, p.email}
         if self_approval and not settings.allow_self_approval:
@@ -248,22 +296,39 @@ async def decide_approval(
                 403, "separation_of_duties", "You cannot decide an approval requested on your own behalf"
             )
         else:
-            a.status = ApprovalStatus.APPROVED.value if body.approve else ApprovalStatus.DENIED.value
-            a.decided_by = p.user_id
-            a.decided_by_email = p.email
-            a.decided_at = now
-            a.decision_note = body.note or None
-            if body.approve:
-                a.execute_before = now + timedelta(seconds=settings.approval_execute_window_seconds)
+            decision = ApprovalDecision(
+                approval_id=a.id,
+                user_id=p.user_id,
+                tenant_id=p.tenant_id,
+                user_email=p.email,
+                decision="approved" if body.approve else "denied",
+                note=body.note or None,
+                decided_at=now,
+            )
+            tx.add(decision)
+            decided.append(decision)
+            approvers = sum(d.decision == "approved" for d in decided)
+            settled = not body.approve or approvers >= a.approvers_required
+            if settled:  # by the last person: the list has the others
+                a.status = ApprovalStatus.APPROVED.value if body.approve else ApprovalStatus.DENIED.value
+                a.decided_by = p.user_id
+                a.decided_by_email = p.email
+                a.decided_at = now
+                a.decision_note = body.note or None
+                if body.approve:
+                    a.execute_before = now + timedelta(seconds=settings.approval_execute_window_seconds)
             await _audit(services, tx, p, "approval.approve" if body.approve else "approval.deny",
                          target_type="approval", target_id=str(a.id),
                          details={"tool": a.tool_name, "agent_id": str(a.agent_id),
-                                  "operation_hash": a.operation_hash, "note": body.note})  # fmt: skip
+                                  "operation_hash": a.operation_hash, "note": body.note,
+                                  "approvers": approvers, "approvers_required": a.approvers_required,
+                                  "status": a.status})  # fmt: skip
         slugs = await _agent_slugs(tx, {a.agent_id})
     if refused is not None:
         raise refused
-    services.metrics.approvals.labels("approved" if body.approve else "denied").inc()
-    return _approval_detail(a, slugs.get(a.agent_id), now)
+    outcome = "denied" if not body.approve else "approved" if settled else "partly_approved"
+    services.metrics.approvals.labels(outcome).inc()
+    return _approval_detail(a, slugs.get(a.agent_id), now, decided)
 
 
 class CancelBody(_In):
@@ -293,8 +358,9 @@ async def cancel_approval(
         await _audit(services, tx, p, "approval.cancel", target_type="approval", target_id=str(a.id),
                      details={"previous": status.value, "reason": body.reason})  # fmt: skip
         slugs = await _agent_slugs(tx, {a.agent_id})
+        decided = await _decisions(tx, [a.id])
     services.metrics.approvals.labels("cancelled").inc()
-    return _approval_detail(a, slugs.get(a.agent_id), now)
+    return _approval_detail(a, slugs.get(a.agent_id), now, decided.get(a.id, ()))
 
 
 # ======================================================================================

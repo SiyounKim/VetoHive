@@ -8,10 +8,11 @@ import { useShell } from "@/components/shell";
 import { JsonBlock, UntrustedText } from "@/components/untrusted";
 import { Button, Chips, EmptyState, ErrorBanner, FilterBar, KeyValues, Loading, Mono, Notice, PageHeader, Refetch, Segmented, TextLink } from "@/components/ui";
 import { api, apiPath } from "@/lib/api";
+import { approvalProgress, decisionBy, decisionNotice, recordRows } from "@/lib/approvals";
 import { useApi } from "@/lib/use-api";
 import { useSearchState } from "@/lib/use-search-state";
 import { fmtDateTime, fmtRelative } from "@/lib/format";
-import type { Approval, EarlierCall, Severity } from "@/lib/types";
+import type { Approval, ApproverDecision, EarlierCall, Severity } from "@/lib/types";
 
 type Action = { kind: "approve" | "deny" | "cancel"; approval: Approval };
 
@@ -74,10 +75,39 @@ function EarlierCalls({ calls, agentId }: { calls: EarlierCall[]; agentId: strin
   );
 }
 
-function ApprovalCard({ approval, onAct, canDecide }: { approval: Approval; onAct: (a: Action) => void; canDecide: boolean }) {
+/** What the gateway read in the customer's own systems: the one part of the card that the agent did not supply. */
+function RecordRows({ rows }: { rows: [string, string][] }) {
+  return (
+    <ul className="space-y-1">
+      {rows.map(([name, value]) => (
+        <li key={name}>
+          <Mono>{name}</Mono> {value}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function Decisions({ decisions }: { decisions: ApproverDecision[] }) {
+  return (
+    <ul className="space-y-1">
+      {decisions.map((d) => (
+        <li key={d.user_email}>
+          {d.decision === "approved" ? "Approved" : "Denied"} by {d.user_email}, {fmtDateTime(d.decided_at)}
+          {d.note && <div className="text-xs text-ink-2">{d.note}</div>}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function ApprovalCard({ approval, onAct, canDecide, me }: { approval: Approval; onAct: (a: Action) => void; canDecide: boolean; me: string }) {
   const level = typeof approval.risk.level === "string" ? (approval.risk.level as Severity) : null;
   const signals = approval.justification.manipulation_signals.map((s) => (typeof s === "string" ? s : JSON.stringify(s)));
   const pending = approval.status === "pending";
+  const { approved, required } = approvalProgress(approval);
+  const mine = decisionBy(approval, me);
+  const record = recordRows(approval.facts);
   return (
     <article className="rounded-lg border border-line bg-surface" aria-labelledby={`approval-${approval.id}`}>
       <header className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-line px-4 py-3">
@@ -85,6 +115,7 @@ function ApprovalCard({ approval, onAct, canDecide }: { approval: Approval; onAc
           {approval.tool}
         </h2>
         <StateBadge state={approval.status} />
+        {required > 1 && <StatusBadge tone="neutral" label={`${approved} of ${required} people approved`} />}
         {level && <SeverityBadge severity={level} prefix="Risk" />}
         {signals.length > 0 && (
           <StatusBadge tone="warning" label={`${signals.length} manipulation signal${signals.length === 1 ? "" : "s"}`} />
@@ -100,7 +131,8 @@ function ApprovalCard({ approval, onAct, canDecide }: { approval: Approval; onAc
         )}
         {canDecide && (pending || approval.status === "approved") && (
           <div className="ml-auto flex gap-2">
-            {pending && (
+            {pending && mine && <span className="self-center text-sm text-ink-2">You approved this: another person has to as well</span>}
+            {pending && !mine && (
               <>
                 <Button size="sm" variant="primary" onClick={() => onAct({ kind: "approve", approval })}>
                   Approve…
@@ -134,6 +166,7 @@ function ApprovalCard({ approval, onAct, canDecide }: { approval: Approval; onAc
             ["On behalf of", approval.user_subject ? <UntrustedText text={approval.user_subject} label="Delegated user" /> : "No end user"],
             ["Resource", approval.resource ? <Mono>{approval.resource}</Mono> : "–"],
             ["Why approval is needed", <Reasons key="r" reasons={approval.reasons} />],
+            ...(record.length ? ([["Your records say", <RecordRows key="f" rows={record} />]] as [string, ReactNode][]) : []),
             ...(approval.earlier_calls.length
               ? ([["Same operation before", <EarlierCalls key="e" calls={approval.earlier_calls} agentId={approval.agent_id} />]] as [string, ReactNode][])
               : []),
@@ -146,9 +179,12 @@ function ApprovalCard({ approval, onAct, canDecide }: { approval: Approval; onAc
             ],
             ["Operation hash", <Mono key="h" title="The approval authorizes only this exact operation">{approval.operation_hash.slice(0, 20)}…</Mono>],
             ["Tool call", approval.tool_call_id ? <TextLink href={`/tool-calls/${approval.tool_call_id}`}>{approval.tool_call_id.slice(0, 8)}</TextLink> : "–"],
-            ...(approval.decided_at
+            ...(approval.decisions.length
+              ? ([["Decisions", <Decisions key="d" decisions={approval.decisions} />]] as [string, ReactNode][])
+              : []),
+            ...(approval.decided_at && !approval.decided_by_email // cancelled: the note says why
               ? ([
-                  ["Decided", `${fmtDateTime(approval.decided_at)} by ${approval.decided_by_email ?? "system"}`],
+                  ["Closed", fmtDateTime(approval.decided_at)],
                   ["Note", approval.decision_note ?? "–"],
                 ] as [string, string][])
               : []),
@@ -165,7 +201,7 @@ function ApprovalCard({ approval, onAct, canDecide }: { approval: Approval; onAc
 
 function Approvals() {
   const { refreshApprovals } = useShell();
-  const { can } = useAuth();
+  const { can, user } = useAuth();
   const [search, setSearch] = useSearchState(["status", "id"] as const);
   const filter: FilterValue = (FILTERS.find((f) => f.value === search.status)?.value ?? "pending") as FilterValue;
   const single = useApi<Approval>(search.id ? apiPath`/v1/admin/approvals/${search.id}` : null);
@@ -189,11 +225,7 @@ function Approvals() {
         approve: kind === "approve",
         note: reason,
       });
-      setNotice(
-        kind === "approve"
-          ? `Approved ${approval.tool}. Nothing has run yet: the agent must resubmit this exact operation before ${fmtDateTime(result.execute_before)}, and the policy is evaluated again then.`
-          : `Denied ${approval.tool}.`,
-      );
+      setNotice(decisionNotice(result, kind === "approve"));
     }
     list.reload();
     single.reload();
@@ -229,7 +261,7 @@ function Approvals() {
         <Refetch loading={list.loading}>
           <div className="space-y-4">
             {approvals.map((a) => (
-              <ApprovalCard key={a.id} approval={a} canDecide={canDecide} onAct={setAction} />
+              <ApprovalCard key={a.id} approval={a} canDecide={canDecide} me={user.email} onAct={setAction} />
             ))}
           </div>
         </Refetch>
@@ -258,6 +290,7 @@ function Approvals() {
             You are authorizing exactly the operation shown (operation hash{" "}
             <span className="font-mono">{action.approval.operation_hash.slice(0, 12)}…</span>) for agent{" "}
             {action.approval.agent_slug ?? action.approval.agent_id}. You cannot approve operations requested on your own behalf.
+            {approvalProgress(action.approval).missing > 1 && ` ${action.approval.approvers_required} different people have to approve this one.`}
             {action.approval.earlier_calls.some((c) => c.status === "executed") && (
               <strong className="mt-2 block font-semibold text-ink">
                 The same operation has already been carried out. Approving it means carrying it out again.

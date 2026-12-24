@@ -4,9 +4,10 @@ A tenant's authorization policy is a single versioned JSON document with:
 
 * ``agent_roles``: RBAC for agents. Roles grant *capabilities* (tool patterns x resource patterns).
 * ``user_roles``: RBAC for delegated end users. Roles grant *permissions* that tools require.
-* ``rules``: ABAC guardrails with effect ``deny`` | ``require_approval`` | ``allow``.
+* ``rules``: ABAC guardrails with effect ``deny`` | ``require_approval`` | ``allow`` | ``release``.
   ``allow`` rules attach obligations (e.g. output redaction) but can never grant a capability:
-  capability comes only from roles and time-limited grants (deny by default).
+  capability comes only from roles and time-limited grants (deny by default). ``release`` rules
+  lift the holds they name, and only on what trusted records say (ADR-0015).
 * ``settings``: built-in safety invariants (irreversible operations, information flow, risk).
 * ``response_rules``: incident-response playbooks (consumed by the response engine).
 * ``llm``: which models agents may reach through the LLM proxy, token budgets, redaction.
@@ -31,11 +32,23 @@ MAX_PATTERNS = 64
 MAX_PATTERN_LEN = 256
 MAX_CONDITIONS = 16
 
+# Operators that are monotone non-decreasing in "how risky" an attribute is. Restrictive rules
+# may only use these on risk/session attributes, so higher risk or more session taint can never
+# make a decision MORE permissive (ADR-0004). Without this, a rule such as
+# ``deny if risk.level < high`` would invert the guarantee. A release rule relaxes a decision, so it
+# may only use operators that become false as the risk rises.
+MONOTONE_OPS = frozenset({"gt", "gte", "contains", "contains_any", "exists"})
+ANTI_MONOTONE_OPS = frozenset({"lt", "lte", "not_contains", "all_in", "not_exists"})
+MONOTONE_ROOTS = ("risk.", "session.")
+
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,63}$")
 _ROLE_RE = re.compile(r"^[a-z0-9][a-z0-9_.:-]{0,63}$")
 _PATTERN_RE = re.compile(r"^[A-Za-z0-9_.:/*@-]{1,256}$")
-ATTRIBUTE_ROOTS = ("agent", "user", "tool", "resource", "args", "session", "risk", "request")
+ATTRIBUTE_ROOTS = ("agent", "user", "tool", "resource", "args", "session", "risk", "request", "facts")
 _ATTR_RE = re.compile(r"^[a-z_]+(\.[A-Za-z0-9_-]{1,64}){0,8}$")
+# What no agent can influence: the records that the gateway looked up itself, and what the
+# customer's backend signed about the delegated user.
+TRUSTED_ROOTS = ("facts.", "user.attributes.")
 
 ConditionOp = Literal[
     "eq",
@@ -45,6 +58,7 @@ ConditionOp = Literal[
     "contains",
     "not_contains",
     "contains_any",
+    "all_in",
     "gt",
     "gte",
     "lt",
@@ -73,21 +87,47 @@ class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
+# Operators that compare two values, so the second may come from another attribute.
+COMPARING_OPS = frozenset(
+    {
+        "eq", "neq", "in", "not_in", "contains", "not_contains", "contains_any", "all_in",
+        "gt", "gte", "lt", "lte", "domain_in", "domain_not_in",
+    }
+)  # fmt: skip
+
+
 class Condition(_Strict):
     attr: str
     op: ConditionOp
     value: Any = None
+    # Another attribute to compare with, instead of a constant:
+    # {"attr": "args.amount", "op": "gt", "value_from": "facts.approved_amount"}
+    value_from: str | None = None
 
-    @field_validator("attr")
+    @field_validator("attr", "value_from")
     @classmethod
-    def _attr_path(cls, v: str) -> str:
-        if not _ATTR_RE.fullmatch(v) or v.split(".", 1)[0] not in ATTRIBUTE_ROOTS:
+    def _attr_path(cls, v: str | None) -> str | None:
+        if v is not None and (not _ATTR_RE.fullmatch(v) or v.split(".", 1)[0] not in ATTRIBUTE_ROOTS):
             raise ValueError(f"attribute must start with one of {ATTRIBUTE_ROOTS}")
         return v
+
+    @property
+    def trusted(self) -> bool:
+        """Whether the condition looks at something that no agent can influence."""
+        return any(path.startswith(TRUSTED_ROOTS) for path in (self.attr, self.value_from or ""))
 
     @model_validator(mode="after")
     def _value_shape(self) -> Condition:
         op, value = self.op, self.value
+        if self.value_from is not None:
+            if value is not None:
+                raise ValueError("a condition has a value or a value_from, not both")
+            if op not in COMPARING_OPS:
+                raise ValueError(f"{op} cannot compare with another attribute")
+            if self.value_from.startswith(MONOTONE_ROOTS):
+                # More risk would then move the bar the attribute is measured against.
+                raise ValueError("value_from cannot name a risk or session attribute")
+            return self
         if op in ("exists", "not_exists"):
             if value is not None:
                 raise ValueError(f"{op} takes no value")
@@ -99,7 +139,7 @@ class Condition(_Strict):
                 or value[0] > value[1]
             ):
                 raise ValueError(f"{op} requires [low, high] numbers")
-        elif op in ("in", "not_in", "contains_any", "domain_in", "domain_not_in"):
+        elif op in ("in", "not_in", "contains_any", "all_in", "domain_in", "domain_not_in"):
             if not isinstance(value, list) or not value or len(value) > 256:
                 raise ValueError(f"{op} requires a non-empty list (max 256)")
         elif op in ("gt", "gte", "lt", "lte"):
@@ -149,21 +189,25 @@ def _check_id(v: str) -> str:
     return v
 
 
-# Operators that are monotone non-decreasing in "how risky" an attribute is. Restrictive rules
-# may only use these on risk/session attributes, so higher risk or more session taint can never
-# make a decision MORE permissive (ADR-0004). Without this, a rule such as
-# ``deny if risk.level < high`` would invert the guarantee.
-MONOTONE_OPS = frozenset({"gt", "gte", "contains", "contains_any", "exists"})
-MONOTONE_ROOTS = ("risk.", "session.")
+MAX_APPROVERS = 5
+# The holds that a rule may lift, because a trusted record can answer the question behind them: may
+# this recipient have this data, and does the business want this operation? Not among them:
+# irreversible operations, privileged writes, detected risk, incomplete inspection, restricted mode
+# and repeats, which only a person can release.
+ReleasableHold = Literal["untrusted_egress", "unvalidated_write"]
 
 
 class Rule(_Strict):
     id: str
     description: str = Field(default="", max_length=500)
-    effect: Literal["deny", "require_approval", "allow"]
+    effect: Literal["deny", "require_approval", "allow", "release"]
     match: RuleMatch
     conditions: list[Condition] = Field(default_factory=list, max_length=MAX_CONDITIONS)
     obligations: Obligations | None = None
+    # effect "require_approval": how many different people have to approve.
+    approvers: int = Field(default=1, ge=1, le=MAX_APPROVERS)
+    # effect "release": the holds that the rule lifts when all its conditions are true.
+    releases: list[ReleasableHold] = Field(default_factory=list, max_length=8)
 
     _v_id = field_validator("id")(_check_id)
 
@@ -171,13 +215,31 @@ class Rule(_Strict):
     def _monotone_risk_conditions(self) -> Rule:
         if self.effect == "allow":
             return self
+        allowed = ANTI_MONOTONE_OPS if self.effect == "release" else MONOTONE_OPS
         for cond in self.conditions:
-            if cond.attr.startswith(MONOTONE_ROOTS) and cond.op not in MONOTONE_OPS:
+            if cond.attr.startswith(MONOTONE_ROOTS) and cond.op not in allowed:
+                kind = "release" if self.effect == "release" else "restrictive"
                 raise ValueError(
-                    f"rule {self.id}: restrictive rules may only use {sorted(MONOTONE_OPS)} on "
+                    f"rule {self.id}: {kind} rules may only use {sorted(allowed)} on "
                     f"risk/session attributes (got {cond.op} on {cond.attr}); otherwise higher risk "
                     "could relax a decision"
                 )
+        return self
+
+    @model_validator(mode="after")
+    def _effect_fields(self) -> Rule:
+        if self.approvers != 1 and self.effect != "require_approval":
+            raise ValueError(f"rule {self.id}: approvers belongs to effect require_approval")
+        if bool(self.releases) != (self.effect == "release"):
+            raise ValueError(f"rule {self.id}: effect release, and only that, names what it releases")
+        if self.effect == "release":
+            if not any(c.trusted and c.op != "not_exists" for c in self.conditions):
+                raise ValueError(
+                    f"rule {self.id}: a release rule needs a condition on trusted records (facts.*) or on "
+                    "what the customer's backend signed (user.attributes.*)"
+                )
+            if self.obligations is not None:
+                raise ValueError(f"rule {self.id}: a release rule has no obligations")
         return self
 
 
@@ -205,12 +267,26 @@ IncompleteInspectionAction = Literal["require_approval", "deny", "allow"]
 
 class PolicySettings(_Strict):
     irreversible_requires_approval: bool = True
+    irreversible_approvers: int = Field(default=1, ge=1, le=MAX_APPROVERS)  # different people
+    # A tool marked privileged writes what is trusted or followed later: standing instructions,
+    # configuration, security policies, permissions. A person confirms every such write, and after
+    # untrusted content it is refused: nobody should have to spot the attack in the text.
+    privileged_write_requires_approval: bool = True
+    privileged_write_approvers: int = Field(default=1, ge=1, le=MAX_APPROVERS)
+    untrusted_privileged_write_action: Literal["deny", "require_approval"] = "deny"
+    # A write to a system of this classification or above. The agent's permission alone does not show
+    # that anybody wants the operation: it is held until a ``release`` rule finds it confirmed by a
+    # trusted record, or a person confirms it (ADR-0015).
+    unvalidated_write_action: Literal["require_approval", "deny", "allow"] = "require_approval"
+    unvalidated_write_min_classification: DataClassification = DataClassification.RESTRICTED
     # Information-flow rule (ADR-0006): egress after untrusted content + sensitive data.
     untrusted_egress_action: Literal["require_approval", "deny", "allow"] = "require_approval"
     untrusted_egress_min_classification: DataClassification = DataClassification.CONFIDENTIAL
     # The rule's other sink: memory outlives the session, so a write to it after untrusted content
     # would carry that content into later, untainted sessions. Whatever the data's classification.
-    untrusted_memory_write_action: Literal["require_approval", "deny", "allow"] = "require_approval"
+    # "label": the write runs, and its entry is marked untrusted for every later reader
+    # (honeybee.gateway.provenance); a tool whose store keeps no labels waits for approval instead.
+    untrusted_memory_write_action: Literal["require_approval", "deny", "allow", "label"] = "require_approval"
     # What an agent took in through any of its sessions counts in the others for this long, so that
     # opening a new session does not shed it (honeybee.policy.flow). 0: labels stay in their session.
     label_carryover_minutes: int = Field(default=60, ge=0, le=7 * 24 * 60)

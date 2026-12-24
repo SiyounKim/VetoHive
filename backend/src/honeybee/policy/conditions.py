@@ -4,11 +4,13 @@ Each condition evaluates to TRUE, FALSE or INDETERMINATE (missing attribute, typ
 unparseable value). The engine then applies a fail-closed reading:
 
 * For ``deny`` and ``require_approval`` rules, INDETERMINATE **applies** the rule.
-* For ``allow`` (obligation) rules, INDETERMINATE does **not** apply the rule.
+* For ``allow`` (obligation) and ``release`` rules, INDETERMINATE does **not** apply the rule.
 
 So a deny rule such as ``args.amount > 1000`` cannot be skipped by omitting ``amount``, and
 ``domain_not_in`` cannot be skipped with an address that does not parse
-(``"x@corp.com@evil.com"``).
+(``"x@corp.com@evil.com"``). A condition with ``value_from`` compares two attributes, and is
+INDETERMINATE when either is missing: a record that does not state an approved amount never
+passes for one that approves any.
 """
 
 from __future__ import annotations
@@ -107,9 +109,18 @@ def _domain_allowed(domain: str, allowed: Sequence[Any]) -> bool:
     return False
 
 
+_LIST_OPERANDS = frozenset({"in", "not_in", "contains_any", "all_in", "domain_in", "domain_not_in"})
+
+
 def evaluate_condition(cond: Condition, ctx: Mapping[str, Any]) -> Tri:
     actual = resolve(ctx, cond.attr)
     op, expected = cond.op, cond.value
+    if cond.value_from is not None:
+        expected = resolve(ctx, cond.value_from)
+        if expected is MISSING or expected is None:
+            return Tri.INDETERMINATE
+        if isinstance(expected, list) != (op in _LIST_OPERANDS):
+            return Tri.INDETERMINATE
 
     if op == "exists":
         return Tri.of(actual is not MISSING and actual is not None)
@@ -146,6 +157,11 @@ def evaluate_condition(cond: Condition, ctx: Mapping[str, Any]) -> Tri:
         if not isinstance(actual, list):
             return Tri.INDETERMINATE
         return Tri.of(any(x in actual for x in expected))
+
+    if op == "all_in":  # an empty list holds nothing that is not in the other one
+        if not isinstance(actual, list):
+            return Tri.INDETERMINATE
+        return Tri.of(all(x in expected for x in actual))
 
     if op in ("gt", "gte", "lt", "lte"):
         keys = _rank(actual, expected)

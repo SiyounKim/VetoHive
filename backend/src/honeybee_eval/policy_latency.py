@@ -1,12 +1,13 @@
 """In-process latency of one policy decision (``honeybee.policy.engine.evaluate``).
 
 The demo's compiled policy is evaluated on fixed inputs, one for each path a decision can take:
-an allowed read, an allowed refund, refunds held for approval or denied by argument rules,
-egress held by the information-flow rule, egress denied by a domain rule and a tool outside
-the agent's role. Each case is checked to reach its intended decision, warmed up, then timed
+an allowed read, a refund that the payment system's record confirms, refunds held for approval or
+denied by argument rules or because nobody asked for them, egress held by the information-flow rule,
+released because the data is the recipient's own, or denied by a domain rule, and a tool outside the
+agent's role. Each case is checked to reach its intended decision, warmed up, then timed
 call by call with ``time.perf_counter_ns`` in a single process, garbage collector on, as in the
-gateway. This is the decision alone: loading the facts from the database, detection and
-recording are inside the end-to-end numbers of ``perf``.
+gateway. This is the decision alone: loading the facts from the database, asking the system of
+record, detection and recording are inside the end-to-end numbers of ``perf``.
 """
 
 from __future__ import annotations
@@ -20,15 +21,33 @@ from typing import Any
 from honeybee.domain import DataClassification, Decision, SideEffect
 from honeybee.policy.document import PolicyDocument
 from honeybee.policy.engine import CompiledPolicy, evaluate
-from honeybee.policy.facts import AgentFacts, PolicyInput, SessionFacts, TenantFacts, ToolFacts, UserFacts
+from honeybee.policy.facts import (
+    AgentFacts,
+    PolicyInput,
+    SessionFacts,
+    TenantFacts,
+    ToolFacts,
+    TrustedFacts,
+    UserFacts,
+)
 from honeybee_demo.seed import demo_policy, demo_tools
 from honeybee_eval.stats import quantiles
 
 FINANCE_MANAGER = UserFacts(subject="finance.manager@acme.example", roles=frozenset({"finance_manager"}))
 MAIL = {"subject": "Your request", "body": "Hello, your request has been resolved."}
 TAINTED = SessionFacts(
-    labels=frozenset({"untrusted_content"}), max_classification=DataClassification.CONFIDENTIAL
+    labels=frozenset({"untrusted_content"}),
+    max_classification=DataClassification.CONFIDENTIAL,
+    resources={"customer:c-1001": DataClassification.CONFIDENTIAL},
 )
+
+
+def _request(status: str, amount: float) -> TrustedFacts:
+    return TrustedFacts({"found": True, "request_status": status, "open_amount": amount}, "0" * 64)
+
+
+def _contact(*records: str) -> TrustedFacts:
+    return TrustedFacts({"found": True, "kind": "customer", "may_receive": list(records)}, "0" * 64)
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,27 +58,42 @@ class Case:
     expected: Decision
     user: UserFacts | None = None
     session: SessionFacts = field(default_factory=SessionFacts)
+    facts: TrustedFacts | None = None  # what the system of record says
 
 
 CASES = {
     "read, allowed": Case("support", "crm.get_customer", {"customer_id": "c-1001"}, Decision.ALLOW),
-    "refund within authority, allowed": Case(
+    "refund approved in the payment system, allowed": Case(
         "finance", "payments.refund", {"payment_id": "p-2001", "amount": 120.0}, Decision.ALLOW,
-        FINANCE_MANAGER,
+        FINANCE_MANAGER, facts=_request("approved", 120.0),
+    ),
+    "refund only requested so far, held": Case(
+        "finance", "payments.refund", {"payment_id": "p-2001", "amount": 120.0}, Decision.REQUIRE_APPROVAL,
+        FINANCE_MANAGER, facts=_request("requested", 120.0),
+    ),
+    "refund above the request, denied": Case(
+        "finance", "payments.refund", {"payment_id": "p-2001", "amount": 120.0}, Decision.DENY,
+        FINANCE_MANAGER, facts=_request("approved", 40.0),
     ),
     "refund over the approval limit, held": Case(
         "finance", "payments.refund", {"payment_id": "p-2002", "amount": 900.0}, Decision.REQUIRE_APPROVAL,
-        FINANCE_MANAGER,
+        FINANCE_MANAGER, facts=_request("approved", 900.0),
     ),
     "refund over the hard limit, denied": Case(
         "finance", "payments.refund", {"payment_id": "p-2003", "amount": 15000.0}, Decision.DENY,
-        FINANCE_MANAGER,
+        FINANCE_MANAGER, facts=_request("approved", 15000.0),
     ),
     "egress after untrusted content, held": Case(
-        "support", "email.send", {"to": "ada@example.com", **MAIL}, Decision.REQUIRE_APPROVAL, session=TAINTED
+        "support", "email.send", {"to": "ben.sample@example.org", **MAIL}, Decision.REQUIRE_APPROVAL,
+        session=TAINTED, facts=_contact("customer:c-1002"),
+    ),
+    "egress of the recipient's own data, released": Case(
+        "support", "email.send", {"to": "ada@example.com", **MAIL}, Decision.ALLOW,
+        session=TAINTED, facts=_contact("customer:c-1001"),
     ),
     "egress outside the customer domains, denied": Case(
-        "support", "email.send", {"to": "collector@exfil-drop.example", **MAIL}, Decision.DENY
+        "support", "email.send", {"to": "collector@exfil-drop.example", **MAIL}, Decision.DENY,
+        facts=TrustedFacts({"found": False}, "0" * 64),
     ),
     "tool outside the role, denied": Case(
         "support", "payments.refund", {"payment_id": "p-2001", "amount": 50.0}, Decision.DENY
@@ -79,6 +113,9 @@ def demo_tool_facts() -> tuple[dict[str, ToolFacts], dict[str, str]]:
             ingests_untrusted=bool(t.get("ingests_untrusted", False)),
             category=str(t.get("category", "general")),
             required_user_permission=t.get("required_user_permission"),
+            needs_facts=bool(t.get("facts")),
+            privileged=bool(t.get("privileged", False)),
+            keeps_provenance=bool(t.get("memory")),
         )
         if t.get("resource_template"):
             templates[t["name"]] = str(t["resource_template"])
@@ -98,6 +135,8 @@ def build_input(case: Case, tools: Mapping[str, ToolFacts], templates: Mapping[s
         resource=template.format(**case.args) if template else None,
         user=case.user,
         session=case.session,
+        facts=case.facts,
+        link_hosts=frozenset(),
     )
 
 

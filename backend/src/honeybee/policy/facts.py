@@ -70,6 +70,14 @@ class ToolFacts:
     is_decoy: bool = False
     definition_hash: str = ""
     requires_idempotency_key: bool = False
+    needs_facts: bool = False  # it names trusted records that a decision about it depends on
+    privileged: bool = False  # what it writes is trusted or followed later
+    keeps_provenance: bool = False  # a memory store that returns the gateway's labels with its entries
+
+    @property
+    def data_name(self) -> str:
+        """What a session's record calls data of this tool that belongs to no named resource."""
+        return f"tool:{self.name}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,6 +86,12 @@ class EarlierCallFacts:
 
     outcome_open: bool  # it is running, or nobody knows whether it had its effect
     at: datetime  # when it became known that it ran; for one with an open outcome, when it was made
+
+
+# Stands for sensitive data of an unnamed owner: read through another session of the agent, given to
+# it in a prompt, or read from more resources than a session lists. No trusted record names it, so
+# no egress is released for a session that has it.
+UNLISTED = "*"
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,14 +105,16 @@ class CarriedFacts:
 
 @dataclass(frozen=True, slots=True)
 class SessionFacts:
-    """A session's own labels and highest classification, and what carries over to it. Decisions use
-    the ``effective_`` values; the session's own only say where a reason comes from."""
+    """A session's own labels, highest classification and the resources it read (each with the highest
+    classification of what it gave), and what carries over to it. Decisions use the ``effective_``
+    values; the session's own only say where a reason comes from."""
 
     labels: frozenset[str] = frozenset()
     max_classification: DataClassification = DataClassification.PUBLIC
     tool_call_count: int = 0
     denied_count: int = 0
     carried: CarriedFacts = field(default_factory=CarriedFacts)
+    resources: Mapping[str, DataClassification] = field(default_factory=dict)
 
     @property
     def effective_labels(self) -> frozenset[str]:
@@ -107,6 +123,17 @@ class SessionFacts:
     @property
     def effective_classification(self) -> DataClassification:
         return max(self.max_classification, self.carried.max_classification)
+
+    def sensitive_resources(self, minimum: DataClassification) -> frozenset[str]:
+        """Whose data of this classification or above counts for the session. Whatever cannot be
+        named is :data:`UNLISTED`: what carries over from other sessions, and a highest
+        classification that none of the listed resources explains."""
+        names = {name for name, cls in self.resources.items() if cls >= minimum}
+        listed = max(self.resources.values(), default=DataClassification.PUBLIC)
+        unexplained = self.max_classification >= minimum and self.max_classification > listed
+        if unexplained or self.carried.max_classification >= minimum:
+            names.add(UNLISTED)
+        return frozenset(names)
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,7 +152,18 @@ class ApprovalFacts:
     status: ApprovalStatus
     expires_at: datetime
     execute_before: datetime | None = None
-    decided_at: datetime | None = None
+    decided_at: datetime | None = None  # when the first person approved: the oldest judgement in it
+    approvers: int = 1  # different people who approved
+    facts_sha256: str | None = None  # the trusted records they were shown (TrustedFacts.sha256)
+
+
+@dataclass(frozen=True, slots=True)
+class TrustedFacts:
+    """What the customer's own records say about this call, as the gateway looked them up for it
+    (honeybee.gateway.trusted). The agent supplies only the arguments that name the record."""
+
+    values: Mapping[str, Any] = field(default_factory=dict)  # by the names the tool's definition gives
+    sha256: str = ""  # of the whole answer: the resource can recompute it before it acts
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,4 +185,8 @@ class PolicyInput:
     approval: ApprovalFacts | None = None
     has_idempotency_key: bool = False
     earlier_call: EarlierCallFacts | None = None  # within the policy's window, or without an outcome
+    facts: TrustedFacts | None = None  # None: the tool names no records, or they could not be read
+    # The host of every link and address in the arguments (honeybee.gateway.links). None: not read,
+    # because no rule asked for them.
+    link_hosts: frozenset[str] | None = None
     source_ip: str | None = None

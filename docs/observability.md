@@ -62,12 +62,14 @@ reveals nothing about a single tenant.
 | `honeybee_tool_calls_total` | `decision` | Tool-call decisions |
 | `honeybee_decision_reasons_total` | `decision`, `reason` | Reason codes behind decisions (a decision can have several) |
 | `honeybee_gateway_overhead_seconds` | | Time the gateway adds to a tool call, excluding the resource (histogram) |
-| `honeybee_phase_seconds` | `pipeline`, `phase` | Each pipeline phase (histogram). Tool calls: `rate_limit`, `load`, `inspect`, `decide`, `execute`, `settle`, `record` |
+| `honeybee_phase_seconds` | `pipeline`, `phase` | Each pipeline phase (histogram). Tool calls: `rate_limit`, `load`, `inspect`, `facts` (reading the trusted record, at the same time as `inspect`), `decide`, `execute`, `settle`, `record` |
 | `honeybee_upstream_seconds` | | Connector execution time (histogram) |
 | `honeybee_upstream_refusals_total` | `status` (`401`, `403`) | Calls a protected resource refused because it did not accept the gateway's credential, receipt or authority for them (RR-24) |
 | `honeybee_tool_output_withheld_total` | `reason` (`unreadable`, `inspection_failed`, `not_recorded`) | Answers the agent did not get: the gateway could not read them, inspecting them failed, or the call's outcome could not be recorded (RR-25) |
 | `honeybee_tool_call_outcomes_total` | `status` (`executed`, `rejected`, `failed`, `unknown`) | Calls sent to a resource, by what became of them (RR-25) |
 | `honeybee_outcome_lookups_total` | `result` (`executed`, `not_executed`, `inconclusive`, `error`) | The gateway's own questions to a resource about a call of unknown outcome |
+| `honeybee_facts_lookups_total` | `result` (`found`, `not_found`, `unavailable`) | The gateway's questions to your own records before a decision. While they are `unavailable`, every call that needs them is denied |
+| `honeybee_memory_entries_total` | `trust` (`trusted`, `untrusted`) | Entries read from memory stores that keep the gateway's labels. A missing or wrong label counts as `untrusted` |
 | `honeybee_tool_calls_overdue` | | Calls, all tenants, let through more than five minutes ago without a recorded outcome, as the job that marks them last found them. Set by processes with background tasks. Above 0 for longer means that marking them fails |
 | `honeybee_idempotent_replays_total` | `outcome` (`replayed`, `in_progress`, `key_reused`) | Calls answered from the earlier call their idempotency key is bound to, without reaching the resource |
 | `honeybee_findings_total` | `category`, `severity` | Detector findings |
@@ -75,7 +77,7 @@ reveals nothing about a single tenant.
 | `honeybee_rate_limited_total` | `scope` | Requests refused by rate limits |
 | `honeybee_rate_limit_fallback_total` | | Checks answered per process because Valkey was unreachable |
 | `honeybee_auth_failures_total` | `kind` | Failed authentications |
-| `honeybee_approvals_total` | `event` | Approval lifecycle events |
+| `honeybee_approvals_total` | `event` | Approval lifecycle events: `requested`, `partly_approved` (more people have to), `approved`, `denied`, `cancelled`, `consumed`, `replaced` (the record or the number of approvers changed, so a new approval took its place) |
 | `honeybee_security_events_total` | `category`, `severity` | Committed security events |
 | `honeybee_event_consumer_failures_total` | `consumer` | Event batches a consumer failed to process; the outbox delivers them again |
 | `honeybee_event_redeliveries_total` | | Events the outbox worker delivered, rather than the delivery right after commit: a consumer had failed, the process had stopped, or the event came from the CLI |

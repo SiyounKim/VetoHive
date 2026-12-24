@@ -1,6 +1,7 @@
 # ADR-0006: Session information-flow labels
 
-**Status:** Accepted · **Date:** 2026-12-14 · **Amended:** 2026-12-16 (M11), 2026-12-22 (H2f, H3a)
+**Status:** Accepted · **Date:** 2026-12-14 · **Amended:** 2026-12-16 (M11), 2026-12-22 (H2f, H3a),
+2026-12-24 (P2)
 
 ## Decision
 Each agent session carries monotonic labels stored in PostgreSQL (not Redis, so security state
@@ -130,3 +131,24 @@ detectors, and for the LLM proxy's `provider_max_classification`.
   the agent holds at that moment, or that controls a second agent on the same host (RR-5).
 - Whoever can put content in front of an agent can have its unsigned sessions held, and so cost
   the reviewers time (RR-9). Before, that was limited to the session that read it.
+
+## Amendment, 2026-12-24 (P2): what the labels are compared with
+
+The rules treated all data and all memory alike. A reply that gave a customer their own data was held
+like one that gave it to a stranger, and a shopping note like a standing instruction.
+
+**Decision.**
+
+- **Whose data.** A session now also notes from which resources it read data, each with its
+  classification (`agent_sessions.resources`, at most 64). A `release` rule can lift the egress hold
+  when a trusted record says that the recipient may have all of it
+  ([ADR-0015](0015-trusted-records-and-release-rules.md)). What carries over from other sessions has
+  no name there, so nothing is released for a session it counts in.
+- **Memory with labels.** `untrusted_memory_write_action: label` lets an ordinary note be written, marked
+  untrusted for every later reader ([ADR-0016](0016-memory-carries-its-provenance.md)). The default is
+  unchanged.
+- **A third sink: privileged writes.** What a tool marked `privileged`, or of category `identity`, writes
+  is trusted or followed later. In a session with a taint label it is denied
+  (`untrusted_privileged_write_action`, `deny` or `require_approval`).
+
+The holds themselves did not become weaker: without a release rule, a session is held exactly as before.

@@ -24,6 +24,10 @@ It takes two steps, because only the endpoint knows what it is about to do:
    bytes differently (a duplicate field, a number out of range), the values differ and the call
    is refused.
 
+One check is left to the transaction that has the effect, because only there it is still true
+afterwards: that the service's records say what they said when Honeybee asked them
+(:meth:`VerifiedReceipt.rests_on`).
+
 A leaked service credential alone is then not enough to call the service, a captured request
 cannot be replayed, and a captured receipt fits no other request. Anything between the gateway
 and the service that re-encodes requests makes every call fail, never pass.
@@ -53,7 +57,8 @@ KEY_REFRESH_INTERVAL_SECONDS = 10.0
 CLAIMS = frozenset(
     {
         "v", "mod", "kid", "iat", "exp",  # the receipt itself
-        "tid", "agt", "usr", "tool", "op", "tc", "res", "arg", "pol", "poh", "apr",  # what was authorized
+        "tid", "agt", "usr", "tool", "op", "tc", "res", "arg",  # what was authorized
+        "pol", "poh", "apr", "fct",  # and on what grounds
         "mth", "pth", "bdy", "ori", "key",  # the request it was signed for
     }
 )  # fmt: skip
@@ -96,6 +101,12 @@ def canonical(value: Any) -> str:
         members = (f"{json.dumps(name, ensure_ascii=False)}:{canonical(value[name])}" for name in names)
         return "{" + ",".join(members) + "}"
     raise ReceiptError("receipt_wrong_arguments")
+
+
+def record_digest(record: Mapping[str, Any] | None) -> str:
+    """What ``fct`` is for a record that the service returned to the gateway's question, None for a
+    record that does not exist."""
+    return _digest(canonical(None if record is None else dict(record)).encode())
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,7 +159,14 @@ class VerifiedReceipt:
     arguments_sha256: str
     policy_version: int | None
     approval_id: str | None
+    facts_sha256: str | None
     expires_at: int
+
+    def rests_on(self, record: Mapping[str, Any] | None) -> bool:
+        """Whether Honeybee decided on ``record`` as the service has it now. Ask in the transaction that
+        has the effect: a decision about an earlier state of the record does not cover this one. A
+        decision that did not ask for a record at all rests on none."""
+        return self.facts_sha256 is not None and self.facts_sha256 == record_digest(record)
 
 
 @dataclass(frozen=True, slots=True)
@@ -182,8 +200,16 @@ class PendingReceipt:
             arguments_sha256=str(claims["arg"]),
             policy_version=claims["pol"],
             approval_id=claims["apr"],
+            facts_sha256=claims["fct"],
             expires_at=claims["exp"],
         )
+
+    def tenant_asking(self) -> str:
+        """For a question (modes ``lookup`` and ``facts``): whose records it is about. A question says
+        nothing about anybody's authority, so there is nothing to confirm."""
+        if self._claims["mod"] not in ("lookup", "facts"):
+            raise ReceiptError("receipt_wrong_mode")
+        return str(self._claims["tid"])
 
 
 class ReceiptVerifier:

@@ -129,6 +129,9 @@ _LATER_FIELDS: dict[str, Any] = {
     "requires_idempotency_key": False,
     "duplicate_protection": True,
     "identity_arguments": [],
+    "facts": {},
+    "privileged": False,
+    "memory": {},
 }
 
 

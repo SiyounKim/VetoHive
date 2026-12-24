@@ -248,7 +248,7 @@ class OpenCalls(Worker):
         )
 
         def sign(request: RequestBinding, ttl_seconds: float) -> str:
-            return self.s.receipts.sign(authorization, request, lookup=True, ttl_seconds=ttl_seconds)
+            return self.s.receipts.sign(authorization, request, question="lookup", ttl_seconds=ttl_seconds)
 
         context = ExecutionContext(
             tenant_id=call.tenant_id,

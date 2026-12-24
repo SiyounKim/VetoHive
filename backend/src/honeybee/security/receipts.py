@@ -6,6 +6,9 @@ before it acts, that this decision covers what it is about to do:
 * who: tenant (``tid``), agent (``agt``), delegated user (``usr``);
 * what: tool, resource (``res``), canonical arguments (``arg``), operation hash (``op``);
 * on whose authority: policy version (``pol``) and policy digest (``poh``), approval (``apr``);
+* on what facts: the digest of the trusted records that the decision rests on (``fct``), so that the
+  resource can refuse the call when its records say something else by now
+  (:mod:`honeybee.gateway.trusted`);
 * which call: tool call id (``tc``) and the idempotency key sent along (``key``);
 * until when: ``iat`` and ``exp``.
 
@@ -15,7 +18,8 @@ Two kinds share this format and one key, told apart by ``mod``:
   also bound to that request (:class:`RequestBinding`): origin (``ori``), method (``mth``), and
   digests of the request target (``pth``) and of the body (``bdy``), so a captured receipt cannot
   carry other arguments (RR-23). ``lookup`` is the same for the gateway's own question about the
-  outcome of an earlier call, and authorizes nothing else.
+  outcome of an earlier call, and ``facts`` for its question about the records a decision needs:
+  neither authorizes anything else.
 * ``authorize_only``: the gateway hands the receipt to the agent, which presents it to the
   resource itself. There is no request to bind, so the resource must compare the arguments. A
   resource that does not verify the receipt makes this mode advisory.
@@ -44,7 +48,7 @@ RECEIPT_VERSION = 2
 RECEIPT_TTL_SECONDS = 120  # at most; a receipt for a request lives as long as the request may take
 CLOCK_TOLERANCE_SECONDS = 30  # added to that, for a resource whose clock runs ahead
 
-Mode = Literal["execute", "authorize_only", "lookup"]
+Mode = Literal["execute", "authorize_only", "lookup", "facts"]
 
 
 def _sha256(data: bytes) -> str:
@@ -67,9 +71,10 @@ class Authorization:
     tool_call_id: str
     resource: str | None
     arguments_sha256: str  # honeybee.canonical.arguments_sha256
-    policy_version: int | None
-    policy_hash: str | None
+    policy_version: int | None = None  # None: nothing has been decided (the question for the facts)
+    policy_hash: str | None = None
     approval_id: str | None = None
+    facts_sha256: str | None = None  # honeybee.policy.facts.TrustedFacts
 
     def claims(self) -> dict[str, object]:
         return {
@@ -84,6 +89,7 @@ class Authorization:
             "pol": self.policy_version,
             "poh": self.policy_hash,
             "apr": self.approval_id,
+            "fct": self.facts_sha256,
         }
 
 
@@ -147,13 +153,14 @@ class ReceiptSigner:
         authorization: Authorization,
         request: RequestBinding | None = None,
         *,
-        lookup: bool = False,
+        question: Literal["lookup", "facts"] | None = None,
         ttl_seconds: float = RECEIPT_TTL_SECONDS,
     ) -> str:
         """The receipt for ``authorization``: for the request the gateway is about to send, or,
-        without one, for the agent to present itself (``authorize_only``)."""
+        without one, for the agent to present itself (``authorize_only``). ``question``: the request
+        only asks something, and the receipt authorizes nothing but that."""
         now = int(time.time())
-        mode: Mode = "authorize_only" if request is None else "lookup" if lookup else "execute"
+        mode: Mode = "authorize_only" if request is None else question or "execute"
         payload: dict[str, object] = {
             "v": RECEIPT_VERSION,
             "mod": mode,

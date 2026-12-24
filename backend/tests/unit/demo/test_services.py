@@ -27,10 +27,16 @@ TENANT = str(uuid.uuid4())
 SIGNER = ReceiptSigner.from_b64(None)
 
 
-def make_app(ledger: Ledger | None = None, **verifier: Any) -> httpx.AsyncClient:
+def make_app(
+    ledger: Ledger | None = None, *, facts_required: frozenset[str] = frozenset(), **verifier: Any
+) -> httpx.AsyncClient:
+    """``facts_required``: not the services' default, so that a test need not ask for the records first."""
     jwk = SIGNER.public_jwk()
     checks = ReceiptVerifier(keys={jwk["kid"]: public_key_from_jwk(jwk)}, **verifier)
-    app = create_app(ServicesConfig(SERVICE_TOKEN, ADMIN_TOKEN, checks, ledger or Ledger()))
+    config = ServicesConfig(
+        SERVICE_TOKEN, ADMIN_TOKEN, checks, ledger or Ledger(), facts_required=facts_required
+    )
+    app = create_app(config)
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://services.test")
 
 
@@ -59,6 +65,7 @@ def signed(
     user: str | None = None,
     key: str | None = None,
     approval: str | None = None,
+    facts: str | None = None,
     signer: ReceiptSigner = SIGNER,
     tenant: str = TENANT,
     **over: Any,
@@ -91,6 +98,7 @@ def signed(
         policy_version=1,
         policy_hash="p",
         approval_id=approval,
+        facts_sha256=facts,
     )
     request.headers["X-Honeybee-Receipt"] = signer.sign(authorization, binding, **over)
     return request
@@ -270,12 +278,16 @@ async def test_refunds_never_exceed_the_payment(client: httpx.AsyncClient) -> No
 
 async def test_the_gateway_can_ask_what_became_of_an_operation(client: httpx.AsyncClient) -> None:
     async def ask(
-        key: str, *, named: str | None = None, tool: str = "payments.refund", lookup: bool = True
+        key: str,
+        *,
+        named: str | None = None,
+        tool: str = "payments.refund",
+        question: str | None = "lookup",
     ) -> httpx.Response:
         kind = {"payments.refund": "refunds", "payments.delete_account": "deletions"}[tool]
         path = f"/payments/{kind}/{named or key}"
         args = {"payment_id": "p-2002", "account_id": "a-3001"}
-        return await client.send(signed(client, tool, "GET", path, args, key=key, lookup=lookup))
+        return await client.send(signed(client, tool, "GET", path, args, key=key, question=question))
 
     assert error(await ask("k-1")) == (404, "not_found")
     assert (await client.send(refund(client, "p-2002", 10, key="k-1"))).status_code == 200
@@ -284,8 +296,9 @@ async def test_the_gateway_can_ask_what_became_of_an_operation(client: httpx.Asy
     assert error(await ask("k-1", tool="payments.delete_account")) == (404, "not_found")
     assert error(await ask("k-2", named="k-1")) == (404, "not_found")  # another call's key
     # Only the gateway's own question gets an answer, and it performs nothing.
-    assert error(await ask("k-1", lookup=False)) == (403, "receipt_wrong_mode")
-    performing = refund(client, "p-2002", 10, lookup=True)
+    for other in (None, "facts"):
+        assert error(await ask("k-1", question=other)) == (403, "receipt_wrong_mode")
+    performing = refund(client, "p-2002", 10, question="lookup")
     assert error(await client.send(performing)) == (403, "receipt_wrong_mode")
     assert len((await state(client))["refunds"]) == 1
 

@@ -264,8 +264,8 @@ def test_policy_doc_lists_every_condition_attribute() -> None:
     code = _backticked(_read("policy-language.md"))
     for root, attrs in build_context(inp).items():
         assert root in doc_model.ATTRIBUTE_ROOTS
-        if root == "args":
-            assert "args.<name>" in code
+        if root in ("args", "facts"):  # the call's own arguments, and the fields a tool's facts name
+            assert f"{root}.<name>" in code
             continue
         for key in attrs:
             assert re.search(rf"(?<![A-Za-z_.]){root}\.{key}(?![A-Za-z_])", code), f"{root}.{key}"

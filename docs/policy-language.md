@@ -18,6 +18,7 @@ decision stricter, never looser ([ADR-0004](adr/0004-monotonic-risk-escalation.m
 - [Agent roles and capabilities](#agent-roles-and-capabilities)
 - [User roles and delegation](#user-roles-and-delegation)
 - [Rules](#rules)
+- [Trusted records and release rules](#trusted-records-and-release-rules)
 - [Settings](#settings)
 - [LLM proxy](#llm-proxy)
 - [Response rules](#response-rules)
@@ -107,14 +108,17 @@ approval accumulate.
 | 1. Tool | Registered, not a decoy, enabled, arguments valid against the schema | `unknown_tool`, `decoy_tool`, `tool_disabled`, `invalid_arguments` |
 | 2. Capability | An agent role or an unexpired, unrevoked grant covers the tool **and** the resource. **Nothing is allowed by default** | `no_capability` |
 | 3. Delegation | A user-context token, when present, is valid; a tool with `required_user_permission` (or an agent with `requires_user_context`) has a verified user who holds the permission through `user_roles` | `user_context_invalid`, `user_context_required`, `user_not_permitted` |
-| 4. Rules | Every matching rule is evaluated; any `deny` wins (deny-overrides), `require_approval` adds a reason, obligations are collected | `policy_rule_deny` |
-| 5. Risk, flow, operation | `deny_at_risk`, `approval_at_risk`, `incomplete_inspection_action`, the information-flow rule, irreversible operations, restricted mode ([Settings](#settings)) | `risk_threshold_deny`, `inspection_incomplete`, `untrusted_egress`, `untrusted_memory_write` |
-| 6. Approval | If approval is required, a valid approval for this exact operation hash allows the call once. An approval that does not fit (another operation, already used, denied, expired, cancelled) is a `deny` | `approval_operation_mismatch`, `approval_already_used`, `approval_denied`, `approval_expired`, `approval_cancelled` |
+| 4. Records and rules | A tool that names [trusted records](#trusted-records-and-release-rules) is denied while they cannot be read. Every matching rule is evaluated; any `deny` wins (deny-overrides), `require_approval` adds a reason, `release` notes which holds of layer 5 it lifts, obligations are collected | `facts_unavailable`, `policy_rule_deny` |
+| 5. Repeats, risk, flow, operation | The same operation twice, `deny_at_risk`, `approval_at_risk`, `incomplete_inspection_action`, the information-flow rule, sensitive writes that no trusted record confirms, privileged writes, irreversible operations, restricted mode ([Settings](#settings)) | `idempotency_key_required`, `operation_in_doubt`, `duplicate_operation`, `risk_threshold_deny`, `inspection_incomplete`, `untrusted_egress`, `untrusted_memory_write`, `untrusted_privileged_write`, `unvalidated_write` |
+| 6. Approval | If approval is required, a valid approval for this exact operation hash allows the call once. An approval that does not fit (another operation, already used, denied, expired, cancelled, given before the operation was last carried out, given on records that say something else by now, or by fewer people than the policy asks for) is a `deny` | `approval_operation_mismatch`, `approval_already_used`, `approval_denied`, `approval_expired`, `approval_cancelled`, `approval_outdated`, `approval_context_changed`, `approval_insufficient` |
 
 Consequences worth stating plainly:
 
-- A rule cannot grant access. `allow` rules only attach obligations; capability comes only from
-  roles and grants.
+- A rule cannot grant access. `allow` rules only attach obligations, and `release` rules only
+  lift the two holds that a trusted record can answer; capability comes only from roles and grants.
+- **Permission is not enough for a sensitive write.** By default, a write to a system with
+  restricted data waits until one of the customer's own records confirms it, or a person does
+  (`unvalidated_write_action`).
 - An approval can never override a `deny`, and a person cannot approve their own delegated
   request unless `allow_self_approval` is set.
 - The decision that executes is recomputed when the approved call is retried. If the agent was
@@ -197,9 +201,11 @@ so an agent cannot be used as a confused deputy (AC-03 in [threat-model.md](thre
 |---|---|---|
 | `id` | required | Unique id, shown in decisions and the audit log |
 | `description` | `""` | Shown as the reason, ≤ 500 characters |
-| `effect` | required | `deny`, `require_approval` or `allow` |
+| `effect` | required | `deny`, `require_approval`, `allow` or `release` |
 | `match` | required | Which calls the rule considers (below) |
 | `conditions` | `[]` | All must hold (logical AND), at most 16 |
+| `approvers` | `1` | With `require_approval`: how many different people have to approve, 1 to 5. The strictest reason counts |
+| `releases` | `[]` | With `release`, and only then: the holds it lifts, `untrusted_egress` and `unvalidated_write` ([below](#release-rules)) |
 | `obligations` | none | What to do with the output when the rule applies (below) |
 
 ### `match`
@@ -214,8 +220,10 @@ so an agent cannot be used as a confused deputy (AC-03 in [threat-model.md](thre
 
 ### Conditions
 
-A condition is `{"attr": "<path>", "op": "<operator>", "value": <value>}`. The path names an
-attribute in one of these namespaces:
+A condition is `{"attr": "<path>", "op": "<operator>", "value": <value>}`. Instead of `value` it
+can have `value_from`, the path of another attribute to compare with:
+`{"attr": "args.amount", "op": "gt", "value_from": "facts.open_amount"}`. A path names an attribute
+in one of these namespaces:
 
 | Attribute | Value |
 |---|---|
@@ -230,14 +238,17 @@ attribute in one of these namespaces:
 | `tool.egress`, `tool.ingests_untrusted` | Booleans |
 | `resource.id` | The resource string, or missing |
 | `args.<name>` | The call's arguments, after canonicalization; nested objects with dots |
+| `facts.<name>` | What the customer's own records say about this call: the fields that the tool's `facts` name, and `facts.found`, whether there is such a record ([below](#trusted-records-and-release-rules)) |
 | `session.labels` | For example `untrusted_content`, `injection_observed`: the session's own, and what [carries over](#information-flow-across-sessions) from the agent's other sessions |
 | `session.max_classification` | Highest classification the session has read, or that carries over |
+| `session.sensitive_resources` | The resources (`customer:c-1001`) from which the session has read data at or above `untrusted_egress_min_classification`, and what this call itself handles. `*` stands for such data of an unnamed owner: carried over from another session, given in a prompt, or from more than 64 resources |
 | `session.tool_call_count`, `session.denied_count` | Integers |
 | `risk.score` | Number from 0 to 1 |
 | `risk.level` | `info` < `low` < `medium` < `high` < `critical` |
 | `risk.categories` | Detection categories found in this call |
 | `request.hour_utc`, `request.weekday` | Integers (weekday 1 = Monday) |
 | `request.source_ip` | The client address |
+| `request.link_hosts` | The host of every link, address and host-like name in the call's arguments (`invoice.pdf` counts, too), `javascript` and `data` for links that need no host, `?` for text that cannot be read safely. Arguments that name the trusted record are left out: the record vouches for them |
 
 Operators:
 
@@ -247,12 +258,17 @@ Operators:
 | `in`, `not_in` | Non-empty list | Is / is not one of the values |
 | `contains`, `not_contains` | Scalar | (A list or string) contains / does not contain it |
 | `contains_any` | Non-empty list | (A list) contains at least one of the values |
+| `all_in` | Non-empty list | (A list) contains nothing but these values; true for an empty list |
 | `gt`, `gte`, `lt`, `lte` | Number, or a level name | Compares greater or smaller. Level names (`medium`, `confidential`, `write`) compare by their order above |
 | `between`, `not_between` | `[low, high]` numbers | Lies inside / outside the inclusive range |
 | `glob`, `not_glob` | Pattern or list of patterns | (A string) matches / matches none of them |
 | `exists`, `not_exists` | none | Is present and not null / is missing or null |
 | `domain_in` | Non-empty list of domains | Names only allowed domains. Works on e-mail addresses, URLs, host names, or a list of them. `*.example.com` matches subdomains |
 | `domain_not_in` | Non-empty list of domains | Names at least one domain outside the list |
+
+`value_from` works with every operator that compares (not with `between`, `glob` and `exists`). It
+cannot name a `risk.*` or `session.*` attribute, and the condition is indeterminate when the other
+attribute is missing.
 
 ### Missing or malformed attributes fail closed
 
@@ -262,14 +278,16 @@ what indeterminate means:
 
 - `deny` and `require_approval` rules **apply** when their conditions are indeterminate. A
   rule such as `args.amount gt 1000` cannot be skipped by leaving `amount` out.
-- `allow` rules (obligations) do **not** apply when indeterminate.
+- `allow` rules (obligations) and `release` rules do **not** apply when indeterminate.
 
 ### Risk and session conditions only tighten
 
 In `deny` and `require_approval` rules, conditions on `risk.*` and `session.*` may use only
 `gt`, `gte`, `contains`, `contains_any` and `exists`. So more risk or more session taint can
 make a decision stricter but never looser: a rule such as "deny if `risk.level` < `high`" is
-refused when the document is validated.
+refused when the document is validated. A `release` rule makes a decision looser, so there only the
+operators that turn false as risk rises are allowed: `lt`, `lte`, `not_contains`, `all_in` and
+`not_exists`.
 
 ### Obligations
 
@@ -282,14 +300,108 @@ value wins).
 | `max_output_items` | none | Truncate lists in the output to this many items (1 to 10,000) |
 | `quarantine_output_at` | none | Withhold the output from the agent when its detected risk reaches this level (lowers the tenant-wide `settings.quarantine_output_at` for these calls) |
 
+## Trusted records and release rules
+
+An agent's permission says what it may do in general. Whether anybody wants *this* refund, for this
+amount, only the payment system knows, and an agent that follows injected text will claim that
+somebody does. So a tool can name the record that settles it, and rules can compare the call with
+the record ([ADR-0015](adr/0015-trusted-records-and-release-rules.md)).
+
+The tool's `facts` ([api.md](api.md#trusted-records)) say where the gateway looks:
+
+```json
+{
+  "url": "https://payments.internal/v1/refund-requests/{payment_id}",
+  "auth": {"type": "bearer", "secret": "payments-read"},
+  "fields": {"request_status": "status", "open_amount": "open_amount"}
+}
+```
+
+The gateway asks before each decision, with its own credential. The agent supplies the arguments
+that name the record and never sees the answer. The rules then read `facts.request_status`,
+`facts.open_amount` and `facts.found`:
+
+```json
+"rules": [
+  {
+    "id": "refunds-stay-within-the-request",
+    "effect": "deny",
+    "match": {"tools": ["payments.refund"]},
+    "conditions": [{"attr": "args.amount", "op": "gt", "value_from": "facts.open_amount"}]
+  },
+  {
+    "id": "approved-refunds-are-wanted",
+    "effect": "release",
+    "releases": ["unvalidated_write"],
+    "match": {"tools": ["payments.refund"]},
+    "conditions": [
+      {"attr": "facts.request_status", "op": "eq", "value": "approved"},
+      {"attr": "args.amount", "op": "lte", "value_from": "facts.open_amount"}
+    ]
+  }
+]
+```
+
+- **Without the record there is no decision in the agent's favour.** While it cannot be read, the
+  call is denied (`facts_unavailable`). No setting changes that. A record without the field that a
+  `deny` rule compares with is denied as well, because the condition is indeterminate.
+- **What was decided on stays what it was.** The digest of the record is part of the approval, which
+  is void once the record says something else, and of the receipt, so that the resource can compare
+  it with its own record in the transaction that has the effect.
+- **Choose records that agents cannot write.** A record that one agent's tool creates and another
+  agent's call relies on confirms nothing. Neither does a customer's free text: name status fields,
+  amounts and ids.
+
+### Release rules
+
+Two of the built-in holds ask a question that a record can answer. A rule with effect `release`
+lifts the ones it names when all its conditions are true:
+
+| Hold | The question | A release that answers it |
+|---|---|---|
+| `unvalidated_write` | Does the business want this operation? | The request on record is approved, and the call stays within it |
+| `untrusted_egress` | May this recipient have the data that the session has read? | All of it is on file about the recipient, and the text links nowhere else |
+
+```json
+{
+  "id": "customers-get-their-own-data",
+  "effect": "release",
+  "releases": ["untrusted_egress"],
+  "match": {"tools": ["email.send"]},
+  "conditions": [
+    {"attr": "session.sensitive_resources", "op": "all_in", "value_from": "facts.may_receive"},
+    {"attr": "request.link_hosts", "op": "all_in", "value": ["www.acme-retail.example"]}
+  ]
+}
+```
+
+- A release rule needs at least one condition on `facts.*` or on `user.attributes.*` (what your
+  backend signed). A rule that rests on what the agent says is refused when the document is
+  validated.
+- It lifts nothing else. Denials, detected risk, incomplete inspection, irreversible operations,
+  privileged writes, restricted mode, repeated operations and `require_approval` rules stay as they
+  are. The decision records what was lifted (`untrusted_egress_released`,
+  `unvalidated_write_released`) and by which rule.
+- **What a released mail can still carry:** text that untrusted content put into it. The recipient
+  may have the data, and there is no foreign link in it, but nobody has read the wording. Leave the
+  rule out where that is not acceptable.
+- `session.sensitive_resources` is precise only in sessions that a signed user token names. In
+  others, what the agent read elsewhere in the last hour counts as `*`, and nothing is released.
+
 ## Settings
 
 | Setting | Default | Meaning |
 |---|---|---|
 | `irreversible_requires_approval` | `true` | Tools with `side_effect: irreversible` need approval |
+| `irreversible_approvers` | `1` | By how many different people, 1 to 5 |
+| `unvalidated_write_action` | `require_approval` | A tool that writes to a system with data at or above `unvalidated_write_min_classification`: the agent's permission alone does not show that anybody wants the operation, so it is held until a [release rule](#release-rules) finds it confirmed, or a person does. `require_approval`, `deny` or `allow` |
+| `unvalidated_write_min_classification` | `restricted` | The classification from which that holds |
+| `privileged_write_requires_approval` | `true` | Writes of tools marked `privileged`, or of category `identity`, need approval: what they write is trusted or followed later (standing instructions, configuration, permissions) |
+| `privileged_write_approvers` | `1` | By how many different people, 1 to 5 |
+| `untrusted_privileged_write_action` | `deny` | The same writes in a session that read untrusted content: `deny` or `require_approval` |
 | `untrusted_egress_action` | `require_approval` | Information-flow rule ([ADR-0006](adr/0006-session-information-flow-labels.md)): an egress tool, in a session that read untrusted content, after data at or above `untrusted_egress_min_classification`. `require_approval`, `deny` or `allow` |
 | `untrusted_egress_min_classification` | `confidential` | The classification from which the information-flow rule holds egress |
-| `untrusted_memory_write_action` | `require_approval` | The same rule for long-term memory: a tool of category `memory_write`, in a session that read untrusted content, whatever the data's classification. `require_approval`, `deny` or `allow` |
+| `untrusted_memory_write_action` | `require_approval` | The same rule for long-term memory: a tool of category `memory_write`, in a session that read untrusted content, whatever the data's classification. `require_approval`, `deny`, `label` or `allow`. With `label` the write runs, and its entry is marked untrusted for every later reader ([ADR-0016](adr/0016-memory-carries-its-provenance.md)); a tool without `memory` waits for approval instead |
 | `label_carryover_minutes` | `60` | How long what an agent took in through one session counts in its other sessions too ([below](#information-flow-across-sessions)); 0 to 10,080. With `0` it counts only in the session that took it in, which an agent leaves by opening another |
 | `label_carryover_signed_sessions` | `false` | Whether it also counts in sessions that a signed user token names |
 | `deny_at_risk` | `critical` | Deny any call whose detected risk reaches this level; `null` turns it off |
@@ -411,6 +523,7 @@ by default.
 | Patterns per list, capabilities per role | 64 |
 | Pattern length | 256 characters |
 | Conditions per rule | 16 |
-| Values in an `in`, `contains_any` or domain list | 256 |
+| Values in an `in`, `contains_any`, `all_in` or domain list | 256 |
+| Approvers per operation | 5 |
 | Response rules | 100 |
 | Document size | Bounded by the request body limit (256 KiB by default) |

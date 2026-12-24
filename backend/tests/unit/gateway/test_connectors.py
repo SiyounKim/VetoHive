@@ -58,7 +58,7 @@ async def test_ipv6_destination_is_pinned_with_brackets() -> None:
     seen: list[httpx.Request] = []
     reg = _registry({"v6.example": ["2606:4700:4700::1111"]}, seen)
     cfg = {"type": "http", "method": "GET", "url": "https://v6.example:8443/x"}
-    assert await reg.execute(cfg, {}, CTX, _no_secrets) == Answer({"ok": True}, 200)
+    assert await reg.execute(cfg, {}, CTX, _no_secrets) == Answer({"ok": True}, 200, is_json=True)
     assert seen[0].url.host == "2606:4700:4700::1111"
     assert seen[0].url.port == 8443
     assert seen[0].headers["host"] == "v6.example:8443"

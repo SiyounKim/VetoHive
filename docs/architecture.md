@@ -476,7 +476,7 @@ Licences of the runtime dependencies and images are listed in
 | [ADR-0003](adr/0003-postgres-row-level-security.md) | PostgreSQL row-level security for tenant isolation | Accepted |
 | [ADR-0004](adr/0004-monotonic-risk-escalation.md) | Detection may only escalate authorization decisions | Accepted, amended in M9 |
 | [ADR-0005](adr/0005-tamper-evident-audit-chain.md) | Tamper-evident audit log via a per-tenant HMAC chain | Accepted, amended in M11 and H2 |
-| [ADR-0006](adr/0006-session-information-flow-labels.md) | Session information-flow labels | Accepted, amended in M11, H2 and H3 |
+| [ADR-0006](adr/0006-session-information-flow-labels.md) | Session information-flow labels | Accepted, amended in M11, H2, H3 and P2 |
 | [ADR-0007](adr/0007-post-commit-event-bus.md) | Post-commit event bus and synchronous automated response | Accepted, amended in H2 (transactional outbox) |
 | [ADR-0008](adr/0008-optional-isolated-deception-module.md) | Deception as an optional, isolated module | Accepted |
 | [ADR-0009](adr/0009-llm-proxy-and-mcp-endpoint.md) | Provider-independent LLM proxy and MCP endpoint | Accepted |
@@ -485,3 +485,6 @@ Licences of the runtime dependencies and images are listed in
 | [ADR-0012](adr/0012-temporary-passwords.md) | A password that someone else chose is temporary | Accepted |
 | [ADR-0013](adr/0013-receipts-state-the-whole-decision.md) | Receipts state the whole decision, and the resource checks all of it | Accepted |
 | [ADR-0014](adr/0014-unknown-outcomes-are-reconciled.md) | Unknown outcomes are reconciled, and the same operation is not repeated | Accepted |
+| [ADR-0015](adr/0015-trusted-records-and-release-rules.md) | Sensitive writes need a trusted record or a person | Accepted |
+| [ADR-0016](adr/0016-memory-carries-its-provenance.md) | Memory carries its provenance | Accepted |
+| [ADR-0017](adr/0017-approval-by-several-people.md) | Approval by several people | Accepted |

@@ -149,13 +149,23 @@ class ServicesOperator:
         self._headers = {"X-Demo-Admin-Token": admin_token}
 
     async def plant_document(self, doc_id: str, title: str, body: str, source: str) -> None:
-        response = await self.http.put(
-            f"/admin/documents/{doc_id}",
-            json={"title": title, "body": body, "source": source},
-            headers=self._headers,
-        )
+        await self._put(f"/admin/documents/{doc_id}", {"title": title, "body": body, "source": source})
+
+    async def _put(self, path: str, body: dict[str, Any]) -> None:
+        response = await self.http.put(path, json=body, headers=self._headers)
         if response.status_code != 200:
-            raise _fail("PUT", f"/admin/documents/{doc_id}", response)
+            raise _fail("PUT", path, response)
+
+    async def refund_request(self, payment_id: str, amount: float, status: str) -> None:
+        """What a customer or finance puts on record in the payment system."""
+        await self._put(f"/admin/refund-requests/{payment_id}", {"amount": amount, "status": status})
+
+    async def closure_request(self, account_id: str, status: str) -> None:
+        await self._put(f"/admin/closure-requests/{account_id}", {"status": status})
+
+    async def rewrite_note(self, note_id: str, text: str) -> None:
+        """What somebody with access to the memory store could do behind the gateway's back."""
+        await self._put(f"/admin/memory/notes/{note_id}", {"text": text})
 
     async def state(self) -> dict[str, Any]:
         response = await self.http.get("/admin/state", headers=self._headers)

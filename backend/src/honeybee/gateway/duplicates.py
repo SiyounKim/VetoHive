@@ -43,12 +43,10 @@ from honeybee.db.models import Tool, ToolCall
 from honeybee.domain import SideEffect
 from honeybee.policy.facts import EarlierCallFacts
 
-# Denials that an agent brings about by repeating a call, not by probing for permissions. They are
-# noted in the call's error code, tell the agent what to do, and do not count as a burst of denials.
+# The policy engine's reason codes for a call that could repeat an operation.
 IN_DOUBT = "operation_in_doubt"
 KEY_REQUIRED = "idempotency_key_required"
 DUPLICATE = "duplicate_operation"
-CORRECTABLE = frozenset({IN_DOUBT, KEY_REQUIRED, DUPLICATE})
 
 OPEN = ("executing", "unknown")
 

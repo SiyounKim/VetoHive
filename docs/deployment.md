@@ -450,7 +450,7 @@ This publishes Grafana on <http://127.0.0.1:3001> (user `admin`, password in
      certificate's expiry with it;
    - Prometheus scrapes both APIs, the gateway over HTTPS.
 2. **Demo stack.**
-   - Create a tenant, then seed it and run the scenario: all 27 steps must come out as
+   - Create a tenant, then seed it and run the scenario: all 38 steps must come out as
      expected. The gateway and the demo services talk HTTPS, and the services check every
      receipt against the request it came with.
    - From the `ops` container, verify the tenant's audit chain, run `reset-mfa` for the
@@ -555,6 +555,19 @@ Changes of the milestone "security hardening and benchmark improvement"
   can change something. For a tool whose operations are meant to be repeated, set
   `duplicate_protection` to `false`; for a whole tenant, change `duplicate_operation_action` or
   `duplicate_operation_window_minutes` ([policy-language.md](policy-language.md#settings)).
+- **Writes to systems with restricted data wait for a person**, in every tenant, whenever its policy was
+  written, unless a trusted record confirms them: an agent's permission alone does not show that
+  anybody wants the operation. Name the records in the tools' `facts` and write release rules
+  ([policy-language.md](policy-language.md#trusted-records-and-release-rules)), or accept the risk
+  with `unvalidated_write_action` set to `allow`.
+- **Writes of tools of category `identity` always need a person**, and are denied after untrusted
+  content (`privileged_write_requires_approval`, `untrusted_privileged_write_action`). Mark tools that
+  write standing instructions or configuration as `privileged`, so the same holds for them.
+- **The category `memory_read` is new.** Give it to tools that read an agent's memory back. Until the
+  store keeps the gateway's labels ([api.md](api.md#memory-that-carries-its-provenance)), what they
+  return is untrusted, and so it marks the session.
+- **Receipts have one more claim**, `fct` ([api.md](api.md#decision-receipts)). A verifier that insists on
+  the exact set of claims has to know it.
 - **Give the gateway time to stop.** It finishes the calls under way before it exits, which can take a
   little over a minute. Compose waits 75 seconds (`stop_grace_period`). In Kubernetes, set
   `terminationGracePeriodSeconds: 75`; its default of 30 is too short for tools with a long

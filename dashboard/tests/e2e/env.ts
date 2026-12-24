@@ -21,6 +21,8 @@ function load() {
   const credentials = JSON.parse(readFileSync(credentialsFile, "utf8")) as {
     delegation_secret: string;
     agents: Record<string, AgentCredentials>;
+    approver_email: string;
+    approver_password: string;
   };
   return {
     configured: true as const,
@@ -31,6 +33,8 @@ function load() {
     apiUrl: process.env.E2E_API_URL ?? "https://127.0.0.1:8000",
     delegationSecret: credentials.delegation_secret,
     agents: credentials.agents,
+    /** A second person, for what one may not approve alone. */
+    approver: { email: credentials.approver_email, password: credentials.approver_password },
   };
 }
 

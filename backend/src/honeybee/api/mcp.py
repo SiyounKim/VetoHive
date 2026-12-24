@@ -308,6 +308,7 @@ async def _tools_call(
             "content_trust",
             "quarantined",
             "redactions",
+            "memory",
             "replayed",
         )
         if k in body

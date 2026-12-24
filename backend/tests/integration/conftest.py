@@ -245,7 +245,13 @@ async def admin(services: Services, tenant: TenantInfo) -> AsyncIterator[Session
 
 BASE_POLICY: dict[str, Any] = {
     "description": "integration test policy",
-    "settings": {"approval_ttl_seconds": 900, "approval_execute_window_seconds": 600},
+    "settings": {
+        "approval_ttl_seconds": 900,
+        "approval_execute_window_seconds": 600,
+        # These tests are about the other layers. test_trusted_records.py has the default: a write to a
+        # system with restricted data waits until a trusted record, or a person, confirms it.
+        "unvalidated_write_action": "allow",
+    },
     "agent_roles": {
         "support": {"capabilities": [{"tools": ["crm.*", "docs.read", "email.send"]}]},
         "finance": {"capabilities": [{"tools": ["payments.*"]}]},

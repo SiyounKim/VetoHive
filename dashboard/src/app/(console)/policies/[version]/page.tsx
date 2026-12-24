@@ -91,6 +91,17 @@ function DraftEditor({ source, onCancel }: { source: PolicyVersion; onCancel: ()
   );
 }
 
+/** The text of an optional field as a JSON object: undefined when empty, null when it is something else. */
+function jsonObject(text: string): Record<string, unknown> | null | undefined {
+  if (!text.trim()) return undefined;
+  try {
+    const value: unknown = JSON.parse(text);
+    return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
 function Simulator({ version }: { version: number }) {
   const agents = useApi<{ agents: AgentListItem[] }>("/v1/admin/agents");
   const [agentId, setAgentId] = useState("");
@@ -99,6 +110,9 @@ function Simulator({ version }: { version: number }) {
   const [subject, setSubject] = useState("");
   const [roles, setRoles] = useState("");
   const [risk, setRisk] = useState<Severity>("info");
+  const [facts, setFacts] = useState("");
+  const [resources, setResources] = useState("");
+  const [tainted, setTainted] = useState(false);
   const [result, setResult] = useState<Simulation | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [parseError, setParseError] = useState<string | null>(null);
@@ -106,15 +120,10 @@ function Simulator({ version }: { version: number }) {
 
   async function run(e: FormEvent) {
     e.preventDefault();
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(args);
-    } catch {
-      setParseError("Arguments must be a JSON object.");
-      return;
-    }
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      setParseError("Arguments must be a JSON object.");
+    const [parsed, record, read] = [args, facts, resources].map(jsonObject);
+    const wrong = !parsed ? "Arguments" : record === null ? "The trusted record" : read === null ? "The data read before" : null;
+    if (wrong) {
+      setParseError(`${wrong} must be a JSON object.`);
       return;
     }
     setParseError(null);
@@ -130,6 +139,9 @@ function Simulator({ version }: { version: number }) {
           user_subject: subject || null,
           user_roles: roles.split(",").map((r) => r.trim()).filter(Boolean),
           risk_level: risk,
+          facts: record ?? null,
+          session_labels: tainted ? ["untrusted_content"] : [],
+          session_resources: read ?? {},
         }),
       );
     } catch (err) {
@@ -175,6 +187,19 @@ function Simulator({ version }: { version: number }) {
               </option>
             ))}
           </Select>
+        </Field>
+        <label className="flex items-center gap-2 self-end pb-2 text-sm text-ink">
+          <input type="checkbox" checked={tainted} onChange={(e) => setTainted(e.target.checked)} />
+          The session has read untrusted content
+        </label>
+        <Field
+          label="What the trusted record says (JSON object, optional)"
+          hint="By the names the tool gives its facts. Nothing is looked up: without it, a tool that needs a record is judged as if it could not be read."
+        >
+          <Textarea rows={3} spellCheck={false} value={facts} onChange={(e) => setFacts(e.target.value)} placeholder='{"found": true, "request_status": "approved"}' />
+        </Field>
+        <Field label="Data the session has read (JSON object, optional)" hint="Resource and its classification.">
+          <Textarea rows={3} spellCheck={false} value={resources} onChange={(e) => setResources(e.target.value)} placeholder='{"customer:c-1001": "confidential"}' />
         </Field>
         <div className="flex items-end">
           <Button type="submit" variant="primary" disabled={busy}>

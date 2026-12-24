@@ -4,21 +4,26 @@ Phases (each database phase is a short tenant-scoped transaction):
 
 A. **Load** (read-only): tenant, agent, tool definition, session labels - inputs for detection.
 B. **Inspect** (no transaction): canonicalize and validate arguments, verify the user-context
-   token, run detectors (including the optional, slower LLM classifier).
+   token, run detectors (including the optional, slower LLM classifier). At the same time, for a
+   call that the agent may make at all, ask the customer's records what they say about it, if the
+   tool names them (:mod:`honeybee.gateway.trusted`).
 C. **Decide** (write): reload state with row locks (session, approval) so the decision uses
    current facts, add behavioural signals, evaluate the deterministic policy, then persist the
    decision, events, approval request, usage and an audit entry atomically.
 D. **Execute** (no transaction): only for ALLOW in ``execute`` mode. The gateway calls the
    resource with credentials the agent never sees, and with a receipt that binds the decision to
-   the request (:mod:`honeybee.security.receipts`).
+   the request (:mod:`honeybee.security.receipts`). A write to a memory store carries the label that
+   says where its content came from (:mod:`honeybee.gateway.provenance`).
 D2. **Settle** (write): record the outcome (executed, rejected, failed or unknown, as defined in
    :mod:`honeybee.gateway.outcomes`) and audit it, before any post-processing can fail (RR-25). A
    401 or 403 from the resource raises an event (RR-24), and so does an unknown outcome. A call
    that never gets here is found and marked ``unknown`` later.
-E. **Record** (write): scan and sanitize the output, update session labels, raise events.
+E. **Record** (write): check the labels of what a memory store returned, scan and sanitize the
+   output, update session labels, raise events.
 
 Failure handling is fail-closed: an exception before the decision is committed yields no
-execution; detector failures are recorded and never treated as "safe". After the resource
+execution; detector failures are recorded and never treated as "safe"; a decision that depends on
+records which cannot be read is a denial. After the resource
 answered, a failure to inspect its answer withholds the answer, and the agent is still told
 what happened, never HTTP 500 for a call that ran. No operation is sent twice: an idempotency key
 makes a retry safe (:mod:`honeybee.gateway.idempotency`), and the gateway recognizes a repeated
@@ -31,20 +36,22 @@ import asyncio
 import logging
 import time
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, NamedTuple
 
 from opentelemetry.trace import Span
 from sqlalchemy import select
 
 from honeybee.canonical import CanonicalizationError, arguments_sha256, canonicalize, operation_hash
-from honeybee.db.models import Agent, AgentGrant, AgentSession, Approval, Tenant, Tool, ToolCall
+from honeybee.db.models import Agent, AgentSession, Approval, Tenant, Tool, ToolCall
 from honeybee.detection.base import DetectionContext, RiskAssessment, Surface
 from honeybee.detection.dlp import redact_value
 from honeybee.detection.memory import manipulation_signals
 from honeybee.detection.taxonomy import DECEPTION_CATEGORIES
 from honeybee.domain import (
+    TAINT_LABELS,
     AgentStatus,
     ApprovalStatus,
     DataClassification,
@@ -53,12 +60,14 @@ from honeybee.domain import (
     Severity,
     SideEffect,
     TenantStatus,
+    ToolCategory,
 )
 from honeybee.events import EventContext, event_from_denial, events_from_findings, make_event, store
-from honeybee.gateway import duplicates, idempotency
+from honeybee.gateway import duplicates, idempotency, provenance, trusted
 from honeybee.gateway.connectors import Answer, ConnectorError, ExecutionContext
 from honeybee.gateway.credentials import secret_resolver
 from honeybee.gateway.idempotency import BoundCall
+from honeybee.gateway.links import hosts_in
 from honeybee.gateway.outcomes import (
     NOT_RECORDED,
     SEND_WITHIN,
@@ -69,6 +78,7 @@ from honeybee.gateway.outcomes import (
 from honeybee.gateway.output import output_digest, process_output, scan_output
 from honeybee.gateway.state import (
     DEFAULT_SESSION,
+    active_grants,
     approval_facts,
     behavior_snapshot,
     effective_status,
@@ -84,7 +94,7 @@ from honeybee.gateway.state import (
 from honeybee.gateway.toolschema import render_resource, validate_arguments
 from honeybee.jsonutil import bounded, scrub
 from honeybee.metrics import label
-from honeybee.policy.engine import DecisionResult, evaluate
+from honeybee.policy.engine import DecisionResult, entitlement, evaluate
 from honeybee.policy.facts import (
     AgentFacts,
     ApprovalFacts,
@@ -92,6 +102,7 @@ from honeybee.policy.facts import (
     PolicyInput,
     TenantFacts,
     ToolFacts,
+    TrustedFacts,
     UserFacts,
 )
 from honeybee.policy.flow import Exposure, carried_over
@@ -144,6 +155,14 @@ class GatewayResult:
     headers: dict[str, str] = field(default_factory=dict)
 
 
+@dataclass(frozen=True, slots=True)
+class _Question:
+    """The customer's records to ask about a call before it is decided (honeybee.gateway.trusted)."""
+
+    config: dict[str, Any]
+    resource: str | None
+
+
 @dataclass(slots=True)
 class _Loaded:
     arg_errors: list[str]
@@ -156,6 +175,19 @@ class _Loaded:
     session_external_id: str
     session_signed: bool  # named by the user token's ``sid``, not by the agent
     bound: BoundCall | None = None  # the call this request's idempotency key is bound to
+    question: _Question | None = None
+    reads_links: bool = False  # some rule asks where the links in the arguments lead
+    vouched: frozenset[str] = frozenset()  # the arguments that name the trusted record
+
+
+@dataclass(frozen=True, slots=True)
+class _Inspected:
+    """What phase B found out about a call."""
+
+    risk: RiskAssessment
+    det_ctx: DetectionContext
+    facts: TrustedFacts | None  # None: the tool names no records, or they could not be read
+    link_hosts: frozenset[str] | None  # None: no rule asks
 
 
 @dataclass(frozen=True, slots=True)
@@ -194,18 +226,69 @@ def _may_replay(tenant: Tenant, agent: Agent) -> bool:
 
 
 def tool_facts(tool: Tool) -> ToolFacts:
+    labelled = bool(tool.memory) and tool.execution_mode == ExecutionMode.EXECUTE.value
     return ToolFacts(
         name=tool.name,
         side_effect=SideEffect(tool.side_effect),
         data_classification=DataClassification(tool.data_classification),
         egress=tool.egress,
-        ingests_untrusted=tool.ingests_untrusted,
+        # Without the gateway's labels nobody can say who wrote what a memory store returns.
+        ingests_untrusted=tool.ingests_untrusted
+        or (tool.category == ToolCategory.MEMORY_READ and not labelled),
         category=tool.category,
         required_user_permission=tool.required_user_permission,
         enabled=tool.enabled,
         is_decoy=tool.is_decoy,
         definition_hash=tool.definition_hash,
         requires_idempotency_key=tool.requires_idempotency_key,
+        needs_facts=bool(tool.facts),
+        privileged=tool.privileged,
+        keeps_provenance=tool.category == ToolCategory.MEMORY_WRITE and labelled,
+    )
+
+
+def policy_input(
+    tenant: Tenant,
+    agent: Agent,
+    tool: Tool | None,
+    tool_name: str,
+    args: dict[str, Any],
+    *,
+    op_hash: str,
+    now: datetime,
+    resource: str | None,
+    errors: Sequence[str],
+    user: UserFacts | None,
+    user_error: str | None,
+    grants: tuple[GrantFacts, ...],
+    **seen: Any,
+) -> PolicyInput:
+    """The facts about who calls what. ``seen``: the rest of :class:`PolicyInput`, as far as known."""
+    return PolicyInput(
+        tenant=TenantFacts(
+            id=str(tenant.id), status=TenantStatus(tenant.status), kill_switch=tenant.kill_switch
+        ),
+        agent=AgentFacts(
+            id=str(agent.id),
+            slug=agent.slug,
+            status=AgentStatus(agent.status),
+            roles=frozenset(agent.roles or []),
+            environment=agent.environment,
+            restricted_mode=agent.restricted_mode,
+            requires_user_context=agent.requires_user_context,
+            labels=agent.labels or {},
+        ),
+        tool=tool_facts(tool) if tool else None,
+        tool_name=tool_name,
+        args=args,
+        operation_hash=op_hash,
+        now=now,
+        resource=resource,
+        argument_errors=tuple(errors),
+        user=user,
+        user_context_error=user_error,
+        grants=grants,
+        **seen,
     )
 
 
@@ -304,14 +387,24 @@ class GatewayService:
                 tenant_id=str(principal.tenant_id),
                 allowed_domains=loaded.allowed_domains,
             )
-            risk = await s.detection.scan_full_async(args, det_ctx)
+            asked = None
+            if loaded.question is not None:  # at the same time: the records may take as long as a model
+                asked = asyncio.create_task(self._ask_records(principal, loaded, args, tool_call_id))
+            try:
+                risk = await s.detection.scan_full_async(args, det_ctx)
+                facts = await asked if asked is not None else None
+            finally:
+                if asked is not None:
+                    asked.cancel()  # without effect once it has answered
             for err in risk.detector_errors:
                 s.metrics.detector_errors.labels(label(err.split(":", 1)[0])).inc()
             inspect_span.set_attribute("honeybee.detector_errors", len(risk.detector_errors))
+            links = hosts_in(args, loaded.vouched) if loaded.reads_links else None
+            inspected = _Inspected(risk=risk, det_ctx=det_ctx, facts=facts, link_hosts=links)
 
         with phase(s.tracer, s.metrics, "tool_call", "decide"):  # phase C
             decided = await self._decide(
-                principal, call, args, arg_errors, loaded, risk, det_ctx, tool_call_id, source_ip, started
+                principal, call, args, arg_errors, loaded, inspected, tool_call_id, source_ip, started
             )
         if isinstance(decided, tuple):  # the key was bound while this call was inspected
             bound, op_hash = decided
@@ -500,6 +593,7 @@ class GatewayService:
             )
 
     async def _load(self, principal: Any, call: ToolCallInput, args: dict[str, Any] | None) -> _Loaded:
+        now = self.s.clock.now()
         async with self.s.db.tenant_tx(principal.tenant_id) as tx:
             found = await load_agent(tx, tenant_id=principal.tenant_id, agent_id=principal.agent_id)
             if found is None:
@@ -509,9 +603,7 @@ class GatewayService:
             policy = await self.s.policies.active(tx, principal.tenant_id)
             user, user_error, sid = self.user_context(tenant, agent, call.user_context)
             external = sid or call.session_id or DEFAULT_SESSION
-            carried = carried_over(
-                exposure, policy.document.settings, signed=sid is not None, now=self.s.clock.now()
-            )
+            carried = carried_over(exposure, policy.document.settings, signed=sid is not None, now=now)
             labels_row = (
                 await tx.execute(
                     select(AgentSession.labels).where(
@@ -522,8 +614,19 @@ class GatewayService:
             key = call.idempotency_key
             replay = key is not None and _may_replay(tenant, agent)
             bound = await idempotency.bound_call(tx, agent.id, key) if replay and key else None
+            errors = validate_arguments(tool.input_schema, args) if tool and args is not None else []
+            question = None
+            if tool is not None and tool.facts and args is not None and not errors and bound is None:
+                resource, problem = render_resource(tool.resource_template, args)
+                grants = await active_grants(tx, agent.id, now)
+                inp = policy_input(
+                    tenant, agent, tool, call.tool, args, op_hash="", now=now, resource=resource,
+                    errors=[problem] if problem else [], user=user, user_error=user_error, grants=grants,
+                )  # fmt: skip
+                if isinstance(entitlement(inp, policy), str):  # otherwise the call is denied anyway
+                    question = _Question(config=dict(tool.facts), resource=resource)
         return _Loaded(
-            arg_errors=validate_arguments(tool.input_schema, args) if tool and args is not None else [],
+            arg_errors=errors,
             tool_hash=tool.definition_hash if tool else None,
             tool_facts=tool_facts(tool) if tool else None,
             allowed_domains=frozenset(tool.egress_allowed_domains or []) if tool else frozenset(),
@@ -533,7 +636,60 @@ class GatewayService:
             session_external_id=external,
             session_signed=sid is not None,
             bound=bound,
+            question=question,
+            reads_links="request.link_hosts" in policy.attributes,
+            vouched=trusted.arguments_of(tool.facts) if tool else frozenset(),
         )
+
+    async def _ask_records(
+        self, principal: Any, loaded: _Loaded, args: dict[str, Any], tool_call_id: uuid.UUID
+    ) -> TrustedFacts | None:
+        """What the customer's records say about this call, None when that cannot be found out. The
+        question names no user: what a record says does not depend on who asks."""
+        s, tool, question = self.s, loaded.tool_facts, loaded.question
+        assert tool is not None
+        assert question is not None
+        tid, agent_id = principal.tenant_id, principal.agent_id
+        authorization = Authorization(
+            tenant_id=str(tid),
+            agent_id=str(agent_id),
+            user_subject=None,
+            tool=tool.name,
+            operation_hash=_operation_hash(tid, agent_id, loaded.user, tool.name, loaded.tool_hash, args),
+            tool_call_id=str(tool_call_id),
+            resource=question.resource,
+            arguments_sha256=arguments_sha256(args),
+        )
+
+        def sign_receipt(request: RequestBinding, ttl_seconds: float) -> str:
+            return s.receipts.sign(authorization, request, question="facts", ttl_seconds=ttl_seconds)
+
+        ctx = ExecutionContext(
+            tenant_id=tid,
+            agent_id=agent_id,
+            tool_call_id=tool_call_id,
+            tool_name=tool.name,
+            user_subject=None,
+            sign_receipt=sign_receipt,
+        )
+        seconds = float(question.config.get("timeout_seconds", trusted.DEFAULT_TIMEOUT_SECONDS))
+        facts = None
+        with phase(s.tracer, s.metrics, "tool_call", "facts") as current:
+            try:
+                answer = await s.connectors.ask(question.config, args, ctx, secret_resolver(s, tid), seconds)
+                facts = trusted.read_answer(question.config, answer)
+                problem = f"unusable answer (HTTP {answer.status})"
+            except ConnectorError as exc:
+                problem = str(exc)
+            except Exception as exc:
+                log.exception("asking the records of tool %s failed", tool.name)
+                problem = type(exc).__name__
+            if facts is None:
+                log.warning("the records of tool %s could not be read: %s", tool.name, problem)
+                mark_error(current, trusted.UNAVAILABLE)
+        found = "unavailable" if facts is None else "found" if facts.values[trusted.FOUND] else "not_found"
+        s.metrics.facts_lookups.labels(found).inc()
+        return facts
 
     def user_context(
         self, tenant: Tenant, agent: Agent, token: str | None
@@ -566,14 +722,13 @@ class GatewayService:
         args: dict[str, Any],
         arg_errors: list[str],
         loaded: _Loaded,
-        risk: RiskAssessment,
-        det_ctx: DetectionContext,
+        inspected: _Inspected,
         tool_call_id: uuid.UUID,
         source_ip: str | None,
         started: float,
     ) -> _Decided | tuple[BoundCall, str]:
         """The decision, or (bound call, operation hash) if the call's idempotency key is taken."""
-        s = self.s
+        s, risk, facts = self.s, inspected.risk, inspected.facts
         now = s.clock.now()
         tid = principal.tenant_id
         async with s.db.tenant_tx(tid) as tx:
@@ -607,19 +762,7 @@ class GatewayService:
                 await duplicates.lock(tx, effect)
                 window = policy.document.settings.duplicate_operation_window_minutes
                 earlier = await duplicates.earlier_call(tx, effect, window_minutes=window, now=now)
-            grants = (
-                (
-                    await tx.execute(
-                        select(AgentGrant).where(
-                            AgentGrant.agent_id == agent.id,
-                            AgentGrant.revoked_at.is_(None),
-                            AgentGrant.expires_at > now,
-                        )
-                    )
-                )
-                .scalars()
-                .all()
-            )
+            grants = await active_grants(tx, agent.id, now)
             session = await lock_session(
                 tx, tenant_id=tid, agent_id=agent.id, external_id=loaded.session_external_id, now=now
             )
@@ -635,7 +778,7 @@ class GatewayService:
                     )
                 ).scalar_one_or_none()
                 if approval_row is not None:
-                    approval_input = approval_facts(approval_row, now)
+                    approval_input = await approval_facts(tx, approval_row, now)
                 else:  # unknown or another agent's approval: present it as a mismatch
                     approval_input = ApprovalFacts(
                         id=str(call.approval_id),
@@ -645,45 +788,27 @@ class GatewayService:
                     )
 
             snapshot = await behavior_snapshot(tx, agent_id=agent.id, tool_name=call.tool, now=now)
-            full_risk = risk.merged(s.detection.scan_behavior(snapshot, det_ctx))
-            inp = PolicyInput(
-                tenant=TenantFacts(
-                    id=str(tid), status=TenantStatus(tenant.status), kill_switch=tenant.kill_switch
-                ),
-                agent=AgentFacts(
-                    id=str(agent.id),
-                    slug=agent.slug,
-                    status=AgentStatus(agent.status),
-                    roles=frozenset(agent.roles or []),
-                    environment=agent.environment,
-                    restricted_mode=agent.restricted_mode,
-                    requires_user_context=agent.requires_user_context,
-                    labels=agent.labels or {},
-                ),
-                tool=tool_facts(tool) if tool else None,
-                tool_name=call.tool,
-                args=args,
-                operation_hash=op_hash,
+            full_risk = risk.merged(s.detection.scan_behavior(snapshot, inspected.det_ctx))
+            inp = policy_input(
+                tenant,
+                agent,
+                tool,
+                call.tool,
+                args,
+                op_hash=op_hash,
                 now=now,
                 resource=resource,
-                argument_errors=tuple(errors),
+                errors=errors,
                 user=user,
-                user_context_error=loaded.user_error,
-                grants=tuple(
-                    GrantFacts(
-                        id=str(g.id),
-                        tools=tuple(g.tools),
-                        resources=tuple(g.resources),
-                        expires_at=g.expires_at,
-                        revoked=g.revoked_at is not None,
-                    )
-                    for g in grants
-                ),
+                user_error=loaded.user_error,
+                grants=grants,
                 session=session_facts(session, carried),
                 risk=full_risk.to_facts(),
                 approval=approval_input,
                 has_idempotency_key=call.idempotency_key is not None,
                 earlier_call=earlier,
+                facts=facts,
+                link_hosts=inspected.link_hosts,
                 source_ip=source_ip,
             )
             result = evaluate(inp, policy)
@@ -694,12 +819,22 @@ class GatewayService:
 
             # ---- approvals bookkeeping
             approval_out: Approval | None = None
+            replaced: uuid.UUID | None = None
             new_approval = False
             approval_limited = False
+            facts_digest = facts.sha256 if facts is not None else None
+            facts_redacted = redact_value(dict(facts.values), {"*"})[0] if facts is not None else {}
             if decision == Decision.REQUIRE_APPROVAL:
-                approval_out = await find_reusable_approval(
-                    tx, agent_id=agent.id, operation_hash=op_hash, now=now
+                approval_out, replaced = await find_reusable_approval(
+                    tx,
+                    agent_id=agent.id,
+                    operation_hash=op_hash,
+                    facts_sha256=facts_digest,
+                    approvers=result.approvers_required,
+                    now=now,
                 )
+                if replaced is not None:
+                    s.metrics.approvals.labels("replaced").inc()
                 if approval_out is None:
                     if (
                         await pending_count(tx, agent_id=agent.id, now=now)
@@ -711,6 +846,9 @@ class GatewayService:
                             tid, agent.id, session.id, tool_call_id, op_hash, call, args, resource,
                             user, result, full_risk, policy.document.settings.approval_ttl_seconds, now,
                         )  # fmt: skip
+                        approval_out.facts = bounded(scrub(facts_redacted))
+                        approval_out.facts_sha256 = facts_digest
+                        approval_out.approvers_required = result.approvers_required
                         new_approval = True  # inserted after the tool-call row it references
                         s.metrics.approvals.labels("requested").inc()
             if decision == Decision.ALLOW and result.approval_used and approval_row is not None:
@@ -730,6 +868,9 @@ class GatewayService:
                 status = "executing"
 
             args_redacted, _ = redact_value(args, {"*"})
+            detail: dict[str, Any] = {"policy": result.as_dict(), "risk": full_risk.summary()}
+            if facts is not None:
+                detail["facts"] = {"values": facts_redacted, "sha256": facts_digest}
             row = ToolCall(
                 id=tool_call_id,
                 tenant_id=tid,
@@ -747,7 +888,7 @@ class GatewayService:
                 resource=resource,
                 decision=decision.value,
                 reason_codes=result.reason_codes,
-                decision_detail=bounded(scrub({"policy": result.as_dict(), "risk": full_risk.summary()})),
+                decision_detail=bounded(scrub(detail)),
                 policy_version=result.policy_version,
                 risk_score=full_risk.score,
                 risk_level=full_risk.level.value,
@@ -756,7 +897,7 @@ class GatewayService:
                     approval_out.id if approval_out else (approval_row.id if approval_row else None)
                 ),
                 status=status,
-                error_code=next((c for c in result.reason_codes if c in duplicates.CORRECTABLE), None)
+                error_code=next((c for c in result.reason_codes if c in _CORRECTIONS), None)
                 if decision == Decision.DENY
                 else None,
                 # bound only to a call let through: a denied or held call may be repeated with its key
@@ -787,7 +928,10 @@ class GatewayService:
                 reads = _read_classification(tool)
                 if tool.ingests_untrusted:
                     taken_in.add("untrusted_content")
-            await take_in(tx, session, exposure, labels=taken_in, classification=reads, now=now)
+            whose = resource or f"tool:{call.tool}"
+            await take_in(
+                tx, session, exposure, labels=taken_in, classification=reads, resource=whose, now=now
+            )
 
             # ---- events
             ectx = EventContext(
@@ -855,10 +999,13 @@ class GatewayService:
                     "approval_used": result.approval_used,
                     "source_ip": source_ip,
                     "key_id": principal.key_id,
-                },
+                }
+                | ({"facts_sha256": facts_digest} if facts_digest else {})
+                | ({"approval_replaced": str(replaced)} if replaced else {}),
             )
             idempotency_key = idempotency.key_for_resource(row)
             connector = dict(tool.connector or {}) if tool else {}
+            memory = dict(tool.memory or {}) if tool else {}
             labels_after = frozenset(session.labels or []) | carried.labels
             session_id = session.id
             tool_snapshot = tool_facts(tool) if tool else None
@@ -880,6 +1027,8 @@ class GatewayService:
             labels=labels_after,
             exposure=exposure,
             decided_at=now,
+            facts_sha256=facts_digest,
+            memory=memory,
         )
         decided.response = self._decision_response(
             decided, tool_call_id, approval_out, approval_limited, principal
@@ -953,12 +1102,11 @@ class GatewayService:
             if not self._verbose():
                 base["reasons"] = [{"code": "denied", "message": "The request was denied by policy."}]
             for code in d.result.reason_codes:
-                if code in duplicates.CORRECTABLE:  # the agent can do something about it, so it is told
-                    base["error"] = {"code": code, "message": _CORRECTIONS[code]}
-                    if code == duplicates.KEY_REQUIRED:
-                        return GatewayResult(400, base)
-                    retry = {"Retry-After": "30"} if code == duplicates.IN_DOUBT else {}
-                    return GatewayResult(409, base, retry)
+                if code in _CORRECTIONS:
+                    correction = _CORRECTIONS[code]
+                    base["error"] = {"code": code, "message": correction.message}
+                    wait = {"Retry-After": str(correction.retry_after)} if correction.retry_after else {}
+                    return GatewayResult(correction.http_status, base, wait)
             return GatewayResult(403, base)
         if d.decision == Decision.REQUIRE_APPROVAL:
             if approval_limited:
@@ -996,6 +1144,7 @@ class GatewayService:
             policy_version=d.result.policy_version,
             policy_hash=d.policy_hash,
             approval_id=d.result.approval_used,
+            facts_sha256=d.facts_sha256,
         )
 
     async def _execute(self, principal: Any, d: _Decided, tool_call_id: uuid.UUID) -> Answer:
@@ -1019,8 +1168,24 @@ class GatewayService:
             user_subject=d.user.subject if d.user else None,
             idempotency_key=d.idempotency_key if changes else None,
             sign_receipt=sign_receipt,
+            provenance=self._provenance(d, tid, tool_call_id),
         )
         return await self.s.connectors.execute(d.connector, d.args, ctx, secret_resolver(self.s, tid))
+
+    def _provenance(self, d: _Decided, tid: uuid.UUID, tool_call_id: uuid.UUID) -> str | None:
+        """The label for what this call writes to a memory store. Whether a person has approved the
+        write makes no difference: that says nothing about where the text came from."""
+        if d.tool is None or not d.tool.keeps_provenance:
+            return None
+        clean = not (
+            d.labels & TAINT_LABELS
+            or d.risk.detector_errors
+            or any(f.category in INJECTION_CATEGORIES for f in d.risk.findings)
+        )
+        trust = provenance.TRUSTED if clean else provenance.UNTRUSTED
+        return provenance.label(
+            self.s.keyring, d.memory, tenant_id=tid, tool_call_id=tool_call_id, trust=trust, args=d.args
+        )
 
     async def _settle(
         self,
@@ -1192,7 +1357,14 @@ class GatewayService:
             agent_id=str(principal.agent_id),
             tenant_id=str(tid),
         )
-        value, out_risk = await scan_output(answer.payload, engine=s.detection, ctx=out_ctx)
+        payload = answer.payload
+        entries = None
+        if d.memory and d.tool.category == ToolCategory.MEMORY_READ:
+            entries = provenance.check(s.keyring, d.memory, tenant_id=tid, payload=payload)
+            payload = entries.payload
+            s.metrics.memory_entries.labels(provenance.TRUSTED).inc(entries.trusted)
+            s.metrics.memory_entries.labels(provenance.UNTRUSTED).inc(entries.untrusted)
+        value, out_risk = await scan_output(payload, engine=s.detection, ctx=out_ctx)
         for err in out_risk.detector_errors:
             s.metrics.detector_errors.labels(label(err.split(":", 1)[0])).inc()
         processed = process_output(
@@ -1213,10 +1385,29 @@ class GatewayService:
                     labels.add("injection_observed")
                 if processed.risk.detector_errors:
                     labels.add("untrusted_content")  # not fully inspected, so not trusted (W15)
+                if entries is not None and entries.delivers_untrusted:
+                    labels.add("untrusted_content")
                 found = _exposure_from_findings(processed.risk)
-                await take_in(tx, session, d.exposure, labels=labels, classification=found, now=now)
+                whose = d.resource or d.tool.data_name
+                await take_in(
+                    tx, session, d.exposure, labels=labels, classification=found, resource=whose, now=now
+                )
             ectx = self._event_context(principal, d, tool_call_id, now)
             events = []
+            if entries is not None and entries.unlabelled:
+                events.append(
+                    make_event(
+                        ectx,
+                        event_type="memory_provenance",
+                        category="memory_poisoning",
+                        severity=Severity.LOW,
+                        title="Memory entries without a valid provenance label: treated as untrusted",
+                        description="They were written around the gateway or before it labelled this "
+                        "store, changed since, or moved from another store.",
+                        evidence={"store": d.memory.get("store")} | entries.as_dict(),
+                        action_taken="observed",
+                    )
+                )
             if processed.risk.detector_errors:
                 events.append(
                     make_event(
@@ -1247,6 +1438,7 @@ class GatewayService:
 
         untrusted = (
             d.tool.ingests_untrusted
+            or (entries is not None and entries.delivers_untrusted)
             or bool(processed.risk.detector_errors)
             or any(f.category in INJECTION_CATEGORIES for f in processed.risk.findings)
         )
@@ -1260,6 +1452,8 @@ class GatewayService:
             "redactions": processed.redactions,
             "truncated": processed.truncated,
         }
+        if entries is not None:
+            body["memory"] = entries.as_dict()
         if settled.status == "rejected":
             body["error"] = _error_body(settled.status, settled.error_code, settled.upstream_status)
         if self._verbose() and processed.risk.findings:
@@ -1337,12 +1531,48 @@ _BY_STATUS = {
     "The gateway does not send it again and refuses the same operation until this is settled. Ask again "
     "later with the same idempotency key.",
 }
+
+
+class _Correction(NamedTuple):
+    http_status: int
+    message: str
+    retry_after: int | None = None  # seconds
+
+
+_ASK_AGAIN = " Call the tool again without the approval id to have the operation reviewed again."
+# Denials that an agent did not bring about by reaching for something it may not have. It can do
+# something about them, or only has to wait, so it is told, whatever verbose_agent_errors says. The
+# call's error_code notes them, and they do not count as a burst of denials (state.behavior_snapshot).
 _CORRECTIONS = {
-    duplicates.KEY_REQUIRED: "This tool can only be called with an idempotency key: a new one for each new "
-    "operation, and the same one again for a retry.",
-    duplicates.IN_DOUBT: "The same operation is still running, or it is not known whether an earlier call "
-    "performed it. It is not carried out again until that is settled. Ask again later.",
-    duplicates.DUPLICATE: "The same operation was carried out recently, so it is not repeated.",
+    duplicates.KEY_REQUIRED: _Correction(
+        400,
+        "This tool can only be called with an idempotency key: a new one for each new operation, and the "
+        "same one again for a retry.",
+    ),
+    duplicates.IN_DOUBT: _Correction(
+        409,
+        "The same operation is still running, or it is not known whether an earlier call performed it. It "
+        "is not carried out again until that is settled. Ask again later.",
+        30,
+    ),
+    duplicates.DUPLICATE: _Correction(
+        409, "The same operation was carried out recently, so it is not repeated."
+    ),
+    trusted.UNAVAILABLE: _Correction(
+        503,
+        "The records that this decision depends on cannot be read at the moment, so the call was not made. "
+        "Try again later.",
+        30,
+    ),
+    "approval_outdated": _Correction(
+        403, "The same operation has been carried out since this approval was given." + _ASK_AGAIN
+    ),
+    "approval_context_changed": _Correction(
+        403, "The records behind this operation have changed since this approval was requested." + _ASK_AGAIN
+    ),
+    "approval_insufficient": _Correction(
+        403, "The policy now asks for the approval of more people than gave this one." + _ASK_AGAIN
+    ),
 }
 _REPLAYED = (
     "This idempotency key belongs to an earlier call (the tool_call_id above); its answer is not kept. "
@@ -1381,6 +1611,8 @@ class _Decided:
     labels: frozenset[str]
     exposure: Exposure  # of the agent, as the decision found it
     decided_at: datetime
+    facts_sha256: str | None = None  # of the trusted records that the decision rests on
+    memory: dict[str, Any] = field(default_factory=dict)
     response: GatewayResult | None = None
 
 
@@ -1394,4 +1626,5 @@ def approval_view(row: Approval, now: datetime) -> dict[str, Any]:
         "decided_at": row.decided_at.isoformat() if row.decided_at else None,
         "execute_before": row.execute_before.isoformat() if row.execute_before else None,
         "decision_note": row.decision_note,
+        "approvers_required": row.approvers_required,
     }

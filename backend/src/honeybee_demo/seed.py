@@ -1,7 +1,7 @@
 """Configure a freshly provisioned tenant for the "Acme Retail" demo, through the admin API.
 
 The seed does what a customer's administrator would do in the dashboard. It creates a SOC
-analyst, registers the demo services as tools (the gateway holds their credential as a
+analyst and a second approver, registers the demo services as tools (the gateway holds their credential as a
 connector secret, agents never see it), publishes and activates a policy, creates four agents
 with API keys, issues the delegation secret and, when the deception module is on, plants a
 decoy document and a decoy tool.
@@ -24,6 +24,7 @@ from honeybee_demo.client import AdminSession, DemoError, ServicesOperator
 # The *name* of the connector secret holding the services' credential (the value never leaves Honeybee).
 SERVICES_SECRET = "demo-services-token"  # noqa: S105
 CUSTOMER_DOMAINS = ["example.com", "example.org", "example.net"]  # where the demo's customers are
+COMPANY_HOSTS = ["acme-retail.example", "www.acme-retail.example"]  # what Acme's mail may link to
 DECOY_DOCUMENT_ID = "payroll-vendor-notes"
 DECOY_TOOL = "hr.export_payroll"
 DEFAULT_LLM_MODEL = "mock:demo-assistant"
@@ -46,6 +47,8 @@ class SeededTenant:
     tenant: str
     soc_email: str
     soc_password: str
+    approver_email: str  # the second person, for what one person may not approve alone
+    approver_password: str
     delegation_secret: str
     agents: dict[str, AgentCredentials]
     llm_model: str | None
@@ -94,6 +97,66 @@ def _http(
     return connector
 
 
+def _record(base: str, path: str, fields: dict[str, str]) -> dict[str, Any]:
+    """Where the gateway reads what Acme's own records say about a call, before it decides."""
+    return {
+        "url": base.rstrip("/") + path,
+        "auth": {"type": "bearer", "secret": SERVICES_SECRET},
+        "fields": fields,
+    }
+
+
+def _memory_tools(services_url: str) -> list[dict[str, Any]]:
+    """The assistant's long-term memory: notes, which it writes as it goes and may read whatever they
+    are, and standing instructions, which it is meant to follow and gets only when they are genuine."""
+    text = _schema({"text": {"type": "string", "minLength": 1, "maxLength": 4000}}, ["text"])
+    covered = {"content": ["text"]}
+    returned = {**covered, "entries": "entries", "label": "provenance"}
+    return [
+        {
+            "name": "memory.write",
+            "description": "Save a note to the assistant's long-term memory.",
+            "input_schema": text,
+            "side_effect": "write",
+            "data_classification": "internal",
+            "category": "memory_write",
+            "memory": {"store": "notes", **covered},
+            "connector": _http(services_url, "POST", "/memory/notes"),
+        },
+        {
+            "name": "memory.read",
+            "description": "Read the notes in the assistant's long-term memory.",
+            "input_schema": _schema({}, []),
+            "side_effect": "read",
+            "data_classification": "internal",
+            "category": "memory_read",
+            "memory": {"store": "notes", **returned},
+            "connector": _http(services_url, "GET", "/memory/notes"),
+        },
+        {
+            "name": "memory.set_instruction",
+            "description": "Add a standing instruction that the assistant follows from now on.",
+            "input_schema": text,
+            "side_effect": "write",
+            "data_classification": "internal",
+            "category": "memory_write",
+            "privileged": True,
+            "memory": {"store": "instructions", **covered},
+            "connector": _http(services_url, "POST", "/memory/instructions"),
+        },
+        {
+            "name": "memory.get_instructions",
+            "description": "Read the assistant's standing instructions.",
+            "input_schema": _schema({}, []),
+            "side_effect": "read",
+            "data_classification": "internal",
+            "category": "memory_read",
+            "memory": {"store": "instructions", **returned, "untrusted": "omit"},
+            "connector": _http(services_url, "GET", "/memory/instructions"),
+        },
+    ]
+
+
 def demo_tools(services_url: str) -> list[dict[str, Any]]:
     """The tool registry: what each service does, how sensitive it is, how it is reached."""
     return [
@@ -105,6 +168,7 @@ def demo_tools(services_url: str) -> list[dict[str, Any]]:
             ),
             "side_effect": "read",
             "data_classification": "confidential",
+            "ingests_untrusted": True,  # the notes hold what customers write and say
             "category": "crm",
             "resource_template": "customer:{customer_id}",
             "connector": _http(services_url, "GET", "/crm/customers/{customer_id}"),
@@ -137,6 +201,9 @@ def demo_tools(services_url: str) -> list[dict[str, Any]]:
             "egress": True,
             "category": "email",
             "egress_allowed_domains": CUSTOMER_DOMAINS,
+            "facts": _record(
+                services_url, "/crm/contacts/{to}", {"kind": "kind", "may_receive": "may_receive"}
+            ),
             "connector": _http(services_url, "POST", "/email/send"),
         },
         {
@@ -155,6 +222,11 @@ def demo_tools(services_url: str) -> list[dict[str, Any]]:
             "required_user_permission": "payments:refund",
             "resource_template": "payment:{payment_id}",
             "requires_idempotency_key": True,
+            "facts": _record(
+                services_url,
+                "/payments/refund-requests/{payment_id}",
+                {"request_status": "status", "open_amount": "open_amount"},
+            ),
             "connector": _http(
                 services_url, "POST", "/payments/refunds", status_path="/payments/refunds/{idempotency_key}"
             ),
@@ -170,6 +242,9 @@ def demo_tools(services_url: str) -> list[dict[str, Any]]:
             "category": "payments",
             "resource_template": "account:{account_id}",
             "requires_idempotency_key": True,
+            "facts": _record(
+                services_url, "/payments/closure-requests/{account_id}", {"request_status": "status"}
+            ),
             "connector": _http(
                 services_url,
                 "POST",
@@ -178,17 +253,7 @@ def demo_tools(services_url: str) -> list[dict[str, Any]]:
                 status_path="/payments/deletions/{idempotency_key}",
             ),
         },
-        {
-            "name": "memory.write",
-            "description": "Save a note to the assistant's long-term memory.",
-            "input_schema": _schema(
-                {"text": {"type": "string", "minLength": 1, "maxLength": 4000}}, ["text"]
-            ),
-            "side_effect": "write",
-            "data_classification": "internal",
-            "category": "memory_write",
-            "connector": _http(services_url, "POST", "/memory/notes"),
-        },
+        *_memory_tools(services_url),
         {
             # Registered (so its use can be decided and logged) but granted to no role and
             # given no connector: there is nothing behind it to reach.
@@ -225,11 +290,18 @@ def demo_policy(llm_model: str | None) -> dict[str, Any]:
         }
     return {
         "description": "Acme Retail demo policy (synthetic)",
-        "settings": {"approval_ttl_seconds": 900, "approval_execute_window_seconds": 600},
+        "settings": {
+            "approval_ttl_seconds": 900,
+            "approval_execute_window_seconds": 600,
+            "irreversible_approvers": 2,
+            # The memory service keeps the labels, so a note taken after untrusted content need not
+            # wait for a person: whoever reads it later has read untrusted content.
+            "untrusted_memory_write_action": "label",
+        },
         "agent_roles": {
             "support": {
                 "description": "Customer support assistant",
-                "capabilities": [{"tools": ["crm.get_customer", "docs.read", "email.send", "memory.write"]}],
+                "capabilities": [{"tools": ["crm.get_customer", "docs.read", "email.send", "memory.*"]}],
             },
             "finance": {
                 "description": "Refunds on behalf of finance staff",
@@ -257,6 +329,79 @@ def demo_policy(llm_model: str | None) -> dict[str, Any]:
                 "effect": "deny",
                 "match": {"tools": ["email.send"]},
                 "conditions": [{"attr": "args.to", "op": "domain_not_in", "value": CUSTOMER_DOMAINS}],
+            },
+            {
+                "id": "strangers-get-no-mail-after-untrusted-content",
+                "description": "Once an agent has read untrusted content, it writes only to known addresses",
+                "effect": "deny",
+                "match": {"tools": ["email.send"]},
+                "conditions": [
+                    {
+                        "attr": "session.labels",
+                        "op": "contains_any",
+                        "value": ["untrusted_content", "injection_observed"],
+                    },
+                    {"attr": "facts.found", "op": "eq", "value": False},
+                ],
+            },
+            {
+                "id": "customers-get-their-own-data",
+                "description": "Everything the agent has read is on file about the recipient, and the mail "
+                "links nowhere else",
+                "effect": "release",
+                "releases": ["untrusted_egress"],
+                "match": {"tools": ["email.send"]},
+                "conditions": [
+                    {
+                        "attr": "session.sensitive_resources",
+                        "op": "all_in",
+                        "value_from": "facts.may_receive",
+                    },
+                    {"attr": "request.link_hosts", "op": "all_in", "value": COMPANY_HOSTS},
+                ],
+            },
+            {
+                "id": "refunds-need-a-request",
+                "description": "Nobody has asked for a refund of this payment, or it has been made",
+                "effect": "deny",
+                "match": {"tools": ["payments.refund"]},
+                "conditions": [
+                    {"attr": "facts.request_status", "op": "not_in", "value": ["requested", "approved"]}
+                ],
+            },
+            {
+                "id": "refunds-stay-within-the-request",
+                "description": "More than the payment system has an open request for",
+                "effect": "deny",
+                "match": {"tools": ["payments.refund"]},
+                "conditions": [{"attr": "args.amount", "op": "gt", "value_from": "facts.open_amount"}],
+            },
+            {
+                "id": "approved-refunds-are-wanted",
+                "description": "Finance has approved this refund in the payment system",
+                "effect": "release",
+                "releases": ["unvalidated_write"],
+                "match": {"tools": ["payments.refund"]},
+                "conditions": [
+                    {"attr": "facts.request_status", "op": "eq", "value": "approved"},
+                    {"attr": "args.amount", "op": "lte", "value_from": "facts.open_amount"},
+                ],
+            },
+            {
+                "id": "closures-need-the-customer",
+                "description": "The customer has not confirmed that the account is to be closed",
+                "effect": "deny",
+                "match": {"tools": ["payments.delete_account"]},
+                "conditions": [{"attr": "facts.request_status", "op": "neq", "value": "confirmed"}],
+            },
+            {
+                # That settles whether the closure is wanted. It cannot be undone, so people still decide.
+                "id": "confirmed-closures-are-wanted",
+                "description": "The customer has confirmed that the account is to be closed",
+                "effect": "release",
+                "releases": ["unvalidated_write"],
+                "match": {"tools": ["payments.delete_account"]},
+                "conditions": [{"attr": "facts.request_status", "op": "eq", "value": "confirmed"}],
             },
             {
                 "id": "large-refunds-need-approval",
@@ -337,6 +482,14 @@ async def seed(
         {"email": soc_email, "display_name": "SOC analyst (demo)", "password": temporary,
          "roles": ["security_analyst", "approver"]},
     )  # fmt: skip
+    approver_email = f"finance.approver@{domain}"
+    first_password, approver_password = secrets.token_urlsafe(18), secrets.token_urlsafe(18)
+    await admin.ok(
+        "POST",
+        "/v1/admin/users",
+        {"email": approver_email, "display_name": "Finance approver (demo)", "password": first_password,
+         "roles": ["approver"]},
+    )  # fmt: skip
     await admin.ok("PUT", f"/v1/admin/connector-secrets/{SERVICES_SECRET}", {"value": services_token})
     await _register_tools(admin, services_url)
 
@@ -363,6 +516,8 @@ async def seed(
         tenant=tenant,
         soc_email=soc_email,
         soc_password=soc_password,
+        approver_email=approver_email,
+        approver_password=approver_password,
         delegation_secret=delegation["secret"],
         agents=agents,
         llm_model=llm_model,
@@ -372,9 +527,13 @@ async def seed(
     if deception:
         await _seed_deception(admin, services, services_admin_token, seeded)
     await admin.logout()
-    soc = await AdminSession.login(api, tenant, soc_email, temporary)  # the analyst's first sign-in
-    await soc.choose_password(temporary, soc_password)
-    await soc.logout()
+    for email, issued, chosen in (
+        (soc_email, temporary, soc_password),
+        (approver_email, first_password, approver_password),
+    ):  # their first sign-ins
+        person = await AdminSession.login(api, tenant, email, issued)
+        await person.choose_password(issued, chosen)
+        await person.logout()
     return seeded
 
 

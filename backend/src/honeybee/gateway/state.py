@@ -10,13 +10,24 @@ from sqlalchemy import and_, distinct, exists, func, literal, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from honeybee.db.models import Agent, AgentExposure, AgentSession, Approval, Tenant, ToolCall, UsageDaily
+from honeybee.db.models import (
+    Agent,
+    AgentExposure,
+    AgentGrant,
+    AgentSession,
+    Approval,
+    ApprovalDecision,
+    Tenant,
+    ToolCall,
+    UsageDaily,
+)
 from honeybee.detection.anomaly import BehaviorSnapshot
 from honeybee.domain import ApprovalStatus, DataClassification, SessionLabel
-from honeybee.policy.facts import ApprovalFacts, CarriedFacts, SessionFacts
+from honeybee.policy.facts import UNLISTED, ApprovalFacts, CarriedFacts, GrantFacts, SessionFacts
 from honeybee.policy.flow import Exposure
 
 DEFAULT_SESSION = "__default__"
+MAX_SESSION_RESOURCES = 64
 
 # Transactions that need several of these locks take them in one order, so that concurrent requests
 # never wait for each other in a circle: the idempotency key, the operation (both advisory), the
@@ -40,7 +51,7 @@ async def load_agent(
 
 
 # ---------------------------------------------------------------------------------------
-# Sessions (ADR-0006): labels and max classification only ever grow.
+# Sessions (ADR-0006, ADR-0015): labels, max classification and the resources read only ever grow.
 # ---------------------------------------------------------------------------------------
 
 
@@ -61,6 +72,7 @@ async def lock_session(
             external_id=external_id,
             labels=[],
             max_classification="public",
+            resources={},
             tool_call_count=0,
             denied_count=0,
             created_at=now,
@@ -87,6 +99,7 @@ def session_facts(row: AgentSession, carried: CarriedFacts) -> SessionFacts:
         tool_call_count=row.tool_call_count,
         denied_count=row.denied_count,
         carried=carried,
+        resources={name: DataClassification(level) for name, level in (row.resources or {}).items()},
     )
 
 
@@ -119,10 +132,12 @@ async def take_in(
     *,
     labels: set[str] | frozenset[str] = frozenset(),
     classification: DataClassification | None = None,
+    resource: str | None = None,
     now: datetime,
 ) -> None:
-    """The agent takes in untrusted content (``labels``) or data of a classification: raise its
-    session's labels, which only ever grow, and note the time for its other sessions.
+    """The agent takes in untrusted content (``labels``) or data of a classification, of ``resource``
+    if it is known whose: raise its session's labels, which only ever grow, and note the time for its
+    other sessions.
 
     ``known`` is what the caller loaded in this request (:func:`load_agent`). Times are rounded up
     to the minute, so a busy agent writes its exposure at most once a minute for each kind, and
@@ -131,8 +146,10 @@ async def take_in(
     current = set(session.labels or [])
     if not labels <= current:
         session.labels = sorted(current | labels)
-    if classification is not None and classification > DataClassification(session.max_classification):
-        session.max_classification = classification.value
+    if classification is not None and classification > DataClassification.PUBLIC:
+        if classification > DataClassification(session.max_classification):
+            session.max_classification = classification.value
+        session.resources = _with_resource(session.resources or {}, resource, classification)
 
     seen = [(_LABEL_TIMES[name], known.labels.get(name)) for name in sorted(labels)]
     if classification in _READ_TIMES:
@@ -152,6 +169,27 @@ async def take_in(
     )
 
 
+def _with_resource(listed: dict[str, Any], resource: str | None, level: DataClassification) -> dict[str, Any]:
+    name = resource or UNLISTED
+    if name not in listed and len(listed) >= MAX_SESSION_RESOURCES:
+        name = UNLISTED
+    if name in listed and DataClassification(listed[name]) >= level:
+        return listed
+    return listed | {name: level.value}
+
+
+async def active_grants(tx: AsyncSession, agent_id: uuid.UUID, now: datetime) -> tuple[GrantFacts, ...]:
+    rows = await tx.execute(
+        select(AgentGrant).where(
+            AgentGrant.agent_id == agent_id, AgentGrant.revoked_at.is_(None), AgentGrant.expires_at > now
+        )
+    )
+    return tuple(
+        GrantFacts(id=str(g.id), tools=tuple(g.tools), resources=tuple(g.resources), expires_at=g.expires_at)
+        for g in rows.scalars()
+    )
+
+
 # ---------------------------------------------------------------------------------------
 # Approvals
 # ---------------------------------------------------------------------------------------
@@ -164,22 +202,41 @@ def effective_status(row: Approval, now: datetime) -> ApprovalStatus:
     return status
 
 
-def approval_facts(row: Approval, now: datetime) -> ApprovalFacts:
+async def approval_facts(tx: AsyncSession, row: Approval, now: datetime) -> ApprovalFacts:
+    """The approval as the policy engine sees it: how many people approved, and when the first did."""
+    approvers, first = (
+        await tx.execute(
+            select(func.count(), func.min(ApprovalDecision.decided_at)).where(
+                ApprovalDecision.approval_id == row.id, ApprovalDecision.decision == "approved"
+            )
+        )
+    ).one()
     return ApprovalFacts(
         id=str(row.id),
         operation_hash=row.operation_hash,
         status=effective_status(row, now),
         expires_at=row.expires_at,
         execute_before=row.execute_before,
-        decided_at=row.decided_at,
+        decided_at=first,
+        approvers=int(approvers),
+        facts_sha256=row.facts_sha256,
     )
 
 
 async def find_reusable_approval(
-    tx: AsyncSession, *, agent_id: uuid.UUID, operation_hash: str, now: datetime
-) -> Approval | None:
-    """A still-pending approval for the identical operation (idempotent re-submission)."""
-    return (
+    tx: AsyncSession,
+    *,
+    agent_id: uuid.UUID,
+    operation_hash: str,
+    facts_sha256: str | None,
+    approvers: int,
+    now: datetime,
+) -> tuple[Approval | None, uuid.UUID | None]:
+    """A still-pending approval for the identical operation (idempotent re-submission). One that shows
+    its approvers other records than there are now, or asks fewer people than the policy wants now,
+    would be refused in the end: it is cancelled, so that nobody decides about it, and its id is the
+    second value."""
+    pending = (
         await tx.execute(
             select(Approval)
             .where(
@@ -190,8 +247,15 @@ async def find_reusable_approval(
             )
             .order_by(Approval.requested_at.desc())
             .limit(1)
+            .with_for_update()  # a decision made at this moment wins
         )
     ).scalar_one_or_none()
+    if pending is None or (pending.facts_sha256 == facts_sha256 and pending.approvers_required >= approvers):
+        return pending, None
+    pending.status = ApprovalStatus.CANCELLED.value
+    pending.decided_at = now
+    pending.decision_note = "Replaced by a new request: its trusted records or the policy have changed."
+    return None, pending.id
 
 
 async def pending_count(tx: AsyncSession, *, agent_id: uuid.UUID, now: datetime) -> int:

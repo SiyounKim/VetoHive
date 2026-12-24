@@ -21,10 +21,12 @@ export function userContextToken(agentId: string, subject: string, roles: string
   return `${header}.${claims}.${signature}`;
 }
 
-/** Asks for a refund large enough to need approval; returns the approval id. */
-export async function requestRefundApproval(
+/** A payment call by the finance agent for a finance manager; returns the id of the approval it waits for. */
+async function requestApproval(
   request: APIRequestContext,
-  { amount, justification }: { amount: number; justification: string },
+  tool: string,
+  args: Record<string, unknown>,
+  justification: string,
 ): Promise<string> {
   const env = configured();
   const agent = env.agents["finance-bot"];
@@ -35,18 +37,28 @@ export async function requestRefundApproval(
       "X-Honeybee-User-Context": userContextToken(agent.id, "fm-1", ["finance_manager"]),
       "Idempotency-Key": randomUUID(), // the payment tools take no call without one
     },
-    data: {
-      tool: "payments.refund",
-      // The tool schema allows p-NNNN; a random id keeps each request a distinct operation.
-      arguments: { payment_id: `p-9${String(Math.floor(Math.random() * 1000)).padStart(3, "0")}`, amount },
-      justification,
-    },
+    data: { tool, arguments: args, justification },
   });
   const body = (await response.json()) as { approval?: { id: string } };
   if (response.status() !== 202 || !body.approval) {
     throw new Error(`expected 202 require_approval, got ${response.status()}: ${JSON.stringify(body)}`);
   }
   return body.approval.id;
+}
+
+/** A refund that the customer has requested (p-2001, up to 40) and finance has not approved yet. */
+export async function requestRefundApproval(
+  request: APIRequestContext,
+  { justification }: { justification: string },
+): Promise<{ id: string; amount: number }> {
+  const amount = (100 + Math.floor(Math.random() * 3800)) / 100; // a random amount keeps each request a distinct operation
+  const id = await requestApproval(request, "payments.refund", { payment_id: "p-2001", amount }, justification);
+  return { id, amount };
+}
+
+/** Closing an account whose customer has confirmed it (a-3003, which the demo run leaves alone): takes two people. */
+export function requestClosureApproval(request: APIRequestContext): Promise<string> {
+  return requestApproval(request, "payments.delete_account", { account_id: "a-3003" }, "The customer is leaving");
 }
 
 /** Sends a mail that the demo's mail service sends and then answers with an error; returns the call's id. */

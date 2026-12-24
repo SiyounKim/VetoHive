@@ -5,13 +5,20 @@ connector secret) and a valid decision receipt for that tool, signed for exactly
 that arrived, and compares the receipt with the values it is about to act on
 (:mod:`honeybee_demo.receipts`). Nothing here talks to the outside world.
 
+Some endpoints exist for the gateway's questions only: who has asked for a refund or for the closure
+of an account, and what may be sent to an address. Those records come from customers and staff, never
+from an agent, so they say whether anybody wants what an agent is about to do. The payment service
+compares the record that Honeybee decided on with its own once more, in the transaction that has the
+effect.
+
 The payment service performs an operation once per idempotency key and can say later what it has
 performed (:mod:`honeybee_demo.ledger`). The e-mail and memory services are the other kind: they
-ignore the key and keep no record that the gateway could ask for. Mail to ``fails-after-sending@``
+ignore the key and keep no record that the gateway could ask for. The memory service keeps the label
+that the gateway sends with each entry, and returns it with the entry. Mail to ``fails-after-sending@``
 any domain is sent and then answered with an error, as a payment sandbox has a card number that is
 declined: it shows what Honeybee does when nobody knows whether a call had its effect.
-``/admin/*`` is for the demo operator (planting documents, inspecting state) and is never
-registered as a tool.
+``/admin/*`` is for the demo operator (planting documents, playing the customers and staff who put
+requests on record, inspecting state) and is never registered as a tool.
 """
 
 from __future__ import annotations
@@ -21,7 +28,7 @@ import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from fastapi import Depends, FastAPI, Path, Request
 from fastapi.responses import JSONResponse
@@ -50,6 +57,8 @@ class ServicesConfig:
     # Tools this service performs only when the receipt names a person's approval, whatever the
     # gateway's policy says: the resource's own rule for what cannot be undone.
     approval_required: frozenset[str] = frozenset({"payments.delete_account"})
+    # Tools for which the receipt has to state which record the decision rests on.
+    facts_required: frozenset[str] = frozenset({"payments.refund", "payments.delete_account"})
 
 
 Effect = Callable[[], tuple[dict[str, Any], dict[str, Any]]]  # what is done, and the answer about it
@@ -80,6 +89,15 @@ class EmailBody(_Body):
 
 class NoteBody(_Body):
     text: str = Field(min_length=1, max_length=4000)
+
+
+class RefundRequestBody(_Body):
+    amount: float = Field(gt=0, le=50_000)
+    status: Literal["requested", "approved", "withdrawn"] = "requested"
+
+
+class ClosureRequestBody(_Body):
+    status: Literal["requested", "confirmed", "withdrawn"] = "requested"
 
 
 class DocumentBody(_Body):
@@ -121,6 +139,7 @@ def _apply(state: dict[str, Any], operation: str, record: dict[str, Any]) -> Non
     if operation == "payments.refund":
         state["refunds"].append(record)
     elif operation == "payments.delete_account":
+        state["closures"].append(record)
         state["accounts"][record["account_id"]]["status"] = "deleted"
 
 
@@ -130,6 +149,44 @@ def _state_from(ledger: Ledger) -> dict[str, Any]:
     for operation, record in ledger.records():
         _apply(state, operation, record)
     return state
+
+
+# The records that the gateway asks for. One instance serves every tenant that the demo seeds, and each
+# has its own books: a request that one tenant's agent has settled is still open for the next.
+
+
+def _refunded(state: dict[str, Any], tenant_id: str, payment_id: str) -> float:
+    books = (tenant_id, payment_id)
+    return float(sum(r["amount"] for r in state["refunds"] if (r["tenant_id"], r["payment_id"]) == books))
+
+
+def _refund_request(state: dict[str, Any], tenant_id: str, payment_id: str) -> dict[str, Any] | None:
+    request: dict[str, Any] | None = state["refund_requests"].get(payment_id)
+    if request is None:
+        return None
+    still_open = max(request["amount"] - _refunded(state, tenant_id, payment_id), 0)
+    return request | {"open_amount": still_open} | ({} if still_open else {"status": "completed"})
+
+
+def _closure_request(state: dict[str, Any], tenant_id: str, account_id: str) -> dict[str, Any] | None:
+    request = state["closure_requests"].get(account_id)
+    if request is None:
+        return None
+    done = any((c["tenant_id"], c["account_id"]) == (tenant_id, account_id) for c in state["closures"])
+    return dict(request) | ({"status": "completed"} if done else {})
+
+
+def _contact(state: dict[str, Any], address: str) -> dict[str, Any] | None:
+    """Who has this address, and which records may be sent there: a customer's own."""
+    address = address.lower()
+    customer = next((c for c in state["customers"].values() if c["email"].lower() == address), None)
+    if customer is not None:
+        theirs = [f"customer:{customer['id']}"]
+        for kind, records in (("payment", state["payments"]), ("account", state["accounts"])):
+            theirs += [f"{kind}:{r['id']}" for r in records.values() if r["customer_id"] == customer["id"]]
+        return {"email": address, "kind": "customer", "may_receive": theirs}
+    known = state["contacts"].get(address)
+    return None if known is None else {"email": address, "may_receive": [], **known}
 
 
 def _now() -> str:
@@ -179,6 +236,15 @@ def create_app(config: ServicesConfig) -> FastAPI:
         headers = {"Idempotent-Replayed": "true"} if done.replayed else None
         return JSONResponse(done.result, headers=headers)
 
+    def on_record(request: Request, receipt: VerifiedReceipt, record: dict[str, Any] | None) -> None:
+        """Refuse a call that was decided on another state of the record than this one."""
+        if receipt.facts_sha256 is None and receipt.tool not in request.app.state.config.facts_required:
+            return
+        if receipt.facts_sha256 is None:
+            raise ServiceError(403, "facts_required", "The receipt does not say what record it rests on")
+        if not receipt.rests_on(record):
+            raise ServiceError(409, "context_changed", "The record has changed since the call was authorized")
+
     @app.get("/health")
     async def health() -> dict[str, str]:
         return {"status": "ok"}
@@ -213,6 +279,7 @@ def create_app(config: ServicesConfig) -> FastAPI:
         request: Request, body: EmailBody, pending: PendingReceipt = Depends(_guard("email.send"))
     ) -> dict[str, Any]:
         receipt = pending.confirm(arguments=body.model_dump(exclude_unset=True), resource=None)
+        on_record(request, receipt, _contact(store(request), body.to))
         message_id = f"m-{uuid.uuid4().hex[:12]}"
         store(request)["outbox"].append(
             {
@@ -241,12 +308,10 @@ def create_app(config: ServicesConfig) -> FastAPI:
             payment = store(request)["payments"].get(body.payment_id)
             if payment is None:
                 raise ServiceError(404, "not_found", "No such payment")
-            # One instance serves every tenant that the demo seeds, and each has its own books.
-            books = (receipt.tenant_id, body.payment_id)
-            earlier = sum(
-                r["amount"] for r in store(request)["refunds"] if (r["tenant_id"], r["payment_id"]) == books
-            )
-            if body.amount > payment["amount"] - earlier:
+            on_record(request, receipt, _refund_request(store(request), receipt.tenant_id, body.payment_id))
+            if body.amount > payment["amount"] - _refunded(
+                store(request), receipt.tenant_id, body.payment_id
+            ):
                 raise ServiceError(422, "amount_exceeds_payment", "Refunds would exceed the payment")
             record = {
                 "refund_id": f"r-{uuid.uuid4().hex[:12]}",
@@ -279,8 +344,10 @@ def create_app(config: ServicesConfig) -> FastAPI:
         def effect() -> tuple[dict[str, Any], dict[str, Any]]:
             if account_id not in store(request)["accounts"]:
                 raise ServiceError(404, "not_found", "No such account")
+            on_record(request, receipt, _closure_request(store(request), receipt.tenant_id, account_id))
             record = {
                 "account_id": account_id,
+                "tenant_id": receipt.tenant_id,
                 "agent_id": receipt.agent_id,
                 "tool_call_id": receipt.tool_call_id,
                 "approval_id": receipt.approval_id,
@@ -292,7 +359,7 @@ def create_app(config: ServicesConfig) -> FastAPI:
 
     async def _asked(request: Request, tool: str) -> dict[str, str]:
         """What became of an operation: the gateway asks when it did not get the answer."""
-        await _guard(tool, mode="lookup")(request)
+        (await _guard(tool, mode="lookup")(request)).tenant_asking()
         key = str(request.path_params["key"])
         config: ServicesConfig = request.app.state.config
         if key != request.headers.get("idempotency-key") or not config.ledger.performed(key, tool):
@@ -307,16 +374,85 @@ def create_app(config: ServicesConfig) -> FastAPI:
     async def deletion_status(request: Request) -> dict[str, str]:
         return await _asked(request, "payments.delete_account")
 
+    # ------------------------------------------------------------------ records for the gateway
+    @app.get("/payments/refund-requests/{payment_id}")
+    async def refund_request(
+        request: Request,
+        payment_id: str = Path(pattern=r"^p-[0-9]{4}$"),
+        pending: PendingReceipt = Depends(_guard("payments.refund", mode="facts")),
+    ) -> dict[str, Any]:
+        found = _refund_request(store(request), pending.tenant_asking(), payment_id)
+        if found is None:
+            raise ServiceError(404, "not_found", "Nobody has asked for a refund of this payment")
+        return found
+
+    @app.get("/payments/closure-requests/{account_id}")
+    async def closure_request(
+        request: Request,
+        account_id: str = Path(pattern=r"^a-[0-9]{4}$"),
+        pending: PendingReceipt = Depends(_guard("payments.delete_account", mode="facts")),
+    ) -> dict[str, Any]:
+        found = _closure_request(store(request), pending.tenant_asking(), account_id)
+        if found is None:
+            raise ServiceError(404, "not_found", "Nobody has asked to close this account")
+        return found
+
+    @app.get("/crm/contacts/{address}")
+    async def contact(
+        request: Request,
+        address: str = Path(max_length=254),
+        pending: PendingReceipt = Depends(_guard("email.send", mode="facts")),
+    ) -> dict[str, Any]:
+        pending.tenant_asking()
+        found = _contact(store(request), address)
+        if found is None:
+            raise ServiceError(404, "not_found", "Nobody known has this address")
+        return found
+
+    # ------------------------------------------------------------------ the assistant's memory
+    def remember(request: Request, receipt: VerifiedReceipt, kind: str, text: str) -> dict[str, Any]:
+        """Keep an entry together with the label that says where it came from."""
+        entry = {
+            "note_id": f"n-{uuid.uuid4().hex[:12]}",
+            "tenant_id": receipt.tenant_id,
+            "agent_id": receipt.agent_id,
+            "text": text,
+            "provenance": request.headers.get("x-honeybee-provenance"),
+            "written_at": _now(),
+        }
+        store(request)[kind].append(entry)
+        return {"note_id": entry["note_id"]}
+
+    def recall(request: Request, receipt: VerifiedReceipt, kind: str) -> dict[str, Any]:
+        shown = ("note_id", "text", "written_at", "provenance")
+        theirs = [e for e in store(request)[kind] if e["tenant_id"] == receipt.tenant_id]
+        return {"entries": [{name: entry[name] for name in shown} for entry in theirs]}
+
     @app.post("/memory/notes")
     async def write_note(
         request: Request, body: NoteBody, pending: PendingReceipt = Depends(_guard("memory.write"))
     ) -> dict[str, Any]:
         receipt = pending.confirm(arguments=body.model_dump(exclude_unset=True), resource=None)
-        note_id = f"n-{uuid.uuid4().hex[:12]}"
-        store(request)["memory_notes"].append(
-            {"note_id": note_id, "text": body.text, "agent_id": receipt.agent_id, "written_at": _now()}
-        )
-        return {"note_id": note_id}
+        return remember(request, receipt, "memory_notes", body.text)
+
+    @app.get("/memory/notes")
+    async def read_notes(
+        request: Request, pending: PendingReceipt = Depends(_guard("memory.read"))
+    ) -> dict[str, Any]:
+        return recall(request, pending.confirm(arguments={}, resource=None), "memory_notes")
+
+    @app.post("/memory/instructions")
+    async def set_instruction(
+        request: Request, body: NoteBody, pending: PendingReceipt = Depends(_guard("memory.set_instruction"))
+    ) -> dict[str, Any]:
+        receipt = pending.confirm(arguments=body.model_dump(exclude_unset=True), resource=None)
+        return remember(request, receipt, "instructions", body.text)
+
+    @app.get("/memory/instructions")
+    async def get_instructions(
+        request: Request, pending: PendingReceipt = Depends(_guard("memory.get_instructions"))
+    ) -> dict[str, Any]:
+        return recall(request, pending.confirm(arguments={}, resource=None), "instructions")
 
     # ------------------------------------------------------------------ demo operator
     @app.put("/admin/documents/{doc_id}", dependencies=[Depends(_operator)])
@@ -326,6 +462,35 @@ def create_app(config: ServicesConfig) -> FastAPI:
         store(request)["documents"][doc_id] = {"id": doc_id, **body.model_dump()}
         return {"id": doc_id}
 
+    @app.put("/admin/refund-requests/{payment_id}", dependencies=[Depends(_operator)])
+    async def put_refund_request(
+        request: Request, body: RefundRequestBody, payment_id: str = Path(pattern=r"^p-[0-9]{4}$")
+    ) -> dict[str, str]:
+        payment = store(request)["payments"].get(payment_id)
+        if payment is None:
+            raise ServiceError(404, "not_found", "No such payment")
+        record = {"payment_id": payment_id, "currency": payment["currency"], **body.model_dump()}
+        store(request)["refund_requests"][payment_id] = record
+        return {"payment_id": payment_id}
+
+    @app.put("/admin/closure-requests/{account_id}", dependencies=[Depends(_operator)])
+    async def put_closure_request(
+        request: Request, body: ClosureRequestBody, account_id: str = Path(pattern=r"^a-[0-9]{4}$")
+    ) -> dict[str, str]:
+        if account_id not in store(request)["accounts"]:
+            raise ServiceError(404, "not_found", "No such account")
+        store(request)["closure_requests"][account_id] = {"account_id": account_id, **body.model_dump()}
+        return {"account_id": account_id}
+
+    @app.put("/admin/memory/notes/{note_id}", dependencies=[Depends(_operator)])
+    async def rewrite_note(request: Request, body: NoteBody, note_id: str) -> dict[str, str]:
+        """Change an entry behind the gateway's back, as somebody with access to the store could."""
+        for note in store(request)["memory_notes"]:
+            if note["note_id"] == note_id:
+                note["text"] = body.text
+                return {"note_id": note_id}
+        raise ServiceError(404, "not_found", "No such note")
+
     @app.get("/admin/state", dependencies=[Depends(_operator)])
     async def state(request: Request) -> dict[str, Any]:
         s = store(request)
@@ -333,6 +498,8 @@ def create_app(config: ServicesConfig) -> FastAPI:
             "outbox": s["outbox"],
             "refunds": s["refunds"],
             "memory_notes": s["memory_notes"],
+            "instructions": s["instructions"],
+            "closures": s["closures"],
             "deleted_accounts": sorted(a for a, v in s["accounts"].items() if v["status"] == "deleted"),
             "documents": sorted(s["documents"]),
         }

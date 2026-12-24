@@ -47,11 +47,13 @@ from honeybee.domain import (
     Decision,
     Severity,
     SideEffect,
-    TenantStatus,
 )
 from honeybee.events import EventContext, events_from_findings, make_event, store
 from honeybee.gateway.connectors import ConnectorConfigError, public_connector_view, validate_connector
-from honeybee.gateway.service import tool_facts
+from honeybee.gateway.links import hosts_in
+from honeybee.gateway.provenance import validate_memory
+from honeybee.gateway.service import policy_input
+from honeybee.gateway.state import active_grants
 from honeybee.gateway.toolschema import (
     ToolDefinitionError,
     check_identity_arguments,
@@ -61,15 +63,13 @@ from honeybee.gateway.toolschema import (
     render_resource,
     validate_arguments,
 )
+from honeybee.gateway.trusted import arguments_of, validate_facts
 from honeybee.policy.document import Capability, PolicyDocument
 from honeybee.policy.engine import CompiledPolicy, evaluate
 from honeybee.policy.facts import (
-    AgentFacts,
-    GrantFacts,
-    PolicyInput,
     RiskFacts,
     SessionFacts,
-    TenantFacts,
+    TrustedFacts,
     UserFacts,
 )
 from honeybee.retention import RetentionWindows
@@ -939,6 +939,9 @@ def _tool_view(t: Tool) -> dict[str, Any]:
         "requires_idempotency_key": t.requires_idempotency_key,
         "duplicate_protection": t.duplicate_protection,
         "identity_arguments": list(t.identity_arguments or []),
+        "facts": t.facts or {},
+        "privileged": t.privileged,
+        "memory": t.memory or {},
         "enabled": t.enabled,
         "is_decoy": t.is_decoy,
         "definition_hash": t.definition_hash,
@@ -965,6 +968,9 @@ class ToolBody(_In):
     requires_idempotency_key: bool = False
     duplicate_protection: bool = True
     identity_arguments: list[str] = Field(default_factory=list, max_length=20)
+    facts: dict[str, Any] = Field(default_factory=dict)  # honeybee.gateway.trusted
+    privileged: bool = False
+    memory: dict[str, Any] = Field(default_factory=dict)  # honeybee.gateway.provenance
     enabled: bool = True
     is_decoy: bool = False
     acknowledge_description_findings: bool = False
@@ -986,6 +992,9 @@ class ToolPatch(_In):
     requires_idempotency_key: bool | None = None
     duplicate_protection: bool | None = None
     identity_arguments: list[str] | None = Field(default=None, max_length=20)
+    facts: dict[str, Any] | None = None
+    privileged: bool | None = None
+    memory: dict[str, Any] | None = None
     enabled: bool | None = None
     acknowledge_description_findings: bool = False
 
@@ -996,6 +1005,13 @@ def _check_tool_definition(defn: dict[str, Any]) -> None:
         check_resource_template(defn.get("resource_template"), defn["input_schema"])
         check_identity_arguments(defn["identity_arguments"], defn["input_schema"])
         validate_connector(defn.get("connector") or {}, set(defn["input_schema"].get("properties", {})))
+        validate_facts(defn["facts"], defn["input_schema"])
+        validate_memory(
+            defn["memory"],
+            category=defn["category"],
+            execution_mode=defn["execution_mode"],
+            schema=defn["input_schema"],
+        )
     except (ToolDefinitionError, ConnectorConfigError) as exc:
         raise ApiError(422, "invalid_tool_definition", str(exc)) from exc
     for d in defn.get("egress_allowed_domains") or []:
@@ -1087,7 +1103,7 @@ async def update_tool(
                 "name", "description", "input_schema", "side_effect", "data_classification", "egress",
                 "ingests_untrusted", "category", "required_user_permission", "resource_template",
                 "execution_mode", "connector", "egress_allowed_domains", "requires_idempotency_key",
-                "duplicate_protection", "identity_arguments",
+                "duplicate_protection", "identity_arguments", "facts", "privileged", "memory",
             )
         }  # fmt: skip
         updates = body.model_dump(
@@ -1290,6 +1306,11 @@ class SimulateBody(_In):
     user_roles: list[str] = Field(default_factory=list, max_length=20)
     session_labels: list[str] = Field(default_factory=list, max_length=10)
     session_max_classification: DataClassification = DataClassification.PUBLIC
+    # Whose data the session has read, each with its classification: {"customer:c-1": "confidential"}
+    session_resources: dict[str, DataClassification] = Field(default_factory=dict, max_length=64)
+    # What the tool's trusted records would say, by the names of its facts. Nothing is looked up:
+    # without them, the call is judged as if the records could not be read.
+    facts: dict[str, Any] | None = Field(default=None, max_length=64)
     risk_level: Severity = Severity.INFO
     risk_categories: list[str] = Field(default_factory=list, max_length=20)
 
@@ -1316,19 +1337,7 @@ async def simulate(
         tenant = await tx.get(Tenant, p.tenant_id)
         agent = await _agent_or_404(tx, body.agent_id)
         tool = (await tx.execute(select(Tool).where(Tool.name == body.tool))).scalar_one_or_none()
-        grants = (
-            (
-                await tx.execute(
-                    select(AgentGrant).where(
-                        AgentGrant.agent_id == agent.id,
-                        AgentGrant.revoked_at.is_(None),
-                        AgentGrant.expires_at > now,
-                    )
-                )
-            )
-            .scalars()
-            .all()
-        )
+        grants = await active_grants(tx, agent.id, now)
     assert tenant is not None
     argument_errors: list[str] = []
     resource = body.resource
@@ -1338,40 +1347,30 @@ async def simulate(
             resource, problem = render_resource(tool.resource_template, body.arguments)
             if problem:
                 argument_errors.append(problem)
-    inp = PolicyInput(
-        tenant=TenantFacts(
-            id=str(tenant.id), status=TenantStatus(tenant.status), kill_switch=tenant.kill_switch
-        ),
-        agent=AgentFacts(
-            id=str(agent.id),
-            slug=agent.slug,
-            status=AgentStatus(agent.status),
-            roles=frozenset(agent.roles or []),
-            environment=agent.environment,
-            restricted_mode=agent.restricted_mode,
-            requires_user_context=agent.requires_user_context,
-        ),
-        tool=tool_facts(tool) if tool else None,
-        tool_name=body.tool,
-        args=body.arguments,
-        operation_hash="simulation",
+    inp = policy_input(
+        tenant,
+        agent,
+        tool,
+        body.tool,
+        body.arguments,
+        op_hash="simulation",
         now=now,
         resource=resource,
-        argument_errors=tuple(argument_errors),
+        errors=argument_errors,
         user=UserFacts(subject=body.user_subject, roles=frozenset(body.user_roles))
         if body.user_subject
         else None,
-        grants=tuple(
-            GrantFacts(
-                id=str(g.id), tools=tuple(g.tools), resources=tuple(g.resources), expires_at=g.expires_at
-            )
-            for g in grants
-        ),
+        user_error=None,
+        grants=grants,
         session=SessionFacts(
-            labels=frozenset(body.session_labels), max_classification=body.session_max_classification
+            labels=frozenset(body.session_labels),
+            max_classification=max([body.session_max_classification, *body.session_resources.values()]),
+            resources=body.session_resources,
         ),
         risk=RiskFacts(score=0.0, level=body.risk_level, categories=frozenset(body.risk_categories)),
         has_idempotency_key=True,  # what is simulated is the policy, for a well-formed first call
+        facts=None if body.facts is None else TrustedFacts(body.facts, sha256="simulation"),
+        link_hosts=hosts_in(body.arguments, arguments_of(tool.facts) if tool else frozenset()),
     )
     result = evaluate(inp, policy)
     return result.as_dict() | {"simulated": True, "would_execute": result.decision == Decision.ALLOW}

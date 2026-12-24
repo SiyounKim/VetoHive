@@ -9,13 +9,17 @@ evaluation; escalations to REQUIRE_APPROVAL accumulate:
 1. **tool**: registered, enabled, not a decoy, arguments valid
 2. **capability**: deny by default; agent roles or an unexpired grant must cover (tool, resource)
 3. **delegation**: confused-deputy check; the delegated user must hold the tool's permission
-4. **rules**: ABAC guardrails, deny-overrides, tri-state conditions (fail-closed)
+4. **context and rules**: a tool whose decision depends on trusted records is denied while they cannot
+   be read; ABAC guardrails over arguments, records and the rest, deny-overrides, tri-state
+   conditions (fail-closed)
 5. **operation / risk / flow**: no operation twice (a missing idempotency key, an earlier call of
    the same operation), monotonic risk escalation, incomplete inspection (a failed detector) for
-   side effects and egress, information-flow rule (egress and memory writes after untrusted
-   content, in this session or recently in another), irreversible operations, restricted mode
-6. **approval**: a valid approval bound to this exact operation hash satisfies
-   REQUIRE_APPROVAL. It can never override DENY.
+   side effects and egress, information-flow rule (egress, memory writes and privileged writes
+   after untrusted content, in this session or recently in another), sensitive writes that no
+   trusted record confirms, irreversible operations, restricted mode. A ``release`` rule lifts the
+   holds it names, of the two kinds that a trusted record can answer
+6. **approval**: a valid approval by enough people, bound to this exact operation hash and to the
+   trusted records they were shown, satisfies REQUIRE_APPROVAL. It can never override DENY.
 
 The model may *recommend*; only this function decides.
 """
@@ -25,6 +29,7 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
+from functools import cached_property
 from typing import Any
 
 from honeybee.domain import (
@@ -51,6 +56,7 @@ class Reason:
     message: str
     effect: Decision
     rule_id: str | None = None
+    approvers: int = 1  # how many people have to approve, for effect REQUIRE_APPROVAL
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -59,6 +65,7 @@ class Reason:
             "message": self.message,
             "effect": self.effect.value,
             "rule_id": self.rule_id,
+            "approvers": self.approvers,
         }
 
 
@@ -109,6 +116,11 @@ class DecisionResult:
     def reason_codes(self) -> list[str]:
         return [r.code for r in self.reasons]
 
+    @property
+    def approvers_required(self) -> int:
+        """How many different people have to approve before the call may run."""
+        return max((r.approvers for r in self.reasons if r.effect == Decision.REQUIRE_APPROVAL), default=1)
+
     def as_dict(self) -> dict[str, Any]:
         return {
             "decision": self.decision.value,
@@ -131,13 +143,30 @@ class CompiledPolicy:
     def compile(cls, document: PolicyDocument, version: int | None = None) -> CompiledPolicy:
         return cls(document=document, version=version, content_hash=document.content_hash())
 
+    @cached_property
+    def attributes(self) -> frozenset[str]:
+        """What the rules' conditions look at: an attribute that costs something is found out only
+        when it is among them."""
+        conditions = [c for rule in self.document.rules for c in rule.conditions]
+        return frozenset(path for c in conditions for path in (c.attr, c.value_from) if path)
+
 
 # --------------------------------------------------------------------------------------
 
 
-def build_context(inp: PolicyInput) -> dict[str, Any]:
+def _sensitive_resources(inp: PolicyInput, minimum: DataClassification) -> frozenset[str]:
+    """Whose sensitive data an egress by this call could carry: what counts for the session, and
+    what the tool itself handles."""
+    names = inp.session.sensitive_resources(minimum)
+    if inp.tool is not None and _read_classification(inp.tool) >= minimum:
+        names |= {inp.resource or inp.tool.data_name}
+    return names
+
+
+def build_context(inp: PolicyInput, settings: PolicySettings | None = None) -> dict[str, Any]:
     """Attribute namespace visible to rule conditions."""
     tool = inp.tool
+    minimum = (settings or PolicySettings()).untrusted_egress_min_classification
     return {
         "agent": {
             "id": inp.agent.id,
@@ -169,6 +198,7 @@ def build_context(inp: PolicyInput) -> dict[str, Any]:
         "session": {
             "labels": sorted(inp.session.effective_labels),
             "max_classification": inp.session.effective_classification.value,
+            "sensitive_resources": sorted(_sensitive_resources(inp, minimum)),
             "tool_call_count": inp.session.tool_call_count,
             "denied_count": inp.session.denied_count,
         },
@@ -181,7 +211,9 @@ def build_context(inp: PolicyInput) -> dict[str, Any]:
             "hour_utc": inp.now.hour,
             "weekday": inp.now.isoweekday(),
             "source_ip": inp.source_ip,
+            "link_hosts": None if inp.link_hosts is None else sorted(inp.link_hosts),
         },
+        "facts": None if inp.facts is None else dict(inp.facts.values),
     }
 
 
@@ -260,12 +292,46 @@ def _untrusted_flows(
                 f"{'in the same session' if here else elsewhere} (information-flow rule)"
             )
             yield "untrusted_egress", settings.untrusted_egress_action, message
-    if tool.category == ToolCategory.MEMORY_WRITE and settings.untrusted_memory_write_action != "allow":
+    where = "in the same session" if own_taint else elsewhere
+    if is_privileged_write(tool):
         message = (
-            f"Memory write after untrusted content {'in the same session' if own_taint else elsewhere} "
-            "(information-flow rule): later sessions would read it"
+            f"Write to a privileged target after untrusted content {where} (information-flow rule): "
+            "it would be trusted or followed later"
         )
-        yield "untrusted_memory_write", settings.untrusted_memory_write_action, message
+        yield "untrusted_privileged_write", settings.untrusted_privileged_write_action, message
+    elif tool.category == ToolCategory.MEMORY_WRITE and settings.untrusted_memory_write_action != "allow":
+        action: str = settings.untrusted_memory_write_action
+        if action == "label":
+            if tool.keeps_provenance:  # the entry says that it is untrusted, to every later reader
+                return
+            action = "require_approval"
+        message = (
+            f"Memory write after untrusted content {where} (information-flow rule): "
+            "later sessions would read it"
+        )
+        yield "untrusted_memory_write", action, message
+
+
+def is_privileged_write(tool: ToolFacts) -> bool:
+    """A write whose effect is trusted or followed later. Identity systems always are such targets."""
+    privileged = tool.privileged or tool.category == ToolCategory.IDENTITY
+    return privileged and tool.side_effect >= SideEffect.WRITE
+
+
+def _unvalidated_write(tool: ToolFacts, settings: PolicySettings) -> tuple[str, str, str] | None:
+    """A sensitive write is held until something other than the agent says that it is wanted: a
+    trusted record that a ``release`` rule compares it with, or a person (ADR-0015)."""
+    if (
+        settings.unvalidated_write_action == "allow"
+        or tool.side_effect < SideEffect.WRITE
+        or tool.data_classification < settings.unvalidated_write_min_classification
+    ):
+        return None
+    message = (
+        f"Write to a system with {tool.data_classification.value} data that no trusted record confirms: "
+        "the agent's permission alone does not show that anybody wants it"
+    )
+    return "unvalidated_write", settings.unvalidated_write_action, message
 
 
 def _duplicates(inp: PolicyInput, settings: PolicySettings) -> Reason | None:
@@ -285,8 +351,9 @@ def _duplicates(inp: PolicyInput, settings: PolicySettings) -> Reason | None:
     return Reason("operation", "duplicate_operation", message, effect)
 
 
-def _approval_state(inp: PolicyInput) -> tuple[str, str] | None:
-    """Return (code, message) describing why the presented approval is unusable, or None if valid."""
+def _approval_state(inp: PolicyInput, approvers: int) -> tuple[str, str] | None:
+    """Return (code, message) describing why the presented approval is unusable, or None if valid.
+    ``approvers``: how many people the policy wants now, whatever it wanted when they were asked."""
     a = inp.approval
     assert a is not None
     if a.operation_hash != inp.operation_hash:
@@ -304,12 +371,24 @@ def _approval_state(inp: PolicyInput) -> tuple[str, str] | None:
     if inp.earlier_call is not None and (a.decided_at is None or a.decided_at <= inp.earlier_call.at):
         # Another call carried it out in the meantime: whoever approved this one could not know that.
         return "approval_outdated", "This operation has been carried out since the approval was granted"
+    if inp.facts is not None and a.facts_sha256 != inp.facts.sha256:
+        return "approval_context_changed", "The records it depends on have changed since the approval"
+    if a.approvers < approvers:
+        return "approval_insufficient", f"This operation needs the approval of {approvers} people"
     return None
 
 
 def evaluate(inp: PolicyInput, policy: CompiledPolicy) -> DecisionResult:
+    entitled = entitlement(inp, policy)
+    if isinstance(entitled, DecisionResult):
+        return entitled
+    return _authorize(inp, policy, entitled)
+
+
+def entitlement(inp: PolicyInput, policy: CompiledPolicy) -> DecisionResult | str:
+    """Layers 0 to 3: the denial, or the source of the capability the agent holds for this call. The
+    gateway asks this first, so that nobody can make it look up records for a call they may not make."""
     doc = policy.document
-    settings = doc.settings
 
     # ---- Layer 0: identity -------------------------------------------------------------
     if inp.tenant.status != TenantStatus.ACTIVE:
@@ -372,19 +451,35 @@ def evaluate(inp: PolicyInput, policy: CompiledPolicy) -> DecisionResult:
             policy,
             capability_source=capability,
         )
+    return capability
 
-    # ---- Layer 4: rules (deny-overrides, fail-closed tri-state) ------------------------
-    ctx = build_context(inp)
+
+def _authorize(inp: PolicyInput, policy: CompiledPolicy, capability: str) -> DecisionResult:
+    """Layers 4 to 6, for an agent that holds a capability for the call."""
+    doc, settings, tool = policy.document, policy.document.settings, inp.tool
+    assert tool is not None
+
+    # ---- Layer 4: trusted records, then rules (deny-overrides, fail-closed tri-state) ---
+    if tool.needs_facts and inp.facts is None:
+        return _deny(
+            "context",
+            "facts_unavailable",
+            "The records this decision depends on could not be read",
+            policy,
+            capability_source=capability,
+        )
+    ctx = build_context(inp, settings)
     matched: list[str] = []
     approvals: list[Reason] = []
+    released: dict[str, str] = {}  # hold -> the rule that lifts it
     obligations = ObligationSet(quarantine_output_at=settings.quarantine_output_at)
     deny_reasons: list[Reason] = []
     for rule in doc.rules:
         if not _rule_matches(rule, inp):
             continue
         truth = evaluate_all(rule.conditions, ctx)
-        # Fail-closed: restrictive rules apply on TRUE *or* INDETERMINATE; allow rules on TRUE only.
-        applies = truth is Tri.TRUE if rule.effect == "allow" else truth is not Tri.FALSE
+        # Fail-closed: restrictive rules apply on TRUE *or* INDETERMINATE; the others on TRUE only.
+        applies = truth is Tri.TRUE if rule.effect in ("allow", "release") else truth is not Tri.FALSE
         if not applies:
             continue
         matched.append(rule.id)
@@ -394,8 +489,18 @@ def evaluate(inp: PolicyInput, policy: CompiledPolicy) -> DecisionResult:
             deny_reasons.append(Reason("rule", "policy_rule_deny", message, Decision.DENY, rule.id))
         elif rule.effect == "require_approval":
             approvals.append(
-                Reason("rule", "policy_rule_approval", message, Decision.REQUIRE_APPROVAL, rule.id)
+                Reason(
+                    "rule",
+                    "policy_rule_approval",
+                    message,
+                    Decision.REQUIRE_APPROVAL,
+                    rule.id,
+                    rule.approvers,
+                )
             )
+        elif rule.effect == "release":
+            for hold in rule.releases:
+                released.setdefault(hold, rule.id)
         if rule.obligations is not None:
             obligations = obligations.merge(rule.obligations)
     if deny_reasons:
@@ -464,20 +569,41 @@ def evaluate(inp: PolicyInput, policy: CompiledPolicy) -> DecisionResult:
             )
         approvals.append(Reason("risk", "inspection_incomplete", message, Decision.REQUIRE_APPROVAL))
 
-    for code, action, message in _untrusted_flows(inp, tool, settings):
+    holds = [("flow", *flow) for flow in _untrusted_flows(inp, tool, settings)]
+    unvalidated = _unvalidated_write(tool, settings)
+    if unvalidated is not None:
+        holds.append(("context", *unvalidated))
+    lifted: list[Reason] = []
+    for layer, code, action, message in holds:
+        if code in released:
+            note = f"Trusted records confirm it (rule {released[code]}). Otherwise held: {message}"
+            lifted.append(Reason(layer, f"{code}_released", note, Decision.ALLOW, released[code]))
+            continue
         if action == "deny":
             return DecisionResult(
                 decision=Decision.DENY,
-                reasons=(Reason("flow", code, message, Decision.DENY),),
+                reasons=(Reason(layer, code, message, Decision.DENY),),
                 matched_rules=tuple(matched),
                 capability_source=capability,
                 policy_version=policy.version,
             )
-        approvals.append(Reason("flow", code, message, Decision.REQUIRE_APPROVAL))
+        approvals.append(Reason(layer, code, message, Decision.REQUIRE_APPROVAL))
 
+    if is_privileged_write(tool) and settings.privileged_write_requires_approval:
+        message = "Write to a privileged target: it would be trusted or followed later"
+        approvers = settings.privileged_write_approvers
+        approvals.append(
+            Reason("operation", "privileged_write", message, Decision.REQUIRE_APPROVAL, approvers=approvers)
+        )
     if tool.side_effect == SideEffect.IRREVERSIBLE and settings.irreversible_requires_approval:
         approvals.append(
-            Reason("operation", "irreversible_operation", "Irreversible operation", Decision.REQUIRE_APPROVAL)
+            Reason(
+                "operation",
+                "irreversible_operation",
+                "Irreversible operation",
+                Decision.REQUIRE_APPROVAL,
+                approvers=settings.irreversible_approvers,
+            )
         )
     if (
         inp.agent.restricted_mode
@@ -496,12 +622,13 @@ def evaluate(inp: PolicyInput, policy: CompiledPolicy) -> DecisionResult:
     # ---- Layer 6: approval ---------------------------------------------------------------
     if approvals:
         if inp.approval is not None:
-            problem = _approval_state(inp)
+            problem = _approval_state(inp, max(r.approvers for r in approvals))
             if problem is None:
                 return DecisionResult(
                     decision=Decision.ALLOW,
                     reasons=(
                         *approvals,
+                        *lifted,
                         Reason(
                             "approval",
                             "approval_satisfied",
@@ -527,7 +654,7 @@ def evaluate(inp: PolicyInput, policy: CompiledPolicy) -> DecisionResult:
                 )
         return DecisionResult(
             decision=Decision.REQUIRE_APPROVAL,
-            reasons=tuple(approvals),
+            reasons=(*approvals, *lifted),
             obligations=obligations,
             matched_rules=tuple(matched),
             capability_source=capability,
@@ -536,7 +663,7 @@ def evaluate(inp: PolicyInput, policy: CompiledPolicy) -> DecisionResult:
 
     return DecisionResult(
         decision=Decision.ALLOW,
-        reasons=(Reason("capability", "allowed", f"Permitted via {capability}", Decision.ALLOW),),
+        reasons=(Reason("capability", "allowed", f"Permitted via {capability}", Decision.ALLOW), *lifted),
         obligations=obligations,
         matched_rules=tuple(matched),
         capability_source=capability,

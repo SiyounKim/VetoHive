@@ -162,15 +162,16 @@ Responses:
 
 | Status | `decision` / `status` | Body adds |
 |---|---|---|
-| `200` | `allow` / `executed` | The resource answered 2xx: it performed the call. `result` (its answer, after inspection and redaction), `content_trust` (`trusted_source` or `untrusted`), `quarantined`, `redactions`, `truncated`. If the answer could not be read or inspected, `result` is missing and `error` says why (below) |
+| `200` | `allow` / `executed` | The resource answered 2xx: it performed the call. `result` (its answer, after inspection and redaction), `content_trust` (`trusted_source` or `untrusted`), `quarantined`, `redactions`, `truncated`; for a memory tool also `memory`, how many entries are trusted, untrusted, without a valid label and left out ([Memory that carries its provenance](#memory-that-carries-its-provenance)). If the answer could not be read or inspected, `result` is missing and `error` says why (below) |
 | `200` | `allow` / `rejected` | The resource answered 3xx or 4xx: it reports that it did not perform the call. `error.code` is `upstream_unauthorized` for 401 and 403 (no `result`: see [Refusals](#refusals-and-answers-that-cannot-be-read)) and `upstream_rejected` otherwise, with the answer inspected like a result |
 | `200` | `allow` / `authorized` | For tools registered with `execution_mode: authorize_only`: `receipt` (signed, 120 s) and `operation_hash`. The agent runs the operation itself and the resource verifies the receipt |
 | `202` | `require_approval` / `pending_approval` | `approval`: `id`, `expires_at`, `poll` (the URL to poll) |
 | `400` | — | `error.code` `invalid_idempotency_key` |
 | `400` | `deny` / `denied` | `error.code` `idempotency_key_required`: this tool is only called with a key ([Idempotency](#idempotency)) |
-| `403` | `deny` / `denied` | `reasons` (coarse in production) |
+| `403` | `deny` / `denied` | `reasons` (coarse in production). With an approval that no longer fits, `error.code` says what to do about it: `approval_outdated`, `approval_context_changed` or `approval_insufficient` ask for the same call again without `approval_id`, which opens a new approval |
 | `409` | `allow` / `executing` | A retry whose idempotency key belongs to a call that has not finished, and `Retry-After` |
 | `409` | `deny` / `denied` | `error.code` `operation_in_doubt` (with `Retry-After: 30`) or `duplicate_operation`: the same operation is running, may have run or has run ([The same operation twice](#the-same-operation-twice)) |
+| `503` | `deny` / `denied` | `error.code` `facts_unavailable`, with `Retry-After: 30`: the [records](#trusted-records) that the decision depends on cannot be read. Nothing was sent |
 | `422` | — | `error.code` `idempotency_key_reused`: the key belongs to another operation |
 | `429` | — | `error.code` `rate_limited` (with `scope`) or `approval_queue_full`, and `Retry-After` |
 | `502` | `allow` / `failed` | The call certainly had no effect: it never reached the resource, or it could not have changed anything (a read without an answer). `error.code` says why (for example `upstream_unreachable`). It may be sent again, with the same idempotency key |
@@ -185,7 +186,8 @@ HTTP status as `upstream_status`, and the tool-call log keeps it.
 
 To use an approval, poll `GET /v1/gateway/approvals/{approval_id}` until `status` is
 `approved`, then send the same request again with `approval_id` set. Approval statuses:
-`pending`, `approved`, `denied`, `expired`, `consumed`, `cancelled`.
+`pending`, `approved`, `denied`, `expired`, `consumed`, `cancelled`. Where the policy asks for
+several people (`approvers_required`), it stays `pending` until the last of them has approved.
 
 #### Refusals and answers that cannot be read
 
@@ -306,9 +308,10 @@ network, its own service credential or the agent. The claims (version 2,
 | `tid`, `agt`, `usr` | Tenant, agent, and the delegated user as a SHA-256 digest |
 | `tool`, `res`, `arg`, `op` | Tool, and digests of the resource name, of the arguments (over their RFC 8785 form) and of the operation |
 | `pol`, `poh`, `apr` | The policy version that decided and its digest, and the approval used |
+| `fct` | The digest of the [trusted record](#trusted-records) the decision rests on (over its RFC 8785 form) |
 | `ori`, `mth`, `pth`, `bdy`, `key` | The request itself: scheme, host and port; method; digests of path and query and of the body; the idempotency key sent along |
 | `tc`, `iat`, `exp` | The tool call, and the time during which the receipt is valid: as long as the request may take, plus 30 seconds for clocks that differ, at most 120 seconds |
-| `v`, `kid`, `mod` | Format version, signing key, and what the receipt is for: `execute`, `authorize_only` or `lookup` (the gateway's own question about an outcome) |
+| `v`, `kid`, `mod` | Format version, signing key, and what the receipt is for: `execute`, `authorize_only`, `lookup` (the gateway's own question about an outcome) or `facts` (its question about a trusted record). The last two authorize that question and nothing else |
 
 Every claim is always present, `null` where it does not apply. The resource gets the clear values
 in headers next to the receipt: `X-Honeybee-Agent`, `X-Honeybee-Tool-Call`, `X-Honeybee-User`
@@ -316,7 +319,9 @@ in headers next to the receipt: `X-Honeybee-Agent`, `X-Honeybee-Tool-Call`, `X-H
 
 The resource verifies the signature with the key from `GET /v1/gateway/receipt-keys`, compares
 every claim with the request it received and with what it is about to do, and accepts each receipt
-once. `backend/src/honeybee_demo/receipts.py` is a complete verifier without Honeybee code. When a
+once. For an operation that rests on a record of its own, it computes the digest of that record in
+the transaction that performs the operation, and refuses when `fct` is another: the record has
+changed since the decision. `backend/src/honeybee_demo/receipts.py` is a complete verifier without Honeybee code. When a
 resource refuses a receipt it should answer 401 or 403 with the header
 `X-Honeybee-Receipt-Error`, set to the reason: with `receipt_replayed` the gateway knows that its
 request arrived twice, and does not record the call as refused.
@@ -376,7 +381,7 @@ JSON-RPC 2.0 over the MCP Streamable HTTP transport, with JSON responses (no eve
   `_meta["honeybee/idempotency_key"]` ([Idempotency](#idempotency)); a listed tool that needs one
   says so in `_meta["honeybee/requires_idempotency_key"]`. Every result names the
   decision in `_meta` (`honeybee/tool_call_id`, `honeybee/decision`, `honeybee/status`,
-  `honeybee/content_trust`, `honeybee/upstream_status`, `honeybee/replayed` and so on); an
+  `honeybee/content_trust`, `honeybee/memory`, `honeybee/upstream_status`, `honeybee/replayed` and so on); an
   object result is also returned as `structuredContent`. Denials, refusals by the resource
   (status `rejected`) and failures are results with `isError: true` that the model can read; a
   call that ran but whose answer is withheld, or a replay of one that ran, has `isError: false`
@@ -452,7 +457,7 @@ Tenant configuration: agents, keys, grants, tools, connector secrets, policies, 
 | `POST /v1/admin/policies` | `policies:write` | Create a draft version ([policy-language.md](policy-language.md)) |
 | `GET /v1/admin/policies/{version}` | `policies:read` | One version and its document |
 | `POST /v1/admin/policies/{version}/activate` | `policies:activate` | Make a version active (administrators only, separate from writing, T09) |
-| `POST /v1/admin/policies/simulate` | `policies:simulate` | Evaluate a draft document (or a stored version) for one hypothetical call: agent, tool, arguments, delegated user, risk, and the session labels and classification that count, carried over or not. Nothing is executed or activated |
+| `POST /v1/admin/policies/simulate` | `policies:simulate` | Evaluate a draft document (or a stored version) for one hypothetical call: agent, tool, arguments, delegated user, risk, the session labels and classification that count, carried over or not, whose data the session has read (`session_resources`, for example `{"customer:c-1": "confidential"}`) and what the trusted records would say (`facts`, by the names the tool gives them). Nothing is looked up, executed or activated: without `facts`, a tool that needs them is judged as if the records could not be read |
 
 ### Tool registration
 
@@ -465,7 +470,10 @@ The body of `POST /v1/admin/tools`:
 | `data_classification` | `public`, `internal`, `confidential` (default) or `restricted`: what the output may contain. Raises the session's classification |
 | `egress` | The tool sends data outside the organisation (e-mail, HTTP posts). Subject to the information-flow rule |
 | `ingests_untrusted` | The output contains third-party content (documents, web pages, e-mail). Taints the session |
-| `category` | A label (`general` by default) that policy conditions can use. One value has a meaning of its own: `memory_write`, for tools that store what the agent reads back in later sessions. Honeybee looks for planted instructions in their arguments, and holds them for approval in a session that read untrusted content |
+| `category` | A label (`general` by default) that policy conditions can use. Three values have a meaning of their own: `memory_write`, for tools that store what the agent reads back in later sessions (Honeybee looks for planted instructions in their arguments, and holds them for approval in a session that read untrusted content); `memory_read`, for tools that read it back (without `memory`, all they return is untrusted); and `identity`, for tools that change users or permissions (their writes are privileged) |
+| `facts` | Where the gateway looks up what your own records say about a call, before each decision ([Trusted records](#trusted-records)) |
+| `privileged` | `true`: what the tool writes is trusted or followed later (standing instructions, configuration, permissions). Such writes need a person, and are denied after untrusted content ([policy-language.md](policy-language.md#settings)) |
+| `memory` | The memory store behind the tool keeps and returns the gateway's labels ([Memory that carries its provenance](#memory-that-carries-its-provenance)) |
 | `required_user_permission` | A user permission (from `user_roles`) the delegated end user must hold |
 | `resource_template` | How to name the resource from the arguments, for resource patterns, e.g. `customer:{customer_id}` |
 | `execution_mode` | `execute` (the gateway calls the resource) or `authorize_only` (the gateway returns a receipt) |
@@ -478,6 +486,66 @@ The body of `POST /v1/admin/tools`:
 | `is_decoy` | Marks a decoy. Use `POST /v1/admin/deception/decoy-tools` instead, which also generates the definition |
 | `acknowledge_description_findings` | Without it, a tool whose description scan reaches medium risk is registered disabled |
 
+All of it is part of the tool's definition hash, `facts`, `privileged` and `memory` included, so
+changing them voids the approvals given for the old definition.
+
+### Trusted records
+
+`facts` of a tool name the record that settles whether a call is wanted
+([ADR-0015](adr/0015-trusted-records-and-release-rules.md)):
+
+```json
+"facts": {
+  "url": "https://payments.internal/v1/refund-requests/{payment_id}",
+  "auth": {"type": "bearer", "secret": "payments-read"},
+  "fields": {"request_status": "status", "open_amount": "request.open_amount"},
+  "timeout_seconds": 3
+}
+```
+
+| Field | Rules |
+|---|---|
+| `url` | An absolute URL. Placeholders in its path and query are required arguments of the tool that are plain values. The same address rules as for connectors apply (no internal addresses unless allowed, no redirects) |
+| `auth` | Like the connector's, with a connector secret. Give it a credential that can only read |
+| `fields` | Up to 20 names, each with the path of a field in the JSON answer. Conditions read them as `facts.<name>`. Plain values (strings up to 1,000 characters) and lists of up to 100 plain values; anything else is left out |
+| `timeout_seconds` | 3 by default, at most 10 |
+
+- The gateway sends a `GET` for every decision about a call that the agent may make at all, with a
+  receipt of kind `facts`, and never repeats the answer to the agent. An approver sees it, with
+  sensitive values masked.
+- `200` with a JSON object is the record. `404` means that there is none (`facts.found` is
+  `false`). Anything else, a page that is not JSON included, means that the records cannot be read:
+  the call is denied with `503 facts_unavailable`.
+- **The answer must depend on the record only**, not on the time of the question. Its digest is bound
+  into the approval and into the receipt (`fct`), so a field that always changes would void every
+  approval.
+- What the rules do with it: [policy-language.md](policy-language.md#trusted-records-and-release-rules).
+
+### Memory that carries its provenance
+
+For tools of category `memory_write` and `memory_read`, `memory` says that the store keeps the
+gateway's labels ([ADR-0016](adr/0016-memory-carries-its-provenance.md)):
+
+```json
+"memory": {"store": "notes", "content": ["text"]}
+"memory": {"store": "notes", "content": ["text"], "entries": "entries", "label": "provenance", "untrusted": "label"}
+```
+
+| Field | Tools | Meaning |
+|---|---|---|
+| `store` | both | Name of the store. An entry with a label from another store is untrusted |
+| `content` | both | The fields the label covers: arguments of the writing tool, and the same names in each entry the reading tool returns |
+| `entries` | `memory_read` | Path of the entries in the answer. Without it, the answer is the entry, or the list of entries |
+| `label` | `memory_read` | The field of an entry that holds its label |
+| `untrusted` | `memory_read` | `label` (default): untrusted entries are passed on, marked, and taint the session. `omit`: they are left out |
+
+- **Writing.** The gateway sends the label in the header `X-Honeybee-Provenance`. The store saves it
+  with the entry, unchanged.
+- **Reading.** The agent gets each entry with `"trust": "trusted"` or `"trust": "untrusted"` in place of
+  the label. An entry without a valid label (written around the gateway, changed, moved) is
+  untrusted and raises a `memory_provenance` event. Of a trusted entry's other fields, only those
+  that cannot carry a text are passed on (numbers, dates, ids).
+
 ## Operations
 
 Investigation, approvals and reporting for the dashboard and the SOC.
@@ -485,8 +553,8 @@ Investigation, approvals and reporting for the dashboard and the SOC.
 | Route | Permission | Purpose |
 |---|---|---|
 | `GET /v1/admin/approvals` | `approvals:read` | Approvals; filters `status`, `agent_id` |
-| `GET /v1/admin/approvals/{approval_id}` | `approvals:read` | One approval, with the operation, the evidence, the untrusted justification and the recent calls of the same operation (`earlier_calls`) |
-| `POST /v1/admin/approvals/{approval_id}/decision` | `approvals:decide` | Approve or deny (`{"approve": true, "note"}`). Approving opens the execution window (`approval_execute_window_seconds`). A person cannot approve an operation requested on their own behalf unless the policy sets `allow_self_approval` (T22) |
+| `GET /v1/admin/approvals/{approval_id}` | `approvals:read` | One approval, with the operation, the evidence, the untrusted justification, what the trusted records say about it (`facts`), who has decided what so far (`decisions`, `approvers_required`) and the recent calls of the same operation (`earlier_calls`) |
+| `POST /v1/admin/approvals/{approval_id}/decision` | `approvals:decide` | Approve or deny (`{"approve": true, "note"}`). Approving opens the execution window (`approval_execute_window_seconds`). Where `approvers_required` is above 1, the approval stays `pending` until that many different people have approved, one denial is enough to deny it, and nobody decides twice (`409 already_decided`; to withdraw an approval, cancel the request). A person cannot approve an operation requested on their own behalf unless the policy sets `allow_self_approval` (T22) |
 | `POST /v1/admin/approvals/{approval_id}/cancel` | `approvals:decide` | Cancel a pending approval, with a reason |
 | `GET /v1/admin/events` | `events:read` | Security events; filters `min_severity`, `category`, `event_type`, `agent_id`, `status`, `since`, `until` |
 | `GET /v1/admin/events/export` | `events:read` | SIEM export from a cursor: `format=json` (NDJSON, `application/x-ndjson`) or `format=cef` (`text/plain`); redacted, schema-versioned records |

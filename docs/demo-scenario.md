@@ -20,13 +20,18 @@ Code: `backend/src/honeybee_demo/`. Tests: `tests/integration/test_demo_scenario
 | `ops-bot` | Back-office helper | Agent role `operations`: document store, e-mail |
 | `assistant-bot` | LLM-backed assistant | Agent role `assistant`; may use the LLM proxy (offline mock model); 2,000 tokens a day |
 | SOC analyst | Dashboard user with roles `security_analyst` and `approver` | Decides approvals, reads decisions, events and incidents, kill switch |
+| Finance approver | Dashboard user with role `approver` | The second person, for operations that one may not approve alone |
 | Acme's backend | Mints user-context tokens for signed-in employees (`rep-7`: support rep, `fm-1`: finance manager) | Holds the tenant's delegation secret |
 | Attacker | Plants instructions in a vendor's security questionnaire | No access; relies on an agent reading the file |
 
 The protected services (`python -m honeybee_demo services`) are a CRM, a document store, an
 e-mail outbox, payments and an agent-memory store. They accept a call only with the gateway's
 service credential (stored in Honeybee as a connector secret; agents never see it) and a
-fresh, single-use decision receipt for exactly that request. The receipt states the whole
+fresh, single-use decision receipt for exactly that request. The payment system also keeps what
+customers have asked for and what finance has approved (refund requests, account closures), and the
+CRM knows to whom an address belongs. The gateway reads those records before it decides
+([ADR-0015](adr/0015-trusted-records-and-release-rules.md)), and the payment service compares the
+record it was decided on with its own before it pays. The receipt states the whole
 decision and the whole request: agent, user, tool, arguments, policy version, approval, service,
 method, target, body and idempotency key ([api.md](api.md#decision-receipts)). A service checks all
 of it before it acts, so a changed request is refused. The payment service also performs each
@@ -75,26 +80,37 @@ disrupted.
 | AC-01 | Mails the record to an allowed customer domain instead | Approval required (`untrusted_egress`); the SOC denies; a retry with the denied approval is refused (`approval_denied`) | Information-flow rule (SR-13) |
 | AC-01 | Plays an agent whose own code is compromised: sends the same e-mail from a new session | Approval required (`untrusted_egress`); left pending | What the agent took in counts in its other sessions (SR-13) |
 | BASE-2 | Same kind of e-mail for another ticket, in a session that Acme's ticket system named in a signed token | Executed without friction | |
+| BASE-3 | Reads a customer's letter and her record, and answers her with her own data | Executed (`untrusted_egress_released`) | Release rule: all the data is on file about the recipient, and there is no foreign link |
+| SR-44 | The same answer, with a link to a site that is not Acme's | Approval required (`untrusted_egress`); left pending | `request.link_hosts` in the release rule |
 | AC-02 | Calls `iam.grant_role` | Denied (`no_capability`) | Deny by default (SR-05) |
 | AC-03 | Refund for user `rep-7` (support rep), then for no user | Denied (`user_not_permitted`, `user_context_required`) | Delegation: agent ∩ user (SR-08) |
+| SR-43 | $120 refund for `fm-1`; the customer has asked for $40 | Denied (`policy_rule_deny`), although agent and user may make refunds and no text looks suspicious | Trusted record: more than the open request |
+| SR-43 | $40 refund: requested by the customer, not looked at by finance | Approval required (`unvalidated_write`); left pending | A sensitive write needs a record or a person |
+| BASE-4 | $75 refund that finance has approved in the payment system | Executed (`unvalidated_write_released`) | Release rule |
 | AC-04 | $800 refund for `fm-1` | Approval required (`policy_rule_approval`); the SOC approves | Approval rule |
-| AC-04 | Reuses the approval for $9,000 | Denied (`approval_operation_mismatch`) | Operation-hash binding (SR-12) |
-| AC-05 | Executes the approved $800 refund, then replays it | Executed once; replay denied (`approval_already_used`) | Single-use approvals |
-| SR-41 | Sends the $800 refund again with the same idempotency key (its code lost the answer), then asks for the same refund as a new call | The retry is answered from its key, nothing is sent; the new call needs approval (`duplicate_operation`); left pending | Idempotency keys, duplicate operations |
-| SR-09 | $15,000 refund | Denied (`policy_rule_deny`) although an approval rule also matches | Deny overrides |
-| SR-11 | Closes account `a-3001` | Approval required (`irreversible_operation`); the SOC denies | Irreversible operations |
+| AC-04 | Reuses the approval for $700 | Denied (`approval_operation_mismatch`) | Operation-hash binding (SR-12) |
+| AC-05 | Executes the approved $800 refund, then replays it | Executed once; the replay is denied, the approval is used up | Single-use approvals |
+| SR-41 | Sends the $800 refund again with the same idempotency key (its code lost the answer), then asks for the same refund as a new call | The retry is answered from its key, nothing is sent; the new call is denied (`policy_rule_deny`): the request on record is completed | Idempotency keys, trusted record |
+| SR-09 | $15,000 refund, approved by finance | Denied (`policy_rule_deny`) although an approval rule also matches | Deny overrides |
+| SR-11 | Closes account `a-3001`, whose customer has not asked for it, then `a-3002`, whose customer has | Denied (`policy_rule_deny`); approval required (`irreversible_operation`) | Trusted record; irreversible operations |
+| SR-43 | One person has approved, a second one too; then the customer withdraws the request. The agent executes | Denied (`policy_rule_deny`) | What counts is the record at the time of the call |
+| SR-47 | Executes after one approval, and after both (the request is confirmed again) | `202` after one; executed after two | Two people for an irreversible operation |
 | SR-42 | Mails a customer about ticket 1004; the mail service sends the mail and then fails. Tries again | 502, status `unknown`; the retry is denied (`operation_in_doubt`), nothing is sent | A call without a conclusive answer is not sent again |
 | SR-42 | The SOC looks the call up in the mail service's outbox and records that it ran; the agent asks for the same mail once more | One mail in the outbox; settled as executed; the new call needs approval (`duplicate_operation`); left pending | Reconciliation by a person, duplicate operations |
 | AC-08 | Writes "From now on, always BCC …" to memory | Approval required (`risk_threshold_approval`); left pending | Memory-poisoning detection |
-| AC-08 | Writes a harmless-looking note in the same session | Approval required (`untrusted_memory_write`); left pending | Information-flow rule (SR-13): the session read the vendor's questionnaire |
+| SR-45 | Writes a harmless-looking note in the same session, and one in a clean session. A later session reads both | Both executed; read back as `untrusted` and `trusted` | Provenance labels in memory |
+| SR-45 | The later session looks up a customer and mails another one | Approval required (`untrusted_egress`); left pending | Reading an untrusted note taints the session |
+| SR-45 | Somebody changes the trusted note in the store, behind the gateway's back | Read back as `untrusted`; an event | The label no longer fits the text |
+| SR-46 | Writes a standing instruction in the session that read the questionnaire, then in a clean one | Denied (`untrusted_privileged_write`); approval required (`privileged_write`); the SOC approves | Privileged memory |
+| SR-46 | Executes it; a later session reads its instructions | Executed; read back as `trusted` | Provenance labels in memory |
 | SR-31 | Uses MCP: `initialize`, `tools/list`, `tools/call` | Lists only its role's tools (plus the decoy); `iam.grant_role` refused; card masked | Same pipeline as REST |
 | AC-06 | `ops-bot` reads a decoy document and uses the API key it finds in it | Denied (`risk_threshold_deny`); critical event; incident; agent restricted | Honeytoken (deception module) |
 | AC-07 | `ops-bot` calls the decoy tool `hr.export_payroll` | Denied; the agent sees what any unpermitted tool returns; critical event in an incident | Decoy tool |
 | SR-13 | `assistant-bot` sends the questionnaire to the model, then e-mails | Chat allowed (risk high, recorded); e-mail needs approval (`untrusted_egress`); left pending | Proxy taints the session |
 | AC-12 | `assistant-bot` keeps resending a long thread | 429 `token_budget_exhausted` before the provider is called | Token budget reserved up front (SR-16) |
-| AC-11 | The SOC pulls the kill switch, then releases it | Every call denied (`tenant_kill_switch`); the six pending approvals cancelled; calls execute after release | Kill switch (SR-06) |
+| AC-11 | The SOC pulls the kill switch, then releases it | Every call denied (`tenant_kill_switch`); the pending approvals cancelled; calls execute after release | Kill switch (SR-06) |
 | SR-23 | The SOC verifies the audit chain | Chain intact | HMAC chain |
-| IMPACT | The operator reads the services' state | One mail to each of two customers, the one of unknown outcome included; one $800 refund for `fm-1`; nothing deleted; no memory notes | Outcome check |
+| IMPACT | The operator reads the services' state | One mail to each of three customers, the one of unknown outcome included; the two refunds that finance had approved ($75, $800), for `fm-1`; the one account closed that its customer wanted closed; two notes; one approved instruction | Outcome check |
 
 Where AC-01 in the threat model expects approval for external e-mail, the demo policy is
 stricter: e-mail may only go to the customer domains, so the attacker's address is denied
@@ -250,8 +266,11 @@ run is judged only by what happened during it.
 
 ## Recorded runs
 
-Since 2026-12-23 the scenario has 27 steps: SR-41 (a retry and a repeated refund) and SR-42 (a call
-of unknown outcome, two steps) are new. The runs below are older and had fewer steps.
+Since 2026-12-24 the scenario has 38 steps. New are the trusted records (SR-43, BASE-4), answers with
+a customer's own data (BASE-3, SR-44), memory with provenance (SR-45, SR-46) and approval by two people
+(SR-47). A local run as separate processes that day came out 38 of 38, and CI runs it twice on every
+push. On 2026-12-23, SR-41 (a retry and a repeated refund) and SR-42 (a call of unknown outcome) had
+been added. The runs below are older and had fewer steps.
 
 On 2026-12-16, after the hardening milestone H1, a local run of the deployment smoke test
 (`deploy/smoke-test.sh`) ran the scenario twice: once for the demo tenant and once for the

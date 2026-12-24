@@ -6,8 +6,9 @@ outbound request. Protected services are reachable only from the gateway's netwo
 
 Outbound HTTP safety:
 
-* Placeholders may only appear in the URL path; values are percent-encoded, so arguments
-  cannot change the host or inject path segments.
+* Placeholders may only appear in the URL path; values are percent-encoded, and the few that would
+  still change the path (nothing at all, ``.`` and ``..``) are refused, so arguments cannot change
+  the host or reach another path (:func:`fill_url`).
 * Redirects are not followed, and responses are size-limited.
 * ``timeout_seconds`` limits the whole call, from resolving the destination and the credential
   to the last byte of the answer. A resource that answers a byte at a time cannot hold a call
@@ -33,7 +34,8 @@ that was already used (``X-Honeybee-Receipt-Error: receipt_replayed``): the gate
 once, so something in between delivered it twice, and the first delivery may have run. For the
 second kind, a connector may say how to ask the resource (``outcome_lookup``,
 :meth:`ConnectorRegistry.look_up`): a GET on the connector's own origin, with its credential and a
-receipt of its own that authorizes nothing but the question.
+receipt of its own that authorizes nothing but the question. The question about a call's trusted
+records (:meth:`ConnectorRegistry.ask`) is another such GET, before the decision.
 """
 
 from __future__ import annotations
@@ -44,7 +46,7 @@ import logging
 import re
 import ssl
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote, unquote, urlsplit
@@ -93,6 +95,7 @@ class Answer:
     payload: Any
     status: int | None = None
     unreadable: str | None = None  # why the body could not be read; the payload is then None
+    is_json: bool = False  # the resource sent JSON; otherwise the payload only wraps its text
 
     @property
     def rejected(self) -> bool:
@@ -119,6 +122,7 @@ class ExecutionContext:
     # What the resource can recognise a repeated operation by; only for calls that can change something.
     idempotency_key: str | None = None
     sign_receipt: SignReceipt | None = None
+    provenance: str | None = None  # the label a memory store keeps with what this call writes
 
 
 @dataclass(slots=True)
@@ -146,6 +150,21 @@ def subject_from_header(value: str) -> str:
     return unquote(value, errors="strict")
 
 
+def fill_url(template: str, args: Mapping[str, Any]) -> str:
+    """The URL with its placeholders filled in. A value takes exactly the place of its placeholder: it
+    is percent-encoded, and one that would change the path all the same is refused, because the
+    request would then go to an endpoint that the tool's definition does not name."""
+
+    def fill(m: re.Match[str]) -> str:
+        name = m.group(1)
+        value = args.get(name)
+        if value is None or isinstance(value, dict | list) or str(value) in ("", ".", ".."):
+            raise ConnectorError("invalid_arguments", f"'{name}' cannot be used in a URL")
+        return quote(str(value), safe="")
+
+    return _PLACEHOLDER.sub(fill, template)
+
+
 def origin_of(url: str) -> str:
     """Scheme, host and port of a connector's URL, as a receipt names them (default port left out)."""
     parts = urlsplit(url)
@@ -153,6 +172,19 @@ def origin_of(url: str) -> str:
     host = f"[{host}]" if ":" in host else host
     default = {"http": 80, "https": 443}.get(parts.scheme)
     return f"{parts.scheme}://{host}" + (f":{parts.port}" if parts.port not in (None, default) else "")
+
+
+def check_auth(auth: Any, where: str) -> None:
+    """How a request authenticates: with a connector secret that is named, never given."""
+    auth = {"type": "none"} if auth is None else auth
+    if not isinstance(auth, dict) or auth.get("type") not in ("none", "bearer", "header"):
+        raise ConnectorConfigError(f"{where}.type must be none, bearer or header")
+    if auth["type"] != "none" and not isinstance(auth.get("secret"), str):
+        raise ConnectorConfigError(f"{where}.secret must name a connector secret")
+    if auth["type"] == "header":
+        name = str(auth.get("header", ""))
+        if not _HEADER_NAME.fullmatch(name) or name.lower().startswith("x-honeybee-"):
+            raise ConnectorConfigError(f"{where}.header must be a valid header name, and not X-Honeybee-*")
 
 
 def _validate_lookup(lookup: Any, connector_url: str) -> None:
@@ -226,15 +258,7 @@ def validate_connector(config: dict[str, Any], schema_properties: set[str]) -> N
     for name in config.get("query", []) or []:
         if name not in schema_properties:
             raise ConnectorConfigError(f"query argument '{name}' is not declared")
-    auth = config.get("auth") or {"type": "none"}
-    if auth.get("type") not in ("none", "bearer", "header"):
-        raise ConnectorConfigError("auth.type must be none, bearer or header")
-    if auth.get("type") != "none" and not isinstance(auth.get("secret"), str):
-        raise ConnectorConfigError("auth.secret must name a connector secret")
-    if auth.get("type") == "header":
-        name = str(auth.get("header", ""))
-        if not _HEADER_NAME.fullmatch(name) or name.lower().startswith("x-honeybee-"):
-            raise ConnectorConfigError("auth.header must be a valid header name, and not X-Honeybee-*")
+    check_auth(config.get("auth") or None, "auth")
     idempotency_header = config.get("idempotency_header", IDEMPOTENCY_HEADER)
     if not isinstance(idempotency_header, str) or not _HEADER_NAME.fullmatch(idempotency_header):
         raise ConnectorConfigError("idempotency_header must be a valid header name")
@@ -337,19 +361,10 @@ class ConnectorRegistry:
         progress: _Progress,
     ) -> Answer:
         method = str(config.get("method", "POST")).upper()
-        used: set[str] = set()
-
-        def fill(m: re.Match[str]) -> str:
-            used.add(m.group(1))
-            value = args.get(m.group(1))
-            if value is None or isinstance(value, dict | list):
-                raise ConnectorError("invalid_arguments", f"'{m.group(1)}' cannot be used in a URL")
-            return quote(str(value), safe="")
-
-        url = _PLACEHOLDER.sub(fill, str(config["url"]))
+        url = fill_url(str(config["url"]), args)
         query_names = list(config.get("query", []) or [])
         params = {n: args[n] for n in query_names if n in args and not isinstance(args[n], dict | list)}
-        used |= set(query_names)
+        used = {*_PLACEHOLDER.findall(str(config["url"])), *query_names}
         body_mode = config.get("body", "none" if method in ("GET", "DELETE") else "arguments")
         body = None
         if body_mode == "arguments":
@@ -384,6 +399,25 @@ class ConnectorRegistry:
                 return finding
         return None
 
+    async def ask(
+        self,
+        config: dict[str, Any],
+        args: dict[str, Any],
+        ctx: ExecutionContext,
+        secrets: SecretResolver,
+        seconds: float,
+    ) -> Answer:
+        """What the customer's records answer about a call (``facts`` of its tool): a GET without side
+        effects, with the credential the tool names for it and never the connector's by itself, as the
+        records may be another system. Raises :class:`ConnectorError` when there is no answer."""
+        url = fill_url(str(config["url"]), args)
+        question = {"auth": config.get("auth"), "forward_user": False}
+        try:
+            async with asyncio.timeout(seconds):
+                return await self._send(question, "GET", url, {}, None, seconds, ctx, secrets, _Progress())
+        except TimeoutError as exc:
+            raise ConnectorError("upstream_timeout") from exc
+
     async def _send(
         self,
         config: dict[str, Any],
@@ -411,6 +445,8 @@ class ConnectorRegistry:
             headers["X-Honeybee-User"] = user_header(user)
         if ctx.idempotency_key is not None:
             headers[str(config.get("idempotency_header", IDEMPOTENCY_HEADER))] = ctx.idempotency_key
+        if ctx.provenance is not None:
+            headers["X-Honeybee-Provenance"] = ctx.provenance
         auth = config.get("auth") or {"type": "none"}
         if auth.get("type") == "bearer":
             headers["Authorization"] = "Bearer " + await secrets(str(auth["secret"]))
@@ -477,7 +513,8 @@ class ConnectorRegistry:
         if "json" not in content_type:
             return Answer(_as_text(raw), status)
         try:
-            return Answer(parse_json_strict(raw, max_bytes=MAX_RESPONSE_BYTES, max_depth=64), status)
+            payload = parse_json_strict(raw, max_bytes=MAX_RESPONSE_BYTES, max_depth=64)
+            return Answer(payload, status, is_json=True)
         except CanonicalizationError:
             if 200 <= status < 300:  # it performed the call, but its answer cannot be read
                 return _unreadable("upstream_invalid_response", status)

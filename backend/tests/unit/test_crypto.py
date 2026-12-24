@@ -182,7 +182,7 @@ def test_delegation_token_lifetime_cap() -> None:
 DECISION = Authorization(
     tenant_id="t", agent_id="a", user_subject="zoe", tool="orders.note", operation_hash="op1", tool_call_id="tc",
     resource="order:o-1", arguments_sha256=arguments_sha256({"note": "zebra"}), policy_version=4,
-    policy_hash="ph", approval_id="ap",
+    policy_hash="ph", approval_id="ap", facts_sha256="fc",
 )  # fmt: skip
 SENT = RequestBinding(
     "post", b"/orders/o-1?mode=fast", b'{"note":"zebra"}', "https://orders.internal", "zoe", "key-1"
@@ -193,9 +193,10 @@ def test_a_receipt_states_the_decision_and_the_request() -> None:
     signer = ReceiptSigner.from_b64(None)
     receipt = signer.sign(DECISION, SENT)
     claims = verify_receipt(receipt, signer.private_key.public_key(), authorization=DECISION, request=SENT)
-    assert {k: claims[k] for k in ("v", "mod", "tid", "agt", "tool", "op", "tc", "pol", "poh", "apr")} == {
+    plain = ("v", "mod", "tid", "agt", "tool", "op", "tc", "pol", "poh", "apr", "fct")
+    assert {k: claims[k] for k in plain} == {
         "v": 2, "mod": "execute", "tid": "t", "agt": "a", "tool": "orders.note", "op": "op1", "tc": "tc",
-        "pol": 4, "poh": "ph", "apr": "ap",
+        "pol": 4, "poh": "ph", "apr": "ap", "fct": "fc",
     }  # fmt: skip
     digests = {k: claims[k] for k in ("usr", "res", "arg", "pth", "bdy")}
     assert digests == {
@@ -219,7 +220,7 @@ def test_a_receipt_states_the_decision_and_the_request() -> None:
     [
         ("tenant_id", "tid"), ("agent_id", "agt"), ("tool", "tool"), ("operation_hash", "op"),
         ("tool_call_id", "tc"), ("resource", "res"), ("arguments_sha256", "arg"), ("policy_hash", "poh"),
-        ("approval_id", "apr"),
+        ("approval_id", "apr"), ("facts_sha256", "fct"),
     ],
 )  # fmt: skip
 def test_a_receipt_is_for_one_decision(field: str, claim: str) -> None:
@@ -264,7 +265,11 @@ def test_receipts_say_what_they_are_for_and_for_how_long() -> None:
     assert handed_out["mod"] == "authorize_only"
     assert [handed_out[k] for k in ("mth", "pth", "bdy", "ori", "key")] == [None] * 5  # bound to no request
     assert handed_out["usr"] == hashlib.sha256(b"zoe").hexdigest()
-    assert claims(signer.sign(DECISION, SENT, lookup=True))["mod"] == "lookup"
+    assert claims(signer.sign(DECISION, SENT, question="lookup"))["mod"] == "lookup"
+    # Asked before the decision, so there is none to state.
+    asking = replace(DECISION, policy_version=None, policy_hash=None, approval_id=None, facts_sha256=None)
+    question = claims(signer.sign(asking, SENT, question="facts"))
+    assert [question[k] for k in ("mod", "pol", "poh", "apr", "fct")] == ["facts", None, None, None, None]
     key, unbound = signer.private_key.public_key(), signer.sign(DECISION)
     with pytest.raises(ValueError, match=r"something else: bdy, key, mth, ori, pth$"):
         verify_receipt(unbound, key, authorization=DECISION, request=SENT)

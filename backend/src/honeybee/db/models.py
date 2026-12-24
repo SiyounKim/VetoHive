@@ -270,6 +270,12 @@ class Tool(Base):
     requires_idempotency_key: Mapped[bool] = mapped_column(Boolean, default=False)
     duplicate_protection: Mapped[bool] = mapped_column(Boolean, default=True)
     identity_arguments: Mapped[list[str]] = mapped_column(default=list)
+    # What the customer's records say about a call, looked up before each decision (honeybee.gateway.trusted).
+    facts: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    # What it writes is trusted or followed later: standing instructions, configuration, permissions.
+    privileged: Mapped[bool] = mapped_column(Boolean, default=False)
+    # A memory store that keeps the gateway's labels with its entries (honeybee.gateway.provenance).
+    memory: Mapped[dict[str, Any]] = mapped_column(default=dict)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     is_decoy: Mapped[bool] = mapped_column(Boolean, default=False)
     definition_hash: Mapped[str] = mapped_column(String(64))
@@ -335,7 +341,8 @@ class PolicyVersion(Base):
 
 class AgentSession(Base):
     """Per-session information-flow labels (ADR-0006). Labels only ever grow. What counts for a call
-    can be more: see :class:`AgentExposure`."""
+    can be more: see :class:`AgentExposure`. ``resources`` names whose data the session has read, each
+    with its highest classification (ADR-0015)."""
 
     __tablename__ = "agent_sessions"
     __table_args__ = (
@@ -349,6 +356,7 @@ class AgentSession(Base):
     external_id: Mapped[str] = mapped_column(String(128))
     labels: Mapped[list[str]] = mapped_column(default=list)
     max_classification: Mapped[str] = mapped_column(String(16), default="public")
+    resources: Mapped[dict[str, Any]] = mapped_column(default=dict)
     tool_call_count: Mapped[int] = mapped_column(Integer, default=0)
     denied_count: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = _created()
@@ -477,6 +485,7 @@ class Approval(Base):
             ("pending", "approved", "denied", "expired", "consumed", "cancelled"),
             "status",
         ),
+        CheckConstraint("approvers_required BETWEEN 1 AND 5", name="approvers_required"),
         Index("ix_approvals_tenant_status", "tenant_id", "status"),
         Index("ix_approvals_operation", "tenant_id", "operation_hash"),
     )
@@ -494,6 +503,10 @@ class Approval(Base):
     reasons: Mapped[dict[str, Any]] = mapped_column(default=dict)
     risk: Mapped[dict[str, Any]] = mapped_column(default=dict)
     justification: Mapped[str | None] = mapped_column(Text)  # agent-provided: UNTRUSTED
+    # The trusted records the approvers are shown, and their digest: the approval holds for these only.
+    facts: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    facts_sha256: Mapped[str | None] = mapped_column(String(64))
+    approvers_required: Mapped[int] = mapped_column(SmallInteger, default=1)  # different people
     status: Mapped[str] = mapped_column(String(16), default="pending")
     requested_at: Mapped[datetime] = _created()
     expires_at: Mapped[datetime]
@@ -504,6 +517,25 @@ class Approval(Base):
     execute_before: Mapped[datetime | None]
     consumed_at: Mapped[datetime | None]
     consumed_by_tool_call_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+
+
+class ApprovalDecision(Base):
+    """What one person decided about an approval. The primary key lets each person decide once, so
+    ``approvers_required`` counts different people whatever the application does. The user is no foreign
+    key: the decision stays on record when the user is deleted."""
+
+    __tablename__ = "approval_decisions"
+    __table_args__ = (_check_in("decision", ("approved", "denied"), "decision"),)
+
+    approval_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("approvals.id", ondelete="CASCADE"), primary_key=True
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    tenant_id: Mapped[uuid.UUID] = _tenant_fk()
+    user_email: Mapped[str] = mapped_column(String(320))
+    decision: Mapped[str] = mapped_column(String(16))
+    note: Mapped[str | None] = mapped_column(Text)
+    decided_at: Mapped[datetime]
 
 
 # --------------------------------------------------------------------------------------

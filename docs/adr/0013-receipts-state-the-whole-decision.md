@@ -45,6 +45,10 @@ arguments, operation), on whose authority (policy version and digest, approval),
 
 The operation hash stays as it is: approvals are bound to it.
 
+**Added on 2026-12-24:** the claim `fct`, the digest of the trusted record that the decision rests on,
+and the receipt kind `facts` for the gateway's question about such a record
+([ADR-0015](0015-trusted-records-and-release-rules.md)).
+
 ### Alternatives considered
 - **HTTP Message Signatures (RFC 9421)** sign the parts of a request in a standard way, but say
   nothing about the decision. A second signed object for tenant, user, arguments, policy and approval

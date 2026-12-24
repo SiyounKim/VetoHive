@@ -125,6 +125,7 @@ erDiagram
     agent_sessions ||--o{ tool_calls : groups
     tools ||--o{ tool_calls : "is called in"
     tool_calls ||--o| approvals : "may need"
+    approvals ||--o{ approval_decisions : "decided by"
     agents ||--o{ llm_requests : sends
     agents ||--o{ security_events : "is subject of"
     security_events ||--o| event_outbox : "waits in"
@@ -138,6 +139,7 @@ erDiagram
 Some links are plain columns rather than foreign keys, so that records survive the deletion of
 what they point to and so writes stay cheap: `security_events.tool_call_id`,
 `security_events.session_id`, `security_events.incident_id`, `approvals.session_id`,
+`approval_decisions.user_id`,
 `response_actions.target_agent_id` and `llm_requests.session_id`.
 
 ## Migrations
@@ -156,6 +158,7 @@ what they point to and so writes stay cheap: `security_events.tool_call_id`,
 | `0010_agent_exposures` | `agent_exposures` (with its row-level security). It starts empty: what an agent took in before the migration counts only in the session that took it in |
 | `0011_password_change` | `users.password_change_required` and `users.password_expires_at`. Every existing user has to choose a new password; the old ones still sign in and do not expire |
 | `0012_unknown_outcomes` | The `unknown` status and the reconciliation and lookup columns of `tool_calls`; `effect_sha256` with the unique index `uq_tool_calls_open_operation`; the three duplicate-protection columns of `tools`; `hb_auth.open_calls`. Calls that failed after they may have been sent become `unknown`, so they turn up for reconciliation. It locks `tool_calls` while it updates those rows |
+| `0013_trusted_context` | `tools.facts`, `tools.privileged` and `tools.memory`; `agent_sessions.resources`; `approvals.facts`, `approvals.facts_sha256` and `approvals.approvers_required`; `approval_decisions` (with its row-level security), filled with the decisions made so far |
 
 Apply them with `honeybee migrate` (the Compose `migrate` service runs it as `honeybee_owner`
 before the API starts). Each migration has a downgrade; downgrading `0002` removes the
@@ -392,6 +395,9 @@ The tool registry. Agents can call only registered, enabled tools; the definitio
 | `requires_idempotency_key` | boolean | no | Calls without an idempotency key are refused |
 | `duplicate_protection` | boolean | no | The same operation is not carried out twice by mistake ([api.md](api.md#the-same-operation-twice)) |
 | `identity_arguments` | text[] | no | The arguments that make two calls the same operation; empty: all of them |
+| `facts` | jsonb | no | Where the gateway looks up the trusted record that a decision on this tool depends on ([api.md](api.md#trusted-records)); names a connector secret, never holds one. Empty: none |
+| `privileged` | boolean | no | What the tool writes is trusted or followed later (standing instructions, configuration, permissions) |
+| `memory` | jsonb | no | The memory store behind the tool keeps the gateway's provenance labels ([ADR-0016](adr/0016-memory-carries-its-provenance.md)). Empty: it does not |
 | `enabled` | boolean | no |  |
 | `is_decoy` | boolean | no | Deception: calls are denied and raise a critical event |
 | `definition_hash` | varchar(64) | no | SHA-256 of the canonical definition |
@@ -453,6 +459,7 @@ Information-flow state per agent session (ADR-0006). Labels only ever grow. Prun
 | `external_id` | varchar(128) | no | The `session_id` the agent sent (or the MCP session) |
 | `labels` | text[] | no | For example `untrusted_content`, `injection_observed` |
 | `max_classification` | varchar(16) | no | Highest data classification the session has read |
+| `resources` | jsonb | no | Whose data the session has read: resource → highest classification of what it gave, at most 64. Data that no entry explains counts as data of an unnamed owner ([ADR-0015](adr/0015-trusted-records-and-release-rules.md)) |
 | `tool_call_count` | integer | no |  |
 | `denied_count` | integer | no |  |
 | `created_at` | timestamptz | no |  |
@@ -540,17 +547,34 @@ Human approvals, bound to one operation hash, single use, with expiry.
 | `user_subject` | varchar(256) | yes |  |
 | `reasons` | jsonb | no | Why approval is required |
 | `risk` | jsonb | no | Risk summary and manipulation signals shown to the approver |
+| `facts` | jsonb | no | What the trusted record said, as shown to the approvers |
+| `facts_sha256` | varchar(64) | yes | Digest of that record: the approval is void once the record says something else |
+| `approvers_required` | smallint | no | How many different people have to approve, 1 to 5 |
 | `justification` | text | yes | Written by the agent: untrusted, shown framed as such |
 | `status` | varchar(16) | no | `pending`, `approved`, `denied`, `expired`, `consumed`, `cancelled` |
 | `requested_at` | timestamptz | no |  |
 | `expires_at` | timestamptz | no | Unanswered approvals expire |
-| `decided_by` | uuid | yes | → `users.id` |
+| `decided_by` | uuid | yes | → `users.id`. The person whose decision settled it; everybody's is in [`approval_decisions`](#approval_decisions) |
 | `decided_by_email` | varchar(320) | yes |  |
 | `decided_at` | timestamptz | yes |  |
 | `decision_note` | text | yes |  |
 | `execute_before` | timestamptz | yes | End of the execution window after approval |
 | `consumed_at` | timestamptz | yes | Set atomically when the approved call runs (no replay) |
 | `consumed_by_tool_call_id` | uuid | yes |  |
+
+### `approval_decisions`
+
+What each person decided about an approval ([ADR-0017](adr/0017-approval-by-several-people.md)). The primary key lets a person decide once, so counting rows counts people. The application role may only insert and read; rows go with their approval.
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `approval_id` | uuid | no | PK; → `approvals.id` |
+| `user_id` | uuid | no | PK. No foreign key: the decision stays on record when the user is deleted |
+| `tenant_id` | uuid | no | → `tenants.id` |
+| `user_email` | varchar(320) | no |  |
+| `decision` | varchar(16) | no | `approved` or `denied` |
+| `note` | text | yes |  |
+| `decided_at` | timestamptz | no |  |
 
 ### `llm_requests`
 

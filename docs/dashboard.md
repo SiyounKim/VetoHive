@@ -13,12 +13,12 @@ permission on every request, so a hand-crafted request gets the same answer as a
 | Section | Page | What it is for | Permission |
 |---|---|---|---|
 | Monitor | Overview | Key figures (tool calls, denied, awaiting approval, open incidents, untriaged high and critical events, median gateway overhead), decisions over time, events by severity, top event categories, most denied agents | `metrics:read` |
-| | Approvals | Pending requests: the exact operation, the agent's justification (untrusted), risk and manipulation signals, and the latest calls that carried out the same operation before. Approve or deny. Approving authorizes that one operation; the policy engine checks it again when the agent retries | `approvals:read`, `approvals:decide` |
+| | Approvals | Pending requests: the exact operation, the agent's justification (untrusted), what your own records say about it, risk and manipulation signals, who has approved so far, and the latest calls that carried out the same operation before. Approve or deny. Approving authorizes that one operation; the policy engine checks it again when the agent retries | `approvals:read`, `approvals:decide` |
 | | Security events | Filterable findings with evidence, recommended response and triage | `events:read`, `events:write` |
 | | Incidents | Events grouped for response, with evidence, a timeline, notes and proposed response actions to approve or reject | `incidents:read`, `incidents:write`, `response:decide` |
 | | Tool calls | Every gateway decision with its reasons, risk, redacted arguments, operation hash and related events. A call whose outcome nobody knows says so, with its lookups so far, and is settled here with the resource's records at hand | `tool_calls:read`; `tool_calls:reconcile` to settle |
 | Govern | Agents | Status, restricted mode, configuration, API keys, time-limited grants, recent sessions and calls. Suspend, reactivate, revoke keys and grants | `agents:read`, `agents:suspend`, `agents:reactivate`, `keys:revoke`, `grants:revoke` |
-| | Policies | Versions and their documents. Write a new draft from a version, simulate a request against it, activate it | `policies:read`, `policies:write`, `policies:simulate`, `policies:activate` |
+| | Policies | Versions and their documents. Write a new draft from a version, simulate a request against it (with an assumed record, untrusted content and data the session has read), activate it | `policies:read`, `policies:write`, `policies:simulate`, `policies:activate` |
 | | Audit log | The hash-chained audit trail, with on-demand chain verification | `audit:read` |
 | Analyze | Usage and cost | Tool calls and LLM tokens per UTC day, estimated LLM cost by agent and by model | `metrics:read` |
 | | Detection | Findings by source (detectors and deterministic controls), why tool calls were denied, LLM proxy outcomes, and the share of analyst-labelled findings that were confirmed, with a 95% Wilson interval | `metrics:read` |
@@ -27,6 +27,10 @@ permission on every request, so a hand-crafted request gets the same answer as a
 | | Account security | Change the user's own password; turn their second factor on (QR code or key, then the password and a code) or off | any signed-in user |
 
 While the kill switch is engaged, every page shows a banner with the reason.
+
+**Approval by several people.** Where the policy asks for more than one person, the card says how many
+have approved and who they are. After approving, a person sees no second button: the API counts each
+person once ([ADR-0017](adr/0017-approval-by-several-people.md)).
 
 **Settling a call of unknown outcome.** The page of such a call asks for what the resource's own
 records say: it ran, or it had no effect. A note is required, and the entry goes into the audit log.

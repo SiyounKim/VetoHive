@@ -202,8 +202,21 @@ export interface Approval {
   justification: { text: string | null; trust: "untrusted"; manipulation_signals: unknown[] };
   decided_by_email: string | null;
   consumed_at: string | null;
+  /** What the customer's own records say about the operation, by the names the tool gives them; {} without records. */
+  facts: Record<string, unknown>;
+  facts_sha256: string | null;
+  /** How many different people have to approve, and what each has decided so far. */
+  approvers_required: number;
+  decisions: ApproverDecision[];
   /** Pending approvals only: the latest calls of the same operation that were let through, by any agent. */
   earlier_calls: EarlierCall[];
+}
+
+export interface ApproverDecision {
+  user_email: string;
+  decision: "approved" | "denied";
+  note: string | null;
+  decided_at: string;
 }
 
 export interface EarlierCall {

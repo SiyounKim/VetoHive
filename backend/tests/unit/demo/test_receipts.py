@@ -29,6 +29,7 @@ from honeybee_demo.receipts import (
     VerifiedReceipt,
     canonical,
     public_key_from_jwk,
+    record_digest,
 )
 
 TENANT = str(uuid.uuid4())
@@ -38,6 +39,7 @@ KEYS_URL = "http://gateway.test/v1/gateway/receipt-keys"
 ORIGIN = "https://payments.internal:9000"
 ARGS = {"payment_id": "p-2002", "amount": 10}
 RESOURCE = "payment:p-2002"
+RECORD = {"payment_id": "p-2002", "status": "approved", "amount": 800.0}
 SIGNER = ReceiptSigner.from_b64(None)
 
 SENT = RequestBinding(
@@ -63,6 +65,7 @@ def decision(tc: str | None = None, **over: Any) -> Authorization:
         policy_version=3,
         policy_hash="f" * 64,
         approval_id=APPROVAL,
+        facts_sha256=arguments_sha256(RECORD),
     )
     return replace(base, **over)
 
@@ -191,8 +194,30 @@ async def test_an_unconfirmed_receipt_names_nobody() -> None:
     """An endpoint that forgot to compare its values has no identity to act for."""
     auth = decision()
     pending = await verifier_for().verify(SIGNER.sign(auth, SENT), arriving(auth), tool="payments.refund")
-    assert not {n for n in dir(pending) if not n.startswith("_")} - {"confirm"}
+    assert not {n for n in dir(pending) if not n.startswith("_")} - {"confirm", "tenant_asking"}
     assert AGENT not in repr(pending) and "fm-1" not in repr(pending)
+    with pytest.raises(ReceiptError, match="receipt_wrong_mode"):  # that is for questions only
+        pending.tenant_asking()
+
+
+async def test_the_service_can_tell_whether_its_record_has_changed_since_the_decision() -> None:
+    v = verifier_for()
+
+    async def rests_on(record: dict[str, Any] | None, auth: Authorization) -> bool:
+        pending = await v.verify(SIGNER.sign(auth, SENT), arriving(auth), tool="payments.refund")
+        return pending.confirm(arguments=ARGS, resource=RESOURCE).rests_on(record)
+
+    assert await rests_on(RECORD, decision())
+    assert await rests_on(RECORD | {"amount": 800}, decision())  # the same number
+    for later in (RECORD | {"status": "completed"}, RECORD | {"note": "x"}, {"status": "approved"}, None):
+        assert not await rests_on(later, decision()), later
+    # Honeybee found no record, and there still is none.
+    none = arguments_sha256(None)
+    assert await rests_on(None, decision(facts_sha256=none))
+    assert not await rests_on(RECORD, decision(facts_sha256=none))
+    # It did not ask: such a decision rests on no record, whatever the record says.
+    assert not await rests_on(None, decision(facts_sha256=None))
+    assert record_digest(RECORD) == arguments_sha256(RECORD)
 
 
 async def test_a_receipt_only_serves_the_purpose_it_was_issued_for() -> None:
@@ -202,10 +227,14 @@ async def test_a_receipt_only_serves_the_purpose_it_was_issued_for() -> None:
     # What the gateway returns to an agent for an authorize-only tool: bound to no request.
     assert await code_of(v, SIGNER.sign(auth), request) == "receipt_wrong_mode"
     # The gateway's question about a call's outcome authorizes nothing, and the other way round.
-    question = SIGNER.sign(auth, SENT, lookup=True)
-    assert await code_of(v, question, request) == "receipt_wrong_mode"
-    assert await code_of(v, SIGNER.sign(auth, SENT), request, mode="lookup") == "receipt_wrong_mode"
-    assert await v.verify(question, request, tool="payments.refund", mode="lookup")
+    # Neither does its question for the records that a decision needs.
+    for mode, other in (("lookup", "facts"), ("facts", "lookup")):
+        question = SIGNER.sign(auth, SENT, question=mode)  # type: ignore[arg-type]
+        assert await code_of(v, question, request) == "receipt_wrong_mode"
+        assert await code_of(v, question, request, mode=other) == "receipt_wrong_mode"
+        assert await code_of(v, SIGNER.sign(auth, SENT), request, mode=mode) == "receipt_wrong_mode"
+        pending = await v.verify(question, request, tool="payments.refund", mode=mode)
+        assert pending.tenant_asking() == TENANT
 
 
 async def test_every_claim_must_be_there_and_in_the_known_version() -> None:

@@ -78,6 +78,7 @@ class ToolCategory(StrEnum):
     FINANCIAL = "financial"
     IDENTITY = "identity"
     MEMORY_WRITE = "memory_write"
+    MEMORY_READ = "memory_read"
     CODE_EXECUTION = "code_execution"
     WEB = "web"
 

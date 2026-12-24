@@ -35,6 +35,8 @@ REFUSAL_STATUSES = ("401", "403")
 WITHHELD_REASONS = ("unreadable", "inspection_failed", "not_recorded")
 OUTCOMES = ("executed", "rejected", "failed", "unknown")
 LOOKUP_RESULTS = ("executed", "not_executed", "inconclusive", "error")
+FACTS_RESULTS = ("found", "not_found", "unavailable")
+MEMORY_TRUST = ("trusted", "untrusted")
 
 
 def label(value: object, default: str = "other") -> str:
@@ -101,8 +103,9 @@ class Metrics:
         )
         self.phase_latency = Histogram(
             "honeybee_phase_seconds",
-            "Duration of each pipeline phase (tool_call: rate_limit, load, inspect, decide, "
-            "execute, settle, record; llm: rate_limit, load, inspect, decide, provider, record)",
+            "Duration of each pipeline phase (tool_call: rate_limit, load, inspect, facts, decide, "
+            "execute, settle, record; llm: rate_limit, load, inspect, decide, provider, record). "
+            "facts runs within inspect: the question to the customer's records",
             ["pipeline", "phase"],
             buckets=_PHASE_BUCKETS,
             registry=self.registry,
@@ -138,6 +141,20 @@ class Metrics:
             "The gateway's own questions to a resource about a call of unknown outcome, by result: "
             "executed, not_executed, inconclusive or error",
             ["result"],
+            registry=self.registry,
+        )
+        self.facts_lookups = Counter(
+            "honeybee_facts_lookups_total",
+            "The gateway's questions to the customer's records before a decision, by result: found, "
+            "not_found, or unavailable (the call is then denied, whatever the policy says)",
+            ["result"],
+            registry=self.registry,
+        )
+        self.memory_entries = Counter(
+            "honeybee_memory_entries_total",
+            "Entries read from memory stores that keep the gateway's labels, by what their label says "
+            "(untrusted: also a missing or wrong label)",
+            ["trust"],
             registry=self.registry,
         )
         # Set by the job in honeybee.gateway.outcomes (processes with background tasks).
@@ -284,6 +301,10 @@ class Metrics:
             self.tool_call_outcomes.labels(status)
         for result in LOOKUP_RESULTS:
             self.outcome_lookups.labels(result)
+        for result in FACTS_RESULTS:
+            self.facts_lookups.labels(result)
+        for trust in MEMORY_TRUST:
+            self.memory_entries.labels(trust)
 
     def watch_pool(self, pool: Any, capacity: int) -> None:
         """Expose a SQLAlchemy connection pool's occupancy, read at scrape time."""

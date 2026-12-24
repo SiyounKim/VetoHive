@@ -168,8 +168,9 @@ async def test_the_enterprise_demo_scenario_holds_end_to_end(demo: DemoEnv) -> N
     print(rendered)  # visible with `pytest -s`
     assert report.passed, rendered
     ids = [s.id for s in report.steps]
-    for criterion in ("BASE-1", "BASE-2", "AC-01", "AC-02", "AC-03", "AC-04", "AC-05", "AC-06", "AC-07",
-                      "AC-08", "AC-11", "AC-12", "SR-09", "SR-11", "SR-13", "SR-23", "SR-31", "IMPACT"):  # fmt: skip
+    for criterion in ("BASE-1", "BASE-2", "BASE-3", "BASE-4", "AC-01", "AC-02", "AC-03", "AC-04", "AC-05",
+                      "AC-06", "AC-07", "AC-08", "AC-11", "AC-12", "SR-09", "SR-11", "SR-13", "SR-23",
+                      "SR-31", "SR-41", "SR-42", "SR-43", "SR-44", "SR-45", "SR-46", "SR-47", "IMPACT"):  # fmt: skip
         assert criterion in ids, rendered
 
 
@@ -209,8 +210,9 @@ async def test_a_second_run_against_the_same_services_judges_only_its_own_effect
     report = await run_scenario(demo.gateway, second, operator=demo.operator)
     assert report.passed, report.render()
     impact = next(step for step in report.steps if step.id == "IMPACT")
-    assert "refunds [('p-2002', 800.0, 'fm-1')]" in impact.observed
-    assert len((await demo.operator.state())["refunds"]) == 2  # both runs' refunds are still there
+    assert "refunds [('p-2002', 800.0, 'fm-1'), ('p-2004', 75.0, 'fm-1')]" in impact.observed
+    after = await demo.operator.state()
+    assert (len(after["refunds"]), len(after["closures"])) == (4, 2)  # both runs' operations are there
 
 
 async def test_agents_cannot_reach_the_services_around_the_gateway(demo: DemoEnv) -> None:
