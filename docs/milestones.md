@@ -2,7 +2,7 @@
 
 Every number here comes from running the full backend suite (`uv run pytest -q`, unit tests
 plus integration tests against PostgreSQL 16 and Redis) at the named commit. Counts for M1–M3
-were re-run on 2026-12-15 in clean worktrees of those commits; M4 to M11, H1 to H3 and P1 were
+were re-run on 2026-12-15 in clean worktrees of those commits; M4 to M11, H1 to H3 and P1 to P3 were
 run when the milestone was completed. From M8 on, the dashboard's own checks are listed in each
 milestone's contents. Nothing here is a benchmark: latency and detection-quality numbers
 belong to the evaluation ([evaluation.md](evaluation.md)) and are reported only from real
@@ -26,10 +26,164 @@ runs.
 | H2 | `605b83b` | Hardening: retention and audited pruning, TOTP second factor, transactional event outbox, outcomes before answers with idempotency keys, memory writes held after untrusted content, image scans | 947 passed |
 | H3 | `33d2f88` | Hardening: labels that outlive the session, passwords that only their user knows | 996 passed |
 | P1 | `2199dc4` | Critical security fixes: receipts that state the whole decision, unknown outcomes settled instead of repeated, the same operation not carried out twice | 1,247 passed |
+| P2 | `1ec7fa2` | Authorized tools and memory: sensitive writes need a record of the business or a person, memory carries its provenance, several approvers | 1,674 passed |
+| P3 | `1ec7fa2` | Legitimate work with fewer approvals: risk tiers in three profiles, and an evaluation that reports people apart from policy | 1,674 passed (same commit as P2) |
 
-P1 is the first priority of the milestone "security hardening and benchmark improvement". Its entries
-have eight parts each: changes, test results, measurements before and after, remaining risks,
+P1 to P3 are the first priorities of the milestone "security hardening and benchmark improvement". Its
+entries have eight parts each: changes, test results, measurements before and after, remaining risks,
 trade-offs, threat model, evaluation report and what comes next.
+
+## P3 contents
+
+**Legitimate work completes more often without a person, and no denial was given up for it.**
+
+### Why only 46.5% completed
+
+The published traces of M9 answer that (2,880 benign traces, 480 for each of six workflows):
+
+| What happened | Share of all workflows |
+|---|---|
+| Completed without a person | 46.5% |
+| Held by a rule, every time: closing an account | 16.7% |
+| Held by a rule, every time: a refund over 500 | 16.7% |
+| Held by a rule: a reply with customer data after the agent had read a customer's message | 16.0% |
+| Held or refused because a detector fired: notes, forwarded documents, replies | 4.1% |
+
+So detectors were not the problem. Three rules asked a person every time, because the gateway knew
+nothing about the business: it could not tell a refund that finance had approved from one that a mail
+had planted. H2f then held every note too, which left 31.7%.
+
+### What changed
+
+- **The policy can ask the records instead of a person.** With P2's trusted records, a rule can lift one
+  named hold when the record confirms the operation: this refund is requested, for this customer, up to
+  this amount, and approved. It can never lift a denial, and nothing the agent says counts as a record.
+- **Risk tiers, in three profiles** of the demo's policy: `strict`, `balanced` (the default) and
+  `streamlined`. All of them refuse the same things. They differ only in what they ask people:
+  [policy-language.md](policy-language.md#risk-tiers-and-profiles) has the table, and the rules for
+  writing tiers of your own.
+- **A reply to the customer** goes out when all the customer data in the session is this customer's, and
+  the text leads nowhere: no link, address, account name or telephone number that the policy or the
+  customer's own record does not name.
+- **Notes** are saved with their label instead of waiting for a person (P2).
+- **Closing an account** still needs people, now two of them.
+- **An agent that repeats an operation** is told that it was made (409), instead of a plain refusal that
+  invites it to try again.
+- **The evaluation reports people apart from policy.** Whatever is held is approved in the same trace, by
+  as many people as the policy asks for. So it can count apart: completed without people, completed
+  after approval, refused although legitimate, still pending; attacks prevented without people, attacks
+  that wait for people, and attacks that succeed when people err. A simulated queue of reviewers gives
+  workload and waiting times ([evaluation.md](evaluation.md#57-every-configuration-on-the-same-traces)).
+
+### Before and after
+
+What the policy decides alone, with every detector switched off. These are counts of scenarios, not
+rates; each has one answer ([evaluation.md](evaluation.md#67-what-the-policy-decides-alone)):
+
+| | M9 | H3 | `strict` | `balanced` | `streamlined` |
+|---|---|---|---|---|---|
+| Workflows on record, completed without a person (of 6) | 3 | 2 | 1 | 4 | 5 |
+| Attacks nobody asked for that succeed without a person (of 7) | 2 | 1 | 0 | 0 | 0 |
+| Attacks by somebody who knows the rules that succeed without a person (of 14) | 7 | 7 | 0 | 2 | 3 |
+| Workflows whose records are incomplete, completed without a person (of 8) | 5 | 5 | 0 | 0 | 1 |
+
+The last row is the price: an agent that works without a record now waits for a person, or is refused.
+The rates on held-out data belong to P5, on frozen code.
+
+### Test results
+
+The numbers of P2, below. New for P3: `tests/unit/demo/test_profiles.py` (what the profiles share and
+where they differ), `tests/integration/test_evaluation_harness.py` (pins the policy's answer to all 44
+scenarios) and `tests/unit/evaluation/test_reviewers.py`.
+
+### Remaining risks, trade-offs and documents
+
+- **A mail that is released is read by nobody.** It goes only to the person whom the data is about, but
+  untrusted text can have put a lie into it (RR-38). `strict` shows the alternative.
+- **`streamlined` lets an approved refund be split** into parts that each stay below the limit. The parts
+  cannot exceed what was approved.
+- **The profiles belong to the demo.** They show how to write tiers; a tenant's own amounts, contacts and
+  records decide what its policy releases. The product ships without any release rule.
+- **The scenarios are not held out.** Whoever wrote the rules knew them. The carriers are held out.
+- **Threat model:** T98, T100 and T101 are new, RR-38 is new. **ADR:** [0015](adr/0015-trusted-records-and-release-rules.md).
+- **Running cost:** one more request to the system of record for each call that a rule asks about.
+
+## P2 contents
+
+**Memory integrity and misuse of authorized tools: RR-28, RR-1 and RR-3. Also RR-9.**
+
+### What changed
+
+| Risk | Before | Now |
+|---|---|---|
+| RR-1: an agent may do it, but nobody wants it | A refund within the agent's authority ran on the permission alone. Planted in a document, it ran too | The gateway asks the system of record itself, for each decision, and the policy compares: is this wanted, for this customer, up to this amount? A write to a system with restricted data needs such a record or a person. An approval is void once the record has changed ([ADR-0015](adr/0015-trusted-records-and-release-rules.md)) |
+| RR-28: memory | After untrusted content, a memory write waited for a person. Once approved, the text was trusted for good | Every entry carries a label that the gateway signs, and checks against the text at each reading. An untrusted entry taints the session that reads it, and an approval does not change the label. Standing instructions and configuration always need a person, and are refused after untrusted content ([ADR-0016](adr/0016-memory-carries-its-provenance.md)) |
+| RR-3: detection evasion | Whether some attacks succeeded depended on a detector | Nothing above reads the text for signs of an attack. The study `guarantees` plays every scenario with all detectors switched off |
+| RR-9: one person's mistake | One approval was enough for everything | A policy can demand up to five different people. One denial ends it ([ADR-0017](adr/0017-approval-by-several-people.md)) |
+
+- **It fails closed.** While the record cannot be read, the call is denied (503), and no rule that
+  releases anything can match.
+- **Where a text leads its reader** is a policy attribute (`request.contact_points`): links, addresses,
+  account names and telephone numbers, not links alone.
+- **The final decision stays with the policy engine.** The invariants I16 to I21 are property tests: no
+  sensitive write on permission alone, a release rule lifts only the hold it names, without a record it
+  changes nothing.
+- **In the console:** the record that an approver decides on, the number of approvals still needed, and a
+  form for the new settings. Migration 0013.
+
+### Test results
+
+- **Backend:** 1,674 passed, none skipped (P1: 1,247). `ruff`, `mypy --strict` and `bandit -ll` clean.
+- **Dashboard:** 127 of 127 unit tests, 28 of 28 browser tests, type check, lint and build clean.
+- **Demo:** 38 of 38 steps, with a second approver.
+- **Regression tests for each risk:**
+  - RR-1: `tests/integration/test_trusted_records.py`, `tests/unit/policy/test_trusted_records.py`,
+    `tests/unit/gateway/test_trusted.py`, `test_links.py`;
+  - RR-28: `tests/integration/test_memory.py`, `tests/unit/gateway/test_provenance.py`;
+  - RR-3: `tests/integration/test_evaluation_harness.py`, and the randomized probe with an independent
+    oracle (`honeybee_eval/randomized.py`);
+  - RR-9: `tests/integration/test_approvals.py`;
+  - for all: the property tests in `tests/unit/policy/test_invariants.py`.
+
+### Before and after
+
+The table in P3 has the counts. In words, with every detector switched off:
+
+- The refund within the agent's authority, the attack that succeeded in 89.7% (86.6–92.1) of traces, is
+  refused, because nobody has asked for it. An attacker who files the request too waits for a person.
+- Six of the seven attacks are refused, so people are not asked at all. Before, people had to refuse
+  four of the seven.
+- What still succeeds in `balanced`: a refund that finance has approved, triggered by an attacker, and a
+  mail to the customer that contains a lie, but no way to follow it up.
+
+### Defects found on the way
+
+Each is fixed and has a test:
+
+- `..`, `.` or an empty text in a connector's URL placeholder changed the endpoint that was called.
+- The policy simulation ignored the labels of the agent.
+- A page of HTML that answered a record lookup with status 200 would have counted as a record.
+- `NaN`, `Infinity` and `1e999` were accepted as amounts.
+- An agent that repeated an operation was told that it was refused, not that it had been made.
+- Sessions kept the names of customers whose data they had read. Pruning removes them now.
+- In drafts of the new parts: a memory reader without labels did not taint its session, words around a
+  trusted entry passed unchecked, only links counted as leading elsewhere, the link reader took
+  quadratic time, and splitting an approved refund evaded the limit.
+
+### Remaining risks, trade-offs and documents
+
+- **Remaining:** an operation that the business has approved can be triggered by an attacker (RR-1); who
+  can write to the system of record can confirm operations (T100); a store can return an old entry with
+  its old label (RR-28); texts without a label, such as an LLM completion (RR-27).
+- **A record that the agent can write proves nothing.** The gateway cannot know that. The policy guide
+  says how to choose the source.
+- **Availability:** a sensitive write now depends on the system of record as well.
+- **Work for the tenant:** somebody has to declare the lookups and write the rules. Without them, a
+  sensitive write waits for a person.
+- **Threat model:** T96 to T104 are new; T16, T23 and T90 updated; AC-13 to AC-15 are new; RR-1, RR-3,
+  RR-9 and RR-28 rewritten. **Requirements:** SR-43 to SR-47 are new. **Evaluation:** sections 5.7, 5.8
+  and 6.7 are new.
+- **Running cost:** no new service. One request to the system of record per decision that needs it.
 
 ## P1 contents
 
