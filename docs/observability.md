@@ -71,6 +71,7 @@ reveals nothing about a single tenant.
 | `honeybee_facts_lookups_total` | `result` (`found`, `not_found`, `unavailable`) | The gateway's questions to your own records before a decision. While they are `unavailable`, every call that needs them is denied |
 | `honeybee_memory_entries_total` | `trust` (`trusted`, `untrusted`) | Entries read from memory stores that keep the gateway's labels. A missing or wrong label counts as `untrusted` |
 | `honeybee_tool_calls_overdue` | | Calls, all tenants, let through more than five minutes ago without a recorded outcome, as the job that marks them last found them. Set by processes with background tasks. Above 0 for longer means that marking them fails |
+| `honeybee_tool_call_outcomes_kept` | | Outcomes that this process knows and PostgreSQL has not taken yet. They are lost if the process stops now, and the calls then need a lookup or a person (RR-25). Look at it before you restart a process during a database outage |
 | `honeybee_idempotent_replays_total` | `outcome` (`replayed`, `in_progress`, `key_reused`) | Calls answered from the earlier call their idempotency key is bound to, without reaching the resource |
 | `honeybee_findings_total` | `category`, `severity` | Detector findings |
 | `honeybee_detector_errors_total` | `detector` | Detector failures |

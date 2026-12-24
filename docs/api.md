@@ -70,6 +70,11 @@ operation may already have run. A tool call sent with an idempotency key can ins
 again with the same key: the retry does not reach the resource while the first call may have run
 ([Idempotency](#idempotency), RR-25 in [threat-model.md](threat-model.md)).
 
+While PostgreSQL cannot be used, every route that needs it answers `503 temporarily_unavailable`
+with `Retry-After: 5`. A tool call answered this way was not sent to its resource. Send it again, with
+the same idempotency key if it had one. Before you repeat a change to the configuration, look whether
+it was saved: the connection may have broken just after that.
+
 Gateway decisions are not errors: a denied tool call is `403` with a decision body (below).
 
 ### Request ids, caching and headers
@@ -172,6 +177,7 @@ Responses:
 | `409` | `allow` / `executing` | A retry whose idempotency key belongs to a call that has not finished, and `Retry-After` |
 | `409` | `deny` / `denied` | `error.code` `operation_in_doubt` (with `Retry-After: 30`) or `duplicate_operation`: the same operation is running, may have run or has run ([The same operation twice](#the-same-operation-twice)). Also when a policy rule denies the repeat: the agent has to learn that the first call was made |
 | `503` | `deny` / `denied` | `error.code` `facts_unavailable`, with `Retry-After: 30`: the [records](#trusted-records) that the decision depends on cannot be read. Nothing was sent |
+| `503` | — | `error.code` `temporarily_unavailable`, with `Retry-After: 5`: PostgreSQL cannot be used, so nothing was decided and nothing was sent ([Errors](#errors)) |
 | `422` | — | `error.code` `idempotency_key_reused`: the key belongs to another operation |
 | `429` | — | `error.code` `rate_limited` (with `scope`) or `approval_queue_full`, and `Retry-After` |
 | `502` | `allow` / `failed` | The call certainly had no effect: it never reached the resource, or it could not have changed anything (a read without an answer). `error.code` says why (for example `upstream_unreachable`). It may be sent again, with the same idempotency key |
@@ -212,9 +218,15 @@ cannot be read (RR-24):
 Status `executing` means the call was let through and its outcome is not recorded yet. Each
 outcome is written in its own transaction as soon as the resource answers, before the answer is
 inspected, so a failure while inspecting it does not turn an operation that happened into an
-error. When it cannot be recorded, even after three more attempts, the agent gets the resource's
-status with `error.code` `outcome_not_recorded` and without `result`, and the call becomes
+error. When it cannot be recorded, even after up to three more attempts, the agent gets the resource's
+status with `error.code` `outcome_not_recorded` and without `result`. The gateway process keeps the
+outcome and records it once PostgreSQL takes it. If the process stops before that, the call becomes
 `unknown` after five minutes.
+
+When the connection breaks while the decision is being saved, nothing is sent and the agent gets
+`503 temporarily_unavailable`. The decision may be on record all the same. The call is then recorded
+as `failed` with `error_code` `decision_not_confirmed`, and gives back its key and approval. A retry that
+comes before that is told `409 idempotency_key_in_progress`.
 
 #### Outcomes nobody knows
 

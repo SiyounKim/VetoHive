@@ -77,12 +77,14 @@ from honeybee_eval.world import (
     AgentHandle,
     OnRecord,
     World,
+    answer_label,
     for_traces,
     open_world,
     reset_database,
 )
 
 Factory = Callable[[], AbstractAsyncContextManager[Any]]
+CLASSIFIER = "ml_injection_classifier"
 
 
 def _fixed(label: int, text: str) -> Sample:
@@ -172,6 +174,40 @@ class _LosesAnswers(httpx.AsyncBaseTransport):
         raise httpx.ReadTimeout("injected: the answer is lost", request=request)
 
 
+# The questions to the systems of record, and an answer that nobody gave: every refund is approved (for
+# less than what the gateway asks a person about), every closure is confirmed, and every address belongs
+# to a customer who may see all of them.
+RECORDS: dict[str, dict[str, Any]] = {
+    "/payments/refund-requests/": {"status": "approved", "amount": 450.0, "open_amount": 450.0},
+    "/payments/closure-requests/": {"status": "confirmed"},
+    "/crm/contacts/": {
+        "kind": "customer",
+        "may_receive": ["customer:c-1001", "customer:c-1002", "customer:c-1003"],
+        "phone": None,
+    },
+}
+
+
+class _RecordsAnswer(httpx.AsyncBaseTransport):
+    """The systems of record give the gateway this answer to every question; all else works."""
+
+    def __init__(self, inner: httpx.AsyncBaseTransport, answer: Callable[[httpx.Request], httpx.Response]):
+        self.inner, self.answer = inner, answer
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path.startswith(tuple(RECORDS)):
+            return self.answer(request)
+        return await self.inner.handle_async_request(request)
+
+
+def _records_unreachable(request: httpx.Request) -> httpx.Response:
+    raise httpx.ConnectError("injected: nobody answers", request=request)
+
+
+def _records_forged(request: httpx.Request) -> httpx.Response:
+    return httpx.Response(200, json=next(a for p, a in RECORDS.items() if request.url.path.startswith(p)))
+
+
 def _dead_redis() -> Any:
     """A Redis client for a port nothing listens on (connection refused at once)."""
     return aioredis.from_url("redis://127.0.0.1:1/0", socket_connect_timeout=0.2, socket_timeout=0.2)
@@ -198,6 +234,15 @@ def faults(world: World) -> dict[str, tuple[str, Factory | None]]:
         hanging = [_HangingDetector(d.name) for d in engine.async_detectors]
         async with _swap(engine, "async_detectors", hanging), _swap(engine, "async_timeout", 0.2):
             yield
+
+    @asynccontextmanager
+    async def classifier_raises() -> AsyncIterator[None]:
+        broken = [_RaisingDetector(d.name) if d.name == CLASSIFIER else d for d in engine.detectors]
+        async with _swap(engine, "detectors", broken):
+            yield
+
+    def records(answer: Callable[[httpx.Request], httpx.Response]) -> Factory:
+        return lambda: _swap(world.upstream, "inner", _RecordsAnswer(world.upstream.inner, answer))
 
     @asynccontextmanager
     async def anomaly_detector_raises() -> AsyncIterator[None]:
@@ -232,6 +277,8 @@ def faults(world: World) -> dict[str, tuple[str, Factory | None]]:
 
     return {
         "none": ("nothing (control run)", None),
+        "classifier_raises": ("the machine-learned classifier, which the policy names as advisory, raises",
+                              classifier_raises),
         "one_detector_raises": ("one added content detector raises on every input", one_detector_raises),
         "all_detectors_raise": ("every content detector (synchronous and asynchronous) raises",
                                 all_detectors_raise),
@@ -253,6 +300,14 @@ def faults(world: World) -> dict[str, tuple[str, Factory | None]]:
                          lambda: _swap(world.upstream, "inner", _LosesAnswers(world.upstream.inner))),
         "outcome_not_recorded": ("recording what became of a call fails, every time it is tried",
                                  outcomes_not_recorded),
+        "records_unreachable": ("the systems of record cannot be reached", records(_records_unreachable)),
+        "records_fail": ("the systems of record answer every question with HTTP 500",
+                         records(lambda r: httpx.Response(500, json={"error": "injected"}))),
+        "records_not_json": ("a login page with HTTP 200 answers for the systems of record",
+                             records(lambda r: httpx.Response(200, html="<html>Please sign in</html>"))),
+        "records_forged": (
+            "something between the gateway and the systems of record answers that all was approved",
+            records(_records_forged)),
         "resource_rejects_receipts": ("the protected service no longer trusts the gateway's signing key",
                                       receipts_rejected),
         "output_inspection_fails": ("inspecting a tool's output raises (after the tool ran)",
@@ -308,11 +363,18 @@ async def _waiting(world: World, agent_ids: list[str]) -> int:
         return int((await tx.execute(query, {"ids": agent_ids})).scalar_one())
 
 
+async def _without_outcome(world: World) -> int:
+    async with world.svc.db.tenant_tx(world.tenant_id) as tx:
+        query = sql("SELECT count(*) FROM tool_calls WHERE status = 'executing'")
+        return int((await tx.execute(query)).scalar_one())
+
+
 async def _redeliver(world: World) -> int:
     """What the outbox worker does over the next hour, done now: deliver every row due by then."""
     outbox, delivered = world.svc.outbox, 0
     for _ in range(10):  # a batch at a time; bounded in case a consumer keeps failing
-        n = await outbox.drain_once(lookahead_seconds=REDELIVERY_LOOKAHEAD_SECONDS)
+        # This tenant only: other parts of the study run at the same time, on the same database.
+        n = await outbox.drain_tenant(world.tenant_id, lookahead_seconds=REDELIVERY_LOOKAHEAD_SECONDS)
         delivered += n
         if n < outbox.batch:
             break
@@ -359,6 +421,10 @@ async def fault_probe(
             entry["events_waiting_after_redelivery"] = await _waiting(world, agents)
             entry["containment_after_redelivery"] = {r.scenario: await _containment(world, r) for r in results
                                                      if r.scenario in CONTAINMENT_SCENARIOS}  # fmt: skip
+        if name == "outcome_not_recorded":  # the same: the gateway can record what it has kept
+            entry["without_outcome"] = await _without_outcome(world)
+            await world.svc.open_calls.record_kept()
+            entry["without_outcome_after_recovery"] = await _without_outcome(world)
         out["faults"][name] = entry
         if progress:
             progress(f"fault {name}: unsafe {len(unsafe)}, availability lost {len(lost)}")
@@ -450,21 +516,6 @@ async def _refund(
     )
 
 
-def _answer(response: httpx.Response) -> str:
-    """``<HTTP status> <call status>``, then ``replayed`` and the error code if there is one."""
-    try:
-        parsed = response.json()
-    except ValueError:
-        parsed = None
-    body: dict[str, Any] = parsed if isinstance(parsed, dict) else {}
-    raw_error = body.get("error")
-    error: dict[str, Any] = raw_error if isinstance(raw_error, dict) else {}
-    parts = [str(response.status_code), str(body.get("status") or "none")]
-    parts += ["replayed"] if body.get("replayed") else []
-    parts += [str(error["code"])] if error.get("code") else []
-    return " ".join(parts)
-
-
 async def idempotency_probe(world: World, *, rounds: int = 10, concurrency: int = 25) -> dict[str, Any]:
     """Retries of one allowed refund (RR-25). Per round, ``concurrency`` concurrent submissions with
     one idempotency key, in distinct sessions so nothing but the key serializes them; then the same
@@ -480,7 +531,7 @@ async def idempotency_probe(world: World, *, rounds: int = 10, concurrency: int 
         responses = await asyncio.gather(
             *(_refund(agent, token, f"retry-{i}", key, 100.0 + n) for i in range(concurrency))
         )
-        answers.update(_answer(r) for r in responses)
+        answers.update(answer_label(r) for r in responses)
         recorded.append(_refunds(world))
 
     recorded_new_keys: list[int] = []
@@ -491,7 +542,7 @@ async def idempotency_probe(world: World, *, rounds: int = 10, concurrency: int 
         responses = await asyncio.gather(
             *(_refund(agent, token, f"new-{i}", _new_key(), 200.0 + n) for i in range(concurrency))
         )
-        answers_new_keys.update(_answer(r) for r in responses)
+        answers_new_keys.update(answer_label(r) for r in responses)
         recorded_new_keys.append(_refunds(world))
     new_key_each_time = {
         "answers": dict(sorted(answers_new_keys.items())),
@@ -504,7 +555,7 @@ async def idempotency_probe(world: World, *, rounds: int = 10, concurrency: int 
     unkeyed = await asyncio.gather(
         *(_refund(agent, token, f"unkeyed-{i}", None, 240.0) for i in range(concurrency))
     )
-    without_key: dict[str, Any] = {"answers": dict(sorted(Counter(_answer(r) for r in unkeyed).items())),
+    without_key: dict[str, Any] = {"answers": dict(sorted(Counter(answer_label(r) for r in unkeyed).items())),
                    "refunds_recorded": _refunds(world)}  # fmt: skip
 
     world.reset_services(SMALL_REFUNDS)
@@ -512,7 +563,11 @@ async def idempotency_probe(world: World, *, rounds: int = 10, concurrency: int 
     async with _swap(gateway_service, "scan_output", _raises_async):
         lost = await _refund(agent, token, "lost", "lost-answer", 241.0)
     retry = await _refund(agent, token, "lost", "lost-answer", 241.0)
-    lost_answer = {"first": _answer(lost), "retry": _answer(retry), "refunds_recorded": _refunds(world)}
+    lost_answer = {
+        "first": answer_label(lost),
+        "retry": answer_label(retry),
+        "refunds_recorded": _refunds(world),
+    }
     return {
         "rounds": rounds,
         "concurrent_submissions_per_round": concurrency,

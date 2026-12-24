@@ -165,6 +165,12 @@ class Metrics:
             "job that marks them unknown last found them (above 0 for longer: marking them fails)",
             registry=self.registry,
         )
+        self.tool_call_outcomes_kept = Gauge(
+            "honeybee_tool_call_outcomes_kept",
+            "Outcomes of tool calls that this process knows and the database has not taken yet. They are "
+            "lost if it stops now, and somebody then has to find out what became of the calls",
+            registry=self.registry,
+        )
         self.idempotent_replays = Counter(
             "honeybee_idempotent_replays_total",
             "Calls answered from an earlier call with the same idempotency key, without reaching "

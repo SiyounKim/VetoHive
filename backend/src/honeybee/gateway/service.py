@@ -39,6 +39,7 @@ import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
+from functools import partial
 from typing import Any, NamedTuple
 
 from opentelemetry.trace import Span
@@ -46,6 +47,7 @@ from sqlalchemy import select
 
 from honeybee.canonical import CanonicalizationError, arguments_sha256, canonicalize, operation_hash
 from honeybee.db.models import Agent, AgentSession, Approval, Tenant, Tool, ToolCall
+from honeybee.db.session import DatabaseUnavailableError
 from honeybee.detection.base import DetectionContext, RiskAssessment, Surface
 from honeybee.detection.dlp import redact_value
 from honeybee.detection.memory import manipulation_signals
@@ -79,6 +81,7 @@ from honeybee.gateway.outcomes import (
     NOT_RECORDED,
     SEND_WITHIN,
     give_back,
+    resolve_events,
     schedule_lookup,
     unknown_outcome,
 )
@@ -205,6 +208,14 @@ class _Settled:
     error_code: str | None
     upstream_status: int | None
     output_sha256: str | None
+    at: datetime  # when the gateway learned it
+
+
+# An outcome recorded later than this after the answer: the audit entry then names both times.
+KEPT_BACK = timedelta(seconds=5)
+# The gateway starts no further attempt to record an outcome after this, while the agent waits for its
+# answer: one attempt at a database that has gone silent takes some twenty seconds.
+SETTLE_WITHIN_SECONDS = 5.0
 
 
 def _operation_hash(
@@ -423,9 +434,16 @@ class GatewayService:
             inspected = _Inspected(risk=risk, det_ctx=det_ctx, facts=facts, contact_points=points)
 
         with phase(s.tracer, s.metrics, "tool_call", "decide"):  # phase C
-            decided = await self._decide(
-                principal, call, args, arg_errors, loaded, inspected, tool_call_id, source_ip, started
-            )
+            try:
+                decided = await self._decide(
+                    principal, call, args, arg_errors, loaded, inspected, tool_call_id, source_ip, started
+                )
+            except DatabaseUnavailableError as exc:
+                if exc.unconfirmed:  # the decision may be on record, but nothing has been sent
+                    s.open_calls.record_later(
+                        tool_call_id, partial(s.open_calls.settle_unsent, principal.tenant_id, tool_call_id)
+                    )
+                raise
         if isinstance(decided, tuple):  # the key was bound while this call was inspected
             bound, op_hash = decided
             return self._replayed(current, bound, op_hash, started)
@@ -451,7 +469,8 @@ class GatewayService:
             upstream = time.perf_counter() - upstream_start
         s.metrics.upstream_latency.observe(upstream)
         assert decided.tool is not None
-        settled = _outcome(answer, error, duplicates.can_change_something(decided.tool.side_effect))
+        changes = duplicates.can_change_something(decided.tool.side_effect)
+        settled = _outcome(answer, error, changes, s.clock.now())
         s.metrics.tool_call_outcomes.labels(settled.status).inc()
         with phase(s.tracer, s.metrics, "tool_call", "settle") as settle_span:  # D2, before post-processing
             settle_start = time.perf_counter()
@@ -460,13 +479,27 @@ class GatewayService:
                     principal, decided, tool_call_id, settled, answer, error, upstream, overhead
                 )
             except Exception:
-                # The call stays ``executing``, so nothing repeats it, until the job marks it unknown.
-                # What the gateway saw goes to the log, for the operator who reconciles it, and the
-                # agent learns the status, without the answer.
+                # The call stays ``executing``, so nothing repeats it, until this process can record what
+                # it saw. That goes to the log as well: should the process stop before, an operator needs
+                # it. The agent learns the status, without the answer.
                 log.exception(
                     "the outcome of tool call %s could not be recorded: %s, HTTP status %s, error %s",
                     tool_call_id, settled.status, settled.upstream_status, settled.error_code,
                 )  # fmt: skip
+                s.open_calls.record_later(
+                    tool_call_id,
+                    partial(
+                        self._record_outcome,
+                        principal,
+                        replace(decided, args={}, memory={}),
+                        tool_call_id,
+                        settled,
+                        replace(answer, payload=None) if answer is not None else None,
+                        error,
+                        upstream,
+                        overhead,
+                    ),
+                )
                 mark_error(settle_span, "outcome_not_recorded")
                 s.metrics.gateway_latency.observe(overhead + time.perf_counter() - settle_start)
                 if answer is not None:
@@ -1222,7 +1255,9 @@ class GatewayService:
         overhead: float,
     ) -> None:
         """Phase D2: record what the resource answered, before anything can fail on its content.
-        Raises when no attempt could."""
+        Raises when no attempt could, or when one took so long that another is up to the job that
+        records kept outcomes: the agent is waiting."""
+        started = time.perf_counter()
         for wait in (*self.settle_retry_seconds, None):
             try:
                 await self._record_outcome(
@@ -1230,7 +1265,7 @@ class GatewayService:
                 )
                 break
             except Exception:
-                if wait is None:
+                if wait is None or time.perf_counter() - started > SETTLE_WITHIN_SECONDS:
                     raise
                 log.warning("recording the outcome of tool call %s failed: trying again", tool_call_id,
                             exc_info=True)  # fmt: skip
@@ -1259,13 +1294,17 @@ class GatewayService:
             if row.status not in ("executing", "unknown"):
                 return  # an earlier attempt did commit; only the reply to it was lost
             late = row.status == "unknown"  # the job had given up on this call
+            if late:
+                if settled.status == "unknown":
+                    return  # that is what the job has recorded, and its event says so
+                await resolve_events(tx, row)
             row.status = settled.status
             row.error_code = settled.error_code
             row.upstream_status = settled.upstream_status
             row.output_sha256 = settled.output_sha256
             row.upstream_latency_ms = round(upstream_seconds * 1000, 3)
             row.gateway_latency_ms = round(overhead * 1000, 3)  # phase E adds its own time
-            row.completed_at = now
+            row.completed_at = settled.at
             ectx = self._event_context(principal, d, tool_call_id, now)
             events = []
             restored = None
@@ -1328,6 +1367,7 @@ class GatewayService:
                     "output_sha256": settled.output_sha256,
                 }
                 | ({"approval_restored": str(restored)} if restored else {})
+                | ({"answered_at": settled.at.isoformat()} if now - settled.at > KEPT_BACK else {})
                 | ({"late": True} if late else {}),
             )
 
@@ -1519,19 +1559,19 @@ class GatewayService:
         return GatewayResult(200, body)
 
 
-def _outcome(answer: Answer | None, error: ConnectorError | None, changes: bool) -> _Settled:
+def _outcome(answer: Answer | None, error: ConnectorError | None, changes: bool, at: datetime) -> _Settled:
     """What phase D2 records about a call: the resource's HTTP status decides, whatever its body.
     Without a conclusive answer, a call that was sent and can change something may have done so."""
     if answer is None:
         assert error is not None
         status = "unknown" if error.sent and changes else "failed"
-        return _Settled(status, error.code[:64], error.status, None)
+        return _Settled(status, error.code[:64], error.status, None, at)
     digest = None if answer.unreadable else output_digest(answer.payload) or None
     if answer.rejected:
         code = "upstream_unauthorized" if answer.refused_authorization else "upstream_rejected"
-        return _Settled("rejected", code, answer.status, digest)
+        return _Settled("rejected", code, answer.status, digest, at)
     # It ran. When its answer cannot be read, the code says why there is none to give.
-    return _Settled("executed", answer.unreadable, answer.status, digest)
+    return _Settled("executed", answer.unreadable, answer.status, digest, at)
 
 
 _MESSAGES = {

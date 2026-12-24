@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import uuid
 from typing import Any
@@ -9,7 +10,7 @@ from typing import Any
 import httpx
 import pytest
 
-from honeybee.ratelimit import MemoryRateLimiter, RedisRateLimiter
+from honeybee.ratelimit import PAUSE_SECONDS, MemoryRateLimiter, RedisRateLimiter
 from tests.integration.conftest import (
     Session,
     call,
@@ -34,11 +35,17 @@ async def test_rate_limit_returns_429_and_records_an_event(client: httpx.AsyncCl
 
 
 class _UnavailableRedis:
-    """Stands in for a Redis client whose server is down."""
+    """Stands in for a Redis client whose server is down, until ``works`` says otherwise."""
+
+    def __init__(self) -> None:
+        self.asked, self.works = 0, False
 
     def register_script(self, _source: str) -> Any:
         async def run(*, keys: list[str], args: list[Any]) -> Any:
-            raise ConnectionError("redis unavailable")
+            self.asked += 1
+            if not self.works:
+                raise ConnectionError("redis unavailable")
+            return [1, "0", "7"]
 
         return run
 
@@ -49,6 +56,24 @@ async def test_redis_outage_degrades_to_local_limits_not_to_no_limits() -> None:
     decisions = [await limiter.hit("agent:a", per_minute=2) for _ in range(3)]
     assert [d.allowed for d in decisions] == [True, True, False]
     assert decisions[-1].retry_after > 0
+
+
+async def test_a_failing_redis_is_left_alone_for_a_while() -> None:
+    """Finding out that it does not answer costs a call half a second: one call, not every call."""
+    now, redis = [100.0], _UnavailableRedis()
+    limiter = RedisRateLimiter(redis, fallback=MemoryRateLimiter(clock=lambda: 0.0), clock=lambda: now[0])
+    for _ in range(5):
+        assert (await limiter.hit("agent:a", per_minute=60)).allowed
+    assert redis.asked == 1
+    now[0] += PAUSE_SECONDS
+    await asyncio.gather(*(limiter.hit("agent:a", per_minute=60) for _ in range(5)))
+    assert redis.asked == 2  # one of them looks whether it is back
+    redis.works = True
+    now[0] += PAUSE_SECONDS - 0.1
+    assert (await limiter.hit("agent:a", per_minute=60)).remaining != 7
+    now[0] += 0.1
+    decisions = [await limiter.hit("agent:a", per_minute=60) for _ in range(3)]
+    assert [d.remaining for d in decisions] == [7, 7, 7] and redis.asked == 5
 
 
 async def test_redis_token_bucket_script() -> None:

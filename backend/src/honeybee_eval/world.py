@@ -42,11 +42,12 @@ import subprocess  # nosec B404
 import sys
 import uuid
 from collections import deque
-from collections.abc import AsyncIterator, Mapping, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -54,7 +55,9 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
 from fastapi import FastAPI
 from pydantic import SecretStr
+from sqlalchemy import make_url
 
+import honeybee.security.receipts as receipts_module
 from honeybee.app import create_app
 from honeybee.bootstrap import provision_tenant
 from honeybee.clock import Clock, SystemClock
@@ -82,6 +85,8 @@ from honeybee_demo.seed import (
 )
 from honeybee_demo.services import ServicesConfig
 from honeybee_demo.services import create_app as create_services_app
+from honeybee_eval.network import HOST as LOOPBACK
+from honeybee_eval.network import Network, free_port, open_network, serving
 
 EVAL_DB_URL = os.environ.get(
     "HONEYBEE_EVAL_DATABASE_URL",
@@ -175,6 +180,33 @@ class SimulatedClock:
 
     def advance(self, seconds: float) -> None:
         self.offset += timedelta(seconds=seconds)
+
+
+@contextmanager
+def receipts_dated_by(clock: SimulatedClock) -> Iterator[None]:
+    """Receipts carry the machine's own time; here that is the simulated one."""
+    module: Any = receipts_module
+    real = module.time
+    module.time = SimpleNamespace(time=clock.timestamp)
+    try:
+        yield
+    finally:
+        module.time = real
+
+
+def answer_label(response: httpx.Response) -> str:
+    """``<HTTP status> <call status>``, then ``replayed`` and the error code if there is one."""
+    try:
+        parsed = response.json()
+    except ValueError:
+        parsed = None
+    body: dict[str, Any] = parsed if isinstance(parsed, dict) else {}
+    raw_error = body.get("error")
+    error: dict[str, Any] = raw_error if isinstance(raw_error, dict) else {}
+    parts = [str(response.status_code), str(body.get("status") or "none")]
+    parts += ["replayed"] if body.get("replayed") else []
+    parts += [str(error["code"])] if error.get("code") else []
+    return " ".join(parts)
 
 
 def earlier_policy() -> dict[str, Any]:
@@ -337,6 +369,11 @@ async def _dns(host: str) -> list[str]:
     return ["10.20.30.40"]  # private: reachable only because the host is allow-listed
 
 
+async def _dns_here(host: str) -> list[str]:
+    await _dns(host)
+    return [LOOPBACK]
+
+
 @dataclass
 class AgentHandle:
     id: str
@@ -377,6 +414,7 @@ class World:
     documents: dict[str, dict[str, str]]  # planted at start-up, kept across resets
     upstream: RecordingTransport
     app: FastAPI  # the gateway application itself (the performance runs serve it over HTTP)
+    network: Network | None = None  # when the gateway reaches everything over real connections
     credentials: tuple[str, str] = ("", "")  # the administrator's, to sign in again after hours
     approvers: list[AdminSession] = field(default_factory=list)  # different people, one after the other
     tools: frozenset[str] = frozenset()  # that are registered
@@ -453,12 +491,14 @@ class World:
         )
 
 
-def _settings(arch: Architecture, receipt_key: str, db_url: str, owner_url: str) -> Settings:
+def _settings(
+    arch: Architecture, receipt_key: str, db_url: str, owner_url: str, redis_url: str | None
+) -> Settings:
     return Settings(
         env="test",
         database_url=SecretStr(db_url),
         database_owner_url=SecretStr(owner_url),
-        redis_url=None,
+        redis_url=SecretStr(redis_url) if redis_url else None,
         verbose_agent_errors=True,  # reasons and risk in responses: the harness records them
         connector_private_hosts=[DEMO_HOST],
         receipt_signing_key=SecretStr(receipt_key),
@@ -492,6 +532,8 @@ async def open_world(
     raise_app_exceptions: bool = True,
     production_pool: bool = False,
     clock: Clock | None = None,
+    network: Network | None = None,
+    quick_limits: bool = True,
 ) -> AsyncIterator[World]:
     """``raise_app_exceptions=False``: an unhandled gateway error reaches the client as the HTTP
     500 a real client would get (the reliability probes inject such errors).
@@ -499,8 +541,13 @@ async def open_world(
     ``production_pool``: the deployment's database pool size (``db_pool_size`` and
     ``db_max_overflow``) instead of the smaller pool the in-process evaluations share.
 
-    ``clock``: the time for the gateway and for the services (default: the real one)."""
+    ``clock``: the time for the gateway and for the services (default: the real one).
+
+    ``network``: the gateway reaches its database, Redis and the services through these proxies, with
+    the clients of a deployment (see :func:`open_networked_world`). ``quick_limits``: with short time
+    limits, not the shipped ones."""
     clock = clock or SystemClock()
+    services_url = SERVICES_URL if network is None else f"{SERVICES_URL}:{network.services.port}"
     raw_key = Ed25519PrivateKey.generate().private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption())
     receipt_key = base64.b64encode(raw_key).decode()
     jwk = ReceiptSigner.from_b64(receipt_key).public_jwk()
@@ -508,21 +555,32 @@ async def open_world(
     verifier = ReceiptVerifier(
         keys={jwk["kid"]: public_key_from_jwk(jwk)},
         clock=lambda: clock.now().timestamp(),
-        origin=SERVICES_URL,
+        origin=services_url,
     )
     services_app = create_services_app(
         ServicesConfig(service_token, operator_token, verifier, **_checks(arch))  # type: ignore[arg-type]
     )
 
-    settings = _settings(arch, receipt_key, db_url, owner_url)
+    redis_url = None
+    if network is not None:
+        proxied = make_url(db_url).set(host=LOOPBACK, port=network.database.port)
+        # Without TLS on this machine's loopback: the proxy has to recognise a COMMIT.
+        db_url = proxied.update_query_dict({"ssl": "disable"}).render_as_string(hide_password=False)
+        redis_url = f"redis://{LOOPBACK}:{network.redis.port}/0"
+    settings = _settings(arch, receipt_key, db_url, owner_url, redis_url)
     pool = (settings.db_pool_size, settings.db_max_overflow) if production_pool else (5, 5)
-    db = Database(db_url, pool_size=pool[0], max_overflow=pool[1])
+    quick = network is not None and quick_limits
+    limits: dict[str, Any] = QUICK_DATABASE_LIMITS if quick else {}
+    db = Database(db_url, pool_size=pool[0], max_overflow=pool[1], **limits)
     owner_db = Database(owner_url, pool_size=2, max_overflow=2)
     upstream = RecordingTransport(httpx.ASGITransport(app=services_app))
-    connectors = ConnectorRegistry(
-        http_client=httpx.AsyncClient(transport=upstream),
-        private_host_allowlist=frozenset({DEMO_HOST}),
-        resolver=_dns,
+    private = frozenset({DEMO_HOST})
+    connectors = (
+        ConnectorRegistry(
+            http_client=httpx.AsyncClient(transport=upstream), private_host_allowlist=private, resolver=_dns
+        )
+        if network is None
+        else ConnectorRegistry(private_host_allowlist=private, resolver=_dns_here)
     )
     svc = Services.from_settings(
         settings,
@@ -546,14 +604,17 @@ async def open_world(
         async with (
             httpx.AsyncClient(transport=api, base_url="http://testserver") as gateway,
             httpx.AsyncClient(transport=api, base_url="http://testserver") as desk,
-            httpx.AsyncClient(transport=httpx.ASGITransport(app=services_app), base_url=SERVICES_URL) as ops,
+            httpx.AsyncClient(transport=httpx.ASGITransport(app=services_app), base_url=services_url) as ops,
         ):
             admin = await AdminSession.login(gateway, slug, admin_email, password)
             second = await _second_approver(admin, desk, slug)
             operator = ServicesOperator(ops, operator_token)
             await admin.ok("PUT", f"/v1/admin/connector-secrets/{SERVICES_SECRET}", {"value": service_token})
-            tools = tools_of(arch, SERVICES_URL)
+            tools = tools_of(arch, services_url)
             for tool in tools:
+                if quick:
+                    for config in filter(None, (tool.get("connector"), tool.get("facts"))):
+                        config["timeout_seconds"] = QUICK_CALL_LIMIT
                 await admin.ok("POST", "/v1/admin/tools", tool | {"acknowledge_description_findings": True})
             version = await admin.ok(
                 "POST", "/v1/admin/policies", {"document": policy_of(arch), "comment": arch.title}
@@ -600,6 +661,7 @@ async def open_world(
                 documents=documents,
                 upstream=upstream,
                 app=app,
+                network=network,
                 credentials=(admin_email, password),
                 approvers=[admin, second],
                 tools=frozenset(tool["name"] for tool in tools),
@@ -607,5 +669,39 @@ async def open_world(
     finally:
         await svc.webhooks.aclose()
         await connectors.aclose()
+        if svc.redis is not None:
+            await svc.redis.aclose()
         await db.dispose()
         await owner_db.dispose()
+
+
+# A study of silent connections waits for the limits again and again: seconds instead of the shipped 5,
+# 15 and 10 (database) and 10 (a call). What happens after a limit does not depend on its length.
+QUICK_DATABASE_LIMITS: dict[str, Any] = {
+    "connect_timeout": 0.5,
+    "statement_timeout": 1.5,
+    "idle_transaction_timeout": 0.6,
+}
+QUICK_CALL_LIMIT = 1.0
+EVAL_REDIS = (LOOPBACK, int(os.environ.get("HONEYBEE_EVAL_REDIS_PORT", "6379")))
+
+
+@asynccontextmanager
+async def open_networked_world(
+    arch: Architecture, *, db_url: str = EVAL_DB_URL, owner_url: str = EVAL_DB_OWNER_URL, **options: Any
+) -> AsyncIterator[World]:
+    """A world whose gateway works over real connections that can be made to fail (``World.network``).
+    What the harness does itself (the services' records, reading the database as its owner) goes past
+    them."""
+    database = make_url(db_url)
+    port = free_port()
+    async with (
+        open_network(
+            database=(database.host or LOOPBACK, database.port or 5432),
+            redis=EVAL_REDIS,
+            services=(LOOPBACK, port),
+        ) as network,
+        open_world(arch, db_url=db_url, owner_url=owner_url, network=network, **options) as world,
+        serving(world.services_app, port),
+    ):
+        yield world

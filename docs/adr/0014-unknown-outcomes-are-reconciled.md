@@ -33,8 +33,10 @@ and no conclusive answer (a 5xx, a timeout, a broken connection), or the outcome
 - A 4xx normally means "not performed". One exception: when the resource says that it has seen the
   receipt before (`X-Honeybee-Receipt-Error: receipt_replayed`), the network delivered the request
   twice, and the first delivery may have been carried out: `unknown`.
-- Recording an outcome is tried four times over 2.5 seconds. If it cannot be recorded, the agent
-  still learns the resource's status, without the answer, and the row stays `executing`.
+- Recording an outcome is tried up to four times. If it cannot be recorded, the agent still learns the
+  resource's status, without the answer, and the row stays `executing`. *Since P4 the process keeps the
+  outcome and records it later, and stops trying after 5 seconds while the agent waits
+  ([ADR-0018](0018-connections-fail-and-outcomes-are-kept.md)).*
 
 ### Finding out
 A job in every API process (`honeybee.gateway.outcomes`) does what needs no person:

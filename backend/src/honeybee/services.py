@@ -30,7 +30,7 @@ from honeybee.gateway.connectors import ConnectorRegistry
 from honeybee.llm.registry import ProviderRegistry, build_registry
 from honeybee.metrics import Metrics
 from honeybee.policy.store import PolicyStore
-from honeybee.ratelimit import MemoryRateLimiter, RateLimiter, RedisRateLimiter
+from honeybee.ratelimit import REDIS_TIMEOUT_SECONDS, MemoryRateLimiter, RateLimiter, RedisRateLimiter
 from honeybee.security.crypto import KeyRing
 from honeybee.security.receipts import ReceiptSigner
 from honeybee.telemetry import build_tracer
@@ -106,7 +106,11 @@ class Services:
         if settings.redis_url is not None:
             import redis.asyncio as aioredis
 
-            redis_client = aioredis.from_url(settings.redis_url.get_secret_value(), socket_timeout=0.5)
+            redis_client = aioredis.from_url(
+                settings.redis_url.get_secret_value(),
+                socket_connect_timeout=REDIS_TIMEOUT_SECONDS,  # the client's own default is 5 s
+                socket_timeout=REDIS_TIMEOUT_SECONDS,
+            )
             limiter = RedisRateLimiter(redis_client)
         else:
             limiter = MemoryRateLimiter()
@@ -119,6 +123,8 @@ class Services:
                 settings.database_url.get_secret_value(),
                 pool_size=settings.db_pool_size,
                 max_overflow=settings.db_max_overflow,
+                connect_timeout=settings.db_connect_timeout_seconds,
+                statement_timeout=settings.db_statement_timeout_seconds,
             ),
             keyring=KeyRing(parse_key_ring(settings.encryption_keys.get_secret_value())),
             audit=AuditLogger({1: audit_key}),

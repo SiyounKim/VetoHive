@@ -14,11 +14,18 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from honeybee.db.session import DatabaseUnavailableError
+
 log = logging.getLogger("honeybee.api")
 
 # Unexpected failures may happen after a decision was recorded, so clients are pointed at the log
 # instead of blindly retrying a possibly executed operation.
 INTERNAL_ERROR_MESSAGE = "Internal error. Check the tool-call log before retrying."
+# A tool call answered this way was not sent (honeybee.gateway.service handles every later failure).
+UNAVAILABLE_MESSAGE = (
+    "Temporarily unavailable. Try again shortly, and a tool call with the same idempotency key. "
+    "Check whether a change was saved before you repeat it."
+)
 
 
 class ApiError(Exception):
@@ -68,6 +75,15 @@ def install_error_handlers(app: FastAPI) -> None:
         )
         message = exc.detail if isinstance(exc.detail, str) else "Request failed"
         return JSONResponse(error_body(request, code, message), status_code=exc.status_code)
+
+    @app.exception_handler(DatabaseUnavailableError)
+    async def _database(request: Request, exc: DatabaseUnavailableError) -> JSONResponse:
+        log.error("the database cannot be used (request %s): %s", _request_id(request), exc)
+        return JSONResponse(
+            error_body(request, "temporarily_unavailable", UNAVAILABLE_MESSAGE),
+            status_code=503,
+            headers={"Retry-After": "5"},
+        )
 
     @app.exception_handler(Exception)
     async def _unhandled(request: Request, exc: Exception) -> JSONResponse:

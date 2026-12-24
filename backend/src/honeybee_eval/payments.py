@@ -51,14 +51,12 @@ from concurrent.futures import ProcessPoolExecutor
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from datetime import timedelta
-from types import SimpleNamespace
 from typing import Any
 
 import httpx
 from sqlalchemy import text as sql
 
 import honeybee.gateway.service as gateway_service
-import honeybee.security.receipts as receipts_module
 from honeybee.security.delegation import issue_user_context_token
 from honeybee_demo.client import AgentClient
 from honeybee_eval.stats import quantiles, wilson
@@ -69,6 +67,7 @@ from honeybee_eval.world import (
     World,
     open_world,
     policy_of,
+    receipts_dated_by,
     reset_database,
 )
 
@@ -248,18 +247,6 @@ def _some_outcomes_not_recorded(affected: Callable[[str], bool]) -> Iterator[Non
         setattr(gateway, step, original)
         if waits is not None:
             gateway.settle_retry_seconds = waits
-
-
-@contextmanager
-def _receipts_dated_by(clock: SimulatedClock) -> Iterator[None]:
-    """Receipts carry the machine's own time; here that is the simulated one."""
-    module: Any = receipts_module
-    real = module.time
-    module.time = SimpleNamespace(time=clock.timestamp)
-    try:
-        yield
-    finally:
-        module.time = real
 
 
 @asynccontextmanager
@@ -537,7 +524,7 @@ class Study:
 async def _run_one(key: str, per_condition: int, seed: int) -> dict[str, Any]:
     n, setup = next((n, s) for n, s in enumerate(SETUPS) if s.key == key)
     clock = SimulatedClock()
-    with _receipts_dated_by(clock):
+    with receipts_dated_by(clock):
         async with open_world(FULL, raise_app_exceptions=False, clock=clock) as world:
             await _prepare(world)
             study = Study(world, clock, setup, seed)

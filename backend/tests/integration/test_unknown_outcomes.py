@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from datetime import datetime
 from typing import Any
 
 import httpx
@@ -17,9 +18,11 @@ from sqlalchemy import select, text
 
 from honeybee.clock import FixedClock
 from honeybee.db.models import ToolCall
-from honeybee.db.session import Database
+from honeybee.db.session import Database, DatabaseUnavailableError
+from honeybee.gateway import outcomes
+from honeybee.gateway import service as gateway_service
 from honeybee.gateway.connectors import ConnectorError
-from honeybee.gateway.outcomes import OVERDUE_AFTER, SETTLED_AFTER
+from honeybee.gateway.outcomes import OVERDUE_AFTER, SETTLED_AFTER, OpenCalls
 from honeybee.gateway.service import GatewayService
 from honeybee.services import Services
 from tests.integration.conftest import (
@@ -70,20 +73,27 @@ def lose_outcomes(
         if not broken or committed:
             await record(self, principal, d, tool_call_id, *rest)
         if broken:
-            raise ConnectionError("the database is gone")
+            raise DatabaseUnavailableError(ConnectionError("the database is gone"), unconfirmed=committed)
 
     monkeypatch.setattr(GatewayService, "_record_outcome", unreliable)
     monkeypatch.setattr(GatewayService, "settle_retry_seconds", (0.0, 0.0, 0.0))
     return tried
 
 
+def the_process_stops(monkeypatch: pytest.MonkeyPatch) -> None:
+    """What it knew and could not record is gone with it."""
+    monkeypatch.setattr(OpenCalls, "record_later", lambda *args: None)
+
+
 async def lose_call(
     client: httpx.AsyncClient, agent: AgentInfo, monkeypatch: pytest.MonkeyPatch, tool: str = "notes.write",
     args: dict[str, Any] = NOTE, **extra: Any,
 ) -> str:  # fmt: skip
-    """A call that reached the resource and whose outcome was not recorded. Returns its id."""
+    """A call that reached the resource and whose outcome was not recorded before its process
+    stopped. Returns its id."""
     with monkeypatch.context() as m:
         lose_outcomes(m)
+        the_process_stops(m)
         r = await call(client, agent, tool, args, **extra)
     assert r.json()["error"]["code"] == "outcome_not_recorded", r.text
     return str(r.json()["tool_call_id"])
@@ -98,6 +108,11 @@ async def overdue(services: Services, clock: FixedClock) -> None:
 async def audited(admin: Session, call_id: str, action: str) -> list[dict[str, Any]]:
     entries = (await admin.ok("get", f"/v1/admin/audit?action={action}&limit=200"))["entries"]
     return [e for e in entries if call_id in (e["details"].get("tool_call_id"), e["target_id"])]
+
+
+async def events_of(admin: Session, category: str) -> list[dict[str, Any]]:
+    events: list[dict[str, Any]] = (await admin.ok("get", f"/v1/admin/events?category={category}"))["events"]
+    return events
 
 
 def sample(services: Services, name: str, **labels: str) -> float:
@@ -122,6 +137,171 @@ async def test_the_agent_learns_an_outcome_that_could_not_be_recorded(
     # What the gateway saw is in the log, for whoever has to reconcile the call.
     assert f"the outcome of tool call {body['tool_call_id']} could not be recorded: executed" in caplog.text
     assert sample(services, "honeybee_tool_output_withheld_total", reason="not_recorded") == 1
+
+
+@pytest.mark.parametrize("marked", [False, True], ids=["in_time", "after_the_job"])
+async def test_what_the_gateway_saw_is_recorded_once_the_database_is_back(
+    client: httpx.AsyncClient, admin: Session, clerk: AgentInfo, recorder: Recorder, services: Services,
+    tenant: TenantInfo, clock: FixedClock, monkeypatch: pytest.MonkeyPatch, marked: bool,
+) -> None:  # fmt: skip
+    """An outage that outlasts the attempts made while the agent waits. The process keeps the outcome,
+    and nobody has to look the call up, even if another replica has given up on it meanwhile."""
+    answered = clock.now()
+    lose_outcomes(monkeypatch, attempts=5)  # four in the request, one in the first pass of the job
+    r = await call(client, clerk, "notes.write", NOTE, idempotency_key="k-1")
+    call_id = r.json()["tool_call_id"]
+    with pytest.raises(DatabaseUnavailableError):  # still away: it stays
+        await services.open_calls.run_pass()
+    clock.advance(seconds=OVERDUE_AFTER.total_seconds() + 1 if marked else 15)
+    if marked:
+        await services.open_calls.mark_overdue(tenant.id, clock.now())
+        (event,) = await events_of(admin, "outcome_unknown")
+        assert event["status"] == "new"
+    await services.open_calls.run_pass()
+    row = await admin.ok("get", f"/v1/admin/tool-calls/{call_id}")
+    assert (row["status"], row["error_code"]) == ("executed", None)
+    assert datetime.fromisoformat(row["completed_at"]) == answered  # when it was, not when it was recorded
+    (entry,) = await audited(admin, call_id, "tool_call.execution")
+    assert entry["outcome"] == "executed"
+    assert datetime.fromisoformat(entry["details"]["answered_at"]) == answered
+    assert entry["details"].get("late", False) is marked
+    assert [e["status"] for e in await events_of(admin, "outcome_unknown")] == ["resolved"] * marked
+    again = await call(client, clerk, "notes.write", NOTE, idempotency_key="k-1")
+    assert (again.json()["status"], again.json()["replayed"]) == ("executed", True)
+    await services.open_calls.run_pass()  # it is not recorded again
+    assert len(await audited(admin, call_id, "tool_call.execution")) == 1 and len(recorder.calls) == 1
+    assert (await admin.ok("get", "/v1/admin/audit/verify"))["ok"] is True
+
+
+async def test_the_agent_does_not_wait_for_a_database_that_has_gone_silent(
+    client: httpx.AsyncClient, admin: Session, clerk: AgentInfo, services: Services,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    """One attempt that ran into a time limit is enough: the rest is up to the job."""
+    monkeypatch.setattr(gateway_service, "SETTLE_WITHIN_SECONDS", -1.0)
+    tried = lose_outcomes(monkeypatch, attempts=1)
+    r = await call(client, clerk, "notes.write", NOTE)
+    assert (r.status_code, r.json()["error"]["code"]) == (200, "outcome_not_recorded"), r.text
+    assert len(tried) == 1
+    await services.open_calls.run_pass()
+    call_row = await admin.ok("get", f"/v1/admin/tool-calls/{r.json()['tool_call_id']}")
+    assert len(tried) == 2 and call_row["status"] == "executed"
+
+
+async def test_a_process_that_stops_records_what_it_has_kept(
+    client: httpx.AsyncClient, admin: Session, clerk: AgentInfo, services: Services,
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:  # fmt: skip
+    """If it can. If not, the calls are at least named in the log."""
+    lose_outcomes(monkeypatch, attempts=5)
+    call_id = (await call(client, clerk, "notes.write", NOTE)).json()["tool_call_id"]
+    assert sample(services, "honeybee_tool_call_outcomes_kept") == 1
+    with caplog.at_level("ERROR", logger="honeybee.outcomes"):
+        await services.open_calls.aclose()  # the database is still away
+    assert call_id in caplog.text
+    await services.open_calls.aclose()
+    assert (await admin.ok("get", f"/v1/admin/tool-calls/{call_id}"))["status"] == "executed"
+    assert sample(services, "honeybee_tool_call_outcomes_kept") == 0
+
+
+async def test_a_kept_outcome_can_be_that_nobody_knows(
+    client: httpx.AsyncClient, admin: Session, clerk: AgentInfo, recorder: Recorder, services: Services,
+    tenant: TenantInfo, clock: FixedClock, monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    """The job has said so already: one event asks the question, not two."""
+
+    async def no_answer(ctx: Any) -> None:
+        raise ConnectorError("upstream_timeout", sent=True)
+
+    recorder.probe = no_answer
+    lose_outcomes(monkeypatch, attempts=4)
+    r = await call(client, clerk, "notes.write", NOTE)
+    assert (r.status_code, r.json()["status"]) == (502, "unknown"), r.text
+    clock.advance(seconds=OVERDUE_AFTER.total_seconds() + 1)
+    await services.open_calls.mark_overdue(tenant.id, clock.now())
+    await services.open_calls.run_pass()
+    assert (await admin.ok("get", f"/v1/admin/tool-calls/{r.json()['tool_call_id']}"))["status"] == "unknown"
+    assert [e["status"] for e in await events_of(admin, "outcome_unknown")] == ["new"]
+
+
+@pytest.mark.parametrize("marked", [False, True], ids=["in_time", "after_the_job"])
+async def test_a_decision_that_the_database_did_not_confirm_has_no_effect(
+    client: httpx.AsyncClient, admin: Session, clerk: AgentInfo, recorder: Recorder, services: Services,
+    tenant: TenantInfo, clock: FixedClock, monkeypatch: pytest.MonkeyPatch, marked: bool,
+) -> None:  # fmt: skip
+    """Only the reply to its COMMIT was lost. Nothing was sent, so the call gives back what it had
+    taken, and the agent can repeat it."""
+    held = await call(client, clerk, "notes.shred", NOTE)
+    approval = held.json()["approval"]["id"]
+    await admin.ok("post", f"/v1/admin/approvals/{approval}/decision", {"approve": True, "note": "fine"})
+    decide = GatewayService._decide
+
+    async def unconfirmed(self: GatewayService, *args: Any) -> Any:
+        await decide(self, *args)
+        raise DatabaseUnavailableError(ConnectionError("no reply"), unconfirmed=True)
+
+    async def shred() -> httpx.Response:
+        return await call(client, clerk, "notes.shred", NOTE, idempotency_key="k-1", approval_id=approval)
+
+    with monkeypatch.context() as m:
+        m.setattr(GatewayService, "_decide", unconfirmed)
+        r = await shred()
+    assert (r.status_code, r.json()["error"]["code"]) == (503, "temporarily_unavailable"), r.text
+    assert r.headers["retry-after"] == "5" and "no reply" not in r.text
+    assert recorder.calls == []
+    asked_at_once = await shred()  # before the job has seen to it
+    assert asked_at_once.json()["error"]["code"] == "idempotency_key_in_progress"
+    if marked:
+        clock.advance(seconds=OVERDUE_AFTER.total_seconds() + 1)
+        await services.open_calls.mark_overdue(tenant.id, clock.now())
+    await services.open_calls.run_pass()
+    calls = (await admin.ok("get", "/v1/admin/tool-calls?status=failed"))["tool_calls"]
+    assert [c["error_code"] for c in calls] == ["decision_not_confirmed"]
+    (entry,) = await audited(admin, calls[0]["id"], "tool_call.execution")
+    assert entry["outcome"] == "failed" and entry["details"]["approval_restored"] == approval
+    assert all(e["status"] == "resolved" for e in await events_of(admin, "outcome_unknown"))
+    done = await shred()
+    assert (done.status_code, done.json()["status"]) == (200, "executed"), done.text
+    assert len(recorder.calls) == 1
+
+
+async def test_a_decision_that_was_not_committed_leaves_nothing(
+    client: httpx.AsyncClient, admin: Session, clerk: AgentInfo, recorder: Recorder, services: Services,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    async def lost(self: GatewayService, *args: Any) -> Any:
+        raise DatabaseUnavailableError(ConnectionError("lost"), unconfirmed=True)
+
+    with monkeypatch.context() as m:
+        m.setattr(GatewayService, "_decide", lost)
+        assert (await call(client, clerk, "notes.write", NOTE, idempotency_key="k-1")).status_code == 503
+    await services.open_calls.run_pass()
+    assert (await admin.ok("get", "/v1/admin/tool-calls"))["tool_calls"] == []
+    done = await call(client, clerk, "notes.write", NOTE, idempotency_key="k-1")
+    assert done.json()["status"] == "executed" and len(recorder.calls) == 1
+
+
+async def test_what_cannot_be_recorded_does_not_hold_up_the_rest(
+    services: Services, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    jobs, first, second = services.open_calls, uuid.uuid4(), uuid.uuid4()
+    done: list[uuid.UUID] = []
+
+    async def defect() -> None:
+        raise RuntimeError("a defect")
+
+    async def works() -> None:
+        done.append(second)
+
+    jobs.record_later(first, defect)
+    jobs.record_later(second, works)
+    await jobs.record_kept()
+    assert done == [second] and not jobs._kept
+    assert f"the outcome of tool call {first} cannot be recorded" in caplog.text
+    monkeypatch.setattr(outcomes, "KEPT_AT_MOST", 2)  # an outage must not use up the memory
+    for _ in range(5):
+        jobs.record_later(uuid.uuid4(), works)
+    assert len(jobs._kept) == 2
 
 
 @pytest.mark.parametrize("committed", [False, True], ids=["not_committed", "reply_to_commit_lost"])
@@ -587,6 +767,7 @@ async def test_an_mcp_client_is_told_that_the_outcome_is_unknown(
     meta = {"honeybee/idempotency_key": "k-mcp"}
     with monkeypatch.context() as m:
         lose_outcomes(m)
+        the_process_stops(m)
         lost = await mcp.call_tool("notes.write", NOTE, **meta)
     assert lost["isError"] is False and "could not record" in lost["content"][0]["text"]
     await overdue(services, clock)

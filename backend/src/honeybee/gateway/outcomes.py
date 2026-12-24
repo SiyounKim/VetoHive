@@ -15,14 +15,17 @@ answered (phase D2). Then it is one of:
 
 **The gateway never sends a call again.** It cannot promise that a resource performs an operation
 exactly once; it can refuse to repeat one (:mod:`honeybee.gateway.duplicates`,
-:mod:`honeybee.gateway.idempotency`) and find out what happened. :class:`OpenCalls` does both
+:mod:`honeybee.gateway.idempotency`) and find out what happened. :class:`OpenCalls` does the
 parts that need no person:
 
-1. *Overdue calls.* A call is sent within ``SEND_WITHIN`` of its decision or not at all, and takes
+1. *What this process knows.* It got the resource's answer, or never sent the call because the
+   database did not confirm the decision, and could not record that. It keeps such an outcome in
+   memory (:meth:`OpenCalls.record_later`) and records it as soon as the database takes it.
+2. *Overdue calls.* A call is sent within ``SEND_WITHIN`` of its decision or not at all, and takes
    at most ``MAX_TIMEOUT_SECONDS``; ``OVERDUE_AFTER`` is more than twice the two together. An older
    ``executing`` call has lost its process: it becomes ``unknown`` (or ``failed``, when it could
    not change anything). Should an answer be recorded after that, it wins: it says what happened.
-2. *Lookups.* When the tool's connector says how (``outcome_lookup``), the gateway asks the resource
+3. *Lookups.* When the tool's connector says how (``outcome_lookup``), the gateway asks the resource
    for the operation's status, at growing intervals (``LOOKUP_DELAYS``). "It ran" settles the call at
    once. "It did not run" counts only after ``SETTLED_AFTER``: until then the request itself may
    still arrive, held up in a proxy, say, and its receipt would still be valid.
@@ -36,6 +39,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
+from collections import deque
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -44,6 +49,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from honeybee.db.models import Approval, SecurityEvent, Tenant, Tool, ToolCall
+from honeybee.db.session import DatabaseUnavailableError
 from honeybee.domain import Severity, SideEffect, TenantStatus
 from honeybee.events import EventContext, make_event, store
 from honeybee.gateway import idempotency
@@ -66,6 +72,7 @@ log = logging.getLogger("honeybee.outcomes")
 CATEGORY = "outcome_unknown"  # of the event about such a call
 NOT_RECORDED = "outcome_not_recorded"  # error code: the gateway has no record of an answer
 NOT_EXECUTED = "not_executed"  # error code: according to the resource's own records, it did not run
+NOT_CONFIRMED = "decision_not_confirmed"  # error code: not sent, as the database did not confirm the decision
 RECONCILABLE = "unknown"
 SYSTEM_LOOKUP = "system:lookup"
 
@@ -84,6 +91,8 @@ MAX_TENANTS = 50  # per pass, the longest-waiting first
 # all tenants come first, and several tenants are asked for at once: one of them cannot hold up the rest.
 TENANTS_AT_ONCE = 4
 LOOKUPS_AT_ONCE = 4  # per tenant
+KEPT_AT_MOST = 1_000  # outcomes that one process keeps for later; the calls beyond that become ``unknown``
+LAST_ATTEMPT_SECONDS = 5.0  # to record them, for a process that is stopping
 
 # Across tenants, through a SECURITY DEFINER function: tenant ids and counts, no tenant rows.
 _OPEN = text("SELECT tenant_id, overdue, lookups FROM hb_auth.open_calls(:overdue, :now, :limit)")
@@ -114,8 +123,11 @@ class OpenCalls(Worker):
         self.s = services
         self.batch = max(1, batch)
         self.max_tenants = max(1, max_tenants)
+        self._kept: deque[tuple[uuid.UUID, Callable[[], Awaitable[None]]]] = deque()
+        services.metrics.tool_call_outcomes_kept.set_function(lambda: len(self._kept))
 
     async def run_pass(self) -> None:
+        await self.record_kept()  # first, or the next step would mark calls whose outcome is known
         now = self.s.clock.now()
         before = now - OVERDUE_AFTER
         params = {"overdue": before, "now": now, "limit": self.max_tenants}
@@ -140,7 +152,70 @@ class OpenCalls(Worker):
 
         await asyncio.gather(*(ask_for(row.tenant_id) for row in tenants if row.lookups))
 
-    # ------------------------------------------------------------------ 1. overdue calls
+    # ------------------------------------------------------------------ 1. what this process knows
+    def record_later(self, call_id: uuid.UUID, record: Callable[[], Awaitable[None]]) -> None:
+        """Keep an outcome that could not be recorded: ``record`` does it, once the database is back.
+        It must be safe to run late, or twice. What is kept is lost with the process, and the calls
+        then become ``unknown`` like any other."""
+        if len(self._kept) < KEPT_AT_MOST:
+            self._kept.append((call_id, record))
+            self.wake()  # often only one connection broke
+
+    async def record_kept(self) -> None:
+        while self._kept:
+            call_id, record = self._kept[0]
+            try:
+                await record()
+            except DatabaseUnavailableError:
+                raise  # it stays: the next pass tries again
+            except Exception:  # trying again would not help
+                log.exception("the outcome of tool call %s cannot be recorded", call_id)
+            self._kept.popleft()
+
+    async def aclose(self) -> None:
+        """Stop. What is still kept would be lost, so it gets one more attempt."""
+        await super().aclose()
+        if not self._kept:
+            return
+        try:
+            await asyncio.wait_for(self.record_kept(), LAST_ATTEMPT_SECONDS)
+        except (DatabaseUnavailableError, TimeoutError):
+            calls = ", ".join(str(call_id) for call_id, _ in self._kept)
+            log.error("the process stops without having recorded the outcome of these tool calls: %s", calls)
+
+    async def settle_unsent(self, tenant_id: uuid.UUID, call_id: uuid.UUID) -> None:
+        """The database did not confirm the decision about this call. If it is on record all the same,
+        the call certainly had no effect: neither a request nor a receipt has left the gateway."""
+        s, now = self.s, self.s.clock.now()
+        async with s.db.tenant_tx(tenant_id) as tx:
+            call = await tx.get(ToolCall, call_id, with_for_update=True)
+            if call is None or call.status not in ("executing", "authorized", RECONCILABLE):
+                return
+            if call.status == RECONCILABLE:  # the job was faster
+                await resolve_events(tx, call)
+            call.status, call.error_code, call.completed_at = "failed", NOT_CONFIRMED, now
+            call.next_lookup_at = None
+            restored = await give_back(tx, call, now)
+            await s.audit.append(
+                tx,
+                tenant_id=tenant_id,
+                actor_type="system",
+                actor_id="system:gateway",
+                action="tool_call.execution",
+                target_type="tool",
+                target_id=call.tool_name,
+                outcome="failed",
+                occurred_at=now,
+                details={
+                    "tool_call_id": str(call.id),
+                    "agent_id": str(call.agent_id),
+                    "error": NOT_CONFIRMED,
+                    "decided_at": call.created_at.isoformat(),
+                }
+                | ({"approval_restored": str(restored)} if restored else {}),
+            )
+
+    # ------------------------------------------------------------------ 2. overdue calls
     async def mark_overdue(self, tenant_id: uuid.UUID, before: datetime) -> int:
         """Mark up to one batch of the tenant's calls let through before ``before``."""
         s, now = self.s, self.s.clock.now()
@@ -189,7 +264,7 @@ class OpenCalls(Worker):
             log.warning("no outcome was recorded for %d calls of tenant %s", len(rows), tenant_id)
         return len(rows)
 
-    # ------------------------------------------------------------------ 2. lookups
+    # ------------------------------------------------------------------ 3. lookups
     async def look_up(self, tenant_id: uuid.UUID) -> int:
         """Ask the resources about the tenant's due calls. Returns how many of them that settled."""
         slots = asyncio.Semaphore(LOOKUPS_AT_ONCE)
@@ -344,6 +419,12 @@ async def settle_open_call(
         restored = await give_back(tx, call, now)
     call.next_lookup_at = None
     call.reconciled_at, call.reconciled_by, call.reconciliation_note = now, by, note
+    resolved = await resolve_events(tx, call)
+    return {"events_resolved": resolved} | ({"approval_restored": str(restored)} if restored else {})
+
+
+async def resolve_events(tx: AsyncSession, call: ToolCall) -> list[int]:
+    """The question that the open events about ``call`` ask has been answered."""
     events = (
         await tx.execute(
             select(SecurityEvent)
@@ -360,7 +441,7 @@ async def settle_open_call(
     for event in events:
         event.status = "resolved"
         resolved.append(event.id)
-    return {"events_resolved": resolved} | ({"approval_restored": str(restored)} if restored else {})
+    return resolved
 
 
 def call_context(call: ToolCall, now: datetime) -> EventContext:

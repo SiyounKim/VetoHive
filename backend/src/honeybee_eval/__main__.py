@@ -223,6 +223,26 @@ def _guarantees(args: argparse.Namespace) -> int:
     return 0
 
 
+def _connections(args: argparse.Namespace) -> int:
+    from honeybee_eval import partial_failures, runinfo, world
+
+    run_info = runinfo.describe(Path.cwd())
+    body = partial_failures.run(every=args.every, reset=not args.no_reset)
+    report = {
+        "run": runinfo.finish(run_info, Path.cwd()),
+        "kind": "connections that break",
+        "architecture": world.describe_architectures()["full"],
+        "method": (partial_failures.__doc__ or "").strip(),
+        "results": body,
+    }
+    out_dir = args.root / "results"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / f"{args.output}{'-trial' if args.every > 1 else ''}.json"
+    path.write_text(json.dumps(report, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+    print(f"wrote {path} ({body['duration_seconds']:.0f} s)", file=sys.stderr)
+    return 0
+
+
 def _payments(args: argparse.Namespace) -> int:
     from honeybee_eval import payments, runinfo, world
 
@@ -459,6 +479,17 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--output", default="guarantees", help="name of the result file, without .json")
     p.add_argument("--no-reset", action="store_true", help="keep the evaluation database's existing rows")
     p.set_defaults(run=_guarantees)
+
+    p = sub.add_parser(
+        "connections",
+        help="connections that break at every point of a call, and outages (needs PostgreSQL and Redis)",
+    )
+    p.add_argument(
+        "--every", type=int, default=1, help="break only at every N-th point (writes a -trial file)"
+    )
+    p.add_argument("--output", default="connections", help="result file name without .json")
+    p.add_argument("--no-reset", action="store_true", help="keep the evaluation database's existing rows")
+    p.set_defaults(run=_connections)
 
     p = sub.add_parser(
         "payments", help="refunds while the payment service or the gateway's records fail (needs PostgreSQL)"

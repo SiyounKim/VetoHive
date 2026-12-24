@@ -17,7 +17,7 @@ from honeybee.gateway.service import GatewayService
 from honeybee.security import receipts
 from honeybee_eval import payments
 from honeybee_eval.payments import SETUPS, Network, Record, Refund, Study, reading
-from honeybee_eval.world import SimulatedClock
+from honeybee_eval.world import SimulatedClock, receipts_dated_by
 
 
 @pytest.mark.parametrize(
@@ -168,7 +168,7 @@ def untouched() -> Iterator[None]:
 async def test_the_injected_faults_are_taken_back(untouched: None) -> None:
     clock = SimulatedClock()
     clock.advance(7200)
-    with payments._receipts_dated_by(clock), payments._some_outcomes_not_recorded(lambda p: p == "p-1"):
+    with receipts_dated_by(clock), payments._some_outcomes_not_recorded(lambda p: p == "p-1"):
         assert receipts.time.time() - time.time() == pytest.approx(7200, abs=5)
         decided = SimpleNamespace(args={"payment_id": "p-1"})
         with pytest.raises(ConnectionError):

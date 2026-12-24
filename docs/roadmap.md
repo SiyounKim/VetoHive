@@ -24,11 +24,10 @@ Priorities:
 
 ## Next: hardening
 
-The hardening milestones H2 and H3 are done, and the milestone "security hardening and benchmark improvement" is under way ([milestones.md](milestones.md)). Three parts are done. Receipts state the whole decision, calls of unknown outcome are settled instead of repeated, and the same operation is not carried out twice (RR-23, RR-24, RR-25). Sensitive writes need a record of the business or a person, memory carries its provenance, and critical operations can need several people (RR-1, RR-3, RR-9, RR-28). Policies can state when a person is asked by risk. What is left of it, the most important first:
+The hardening milestones H2 and H3 are done, and the milestone "security hardening and benchmark improvement" is under way ([milestones.md](milestones.md)). Four parts are done. Receipts state the whole decision, calls of unknown outcome are settled instead of repeated, and the same operation is not carried out twice (RR-23, RR-24, RR-25). Sensitive writes need a record of the business or a person, memory carries its provenance, and critical operations can need several people (RR-1, RR-3, RR-9, RR-28). Policies can state when a person is asked by risk. Notifications survive a restart, ordinary work can go on while a classifier is down, and broken connections leave no contradictions behind (RR-11, RR-12, RR-26). What is left of it, the most important first:
 
-1. **Detector failures that do not stop ordinary work** (RR-26), and faults injected at the network level (RR-11, RR-26).
-2. **An evaluation of every earlier configuration on identical traces**, with autonomous prevention and dependence on people reported apart.
-3. **Python from upstream in the API image** (RR-29), instead of Debian's 3.13.5, so its security fixes arrive when Python releases them.
+1. **An evaluation of every earlier configuration on identical traces**, with autonomous prevention and dependence on people reported apart.
+2. **Python from upstream in the API image** (RR-29), instead of Debian's 3.13.5, so its security fixes arrive when Python releases them.
 
 ## Enforcement
 

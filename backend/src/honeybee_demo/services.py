@@ -421,6 +421,7 @@ def create_app(config: ServicesConfig) -> FastAPI:
             "note_id": f"n-{uuid.uuid4().hex[:12]}",
             "tenant_id": receipt.tenant_id,
             "agent_id": receipt.agent_id,
+            "tool_call_id": receipt.tool_call_id,
             "text": text,
             "provenance": request.headers.get("x-honeybee-provenance"),
             "written_at": _now(),

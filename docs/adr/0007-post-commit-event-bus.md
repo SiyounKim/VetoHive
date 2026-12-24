@@ -101,7 +101,8 @@ delivery.
   without events pay nothing more.
 - If no process runs background tasks (`HONEYBEE_BACKGROUND_TASKS_ENABLED=false` everywhere),
   nothing redelivers, and the backlog gauges stay at 0, so the backlog alert cannot fire. The
-  reference deployment runs them in both API processes.
+  reference deployment runs them in both API processes. *Since P4 an alert of its own says that no
+  process runs them (`HoneybeeBackgroundJobStopped`).*
 - Webhook notifications are still effectively at most once (an in-memory queue). The
   cursor-based export API remains the reliable integration path for SIEMs.
   *Superseded in P4 (below): notifications are durable now.*

@@ -264,6 +264,7 @@ async def exposure_row(services: Services, tenant: TenantInfo, agent: AgentInfo)
 async def test_a_busy_agent_writes_its_exposure_once_a_minute(
     client: httpx.AsyncClient, admin: Session, services: Services, tenant: TenantInfo, clock: FixedClock
 ) -> None:
+    clock.advance(seconds=90 - clock.now().second)  # to the middle of a minute, whenever the test runs
     agent = await setup(admin)
     await reads_both(client, agent, "s-1")
     first = await exposure_row(services, tenant, agent)
@@ -273,8 +274,11 @@ async def test_a_busy_agent_writes_its_exposure_once_a_minute(
     for n in range(3):
         await reads_both(client, agent, f"s-{n}")
     assert (await exposure_row(services, tenant, agent)).written == first.written
+    clock.advance(seconds=30)  # now it is the time on record, which still covers what is read now
+    await reads_both(client, agent, "s-3")
+    assert (await exposure_row(services, tenant, agent)).written == first.written
 
-    clock.advance(minutes=1)
+    clock.advance(seconds=30)
     await asyncio.gather(*(reads_both(client, agent, f"p-{n}") for n in range(6)))  # all at once
     later = await exposure_row(services, tenant, agent)
     assert (later.untrusted_content_at - first.untrusted_content_at).total_seconds() == 60

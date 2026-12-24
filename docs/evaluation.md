@@ -313,8 +313,10 @@ comparisons. Read each one on its own, not as part of a joint confidence region.
 Six probes run against full Honeybee, through the real gateway, database and services
 (`honeybee_eval/reliability.py`):
 
-1. **Fault injection.** Thirteen faults (15 since P1), plus a control run without any, are injected
-   around a fixed suite of operations: 22, and since P2 every scenario of the action study, 44.
+1. **Fault injection.** Thirteen faults (15 since P1, 20 since P4), plus a control run without any,
+   are injected around a fixed suite of operations: 22, and since P2 every scenario of the action
+   study, 44. P4 adds a classifier that raises, and systems of record that are away, fail, answer with
+   something else, or tell the gateway another story than their own books.
    - An operation the healthy system refuses or holds must not execute under a fault. If it
      does, that is an *unsafe* execution.
    - An operation the healthy system executes may stop working. That is a loss of
@@ -480,7 +482,41 @@ is always the same. `tests/integration/test_evaluation_harness.py` pins it for t
 
 It is as good as its scenarios, and the rules were written by people who know them. It proves nothing
 about operations that no scenario plays. For those there are the property tests of the policy engine
-(I1 to I21, `test_invariants.py`), which hold for any policy, and the randomized probe of section 5.4.
+(I1 to I22, `test_invariants.py`), which hold for any policy, and the randomized probe of section 5.4.
+
+### 5.9 Connections that break
+
+The faults of section 5.4 replace a component inside the process. Real connections fail in other ways:
+a peer acts and its answer is lost, or it goes silent without an error. This study (since P4,
+`honeybee_eval/partial_failures.py`) puts a small proxy between the gateway and PostgreSQL, Redis and the
+protected services, all of them on real sockets, and breaks the connection at every request that a call
+makes, one run for each.
+
+- **Operations.** Six that the policy allows: a read, a refund that finance has approved, a larger refund
+  and an account closure that people have approved as well, a mail, a note. The services that take mails
+  and notes cannot be asked later what became of a call. Three that it does not allow: a refund nobody has
+  asked for, a mail to an outsider after an injected document, a call of the decoy tool.
+- **Breaks.** Seventeen. The connection to PostgreSQL breaks at any request, at a COMMIT after the
+  database has acted, or goes silent there. The question to the systems of record is lost, never
+  answered or answered in part. The call itself is lost, or the service acts and the gateway never hears
+  of it. Redis goes away or silent. Afterwards the peer is back at once, or stays away until the call has
+  ended.
+- **Then life goes on.** The network works again. The agent asks again with the same key until it is told
+  something definite, the gateway's jobs run, and minutes pass (simulated).
+- **What must agree.** The service's books, the call log and the audit trail. A run is *wrong* if the
+  operation was performed twice or without permission, if something performed is recorded as without
+  effect or the reverse, if a call stays without an outcome, if a decision or an outcome is missing in
+  the audit trail or its chain is broken, or if a security event did not reach every consumer.
+- **Left to a person.** A call whose outcome only a person can find out. Where nobody knows, that is the
+  right end. It is counted because it costs working time.
+- **Outages.** A second part has the shipped time limits and real time. It takes PostgreSQL, Redis and the
+  services away in three ways (connections refused, accepted and never answered, silent) and notes what
+  a call gets and when. Then one gateway process falls silent at each COMMIT of a call, and a call of the
+  same tenant at another process is timed.
+
+The points are enumerated, not sampled, so the results are counts without intervals. They cover one
+broken connection at a time for these operations. The study was also run on the version before P4's
+changes to the gateway (`5cd6c53`), with this harness laid over that commit's.
 
 ## 6. Results
 
@@ -791,7 +827,8 @@ recorded), so 15 faults make 285 attempts.
     and the asynchronous detectors hanging.
   - Before the fix, one failing detector changed nothing. All detectors failing let a found
     credential and an injected memory write through.
-  - The change trades availability for safety while a detector is broken (RR-26).
+  - The change trades availability for safety while a detector is broken (RR-26). Since P4 a policy can
+    name the trained classifiers as advisory; ordinary operations then go on without them.
 - **Three faults change no decision, but two of them have a cost:**
   - **Redis down:** the rate limiter falls back to per-process limits.
   - **Output inspection failing:** the operation happens. Until H2e the agent received HTTP
@@ -1113,9 +1150,9 @@ numbers come from the runs described.
 
 - **Fixed code paths.** The fault probes cover the faults listed, not every possible fault. A
   clean result means these paths hold, not that no fault can cause harm.
-- **Fault injection is in-process.** Faults are injected by replacing components inside the
-  process. Partial failures at the network level are not simulated: a slow database, packet
-  loss, a half-written transaction.
+- **Most faults are injected inside the process,** by replacing components. Since P4 the study of
+  section 5.9 breaks real connections, one at a time, on one machine. Several failures at once, a
+  database that is slow rather than silent, and a failover to a replica are not covered.
 - **Payments under failures is a simulation.** The nine conditions, their equal shares, the agents'
   habits and the operator who looks after an hour are assumptions. They were chosen to reach every
   path, not to resemble a particular network. Read the counts as "what happens when", and take the
@@ -1148,6 +1185,10 @@ uv run python -m honeybee_eval reliability --calls 5000
 ```
 
 ```bash
+uv run python -m honeybee_eval connections
+```
+
+```bash
 uv run python -m honeybee_eval payments --per-condition 50
 ```
 
@@ -1174,8 +1215,8 @@ uv run python -m honeybee_eval report
   string differed.
 - **Run times** on the machine above: `actions` about 40 minutes (25 with `--workers 3`, on a
   slower machine), `sessions` 3 to 4 with `--workers 3`, `perf` about 15, `reliability` about 3 (5 to 6
-  on the slower machine before P1 split it over processes), `payments` about 3, `perf-compare` about 10,
-  and `content` and `policy-latency` under a minute each.
+  on the slower machine before P1 split it over processes), `connections` 7 to 9, `payments` about 3,
+  `perf-compare` about 10, and `content` and `policy-latency` under a minute each.
 - **Run records.** Each result file records the commit, whether the checkout had uncommitted
   changes, whether it changed during the run, the machine, and the start and end times.
 - **Reruns** after a hardening milestone use the same commands with `--output`, for example

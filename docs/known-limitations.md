@@ -82,6 +82,8 @@ Honeybee bounds what an agent can do; it does not make a manipulated agent safe.
   - Where the resource offers a lookup, that takes seconds to minutes. A tenant's lookups run at about 80 a minute, so after a mass outage the last ones take longer.
   - Where it does not, a person has to look into the resource's records and settle the call on its page. Until then the same operation is refused for every agent.
   - There is no bulk settlement in the console; the API can be scripted.
+- **What a process could not record is lost with it** ([ADR-0018](adr/0018-connections-fail-and-outcomes-are-kept.md)). While PostgreSQL is away, the process that got a resource's answer keeps it in memory. If the process stops before the database is back, the outcome is unknown. Look at `honeybee_tool_call_outcomes_kept` before you restart one.
+- **Nothing works without PostgreSQL.** There is no degraded mode that decides from a copy of the policy: a copy knows nothing of a stopped agent or a kill switch, and leaves no audit trail.
 - **"The same operation" is judged by the tool's arguments.** An operation that is really meant twice within the hour waits for approval unless its arguments differ (a ticket number), and a repetition with a changed argument is a new operation. `identity_arguments` says which arguments count. Changing them while a call is in doubt makes the gateway forget that this call was the same operation.
 - **A lookup follows the tool's current definition.** If the lookup's address or fields are changed while calls are open, those calls are looked up the new way.
 - **A replay returns no answer.** The gateway keeps no outputs or receipts, so the retry of a call that ran learns that it ran, not what it returned.

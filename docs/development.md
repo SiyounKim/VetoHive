@@ -147,9 +147,9 @@ npm test
 
 ## Evaluation
 
-The harness (`python -m honeybee_eval`) rebuilds the datasets, trains the local classifier and runs the content, action, reliability, payment and performance evaluations. It needs its own database. [evaluation.md](evaluation.md) has the commands and the method.
+The harness (`python -m honeybee_eval`) rebuilds the datasets, trains the local classifier and runs the content, action, reliability, connection, payment and performance evaluations. It needs its own database. [evaluation.md](evaluation.md) has the commands and the method.
 
-A change to the policy engine, the demo's policy or the gateway's pipeline should be tried against the harness before it is committed. Two runs take a minute or less and need only the committed synthetic data:
+A change to the policy engine, the demo's policy or the gateway's pipeline should be tried against the harness before it is committed. Three runs take a few minutes at most and need only the committed synthetic data:
 
 ```bash
 uv run python -m honeybee_eval guarantees --output guarantees-trial
@@ -162,6 +162,12 @@ uv run python -m honeybee_eval actions --split dev --attacks-per-source 4 --beni
 ```
 
 It runs a few traces of the action evaluation on development data, with detection on, under the policy of M9 and today's. Use the held-out data (`--split test`, the default) only to report results, never to tune a rule or a threshold. Files named `*-trial*` are ignored by git.
+
+```bash
+uv run python -m honeybee_eval connections --every 12
+```
+
+It breaks the connection to the database, Redis or a service at every twelfth request that a call makes, and looks whether the books, the call log and the audit trail still agree. Run it after a change to the pipeline or to anything that touches the database; without `--every` it breaks each request in turn.
 
 Results are committed under `evaluation/results/`, with the commit they ran on. Report only numbers from such runs.
 

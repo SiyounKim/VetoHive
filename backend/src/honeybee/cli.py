@@ -136,7 +136,8 @@ async def _verify(tenant_id: uuid.UUID) -> bool:
     from honeybee.db.session import Database
 
     settings = get_settings()
-    db = Database(settings.database_url.get_secret_value(), pool_size=1, max_overflow=0)
+    url = settings.database_url.get_secret_value()
+    db = Database(url, pool_size=1, max_overflow=0, statement_timeout=None)
     try:
         async with db.tenant_tx(tenant_id, snapshot=True) as tx:
             result = await AuditLogger({1: settings.audit_hmac_key.get_secret_value().encode()}).verify(
@@ -161,8 +162,9 @@ async def _prune(args: argparse.Namespace) -> int:
     from honeybee.retention import ClockSkewError, prune_tenant, tenant_ids
 
     settings = get_settings()
-    # As the schema owner: the application role cannot delete audit entries (ADR-0005).
-    db = Database(_owner_url(), pool_size=1, max_overflow=0)
+    # As the schema owner: the application role cannot delete audit entries (ADR-0005). Without a limit
+    # on a statement: the first run may have years to delete.
+    db = Database(_owner_url(), pool_size=1, max_overflow=0, statement_timeout=None)
     audit = AuditLogger({1: settings.audit_hmac_key.get_secret_value().encode()})
     skipped = 0
     try:

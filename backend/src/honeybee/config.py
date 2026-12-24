@@ -64,6 +64,9 @@ class Settings(BaseSettings):
     database_owner_url: SecretStr | None = None
     db_pool_size: int = 10
     db_max_overflow: int = 10
+    db_connect_timeout_seconds: float = Field(default=5.0, gt=0, le=60)
+    # Of one statement, the wait for a lock included, and of the wait for a free connection.
+    db_statement_timeout_seconds: float = Field(default=15.0, ge=1, le=600)
     redis_url: SecretStr | None = None
 
     # --- Keys -------------------------------------------------------------------------

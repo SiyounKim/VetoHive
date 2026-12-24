@@ -43,16 +43,16 @@ import contextlib
 import itertools
 import json
 import os
-import socket
 import statistics
 import time
 from collections import Counter
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-HOST = "127.0.0.1"
+from honeybee_eval.network import HOST, free_port, uvicorn_server
+
 CLK_TCK = os.sysconf("SC_CLK_TCK")
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 CUSTOMERS = (
@@ -405,19 +405,6 @@ async def run_window(targets: Sequence[Target], workload: str, concurrency: int,
 # --------------------------------------------------------------------------- server side
 
 
-def _uvicorn_server(config: Any) -> Any:
-    import uvicorn
-
-    class _Server(uvicorn.Server):
-        """Stopped by the orchestrator closing stdin, so signals keep their default meaning."""
-
-        @contextlib.contextmanager
-        def capture_signals(self) -> Iterator[None]:
-            yield
-
-    return _Server(config)
-
-
 async def serve(arch_key: str, port: int, state: Path, agents: int, probe_agents: int) -> None:
     """One architecture behind uvicorn until stdin closes. Writes ``state`` once it listens."""
     import uvicorn
@@ -437,7 +424,7 @@ async def serve(arch_key: str, port: int, state: Path, agents: int, probe_agents
         config = uvicorn.Config(
             world.app, host=HOST, port=port, log_level="warning", access_log=False, lifespan="on"
         )
-        server = _uvicorn_server(config)
+        server = uvicorn_server(config)  # stopped by the orchestrator closing stdin
         task = asyncio.create_task(server.serve())
         while not server.started:
             if task.done():
@@ -493,12 +480,6 @@ def _serve_main(argv: Sequence[str] | None = None) -> int:
 
 
 # --------------------------------------------------------------------------- orchestration
-
-
-def free_port() -> int:
-    with socket.socket() as s:
-        s.bind((HOST, 0))
-        return int(s.getsockname()[1])
 
 
 @dataclass

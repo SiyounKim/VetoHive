@@ -572,6 +572,15 @@ Changes of the milestone "security hardening and benchmark improvement"
   little over a minute. Compose waits 75 seconds (`stop_grace_period`). In Kubernetes, set
   `terminationGracePeriodSeconds: 75`; its default of 30 is too short for tools with a long
   `timeout_seconds`. A process that is killed earlier leaves calls of unknown outcome behind.
+- **A database that cannot be used is a `503`**, no longer a `500`, and statements have a limit of 15
+  seconds ([configuration.md](configuration.md#core)). During a database outage, do not restart the
+  gateway: its processes keep the outcomes that they could not record
+  ([ADR-0018](adr/0018-connections-fail-and-outcomes-are-kept.md)).
+- **Work can go on while a classifier is down.** The profiles `balanced` and `streamlined` allow that for
+  ordinary operations. A policy that does not name the classifier in `advisory_detectors` behaves as before
+  ([policy-language.md](policy-language.md#settings)).
+- **Notifications wait in the database** (migration `0014`), so a webhook gets the ones it missed, up to
+  three days of them, when it is back. It is asked every few seconds to minutes until then.
 
 ## Image updates
 

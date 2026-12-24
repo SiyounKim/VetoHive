@@ -45,7 +45,9 @@ production secrets; `deploy/gen-secrets.sh` writes them as files for Compose.
 | `HONEYBEE_DATABASE_OWNER_URL` | none | **Secret.** URL for the schema owner (`honeybee_owner`), used only by `honeybee migrate` and `create-tenant` |
 | `HONEYBEE_DB_POOL_SIZE` | `10` | Connections kept per process |
 | `HONEYBEE_DB_MAX_OVERFLOW` | `10` | Extra connections under load |
-| `HONEYBEE_REDIS_URL` | none | **Secret.** Valkey or Redis URL for shared rate limits. Without it, limits are per process |
+| `HONEYBEE_DB_CONNECT_TIMEOUT_SECONDS` | `5.0` | Longest wait for a new connection to PostgreSQL (at most 60) |
+| `HONEYBEE_DB_STATEMENT_TIMEOUT_SECONDS` | `15.0` | Longest time for one statement, a wait for a lock included, and longest wait for a free connection of the pool (1 to 600). A request that reaches it gets a `503` ([api.md](api.md#errors)). Keep it above 10: that is when PostgreSQL ends the transaction of a process that has vanished, and calls that wait for its locks should get them ([ADR-0018](adr/0018-connections-fail-and-outcomes-are-kept.md)) |
+| `HONEYBEE_REDIS_URL` | none | **Secret.** Valkey or Redis URL for shared rate limits. Without it, limits are per process. Also while it does not answer: it gets half a second, and is then left alone for 5 seconds |
 
 ## Keys
 
@@ -130,7 +132,7 @@ Base URLs are operator configuration: tenants and agents cannot choose where cal
 | `HONEYBEE_LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING` or `ERROR` |
 | `HONEYBEE_ACCESS_LOG` | `true` | One line per request: route template, status, duration, request id. Never raw paths or query strings |
 | `HONEYBEE_WEBHOOK_PRIVATE_HOSTS` | none | Host names on private networks that webhooks may target, such as an internal SIEM collector (T43) |
-| `HONEYBEE_BACKGROUND_TASKS_ENABLED` | `true` | Run the background workers in this process: the one that sends webhook notifications (every 5 seconds, and at once when this process has a new one), the event outbox worker that delivers committed events a consumer missed (every 10 seconds), and the one that looks after calls without a known outcome (every 15 seconds). Leave it on in at least one API process, or nothing does this work and `HoneybeeBackgroundJobStopped` fires |
+| `HONEYBEE_BACKGROUND_TASKS_ENABLED` | `true` | Run the background workers in this process: the one that sends webhook notifications (every 5 seconds, and at once when this process has a new one), the event outbox worker that delivers committed events a consumer missed (every 10 seconds), and the one that looks after calls without a known outcome (every 15 seconds). Leave it on in every process that serves agents: only the process that got a resource's answer can record it later when the database was away. If no process has it on, nothing does this work and `HoneybeeBackgroundJobStopped` fires |
 
 ## TLS
 

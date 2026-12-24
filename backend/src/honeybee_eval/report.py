@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from honeybee_eval.report_configurations import PUBLISHED, configurations_section, guarantees_section
+from honeybee_eval.report_connections import connections_section
 from honeybee_eval.report_format import DASH, counts, dec, diff, num, pct, spread, table, tally
 
 ARCHS = ("rules", "rules+ml", "full")
@@ -36,6 +37,8 @@ FILES = {
     "reliability_p1": "reliability-p1.json",
     "payments_before": "payments-before.json",
     "payments": "payments.json",
+    "connections_before": "connections-before.json",
+    "connections": "connections.json",
     "perf": "perf.json",
     "perf_h2e": "perf-h2e.json",
     "policy_latency": "policy-latency.json",
@@ -950,6 +953,8 @@ def render(results_dir: Path) -> str:
             out += ["", *reliability_rerun_section(key, results[key], results.get(first_key))]
     if "payments" in results:
         out += ["", *payments_section(results["payments"], results.get("payments_before"))]
+    if "connections" in results:
+        out += ["", *connections_section(results["connections"], results.get("connections_before"))]
     if "perf" in results:
         out += ["", *perf_section(results["perf"])]
     for key in PERF_COMPARISONS:

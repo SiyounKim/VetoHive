@@ -1,7 +1,9 @@
 """Token-bucket rate limiting (denial of service / denial of wallet, threat T31).
 
 Redis gives limits that hold across gateway replicas. If Redis is unavailable the limiter
-degrades to per-process buckets instead of disabling limits.
+degrades to per-process buckets instead of disabling limits. It then leaves Redis alone for a few
+seconds, and lets one call find out whether it is back: a Redis that answers nobody must not cost
+every call its time limit.
 """
 
 from __future__ import annotations
@@ -10,6 +12,7 @@ import asyncio
 import logging
 import time
 from collections import OrderedDict
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -81,6 +84,11 @@ return {allowed, tostring(retry), tostring(tokens)}
 """
 
 
+# Of connecting, and of one answer. Redis is not needed for a decision, so a call does not wait for it.
+REDIS_TIMEOUT_SECONDS = 0.5
+PAUSE_SECONDS = 5.0  # between two attempts to reach a Redis that failed
+
+
 class RedisRateLimiter:
     def __init__(
         self,
@@ -88,28 +96,45 @@ class RedisRateLimiter:
         prefix: str = "hb:rl:",
         fallback: MemoryRateLimiter | None = None,
         metrics: Metrics | None = None,
+        clock: Callable[[], float] = time.monotonic,
     ):
         self._redis = client
         self._prefix = prefix
         self._script = client.register_script(_LUA)
         self._fallback = fallback or MemoryRateLimiter()
-        self._last_warning = 0.0
+        self._clock = clock
+        self._retry_at: float | None = None  # when Redis is asked again; None: it works
+        self._last_warning = -60.0
         self.metrics = metrics  # counts checks answered by the per-process fallback
 
     async def hit(self, key: str, *, per_minute: int, burst: int | None = None) -> RateDecision:
         if per_minute <= 0:
             return RateDecision(False, 60.0, 0.0)
         capacity = burst or per_minute
-        try:
-            allowed, retry, remaining = await self._script(
-                keys=[self._prefix + key], args=[per_minute / 60.0, capacity]
-            )
-            return RateDecision(bool(int(allowed)), float(retry), float(remaining))
-        except Exception:  # degrade to local limits, never to "no limits"
-            if self.metrics is not None:
-                self.metrics.rate_limit_fallback.inc()
-            now = time.monotonic()
-            if now - self._last_warning > 60:
-                self._last_warning = now
-                log.warning("redis rate limiter unavailable; using per-process limits", exc_info=True)
-            return await self._fallback.hit(key, per_minute=per_minute, burst=burst)
+        if self._ask_redis():
+            try:
+                allowed, retry, remaining = await self._script(
+                    keys=[self._prefix + key], args=[per_minute / 60.0, capacity]
+                )
+            except Exception:  # degrade to local limits, never to "no limits"
+                now = self._clock()
+                self._retry_at = now + PAUSE_SECONDS
+                if now - self._last_warning >= 60:
+                    self._last_warning = now
+                    log.warning("redis rate limiter unavailable; using per-process limits", exc_info=True)
+            else:
+                self._retry_at = None
+                return RateDecision(bool(int(allowed)), float(retry), float(remaining))
+        if self.metrics is not None:
+            self.metrics.rate_limit_fallback.inc()
+        return await self._fallback.hit(key, per_minute=per_minute, burst=burst)
+
+    def _ask_redis(self) -> bool:
+        """Unless it failed a moment ago. After the pause one call asks; the others do not wait for it."""
+        if self._retry_at is None:
+            return True
+        now = self._clock()
+        if now < self._retry_at:
+            return False
+        self._retry_at = now + PAUSE_SECONDS
+        return True

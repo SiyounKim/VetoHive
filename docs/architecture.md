@@ -26,6 +26,7 @@ are in the [API reference](api.md).
 - [Principles in the code](#principles-in-the-code)
 - [Components](#components)
 - [A tool call, step by step](#a-tool-call-step-by-step)
+- [When something fails](#when-something-fails)
 - [How a decision is made](#how-a-decision-is-made)
 - [Approvals](#approvals)
 - [Sessions and information flow](#sessions-and-information-flow)
@@ -181,9 +182,9 @@ sequenceDiagram
 | Rate limit | Per-agent and per-tenant windows in Valkey; per-process limits if Valkey is lost | 429 |
 | A. Load | Arguments canonicalised (duplicate keys, depth, size and hidden characters refused) and validated against the tool's schema. Tenant, agent, tool and session labels loaded; the user-context token verified. A call whose idempotency key is bound to an earlier call of the agent is answered from that call, and nothing below runs ([api.md](api.md#idempotency)) | Invalid input becomes a policy fact that denies |
 | B. Inspect | Every detector runs on the arguments, with full-length scans past the detector window. At the same time, for a tool that names a trusted record and a call that layers 0 to 3 of the policy admit, the gateway asks the system of record itself ([ADR-0015](adr/0015-trusted-records-and-release-rules.md)) | A failing detector marks the inspection incomplete; it is never "safe". A record that cannot be read is a deny |
-| C. Decide | Decisions about the same operation, and calls with the same idempotency key, wait for each other. Session and approval rows locked; grants, behaviour, the operation hash and earlier calls of the same operation added; the policy evaluated; decision, approval, events and audit entry committed together. An idempotency key is bound only to an allowed call | Nothing runs unless this commit succeeds |
+| C. Decide | Decisions about the same operation, and calls with the same idempotency key, wait for each other. Session and approval rows locked; grants, behaviour, the operation hash and earlier calls of the same operation added; the policy evaluated; decision, approval, events and audit entry committed together. An idempotency key is bound only to an allowed call | Nothing runs unless this commit is confirmed: 503 |
 | D. Execute | Allowed calls in `execute` mode only, within 60 s of their decision. The connector sends the request with the gateway's credential and a receipt that states the decision and the request | Not sent: `failed`. Sent without a conclusive answer: `unknown`. Both 502 |
-| D2. Settle | As soon as the resource answers, before its content is touched, the outcome is committed: `executed` (2xx), `rejected` (3xx, 4xx), `failed` (certainly no effect) or `unknown` (5xx, a timeout or a broken connection), with the HTTP status, the SHA-256 of the answer and an audit entry. A 401 or 403, and an unknown outcome, also raise an event | Tried four times in 2.5 s. If all fail, the agent is told the status without the answer, and the call becomes `unknown` within about five minutes |
+| D2. Settle | As soon as the resource answers, before its content is touched, the outcome is committed: `executed` (2xx), `rejected` (3xx, 4xx), `failed` (certainly no effect) or `unknown` (5xx, a timeout or a broken connection), with the HTTP status, the SHA-256 of the answer and an audit entry. A 401 or 403, and an unknown outcome, also raise an event | Tried up to four times. If all fail, the agent is told the status without the answer, and the process records the outcome as soon as the database takes it ([ADR-0018](adr/0018-connections-fail-and-outcomes-are-kept.md)). If it stops before that, the call becomes `unknown` within about five minutes |
 | E. Record | The answer is scanned, credentials and policy-listed types redacted, high-risk content quarantined, and session labels raised. In an answer from a memory store, the origin label of every entry is checked first ([ADR-0016](adr/0016-memory-carries-its-provenance.md)). A refusal other than 401 or 403 is inspected the same way | If inspection fails, the answer is withheld: the agent is told the call ran, without it (`output_withheld`) |
 
 In `authorize_only` mode the gateway executes nothing: it returns a signed receipt, and the
@@ -220,6 +221,25 @@ same operation within the next hour needs a person, who sees the earlier calls. 
 promises that it sends an operation at most once, not that it runs exactly once: a resource can
 still perform one request twice if the network delivers it twice, unless it checks the receipt or
 the idempotency key (RR-25).
+
+## When something fails
+
+Sensitive operations fail closed, whatever is missing. Ordinary work stops only for what a decision
+needs. The evaluation breaks each of these on purpose
+([evaluation.md](evaluation.md#59-connections-that-break)).
+
+| What fails | What stops | What goes on | What is made up for later |
+|---|---|---|---|
+| PostgreSQL | Every decision, so every tool call and prompt: `503`, after a time limit if it is silent. Nothing is sent | `/healthz` | Outcomes that a process already knew are recorded by that process. A vanished process holds up others for 10 seconds at most |
+| Valkey or Redis | Nothing | Rate limits count per process. A server that does not answer costs one call half a second every 5 seconds | |
+| A system of record (`facts`) | The calls whose rules need the record: denied with `facts_unavailable` | All others | |
+| The protected resource | The call: `failed` when it certainly had no effect, otherwise `unknown`, which also blocks the same operation | Everything else | The gateway asks the resource what happened, where the tool says how; otherwise a person does |
+| A detector | Every operation with a side effect waits for a person, or is refused | Reads, marked untrusted | |
+| Only a trained classifier that the policy names as advisory | Sensitive operations wait for a person ([ADR-0004](adr/0004-monotonic-risk-escalation.md)) | Ordinary writes, reads and prompts, with everything read counted as untrusted | |
+| Inspecting an answer | The agent does not get the answer (`output_withheld`) | The call is on record as executed | |
+| The incident response | Nothing. No agent is contained and no incident is opened while it fails | Decisions | The events wait in the outbox and are delivered with growing pauses, up to 15 minutes |
+| A webhook receiver | Nothing | Incidents are opened | Notifications wait up to three days |
+| Every background worker | Nothing at once | Decisions | Missed events, notifications and unknown outcomes wait. `HoneybeeBackgroundJobStopped` fires |
 
 ## How a decision is made
 
@@ -510,3 +530,4 @@ Licences of the runtime dependencies and images are listed in
 | [ADR-0015](adr/0015-trusted-records-and-release-rules.md) | Sensitive writes need a trusted record or a person | Accepted |
 | [ADR-0016](adr/0016-memory-carries-its-provenance.md) | Memory carries its provenance | Accepted |
 | [ADR-0017](adr/0017-approval-by-several-people.md) | Approval by several people | Accepted |
+| [ADR-0018](adr/0018-connections-fail-and-outcomes-are-kept.md) | Every wait ends, and a process records later what it knows | Accepted |
