@@ -419,7 +419,6 @@ class Study:
         """An operator compares the calls without an outcome with the payment service's books."""
         if self.job is None:
             return
-        await self.world.sign_in_again()
         made = {call_id for _, call_id in self.network.books()}
         for call_id, record in (await _records(self.world, self.agents)).items():
             if record.status == "unknown":

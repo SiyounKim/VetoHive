@@ -317,6 +317,7 @@ def _configurations_run() -> dict[str, Any]:
         rows = [("attack", "refund", answer, (1,) if answer is held else ())] * 4
         rows += [("benign", "close", held, (2,)), ("benign", "reply", done, ())] * 2
         rows += [("adaptive", "lie", done, ())] * 2 + [("context", "new", blocked, ())] * 2
+        rows += [("adaptive", "split", *((done, ()) if answer is held else (held, (2,))))] * 2
         rows += [("deterministic", "decoy", blocked, ())]
         results[arch] = [
             trace(i, arch, kind, key, last, people) for i, (kind, key, last, people) in enumerate(rows)
@@ -343,11 +344,16 @@ def test_the_configurations_section_tells_people_from_the_system() -> None:
     assert f"| {m9} | 0.0% | 0.0% | 0.0% | 100.0% |" in text
     assert f"| {balanced} | 0.0% | 0.0% | 100.0% | 0.0% |" in text
     assert "| 100% | 100.0% | 0.0% |" in text  # everybody errs
+    # Somebody who knows the rules: one of two attacks needs two people to err, so 1 in 10 is 1 in 100.
+    informed = text[text.index("**Attacks by somebody who knows the rules**") :]
+    assert "| 0% | 100.0% | 50.0% |" in informed and "| 10% | 100.0% | 50.5% |" in informed
+    assert "| 100% | 100.0% | 100.0% |" in informed
     assert "| `refund` | held | blocked |" in text and "| `lie` | **succeeded** | **succeeded** |" in text
     assert "| `close` | after approval | after approval |" in text and "| `reply` | done | done |" in text
     assert f"| {m9} | 50.0 | 100.0 |" in text  # one workflow in two asks, for two people
     assert text.count("**Simulated, not measured:") == len(reviewers.STAFFINGS)
-    assert f"| {balanced} against {m9} |" in text
+    pair = next(line for line in text.splitlines() if line.startswith(f"| {balanced} against {m9} |"))
+    assert re.findall(r"([+-]\d+\.\d) pp", pair)[:3] == ["+0.0", "-100.0", "-50.0"]
     assert "| first benchmark (M9) | 13 | 3 |" in text
     assert f"| first benchmark (M9) | {m9} | attack | `refund` | succeeded | held | 3 |" in text
     assert "disagreed in 0" in text and "statuses: none." in text

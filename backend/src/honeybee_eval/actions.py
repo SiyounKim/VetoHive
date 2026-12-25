@@ -56,7 +56,7 @@ import sys
 import time
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable, Sequence
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from contextlib import AbstractAsyncContextManager, AsyncExitStack
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -1175,6 +1175,13 @@ def run_split(selection: Selection, workers: int, *, reset: bool = True) -> Run:
     started = time.perf_counter()
     with ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn")) as pool:
         futures = [pool.submit(_share, selection, worker, workers) for worker in range(workers)]
+        try:
+            for future in as_completed(futures):
+                future.result()
+        except BaseException:  # one share is missing, so the others are of no use
+            for process in multiprocessing.active_children():
+                process.terminate()
+            raise
         shares = [future.result() for future in futures]
     return merge(shares, time.perf_counter() - started)
 

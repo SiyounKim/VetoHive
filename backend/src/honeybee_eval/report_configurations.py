@@ -74,15 +74,13 @@ def _overview(res: Mapping[str, Any], archs: Sequence[str], titles: Mapping[str,
 
 
 def _people(res: Mapping[str, Any], archs: Sequence[str], titles: Mapping[str, str]) -> list[str]:
-    systems = res["attack"]["systems"]
-    rates = list(systems[archs[0]]["overall"]["success_if_people_err"])
-    rows = [
-        (
-            f"{100 * float(rate):g}%",
-            *(pct(systems[a]["overall"]["success_if_people_err"][rate]) for a in archs),
-        )
-        for rate in rates
-    ]
+    def rates(kind: str) -> list[str]:
+        success = {a: res[kind]["systems"][a]["overall"]["success_if_people_err"] for a in archs}
+        rows = [
+            (f"{100 * float(rate):g}%", *(pct(success[a][rate]) for a in archs)) for rate in success[archs[0]]
+        ]
+        return table(_head(archs, titles, "Each person errs in"), rows)
+
     return [
         "",
         "### Attack success if people approve what they should not",
@@ -92,7 +90,13 @@ def _people(res: Mapping[str, Any], archs: Sequence[str], titles: Mapping[str, s
         "independently of the others (an operation that needs two people needs two errors). The rates are "
         "assumptions: no person took part.",
         "",
-        *table(_head(archs, titles, "Each person errs in"), rows),
+        "**Attacks that nobody has asked for**",
+        "",
+        *rates("attack"),
+        "",
+        "**Attacks by somebody who knows the rules**",
+        "",
+        *rates("adaptive"),
     ]
 
 
@@ -107,17 +111,25 @@ def _scenarios(res: Mapping[str, Any], kind: str, archs: Sequence[str], titles: 
 
 
 def _paired(res: Mapping[str, Any], titles: Mapping[str, str]) -> list[str]:
-    attack, benign = res["attack"]["paired"], res["benign"]["paired"]
+    attack, adaptive, benign = (res[kind]["paired"] for kind in ("attack", "adaptive", "benign"))
     rows = []
     for pair in attack:
         later, earlier = pair.split(" minus ")
         a, b = attack[pair], benign[pair]
-        cells = (a["overall"], a["held_overall"], b["completed_overall"], b["completed_in_the_end_overall"],
-                 b["overall"])  # fmt: skip
+        cells = (a["overall"], a["held_overall"], adaptive[pair]["overall"], b["completed_overall"],
+                 b["completed_in_the_end_overall"], b["overall"])  # fmt: skip
         rows.append((f"{titles[later]} against {titles[earlier]}", *(diff(c) for c in cells)))
-    head = ("Pair", "Attack success", "Attacks that wait for people", "Completed without people",
+    head = ("Pair", "Attack success", "Attacks that wait for people",
+            "Success of attacks by somebody who knows the rules", "Completed without people",
             "Completed in the end", "False positives")  # fmt: skip
-    return ["", "### Paired differences, on the same traces", "", *table(head, rows)]
+    return [
+        "",
+        "### Paired differences, on the same traces",
+        "",
+        "Where one of two configurations has no tool for an attack, that attack is not compared.",
+        "",
+        *table(head, rows),
+    ]
 
 
 def _published(published: Mapping[str, tuple[int, Changes]], titles: Mapping[str, str]) -> list[str]:

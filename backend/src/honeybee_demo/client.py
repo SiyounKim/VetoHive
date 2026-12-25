@@ -6,7 +6,7 @@ Everything goes through Honeybee's public HTTP API, the way a customer integrati
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Self
 
 import httpx
 
@@ -30,7 +30,7 @@ class AdminSession:
         self.user = user
 
     @classmethod
-    async def login(cls, http: httpx.AsyncClient, tenant: str, email: str, password: str) -> AdminSession:
+    async def login(cls, http: httpx.AsyncClient, tenant: str, email: str, password: str) -> Self:
         response = await http.post(
             "/v1/auth/login", json={"tenant": tenant, "email": email, "password": password}
         )

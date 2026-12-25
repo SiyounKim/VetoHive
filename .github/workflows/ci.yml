@@ -109,6 +109,10 @@ jobs:
           HONEYBEE_BACKGROUND_TASKS_ENABLED: "false"
         run: uv run pytest -q -p no:cacheprovider
 
+      - name: Tests notice a missing safeguard
+        working-directory: backend
+        run: uv run python -m tests.without_safeguards
+
   dashboard:
     name: Dashboard (types, lint, unit tests)
     runs-on: ubuntu-24.04

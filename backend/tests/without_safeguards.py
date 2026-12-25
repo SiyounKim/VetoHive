@@ -1,0 +1,376 @@
+"""Would the regression tests notice if a safeguard were missing?
+
+Each entry below removes one safeguard, in a process of its own, and names the tests that show its
+risk is dealt with. Every one of them has to fail then, on an assertion about what the platform did.
+First, all of them have to pass with everything in place. No file is changed.
+
+From ``backend/``, with the test database running (docs/development.md):
+
+    uv run python -m tests.without_safeguards
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from collections import defaultdict
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import honeybee.gateway.connectors as connectors
+import honeybee.gateway.duplicates as duplicates
+import honeybee.gateway.idempotency as idempotency
+import honeybee.gateway.outcomes as outcomes
+import honeybee.gateway.provenance as provenance
+import honeybee.gateway.service as service
+import honeybee.outbox as outbox
+import honeybee.policy.engine as engine
+import honeybee.response as response
+import honeybee.security.receipts as receipts
+import honeybee.webhooks as webhooks
+import honeybee_demo.receipts as demo_receipts
+from honeybee.policy.document import PolicySettings
+from honeybee.policy.facts import CarriedFacts
+
+
+@dataclass(frozen=True)
+class Safeguard:
+    risk: str
+    without: str
+    tests: tuple[str, ...]
+    remove: Callable[[], None]
+
+
+SAFEGUARDS: list[Safeguard] = []
+
+
+def without(risk: str, what: str, *tests: str) -> Callable[[Callable[[], None]], None]:
+    def add(remove: Callable[[], None]) -> None:
+        SAFEGUARDS.append(Safeguard(risk, what, tests, remove))
+
+    return add
+
+
+# --- RR-23: a receipt is good for exactly the request that was decided ---
+
+
+@without(
+    "RR-23", "the service accepts a genuine receipt with any request",
+    "unit/demo/test_receipts.py::test_a_receipt_fits_only_the_request_it_was_signed_for",
+    "unit/demo/test_receipts.py::test_a_receipt_fits_only_its_tool_tenant_and_service",
+)  # fmt: skip
+def _() -> None:
+    demo_receipts.ReceiptVerifier._check_facts = lambda self, claims, request, tool, mode: request.user
+
+
+@without(
+    "RR-23", "the service does not compare the receipt with the values it acts on",
+    "unit/demo/test_receipts.py::test_the_service_compares_the_values_it_is_about_to_act_on",
+)  # fmt: skip
+def _() -> None:
+    confirm = demo_receipts.PendingReceipt.confirm
+
+    def whatever(self: Any, *, arguments: Any, resource: str | None, approved: bool = False) -> Any:
+        stated = {
+            "arg": demo_receipts._digest(demo_receipts.canonical(dict(arguments)).encode()),
+            "res": None if resource is None else demo_receipts._digest(resource.encode()),
+            "apr": self._claims["apr"] or "somebody",
+        }
+        fitting = replace(self, _claims={**self._claims, **stated})
+        return confirm(fitting, arguments=arguments, resource=resource, approved=approved)
+
+    demo_receipts.PendingReceipt.confirm = whatever
+
+
+@without(
+    "RR-23", "the gateway signs its decision, but not the request it sends",
+    "unit/test_crypto.py::test_a_receipt_states_the_decision_and_the_request",
+    "unit/test_crypto.py::test_a_receipt_is_for_one_request",
+)  # fmt: skip
+def _() -> None:
+    receipts.RequestBinding.claims = lambda self: dict(receipts._UNBOUND)
+
+
+# --- RR-24, RR-25: what became of a call, and that nothing runs twice ---
+
+
+@without(
+    "RR-24", "a refusal by the service counts as an execution",
+    "unit/gateway/test_connectors.py::test_the_status_says_whether_the_resource_performed_the_call",
+    "integration/test_tool_call_outcomes.py::test_a_rejection_is_recorded_as_rejected_and_its_answer_inspected",
+    "integration/test_tool_call_outcomes.py::test_a_refused_authorization_raises_an_event_and_hands_over_nothing",
+)  # fmt: skip
+def _() -> None:
+    connectors.Answer.rejected = property(lambda self: False)
+
+
+@without(
+    "RR-25", "a call whose answer was lost counts as failed",
+    "integration/test_unknown_outcomes.py::test_only_a_write_that_was_sent_has_an_unknown_outcome",
+    "integration/test_duplicates.py::test_a_payment_in_doubt_is_refused_until_it_is_settled",
+    "integration/test_duplicates.py::test_no_approval_overrides_the_doubt",
+)  # fmt: skip
+def _() -> None:
+    outcome = service._outcome
+    service._outcome = lambda answer, error, changes, at: outcome(answer, error, False, at)
+
+
+@without(
+    "RR-25", "nobody asks whether the same operation is running or has run",
+    "integration/test_duplicates.py::test_of_many_identical_payments_at_once_one_is_sent",
+    "integration/test_duplicates.py::test_no_approval_overrides_the_doubt",
+)  # fmt: skip
+def _() -> None:
+    async def none(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    duplicates.earlier_call = none
+
+
+@without(
+    "RR-25", "an idempotency key does not find the call it belongs to",
+    "integration/test_idempotency.py::test_concurrent_calls_with_one_key_are_let_through_once",
+)  # fmt: skip
+def _() -> None:
+    async def none(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    idempotency.bound_call = none
+
+
+@without(
+    "RR-25", "an outcome that could not be recorded at once is forgotten",
+    "integration/test_unknown_outcomes.py::test_what_the_gateway_saw_is_recorded_once_the_database_is_back",
+)  # fmt: skip
+def _() -> None:
+    outcomes.OpenCalls.record_later = lambda self, call_id, record: None
+
+
+# --- RR-1, RR-3: what an agent may do without a person ---
+
+
+@without(
+    "RR-1, RR-3", "the agent's permission is enough to change sensitive systems",
+    "unit/policy/test_trusted_records.py::test_the_agents_own_words_release_nothing",
+    "unit/policy/test_trusted_records.py::test_without_a_rule_every_sensitive_write_waits_for_a_person",
+    "integration/test_trusted_records.py::test_only_what_is_on_record_is_paid_without_a_person",
+)  # fmt: skip
+def _() -> None:
+    engine._unvalidated_write = lambda tool, settings: None
+
+
+@without(
+    "RR-1, RR-3", "a decision goes on without the records it depends on",
+    "integration/test_trusted_records.py::test_nothing_is_paid_while_the_records_cannot_be_read",
+)  # fmt: skip
+def _() -> None:
+    authorize = engine._authorize
+
+    def anyway(inp: Any, policy: Any, capability: str) -> Any:
+        return authorize(replace(inp, tool=replace(inp.tool, needs_facts=False)), policy, capability)
+
+    engine._authorize = anyway
+
+
+@without(
+    "RR-1, RR-3", "nobody asks whose data the agent has read before it sends mail",
+    "unit/policy/test_trusted_records.py::test_a_session_with_anybody_elses_data_is_not_released",
+    "integration/test_trusted_records.py::test_nobody_gets_what_is_not_about_them",
+)  # fmt: skip
+def _() -> None:
+    engine._sensitive_resources = lambda inp, minimum: frozenset()
+
+
+# --- RR-28, RR-5: untrusted content stays untrusted ---
+
+
+@without(
+    "RR-28", "every entry of the memory counts as trusted",
+    "integration/test_memory.py::test_a_note_taken_after_untrusted_content_stays_untrusted_for_everybody",
+    "integration/test_memory.py::test_text_cannot_be_laundered_by_writing_it_again",
+    "integration/test_memory.py::test_what_was_changed_around_the_gateway_is_untrusted",
+)  # fmt: skip
+def _() -> None:
+    provenance.trust_of = lambda *args, **kwargs: provenance.TRUSTED
+
+
+@without(
+    "RR-28", "standing instructions are written like any other note",
+    "unit/policy/test_trusted_records.py::test_a_privileged_write_waits_for_a_person_and_is_refused_after_untrusted_content",
+    "integration/test_memory.py::test_a_standing_instruction_needs_a_person_and_a_clean_session",
+)  # fmt: skip
+def _() -> None:
+    engine.is_privileged_write = lambda tool: False
+
+
+@without(
+    "RR-5", "what an agent took in counts only in the session that took it in",
+    "integration/test_label_carryover.py::test_a_new_session_does_not_shed_what_the_agent_took_in",
+    "integration/test_label_carryover.py::test_a_new_mcp_session_does_not_shed_it_either",
+)  # fmt: skip
+def _() -> None:
+    service.carried_over = lambda *args, **kwargs: CarriedFacts()
+
+
+# --- RR-9: several people decide ---
+
+
+@without(
+    "RR-9", "one approval is enough, whatever the policy asks for",
+    "integration/test_approvals.py::test_two_different_people_have_to_approve",
+)  # fmt: skip
+def _() -> None:
+    engine.DecisionResult.approvers_required = property(lambda self: 1)
+
+
+# --- RR-11, RR-12: incidents and notifications ---
+
+
+@without(
+    "RR-11", "a notification is written apart from its incident",
+    "integration/test_webhooks.py::test_an_incident_and_its_notification_are_written_together",
+)  # fmt: skip
+def _() -> None:
+    enqueue = webhooks.WebhookDispatcher.enqueue
+
+    async def apart(self: Any, tx: Any, tenant_id: Any, *rest: Any) -> int:
+        async with self.s.db.tenant_tx(tenant_id) as own:
+            return await enqueue(self, own, tenant_id, *rest)
+
+    webhooks.WebhookDispatcher.enqueue = apart
+
+
+@without(
+    "RR-11", "nobody looks for events that were not delivered at once",
+    "integration/test_outbox.py::test_events_committed_without_a_delivery_are_delivered_by_the_worker",
+    "integration/test_outbox.py::test_a_failed_consumer_keeps_the_row_until_a_redelivery_succeeds",
+)  # fmt: skip
+def _() -> None:
+    async def nothing(self: Any, tenant_id: Any, *, lookahead_seconds: float = 0.0) -> int:
+        return 0
+
+    outbox.EventOutbox.drain_tenant = nothing
+
+
+@without(
+    "RR-11, RR-12", "an event that arrives again is handled again",
+    "integration/test_outbox.py::test_a_redelivered_event_takes_effect_once",
+)  # fmt: skip
+def _() -> None:
+    async def all_of_them(tx: Any, consumer: str, event_ids: Any) -> set[int]:
+        return set(event_ids)
+
+    response.claim = webhooks.claim = all_of_them
+
+
+# --- RR-26: a detector fails ---
+
+
+@without(
+    "RR-26", "every operation goes on while a classifier is down",
+    "integration/test_detector_failures.py::test_sensitive_operations_wait_for_a_classifier_that_is_down",
+)  # fmt: skip
+def _() -> None:
+    engine.sensitive_because = lambda *args: None
+
+
+@without(
+    "RR-26", "any detector may fail like a classifier",
+    "integration/test_detector_failures.py::test_other_detectors_still_hold_everything",
+)  # fmt: skip
+def _() -> None:
+    PolicySettings.only_advice_is_missing = lambda self, failed: True
+
+
+# --- Running them ---
+
+
+PASSED, NOTICED = "passed", "noticed"
+HERE = Path(__file__).resolve()
+
+
+def is_telling(error: Any) -> bool:
+    """The test found that the platform did something else than it should: an assertion does not hold,
+    nothing was raised where an error is due, or an answer lacks what a refusal has. An error in the
+    platform, or in a replacement above, would show nothing."""
+    raised_in = Path(error.traceback[-1].path)
+    if raised_in == HERE or raised_in.is_relative_to(HERE.parents[1] / "src"):
+        return False
+    return error.typename in ("AssertionError", "Failed", "KeyError")
+
+
+class Results:
+    """A pytest plugin: what became of each case of a test."""
+
+    def __init__(self) -> None:
+        self.found: dict[str, list[str]] = defaultdict(list)
+
+    @pytest.hookimpl(wrapper=True)
+    def pytest_runtest_makereport(self, item: Any, call: Any) -> Any:
+        report = yield
+        if call.excinfo is not None:
+            telling = call.when == "call" and is_telling(call.excinfo)
+            result = NOTICED if telling else f"{call.when}: {call.excinfo.exconly()}"
+            self.found[item.nodeid.partition("[")[0]].append(result)
+        elif call.when == "call":
+            self.found[item.nodeid.partition("[")[0]].append(PASSED)
+        return report
+
+
+def run(tests: tuple[str, ...]) -> dict[str, list[str]]:
+    results = Results()
+    options = ["-q", "-p", "no:cacheprovider", "--no-header", "--no-summary", "--tb=no"]
+    pytest.main([*options, *(f"tests/{t}" for t in tests)], plugins=[results])
+    return dict(results.found)
+
+
+def in_a_process(which: str) -> dict[str, list[str]]:
+    env = {**os.environ, "HONEYBEE_REQUIRE_DB_TESTS": "1", "HONEYBEE_BACKGROUND_TASKS_ENABLED": "false"}
+    env.pop("HONEYBEE_ENV", None)
+    done = subprocess.run(  # noqa: S603 (this file, with a number)
+        [sys.executable, "-m", "tests.without_safeguards", which], env=env, capture_output=True, text=True
+    )
+    if done.returncode:
+        sys.exit(f"{which} ended with {done.returncode}:\n{done.stdout}\n{done.stderr}")
+    found: dict[str, list[str]] = json.loads(done.stdout.splitlines()[-1])
+    return found
+
+
+def main() -> int:
+    if len(sys.argv) > 1:  # in a process of its own
+        which = int(sys.argv[1])
+        if which >= 0:
+            SAFEGUARDS[which].remove()
+        tests = SAFEGUARDS[which].tests if which >= 0 else tuple({t: 0 for s in SAFEGUARDS for t in s.tests})
+        print("\n" + json.dumps(run(tests)))
+        return 0
+    everything = in_a_process("-1")
+    broken = [t for t, found in everything.items() if set(found) != {PASSED}]
+    named = len({t for s in SAFEGUARDS for t in s.tests})
+    if broken or len(everything) != named:
+        sys.exit(f"these have to pass first: {broken or 'some tests were not found'}")
+    print(f"All {named} tests pass with everything in place.\n")
+    missed = 0
+    for n, safeguard in enumerate(SAFEGUARDS):
+        found = in_a_process(str(n))
+        print(f"{safeguard.risk}: {safeguard.without}")
+        for test in safeguard.tests:
+            results = found.get(f"tests/{test}", [])
+            ok = NOTICED in results and set(results) <= {PASSED, NOTICED}
+            missed += not ok
+            cases = f"{results.count(NOTICED)} of {len(results)}"
+            print(f"  {'fails' if ok else 'NOT NOTICED'} ({cases}): {test}")
+            if not ok:
+                print(f"    {results}")
+    print(f"\n{len(SAFEGUARDS)} safeguards removed one at a time; tests that did not notice: {missed}")
+    return 1 if missed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

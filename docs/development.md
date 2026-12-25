@@ -90,6 +90,12 @@ As CI runs them, where a missing database is an error:
 HONEYBEE_REQUIRE_DB_TESTS=1 HONEYBEE_BACKGROUND_TASKS_ENABLED=false uv run pytest -q -p no:cacheprovider
 ```
 
+Do the regression tests notice when a safeguard is missing? `tests/without_safeguards.py` removes one at a time, in memory, and expects the tests that belong to it to fail. CI runs it as well. It takes about two minutes:
+
+```bash
+uv run python -m tests.without_safeguards
+```
+
 ### Static checks
 
 CI runs each of these, and each must pass:
@@ -213,5 +219,6 @@ These follow from the [requirements](requirements.md) and the [threat model](thr
 - **Every new table carries `tenant_id` and a row-level security policy.** Write an integration test that shows another tenant cannot read it ([ADR-0003](adr/0003-postgres-row-level-security.md)).
 - **No raw secrets or prompts at rest.** Store digests, redacted text or encrypted values, and keep secrets out of logs, events and errors.
 - **No retaliation.** Response actions act only on Honeybee's own agents, sessions and credentials. Deception assets hold no real credentials or customer data and stay isolated ([ADR-0008](adr/0008-optional-isolated-deception-module.md)).
+- **A fixed risk has a regression test.** Add the safeguard and its tests to `backend/tests/without_safeguards.py`, which shows that they fail without it.
 - **Synthetic data only.** Tests, demos and evaluations use synthetic or published research data. Security testing runs only against isolated environments you are authorised to test.
 - **Update the threat model.** A change that adds an entry point, a trust boundary or a stored secret updates the [threat model](threat-model.md). A risk the change leaves open becomes a residual risk (RR-…).

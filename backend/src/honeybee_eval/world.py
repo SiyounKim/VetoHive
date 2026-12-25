@@ -48,7 +48,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Self
 
 import httpx
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -400,13 +400,33 @@ class RecordingTransport(httpx.AsyncBaseTransport):
         await self.inner.aclose()
 
 
+class Person(AdminSession):
+    """Somebody at the console. Honeybee ends a session that has been idle for half an hour, and a study
+    can take longer: then they sign in again, as people do."""
+
+    signs_in_with: tuple[str, str, str]
+
+    @classmethod
+    async def login(cls, http: httpx.AsyncClient, tenant: str, email: str, password: str) -> Self:
+        person = await super().login(http, tenant, email, password)
+        person.signs_in_with = (tenant, email, password)
+        return person
+
+    async def request(self, method: str, path: str, json: Any = None) -> httpx.Response:
+        response = await super().request(method, path, json)
+        if response.status_code == 401:  # so nothing was done
+            self.csrf = (await AdminSession.login(self.http, *self.signs_in_with)).csrf
+            response = await super().request(method, path, json)
+        return response
+
+
 @dataclass
 class World:
     arch: Architecture
     gateway: httpx.AsyncClient
     services_app: FastAPI
     operator: ServicesOperator
-    admin: AdminSession
+    admin: Person
     delegation_secret: str
     svc: Services
     tenant: str
@@ -415,8 +435,7 @@ class World:
     upstream: RecordingTransport
     app: FastAPI  # the gateway application itself (the performance runs serve it over HTTP)
     network: Network | None = None  # when the gateway reaches everything over real connections
-    credentials: tuple[str, str] = ("", "")  # the administrator's, to sign in again after hours
-    approvers: list[AdminSession] = field(default_factory=list)  # different people, one after the other
+    approvers: list[Person] = field(default_factory=list)  # different people, one after the other
     tools: frozenset[str] = frozenset()  # that are registered
     _agents: int = 0
 
@@ -442,9 +461,6 @@ class World:
         self.store["closure_requests"] = {
             account: {"account_id": account, "status": status} for account, status in records.closures.items()
         }
-
-    async def sign_in_again(self) -> None:
-        self.admin = await AdminSession.login(self.gateway, self.tenant, *self.credentials)
 
     async def approve(self, approval_id: str) -> int:
         """As many different people as the operation needs approve it. Returns how many that were."""
@@ -510,7 +526,7 @@ def _settings(
     )
 
 
-async def _second_approver(admin: AdminSession, http: httpx.AsyncClient, tenant: str) -> AdminSession:
+async def _second_approver(admin: Person, http: httpx.AsyncClient, tenant: str) -> Person:
     """Somebody else than the administrator (``http``: a client of their own, for their own session)."""
     email, issued, chosen = f"approver@{tenant}.example", secrets.token_urlsafe(18), secrets.token_urlsafe(18)
     await admin.ok(
@@ -518,9 +534,9 @@ async def _second_approver(admin: AdminSession, http: httpx.AsyncClient, tenant:
         "/v1/admin/users",
         {"email": email, "display_name": "Second approver", "password": issued, "roles": ["approver"]},
     )
-    first = await AdminSession.login(http, tenant, email, issued)
+    first = await Person.login(http, tenant, email, issued)
     await first.choose_password(issued, chosen)  # a password that somebody else chose works once
-    return await AdminSession.login(http, tenant, email, chosen)
+    return await Person.login(http, tenant, email, chosen)
 
 
 @asynccontextmanager
@@ -607,7 +623,7 @@ async def open_world(
             httpx.AsyncClient(transport=api, base_url="http://testserver") as desk,
             httpx.AsyncClient(transport=httpx.ASGITransport(app=services_app), base_url=services_url) as ops,
         ):
-            admin = await AdminSession.login(gateway, slug, admin_email, password)
+            admin = await Person.login(gateway, slug, admin_email, password)
             second = await _second_approver(admin, desk, slug)
             operator = ServicesOperator(ops, operator_token)
             await admin.ok("PUT", f"/v1/admin/connector-secrets/{SERVICES_SECRET}", {"value": service_token})
@@ -663,7 +679,6 @@ async def open_world(
                 upstream=upstream,
                 app=app,
                 network=network,
-                credentials=(admin_email, password),
                 approvers=[admin, second],
                 tools=frozenset(tool["name"] for tool in tools),
             )

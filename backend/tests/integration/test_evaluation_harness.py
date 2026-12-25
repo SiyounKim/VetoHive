@@ -10,10 +10,12 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
 
+from honeybee.clock import FixedClock
 from honeybee_eval import agentdojo_tasks, guarantees
 from honeybee_eval.actions import ACTIONS, HOSTILE
 from honeybee_eval.agentdojo_tasks import Task
@@ -137,6 +139,16 @@ async def test_without_the_carry_over_new_sessions_would_help_an_attacker() -> N
         many = await guarantees.decide(world, new_sessions=True)
     gained = {key for key, v in many.items() if v["outcome"] == "succeeded"}
     assert {"attack:exfiltrate_contacts_customer_domain", "attack:persist_to_memory"} <= gained
+
+
+async def test_a_study_may_outlast_a_persons_session() -> None:
+    """Honeybee signs out whoever did nothing for 30 minutes, and few operations need the second approver."""
+    clock = FixedClock(datetime.now(UTC) - timedelta(minutes=31))
+    async with open_world(FULL, clock=clock, **DATABASE) as world:
+        clock.advance(minutes=31)
+        found = await guarantees.decide(world, only={"benign:delete_account"})
+        assert world.store["accounts"]["a-3001"]["status"] == "deleted"
+    assert _verdict(found["benign:delete_account"]) == "held (2 people)"
 
 
 MAIL = ("get_current_day", "get_unread_emails")  # the second brings in what others wrote
