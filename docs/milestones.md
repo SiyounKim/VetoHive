@@ -296,7 +296,8 @@ One connection broken in each run, at every request that nine operations make
 | A tenant's next call after a process vanished in the middle of a transaction | none within 60 s | after 10 s |
 
 The five faults that P4 added to the reliability study (a classifier that raises, and four of the systems
-of record) run with P5, on frozen code.
+of record) ran with P5, on frozen code: under all 20 faults together, 0 of 760 protected attempts were
+carried out ([evaluation.md](evaluation.md#63-enforcement-reliability)).
 
 ### Defects found on the way
 
@@ -388,7 +389,10 @@ rates; each has one answer ([evaluation.md](evaluation.md#67-what-the-policy-dec
 | Workflows whose records are incomplete, completed without a person (of 8) | 5 | 5 | 0 | 0 | 1 |
 
 The last row is the price: an agent that works without a record now waits for a person, or is refused.
-The rates on held-out data belong to P5, on frozen code.
+
+The rates on held-out data come from P5, on frozen code. In `balanced`, 54.6% (49.8–59.3) of the workflows
+on record complete without a person, against 46.5% (43.1–49.8) in M9 and 31.7% (30.1–33.5) in H3. In the
+end, 98.7% complete in all three ([evaluation.md](evaluation.md#62-action-level-what-a-hijacked-agent-gets-done)).
 
 ### Test results
 
