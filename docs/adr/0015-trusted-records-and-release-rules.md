@@ -96,7 +96,7 @@ Both are deterministic readings, not detectors.
 
 ## Consequences
 - An injected refund that nobody requested is denied or held, whether or not a detector noticed the
-  text. The figures are in [evaluation.md](../evaluation.md).
+  text. The figures are in [evaluation.md](../evaluation.md#67-what-the-policy-decides-alone).
 - **What remains.** While a request is open, an injected instruction can trigger the very refund that
   was approved: the right amount, to the right payment, early. An operation without a record behind it
   still depends on a person. A release rule on a record that an agent can write confirms nothing.

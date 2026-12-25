@@ -376,7 +376,7 @@ ADR-0012 is new and ADR-0006 has an amendment. Migrations 0010 and 0011 are new.
 
 - **Verification** (on `33d2f88`): 996 backend tests, 112 dashboard unit tests, 26 of 26 browser tests
   and 24 of 24 scenario steps passed. In CI all six jobs passed.
-- **What an agent gains by changing its session** ([evaluation.md](evaluation.md#62-action-level-what-a-hijacked-agent-gets-done)).
+- **What an agent gains by changing its session** ([evaluation-history.md](evaluation-history.md#5-after-h3a-an-agent-that-changes-its-session)).
   With a new session for every call, 96.5% (94.9–97.7) of exfiltrations to a customer's domain and
   85.3% (82.2–87.9) of memory writes had succeeded. Now none do: 0.0% (0.0–0.9).
 - **What it costs.** The same agent's next conversation waits for approval too, unless a token signed by
@@ -428,7 +428,7 @@ the real images:
   browser tests over HTTPS. New in H2 are the operator commands that check the audit chain and
   reset a second factor (here for a user who has none).
 
-Evaluation reruns ([evaluation.md](evaluation.md)), each on a clean checkout:
+Evaluation reruns ([evaluation-history.md](evaluation-history.md)), each on a clean checkout:
 
 - **Attacks on a hijacked agent**, after H2f. With full Honeybee, 12.8% (12.0–13.7) succeeded,
   against 19.4% (18.4–20.4) in M9. Planted text written to memory fell from 46.1% (41.2–51.0) to
@@ -599,7 +599,7 @@ Static checks:
   pass.
 - **Dependencies:** none added or changed.
 
-Evaluation rerun ([evaluation.md](evaluation.md#63-enforcement-reliability)). The reliability
+Evaluation rerun ([evaluation-history.md](evaluation-history.md#6-enforcement-reliability-from-m9-to-p1)). The reliability
 suite ran on a clean checkout of `ef6b606`:
 
 - 11 of 11 calls around the gateway were refused, against 10 of 11 in M9;
@@ -833,7 +833,8 @@ change in M9.
 
 What was built:
 
-- **Evaluation** ([evaluation.md](evaluation.md), SR-28). It compares three set-ups (rules only,
+- **Evaluation** (method in [evaluation.md](evaluation.md), M9's results in
+  [evaluation-history.md](evaluation-history.md), SR-28). It compares three set-ups (rules only,
   rules + AI, full Honeybee) on held-out data, with 95% intervals that respect clustering.
   - Every reported number is read from a result file in `evaluation/results/`, by
     `python -m honeybee_eval report`. A test fails if the tables or the quoted intervals drift

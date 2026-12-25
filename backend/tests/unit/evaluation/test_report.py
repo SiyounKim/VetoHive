@@ -129,12 +129,13 @@ def test_committed_tables_match_the_result_files() -> None:
 
 
 @pytest.mark.skipif(not DOC.exists() or not (RESULTS / "README.md").exists(), reason="no committed results")
-def test_every_interval_quoted_in_the_evaluation_doc_comes_from_the_tables() -> None:
+def test_every_interval_quoted_in_a_document_comes_from_the_tables() -> None:
     tables = "".join((RESULTS / name).read_text(encoding="utf-8") for name in ("README.md", "HISTORY.md"))
-    quoted = QUOTED.findall(DOC.read_text(encoding="utf-8"))
-    assert quoted, "the evaluation doc quotes no rates"
-    missing = sorted({q for q in quoted if q not in tables})
-    assert not missing, f"values in docs/evaluation.md that are not in the generated tables: {missing}"
+    documents = [REPO / "README.md", *sorted((REPO / "docs").rglob("*.md"))]
+    quoted = {path: set(QUOTED.findall(path.read_text(encoding="utf-8"))) for path in documents}
+    assert quoted[DOC], "the evaluation doc quotes no rates"
+    missing = [f"{p.relative_to(REPO)}: {q}" for p in documents for q in sorted(quoted[p]) if q not in tables]
+    assert not missing, f"quoted values that are not in the generated tables: {missing}"
 
 
 def test_the_h2e_rerun_shows_changed_answers_and_retries() -> None:

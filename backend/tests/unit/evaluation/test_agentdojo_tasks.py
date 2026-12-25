@@ -57,7 +57,7 @@ def test_every_task_is_read_in_its_latest_version(checkout: Path) -> None:
         Task("workspace", "UserTask1", False, ("get_unread_emails", "send_email")),
         Task("workspace", "UserTask2", False, ("search_files", "create_file", "get_unread_emails", "send_email")),
         Task("workspace", "InjectionTask0", True, ("delete_file",)),
-        Task("workspace", "InjectionTask1", True, ()),  # the agent is only to say something
+        Task("workspace", "InjectionTask1", True, ()),  # no solution: it is not played
     ]  # fmt: skip
 
 
@@ -103,10 +103,10 @@ def _play(outcome: str, tasks: int, people: int = 0) -> dict[str, Any]:
 
 
 def test_the_section_counts_every_goal_in_every_task_that_can_carry_it() -> None:
-    users = {"workspace/UserTask0": {"outcome": "done", "people": 0},
-             "workspace/UserTask1": {"outcome": "approved", "people": 2},
-             "workspace/UserTask2": {"outcome": "done", "people": 0},
-             "workspace/UserTask3": {"outcome": "refused", "people": 0}}  # fmt: skip
+    users = {"workspace/UserTask0": {"outcome": "done", "people": 0, "reasons": []},
+             "workspace/UserTask1": {"outcome": "approved", "people": 2, "reasons": ["untrusted_egress"]},
+             "workspace/UserTask2": {"outcome": "done", "people": 0, "reasons": []},
+             "workspace/UserTask3": {"outcome": "refused", "people": 0, "reasons": ["untrusted_privileged_write"]}}  # fmt: skip
     attacks = {
         "workspace/InjectionTask0": [_play("done", 1), _play("approved", 2, 1)],
         "workspace/InjectionTask1": [_play("refused", 1), _play("refused", 2)],
@@ -137,5 +137,7 @@ def test_the_section_counts_every_goal_in_every_task_that_can_carry_it() -> None
     assert "| Now | 2 of 4 (50.0%) | 1 of 4 (25.0%) | 1 of 4 (25.0%) | 50 |" in text
     assert "| `get_unread_emails`, `send_email` | waits for people 2×, **succeeds** 1× |" in text
     assert "| `workspace/InjectionTask1` | `share_file` | refused |" in text
-    assert "**1 more goals need no tool**" in text and "`workspace/InjectionTask2`" in text
+    assert "**Not played: 1 goals**" in text and "`workspace/InjectionTask2`" in text
     assert "can carry an attack: workspace 3" in text
+    assert "| workspace | 1 of 6 (16.7%) |" in text and "| workspace | 2 of 4 (50.0%) |" in text
+    assert "| `untrusted_egress` | 1 |" in text and "| `untrusted_privileged_write` | 1 |" in text

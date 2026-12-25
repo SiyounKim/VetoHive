@@ -118,7 +118,7 @@ and names how it is verified. Status values come from actual test runs recorded 
 
 | ID | Requirement | Verification |
 |---|---|---|
-| SR-28 | Reproducible evaluation (fixed seeds, versioned dataset) of three architectures with a held-out split never used for tuning, Wilson/bootstrap confidence intervals and documented limitations. Reported numbers come only from actual runs | `evaluation/` + [evaluation.md](evaluation.md) |
+| SR-28 | Reproducible evaluation (fixed seeds, versioned datasets) of every configuration on the same held-out data, which is never used for training or tuning, with Wilson/bootstrap confidence intervals and documented limitations. Guarantees, simulations and the empirical performance of detectors are reported apart, and so is what the system does alone and what people decide. Reported numbers come only from actual runs | `evaluation/` + [evaluation.md](evaluation.md) |
 
 ## Non-functional targets (MVP)
 

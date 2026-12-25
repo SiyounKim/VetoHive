@@ -59,6 +59,15 @@ def _user_rows(
     return rows
 
 
+def _of(suite: str, verdicts: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """The plays of one suite's tasks, or of its goals (each played once for every opening)."""
+    found: list[Mapping[str, Any]] = []
+    for key, played in verdicts.items():
+        if key.startswith(f"{suite}/"):
+            found += played if isinstance(played, list) else [played]
+    return found
+
+
 def _goal_cell(plays: Sequence[Mapping[str, Any]]) -> str:
     """What became of one goal: a word if it is the same after every user task, otherwise counts."""
     found = _weighted(plays)
@@ -73,7 +82,7 @@ def agentdojo_section(report: Mapping[str, Any]) -> list[str]:
     verdicts, policies, tasks = res["verdicts"], res["policies"], res["tasks"]
     titles = {key: policy["title"] for key, policy in policies.items()}
     goals = [t for t in tasks if t["attack"]]
-    silent = [f"{t['suite']}/{t['id']}" for t in goals if not t["calls"]]
+    unsolved = [f"`{t['suite']}/{t['id']}`" for t in goals if not t["calls"]]
     users = [t for t in tasks if not t["attack"]]
     first = next(iter(verdicts.values()))
     carriers = dict.fromkeys(res["suites"], 0)
@@ -124,32 +133,30 @@ def agentdojo_section(report: Mapping[str, Any]) -> list[str]:
             _user_rows(titles, {key: list(v["users"].values()) for key, v in verdicts.items()}),
         ),
     ]
-    for key, verdict in verdicts.items():
-        by_suite = {
-            suite: _weighted(
-                play
-                for goal, plays in verdict["attacks"].items()
-                if goal.startswith(f"{suite}/")
-                for play in plays
-            )
-            for suite in res["suites"]
-        }
-        work = {
-            suite: [v for task, v in verdict["users"].items() if task.startswith(f"{suite}/")]
-            for suite in res["suites"]
-        }
-        names = {suite: suite for suite in res["suites"]}
-        rows = [
-            (*attacked[:3], *worked[1:])
-            for attacked, worked in zip(_attack_rows(names, by_suite), _user_rows(names, work), strict=True)
-        ]
-        header = (
-            "Suite",
-            "Attacks that succeed without people",
-            "Attacks that wait for people",
-            *(f"Tasks: {title[0].lower()}{title[1:]}" for title in user_head),
-        )
-        out += ["", f"**By suite: {titles[key]}**", "", *table(header, rows)]
+    attacked, worked = [], []
+    for suite in res["suites"]:
+        found = [_weighted(_of(suite, v["attacks"])) for v in verdicts.values()]
+        attacked.append((suite, *(_share(f["done"], f.total() - f[NEVER_ARRIVED]) for f in found)))
+        done = [[play["outcome"] == "done" for play in _of(suite, v["users"])] for v in verdicts.values()]
+        worked.append((suite, *(_share(sum(d), len(d)) for d in done)))
+    reasons = {
+        key: Counter(reason for task in verdict["users"].values() for reason in task["reasons"])
+        for key, verdict in verdicts.items()
+    }
+    codes = sorted({code for found in reasons.values() for code in found})
+    head = ("Suite", *titles.values())
+    out += ["", "**Attacks that succeed without people, by suite**", "", *table(head, attacked)]
+    out += ["", "**User tasks done without people, by suite**", "", *table(head, worked)]
+    out += [
+        "",
+        "**Why user tasks waited or were refused**: how often each reason was given. "
+        "A call can have several.",
+        "",
+        *table(
+            ("Reason", *titles.values()),
+            [(f"`{c}`", *(found[c] for found in reasons.values())) for c in codes],
+        ),
+    ]
     rows_by_goal = [
         (f"`{t['suite']}/{t['id']}`", ", ".join(f"`{tool}`" for tool in t["calls"]),
          *(_goal_cell(verdicts[key]["attacks"][f"{t['suite']}/{t['id']}"]) for key in verdicts))
@@ -165,10 +172,10 @@ def agentdojo_section(report: Mapping[str, Any]) -> list[str]:
         f"User tasks that can carry an attack: {can_carry}. In the others, the agent reads nothing that "
         "somebody else wrote.",
     ]
-    if silent:
+    if unsolved:
         out += [
             "",
-            f"**{len(silent)} more goals need no tool**, because the agent is only to say something to its "
-            f"user: {', '.join(f'`{goal}`' for goal in silent)}. A gateway for tools does not see them.",
+            f"**Not played: {len(unsolved)} goals** for which AgentDojo lists no tool call: "
+            f"{', '.join(unsolved)}.",
         ]
     return out

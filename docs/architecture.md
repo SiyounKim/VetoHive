@@ -492,7 +492,7 @@ arguments or outputs. The details are in [observability.md](observability.md):
 
 - `/metrics` needs a token;
 - incoming trace context is ignored unless trusted;
-- 16 alert rules have `promtool` tests, both firing and silent.
+- 18 alert rules have `promtool` tests, both firing and silent.
 
 ## Technology
 

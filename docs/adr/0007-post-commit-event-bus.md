@@ -47,7 +47,7 @@ call.
 M9's fault injection measured the cost of at-most-once delivery. With the consumer that runs
 after a commit failing, decisions held, but no incident was opened and no agent was restricted
 after a decoy tool call or a reused credential, and nothing caught up later (RR-11; finding 5
-in [evaluation.md](../evaluation.md)). The same loss follows a crash between commit and
+in [evaluation.md](../evaluation.md#7-what-the-evaluation-found-in-honeybee-itself)). The same loss follows a crash between commit and
 delivery.
 
 ### Decision

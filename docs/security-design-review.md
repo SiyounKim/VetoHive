@@ -244,7 +244,7 @@ See [ADR-0004](adr/0004-monotonic-risk-escalation.md), amendments of 2026-12-16 
 This paragraph replaces an earlier claim that detector failures never relax decisions. The
 claim was wrong: the M9 fault injection found that the earlier version let 3 of 234 protected
 attempts through when detectors failed. Under the same faults, the current version lets none
-through ([evaluation.md](evaluation.md)).
+through ([evaluation-history.md](evaluation-history.md#6-enforcement-reliability-from-m9-to-p1)).
 
 For the faults the evaluation injects, availability degrades and security does not. Residual
 risks remain:

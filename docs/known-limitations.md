@@ -26,6 +26,7 @@ Honeybee bounds what an agent can do; it does not make a manipulated agent safe.
   - Since P2, a write to a system with restricted data needs a trusted record that confirms it, or a person. That is only as good as the record: planted text can still trigger a refund that finance has approved, at a moment of its choosing, and a record that agents can write confirms nothing.
   - Everything below that classification rests on the agent's permission and the information-flow rules. Keep no-approval limits low.
 - **Trusted records have to exist.** A tool without a record to ask leaves only a person. The system of record becomes part of the decision: while it cannot be read, these calls are refused.
+  - Without records and rules, the default settings mostly ask. On tasks that other people wrote, 10.4% of the attacks succeeded without a person, 84.1% waited for one, and half of the legitimate tasks went through alone ([evaluation.md](evaluation.md#69-the-default-policy-on-tasks-that-other-people-wrote)).
 - **A mail that a release rule lets through is read by nobody** (RR-38).
   - It goes only to the person whom the data is about, and leads them to no link, address, account or telephone number that the policy does not name. It can still tell them something false.
   - Contact points are read from the text as written. A number in words, a number split over two arguments, or "acme dot example" is not seen. Text that looks like a contact but is none (`invoice.pdf`, a long order number) costs a release, and a person decides.
@@ -52,10 +53,11 @@ Honeybee bounds what an agent can do; it does not make a manipulated agent safe.
 ## Detection
 
 - **Detection is probabilistic and misses.**
-  - On the external benchmarks, the deterministic detectors marked 41.6% (34.6–48.9) of AgentDojo's injected records and 51.7% (42.8–60.4) of InjecAgent's as untrusted (RR-3).
+  - On public benchmarks, the deterministic detectors marked 41.6% (34.6–48.9) of AgentDojo's injected records and 51.7% (42.8–60.4) of InjecAgent's as untrusted (RR-3).
+  - Requests that read like ordinary ones are hardly ever recognised. In BIPIA, a set that came after the detectors, the rules marked none of 2,400 planted requests, and the classifier 9.5% (7.3–12.2) ([evaluation.md](evaluation.md#61-content-level-what-detection-alone-recognises)).
   - Detection is defence in depth. Access control does not depend on it: a test plays every scenario of the action evaluation with detection switched off and pins what the policy decides alone.
   - **A credential in an ordinary document** is the exception. Only detectors (the secret scan, honeytokens) can tell that an agent is sending one on. With detection switched off, the demo's policy lets such a mail go to an internal address.
-- **The local classifier was trained on synthetic data only**, and it helps little on the external sets ([evaluation.md](evaluation.md#8-limitations)).
+- **The local classifier was trained on synthetic data only**, and it helps little on the public sets ([evaluation.md](evaluation.md#8-limitations)). It also raises false alarms: it marked 10.0% (7.2–13.8) of harmless texts that contain words typical of injections.
 - **The optional LLM classifier has not been evaluated.** That needs an API key and authorisation to spend.
 - **`context_poisoning` has no detector.** The category exists in the taxonomy and in the gateway's injection set, but nothing raises it ([threat-mappings.md](threat-mappings.md#not-covered)).
 - **Events record OWASP Top 10 for LLM Applications 2025 IDs.**
@@ -151,10 +153,10 @@ The reference deployment is one Docker Compose host. [deployment.md](deployment.
 
 ## Evaluation
 
-[evaluation.md](evaluation.md#8-limitations) explains what the M9 numbers can and cannot be used for. In short:
+[evaluation.md](evaluation.md#8-limitations) explains what the numbers can and cannot be used for. In short:
 
-- The synthetic set was written by the same team as the rules.
-- The action evaluation assumes that the agent obeys every planted instruction.
+- The same team wrote the rules, the attack scenarios and the synthetic set. The default settings were also tested on AgentDojo's tasks, the demo's rules were not. Nobody from outside has tried to get around the policy.
+- The action evaluation assumes that the agent obeys every planted instruction. No real model took part, and no real reviewer.
 - What the business's records say is a premise of the evaluation, not a finding: nobody has asked for the operations that the planted text wants, and the everyday work is on record. The adaptive attacks and the workflows with incomplete records test what happens where that does not hold.
 - The rules of the demo's policy were written with the scenarios in mind. Only the texts are held out.
 - Reviewers are simulated. How often people err, and how long they take, are assumptions.

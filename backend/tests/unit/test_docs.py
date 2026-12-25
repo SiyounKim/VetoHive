@@ -8,7 +8,9 @@
   names every MITRE ATLAS ID the docs cite.
 * docs/dependencies.md lists every Python package the API image installs and every npm package the
   dashboard image ships, and no other.
+* The documents that count the alert rules and their tests count them right.
 * IDs cited anywhere in the docs (T01, RR-1, AC-01, SR-01, W1, SA-1, TB1) exist where they are defined.
+* Every test that a document cites as evidence exists.
 * Relative links and #anchors in the Markdown files resolve.
 """
 
@@ -38,6 +40,7 @@ from honeybee.policy.facts import AgentFacts, PolicyInput, TenantFacts, ToolFact
 
 ROOT = Path(__file__).resolve().parents[3]
 DOCS = ROOT / "docs"
+PROMETHEUS = ROOT / "deploy" / "observability" / "prometheus"
 METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")
 
 
@@ -427,9 +430,29 @@ def test_dependencies_doc_lists_what_the_dashboard_image_ships() -> None:
     assert set(package["dependencies"]) <= set(shipped)
 
 
+# ----------------------------------------------------------------------------- alert rules
+
+
+def test_the_documents_count_the_alert_rules_and_their_tests_right() -> None:
+    rules = (PROMETHEUS / "rules" / "honeybee.yml").read_text(encoding="utf-8")
+    tests = (PROMETHEUS / "tests" / "honeybee.test.yml").read_text(encoding="utf-8")
+    alerts = re.findall(r"^\s*- alert: (\w+)$", rules, re.M)
+    fires = set(re.findall(r"alertname: (\w+)\n\s+exp_alerts:\n", tests))
+    stays_silent = set(re.findall(r"alertname: (\w+)\n\s+exp_alerts: \[\]\n", tests))
+    assert fires == stays_silent == set(alerts)
+
+    groups = len(re.findall(r"^- interval:", tests, re.M))
+    for name, stated in {
+        "architecture.md": f"{len(alerts)} alert rules have `promtool` tests, both firing and silent",
+        "observability.md": f"holds {groups} `promtool` test groups that cover all {len(alerts)} alerts",
+        "threat-model.md": f"{groups} `promtool` test groups test all {len(alerts)} alerts, firing and silent",
+    }.items():
+        assert stated in " ".join(_read(name).split()), name
+
+
 # --------------------------------------------------------------------------- IDs and links
 
-ID_PATTERN = re.compile(r"(?<![\w.-])(T\d{2}|RR-\d+|AC-\d{2}|SR-\d+|W\d{1,2}|SA-\d+|TB\d+)(?![\w-])")
+ID_PATTERN = re.compile(r"(?<![\w.-])(T\d{2,3}|RR-\d+|AC-\d{2}|SR-\d+|W\d{1,2}|SA-\d+|TB\d+)(?![\w-])")
 
 
 def _markdown_files() -> list[Path]:
@@ -438,6 +461,7 @@ def _markdown_files() -> list[Path]:
         ROOT / "README.md",
         ROOT / "backend" / "README.md",
         ROOT / "evaluation" / "results" / "README.md",
+        ROOT / "evaluation" / "results" / "HISTORY.md",
     ]
     return [f for f in files if f.exists()]
 
@@ -476,6 +500,25 @@ def _slugs(path: Path) -> set[str]:
         seen[slug] = n + 1
         out.add(slug if n == 0 else f"{slug}-{n}")
     return out
+
+
+def test_every_test_that_a_document_cites_exists() -> None:
+    files, functions = set(), set()
+    for path in (ROOT / "backend" / "tests").rglob("*.py"):
+        files.add(path.name)
+        functions |= set(re.findall(r"^\s*(?:async )?def (test_\w+)", path.read_text(encoding="utf-8"), re.M))
+    cited = [
+        (doc.name, name)
+        for doc in _markdown_files()
+        for code in re.findall(r"`([^`\n]+)`", doc.read_text(encoding="utf-8"))
+        for name in re.findall(r"\btest_\w+(?:\.py|\*)?", code)
+    ]
+    assert len(cited) > 300
+    for doc_name, name in cited:
+        if name.endswith("*"):
+            assert any(f.startswith(name[:-1]) for f in functions), (doc_name, name)
+        else:
+            assert name in (files if name.endswith(".py") else functions), (doc_name, name)
 
 
 def test_relative_links_and_anchors_resolve() -> None:

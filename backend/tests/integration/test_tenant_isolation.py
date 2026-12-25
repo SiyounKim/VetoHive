@@ -13,7 +13,7 @@ import pytest
 from sqlalchemy import delete, func, insert, select, text, update
 from sqlalchemy.exc import DBAPIError, IntegrityError, ProgrammingError
 
-from honeybee.db.models import Agent, Approval, ApprovalDecision, AuditLog, Tenant
+from honeybee.db.models import Agent, AgentExposure, Approval, ApprovalDecision, AuditLog, Tenant
 from honeybee.db.session import Database
 from tests.conftest import unique_slug
 
@@ -127,6 +127,39 @@ async def test_what_an_approver_decided_cannot_be_changed_by_the_app_role(
             )
     async with database.tenant_tx(b) as s:
         assert (await s.execute(select(func.count()).select_from(ApprovalDecision))).scalar_one() == 0
+
+
+async def test_what_an_agent_took_in_is_not_another_tenants_to_read_or_change(
+    database: Database, owner_database: Database
+) -> None:
+    """Labels that outlive a session hold an agent's mails and notes (RR-5): another tenant must not be
+    able to clear them, nor to put them on somebody else's agent."""
+    a, b = await _make_tenant(owner_database), await _make_tenant(owner_database)
+    now = datetime.now(UTC)
+    async with database.tenant_tx(b) as s:
+        exposed = (await s.execute(select(Agent.id))).scalar_one()
+        clean = Agent(tenant_id=b, slug=unique_slug("bot"), name="another bot")
+        s.add(clean)
+        await s.flush()
+        s.add(AgentExposure(agent_id=exposed, tenant_id=b, untrusted_content_at=now))
+        other = clean.id
+
+    async with database.tenant_tx(a) as s:
+        assert (await s.execute(select(func.count()).select_from(AgentExposure))).scalar_one() == 0
+        cleared = await s.execute(update(AgentExposure).values(untrusted_content_at=None))
+        assert cleared.rowcount == 0  # type: ignore[attr-defined]
+    with pytest.raises(DBAPIError, match="row-level security"):
+        async with database.tenant_tx(a) as s:
+            await s.execute(
+                insert(AgentExposure).values(agent_id=other, tenant_id=b, untrusted_content_at=now)
+            )
+    for tenant in (a, b):  # not even the agent's own tenant forgets by deleting
+        with pytest.raises(ProgrammingError, match="permission denied"):
+            async with database.tenant_tx(tenant) as s:
+                await s.execute(delete(AgentExposure))
+    async with database.tenant_tx(b) as s:
+        kept = (await s.execute(select(AgentExposure.agent_id, AgentExposure.untrusted_content_at))).all()
+    assert [tuple(row) for row in kept] == [(exposed, now)]
 
 
 async def test_app_role_cannot_create_tenants(database: Database) -> None:

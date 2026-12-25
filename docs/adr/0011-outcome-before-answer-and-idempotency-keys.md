@@ -10,7 +10,7 @@
 
 ## Context
 RR-24 and RR-25 in the [threat model](../threat-model.md), both shown by the M9 reliability
-evaluation ([evaluation.md](../evaluation.md#63-enforcement-reliability)):
+evaluation ([evaluation-history.md](../evaluation-history.md#6-enforcement-reliability-from-m9-to-p1)):
 
 - **RR-25.** The gateway recorded a call's outcome in the same step that inspected the
   resource's answer (phase E). When the inspection raised, the agent got HTTP 500 for an
@@ -112,6 +112,6 @@ has a draft header field for it (draft-ietf-httpapi-idempotency-key-header).
 - **One more database transaction per executed call** (phase D2). The audit entry moved to
   D2, so the per-tenant audit serialization (RR-10) is unchanged. Measured with one call at a
   time, H2e adds about 8% to an executed call's latency; with 16 connections, any change was
-  smaller than the noise ([evaluation.md](../evaluation.md#64-performance-and-cost)).
+  smaller than the noise ([evaluation-history.md](../evaluation-history.md#8-what-h2e-cost)).
 - A resource that answers 2xx without performing a call, or 4xx after performing it, is
   believed: the gateway records what the resource says.

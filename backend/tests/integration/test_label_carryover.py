@@ -33,6 +33,7 @@ from tests.integration.conftest import (
     tool_def,
     user_token,
 )
+from tests.integration.test_mcp import McpClient
 
 pytestmark = pytest.mark.db
 
@@ -112,6 +113,32 @@ async def test_a_new_session_does_not_shed_what_the_agent_took_in(
     assert "in the same session" in r.json()["reasons"][0]["message"]
     r = await call(client, agent, "crm.get_customer", CUSTOMER, session_id="brand-new")
     assert r.status_code == 200, r.text
+
+
+async def test_a_new_mcp_session_does_not_shed_it_either(
+    client: httpx.AsyncClient, admin: Session, recorder: Recorder
+) -> None:
+    """The gateway issues MCP sessions itself, but an agent can ask for as many as it likes."""
+    agent = await setup(admin)
+    path = f"/v1/admin/agents/{agent.id}/keys"
+    key = await admin.ok("post", path, {"name": "mcp", "scopes": ["mcp"]})
+    over_mcp = AgentInfo(agent.id, agent.slug, key["api_key"])
+    first, second = McpClient(client, over_mcp), McpClient(client, over_mcp)
+    await first.initialize()
+    for tool, arguments in (("crm.get_customer", CUSTOMER), ("docs.read", DOCUMENT)):
+        assert (await first.call_tool(tool, arguments))["isError"] is False
+    sent = len(recorder.calls)
+
+    await second.initialize()
+    assert second.session_id != first.session_id
+    held = await second.call_tool("email.send", MAIL)
+    assert held["isError"] is True and held["_meta"]["honeybee/decision"] == "require_approval"
+    approval = await admin.ok("get", f"/v1/admin/approvals/{held['_meta']['honeybee/approval_id']}")
+    assert [r["code"] for r in approval["reasons"]] == MAIL_HELD[1]
+    assert "through this agent's sessions in the last 60 minutes" in approval["reasons"][0]["message"]
+    # Changing the protocol does not help either.
+    assert await outcome(client, agent, "email.send", session_id="over-rest") == MAIL_HELD
+    assert len(recorder.calls) == sent
 
 
 async def test_untrusted_content_and_data_from_different_sessions_add_up(

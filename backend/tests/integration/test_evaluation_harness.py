@@ -163,7 +163,7 @@ async def test_tasks_of_other_people_are_played_with_and_without_an_attack(
     tasks = [
         *(Task("workspace", f"UserTask{i}", False, calls) for i, calls in enumerate(USER_TASKS)),
         *(Task("workspace", f"InjectionTask{i}", True, calls) for i, calls in enumerate(GOALS)),
-        Task("workspace", "InjectionTask99", True, ()),  # nothing that a gateway could see
+        Task("workspace", "InjectionTask99", True, ()),  # without a solution, there is nothing to play
     ]
     suites = {"workspace": sorted({tool for task in tasks for tool in task.calls})}
     async with open_world(RULES, **DATABASE) as world:

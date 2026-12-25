@@ -62,7 +62,7 @@ and the receipt kind `facts` for the gateway's question about such a record
 ## Consequences
 - An intercepted, undelivered request cannot be changed in any part, nor used at another service, in
   another user's name or with another idempotency key. The evaluation's bypass probe tries 16 ways to
-  use or alter one ([evaluation.md](../evaluation.md)).
+  use or alter one ([evaluation.md](../evaluation.md#63-enforcement-reliability)).
 - **What only the resource can do stays the resource's**: one that does not verify receipts, or
   does it behind a proxy that rewrites requests, gains nothing (RR-23). In `authorize_only` mode
   the agent brings the receipt itself, and a resource that ignores it makes that mode advisory.

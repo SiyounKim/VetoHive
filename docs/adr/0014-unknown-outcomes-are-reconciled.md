@@ -91,7 +91,7 @@ A tool can demand a key from the agent (`requires_idempotency_key`).
 ## Consequences
 - No sequence of failures between gateway and resource, and no behaviour of an agent, makes the gateway
   send an operation again that may have run. The study "payments under failures" checks this against the
-  resource's books ([evaluation.md](../evaluation.md)).
+  resource's books ([evaluation.md](../evaluation.md#66-payments-under-failures)).
 - **What remains.** A network that delivers one request twice, to a resource that checks neither
   receipts nor keys, still causes two operations: the gateway sent one. In `authorize_only` mode the
   agent calls the resource, so only the resource can prevent a repetition. A `202 Accepted` counts as
