@@ -1058,6 +1058,37 @@ of people each held operation needs.
 These are guarantees about the scenarios, given the records. They are not rates, and they say nothing
 about how often a detector or a reviewer would have helped.
 
+### 6.8 Connections that break
+
+Measured at `ea6c61c`, and for comparison at `5cd6c53`, the version before the changes of
+[ADR-0018](adr/0018-connections-fail-and-outcomes-are-kept.md) (section 5.9). The
+[results](../evaluation/results/README.md#connections-that-break-during-a-call-and-outages) list every
+operation, every kind of break and every outage.
+
+| | Before | After |
+|---|---|---|
+| Runs, each with one broken connection | 1,891 | 1,925 |
+| Wrong: performed twice or without permission, or the books, the call log and the audit trail disagree | 0 | 0 |
+| Operations that the policy allows: completed in the end | 1,203 of 1,228 | 1,244 of 1,250 |
+| Calls whose outcome a person has to find out | 52 | 12 |
+| of these, the gateway had the answer or knew that it had sent nothing | 40 | 0 |
+| PostgreSQL goes silent: what the first call and the next one get | nothing within 60 s | `503` after 18 s, then after 5 s |
+| Redis goes silent: how long a read takes | 5.6 s, then 10.1 s | 0.6 s, then 0.04 s |
+| A gateway process vanishes while it holds the tenant's audit chain: the tenant's next call, at another process | nothing within 60 s | executed after 10 s |
+
+- **Both versions kept their promises under every break.** Nothing was performed twice or without
+  permission, and no audit entry was missing. P1 and P2 had done that work; this study checks it at every
+  request that a call makes.
+- **What improved is the end of the story.** 40 calls that ended as "unknown" for a person now get their
+  real outcome, because the process keeps what it could not write down.
+- **The 12 that are left** are mails and notes whose connection to the service broke while the call was
+  under way. Nobody can ask those services, so nobody but a person can know.
+- **Waiting now ends.** The two rows with "nothing within 60 s" are where a caller gave up. Before, one
+  lost process could stop a whole tenant.
+
+The counts belong to these nine operations and to one broken connection at a time. They are not rates of
+failures to expect.
+
 ## 7. What the evaluation found in Honeybee itself
 
 | # | Finding | Evidence | Status |

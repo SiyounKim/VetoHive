@@ -2,7 +2,7 @@
 
 Every number here comes from running the full backend suite (`uv run pytest -q`, unit tests
 plus integration tests against PostgreSQL 16 and Redis) at the named commit. Counts for M1–M3
-were re-run on 2026-12-15 in clean worktrees of those commits; M4 to M11, H1 to H3 and P1 to P3 were
+were re-run on 2026-12-15 in clean worktrees of those commits; M4 to M11, H1 to H3 and P1 to P4 were
 run when the milestone was completed. From M8 on, the dashboard's own checks are listed in each
 milestone's contents. Nothing here is a benchmark: latency and detection-quality numbers
 belong to the evaluation ([evaluation.md](evaluation.md)) and are reported only from real
@@ -28,10 +28,100 @@ runs.
 | P1 | `2199dc4` | Critical security fixes: receipts that state the whole decision, unknown outcomes settled instead of repeated, the same operation not carried out twice | 1,247 passed |
 | P2 | `1ec7fa2` | Authorized tools and memory: sensitive writes need a record of the business or a person, memory carries its provenance, several approvers | 1,674 passed |
 | P3 | `1ec7fa2` | Legitimate work with fewer approvals: risk tiers in three profiles, and an evaluation that reports people apart from policy | 1,674 passed (same commit as P2) |
+| P4 | `ea6c61c` | Reliability: notifications that survive a restart, ordinary work while a classifier is down, and connections broken at every request of a call | 1,787 passed |
 
-P1 to P3 are the first priorities of the milestone "security hardening and benchmark improvement". Its
+P1 to P4 are the first priorities of the milestone "security hardening and benchmark improvement". Its
 entries have eight parts each: changes, test results, measurements before and after, remaining risks,
 trade-offs, threat model, evaluation report and what comes next.
+
+## P4 contents
+
+**Reliability: RR-11 and RR-26, failures of every connection, and an audit trail that stays right.** In
+three commits: `c5b3eb0`, `5cd6c53` and `ea6c61c`.
+
+### What changed
+
+| Risk | Before | Now |
+|---|---|---|
+| RR-11: incidents and notifications | Events had an outbox since H2d, but a webhook notification lived in the memory of one process. A restart or a receiver that was down lost it. Nobody was told that an operation waits for approval | A notification is written in the same transaction as the incident or the approval that it reports. It waits in the database for up to 3 days, is tried again with growing pauses, and can be taken over by any process. A webhook can ask to be told about new approvals ([ADR-0007](adr/0007-post-commit-event-bus.md)). Migration 0014 |
+| RR-26: a detector that fails | The failure of any detector held every operation with a side effect, for everybody | A policy can name classifiers as advisory. While only those are down, ordinary work goes on. Sensitive operations still wait for a person or are refused, and so is everything else when any other detector fails ([ADR-0004](adr/0004-monotonic-risk-escalation.md)). Invariant I22 |
+| Database, Redis, services and network | Tested by replacing functions with ones that raise. No limit on waiting for PostgreSQL | A proxy breaks the real connections at every request that a call makes. Every wait ends. No decision without the database: a `503` that means "not sent" ([ADR-0018](adr/0018-connections-fail-and-outcomes-are-kept.md)) |
+| Audit integrity across partial failures | Checked for whole faults, not for a failure in the middle | After every broken connection, the service's books, the call log and the audit trail are compared. A process keeps an outcome that it could not write down, and records it later with both times |
+
+- **Seen from outside:** metrics for waiting notifications, for the background jobs and for outcomes that a
+  process keeps, with two new alerts (18 in all) and four new tiles on the Grafana dashboard. One of the
+  alerts fires when no process runs the jobs that deliver events, look after open calls and send
+  notifications.
+- **Nothing fails open.** Without the database nothing is decided. Without Redis, limits are counted per
+  process, as before.
+
+### Test results
+
+- **Backend:** 1,787 passed, none skipped (P3: 1,674). `ruff`, `mypy --strict` and `bandit -ll` clean.
+- **Dashboard:** 127 of 127 unit tests, 28 of 28 browser tests, type check, lint and build clean. Nothing in
+  the console changed.
+- **Demo:** 38 of 38 steps. **Alert rules:** 18, with their tests. **Migration 0014:** up, down and up
+  again, no drift.
+- **In CI** all six jobs passed at `ea6c61c` on 2026-12-24. At `5cd6c53` the backend job had failed: one
+  test compared two times that are equal when it starts in the first second of a minute. The gateway was
+  right; the test now covers that second too.
+- **Regression tests:**
+  - RR-11: `tests/integration/test_webhooks.py`, `test_outbox.py`, `tests/unit/test_worker.py`;
+  - RR-26: `tests/integration/test_detector_failures.py` and the property tests of the policy;
+  - connections, time limits and kept outcomes: `tests/integration/test_partial_failures.py`,
+    `test_unknown_outcomes.py`, `tests/unit/test_db_session.py`, `tests/unit/evaluation/test_network.py`.
+
+### Before and after
+
+One connection broken in each run, at every request that nine operations make
+([evaluation.md](evaluation.md#68-connections-that-break)):
+
+| | Before (`5cd6c53`) | P4 (`ea6c61c`) |
+|---|---|---|
+| Runs | 1,891 | 1,925 |
+| Performed twice or without permission, or records that disagree | 0 | 0 |
+| Calls left to a person | 52 | 12 |
+| Answer to an agent while PostgreSQL is silent | none within 60 s | after 18 s, then 5 s |
+| A read while Redis is silent | 5.6 to 10.1 s | 0.6 s, then 0.04 s |
+| A tenant's next call after a process vanished in the middle of a transaction | none within 60 s | after 10 s |
+
+The five faults that P4 added to the reliability study (a classifier that raises, and four of the systems
+of record) run with P5, on frozen code.
+
+### Defects found on the way
+
+Each is fixed and has a test:
+
+- A tool description that could not be inspected was registered as if it were clean, and the LLM
+  classifier was never asked about descriptions.
+- `HONEYBEE_LLM_CLASSIFIER_TIMEOUT_SECONDS` had no effect above 4 seconds.
+- A completion whose inspection had failed carried no mark and caused no event. A prompt that was
+  forwarded without inspection did not taint its session (RR-27).
+- Waiting for PostgreSQL had no limit. A process that vanished while it held the head of a tenant's audit
+  chain stopped that tenant at every other process.
+- A Redis that did not answer cost every call 1 to 10 seconds.
+- Database errors reached agents as `500`, and put the values of the statement into the log.
+- Calls ended as "unknown" although the gateway had the answer, or knew that it had sent nothing.
+
+### Remaining risks, trade-offs and documents
+
+- **Remaining:**
+  - after a crash, an automated response starts at least 30 seconds later (RR-11), and a delayed event
+    is judged by the policy that is active then;
+  - kept outcomes are lost with their process, so the API should not be restarted while the database is
+    down;
+  - the study breaks one connection at a time.
+- **An outage of a classifier costs work.** Everything an agent reads meanwhile counts as untrusted, so its
+  mails wait for a person, also for the hour after it. The alternative was to trust what nobody had
+  inspected.
+- **One more short transaction** for a request that causes an event, if the tenant has webhooks.
+- **Limits can cut off honest work.** A statement that takes more than 15 seconds fails; slow storage may
+  need a higher limit.
+- **Threat model:** T105 to T107 are new; T35, T39, T42, T43, T49, T68, T85, T86 and T89 updated; RR-11,
+  RR-12, RR-25, RR-26 and RR-27 rewritten. **Requirements:** SR-48 to SR-50 are new. **ADR:** 0018 is new,
+  0004, 0006, 0007 and 0014 amended. **Evaluation:** sections 5.9 and 6.8 are new.
+- **Running cost:** no new service. One new table, which is emptied as notifications are delivered.
+- **Next:** every earlier configuration on identical, held-out traces (P5).
 
 ## P3 contents
 

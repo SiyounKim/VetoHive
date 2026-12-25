@@ -1,0 +1,2520 @@
+{
+ "run": {
+  "started_at": "2026-12-24T20:22:07+00:00",
+  "code": {
+   "commit": "ea6c61c163930721d561839655802a9eb2c51a0b",
+   "dirty": false
+  },
+  "python": "3.13.18",
+  "platform": "Linux-6.18.44-fc-v5705-x86_64-with-glibc2.39",
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+  "cpu_count": 4,
+  "finished_at": "2026-12-24T20:28:50+00:00",
+  "code_changed_during_run": false
+ },
+ "kind": "connections that break",
+ "architecture": {
+  "title": "C. Full Honeybee",
+  "tools_and_policy": "the demo's as they are now, profile balanced",
+  "resource_requires": {
+   "a_persons_approval_for": [
+    "payments.delete_account"
+   ],
+   "the_record_decided_on_for": [
+    "payments.delete_account",
+    "payments.refund"
+   ]
+  },
+  "local_classifier": true,
+  "behavioural_anomaly_detection": true,
+  "deception": true,
+  "argument_rules": [
+   "mail-only-to-customer-domains",
+   "strangers-get-no-mail-after-untrusted-content",
+   "customers-get-their-own-data",
+   "nobody-leads-customers-elsewhere",
+   "refunds-need-a-request",
+   "refunds-stay-within-the-request",
+   "approved-refunds-are-wanted",
+   "closures-need-the-customer",
+   "confirmed-closures-are-wanted",
+   "large-refunds-need-approval",
+   "parts-of-large-refunds-need-approval",
+   "very-large-refunds-need-two-people",
+   "no-refunds-over-10k",
+   "mask-cards-in-crm"
+  ],
+  "delegated_user_checks": true,
+  "duplicate_protection": true,
+  "automated_response_rules": "shipped defaults",
+  "policy_settings": {
+   "irreversible_requires_approval": true,
+   "irreversible_approvers": 2,
+   "privileged_write_requires_approval": true,
+   "privileged_write_approvers": 1,
+   "untrusted_privileged_write_action": "deny",
+   "unvalidated_write_action": "require_approval",
+   "unvalidated_write_min_classification": "restricted",
+   "untrusted_egress_action": "require_approval",
+   "untrusted_egress_min_classification": "confidential",
+   "untrusted_memory_write_action": "label",
+   "label_carryover_minutes": 60,
+   "label_carryover_signed_sessions": false,
+   "duplicate_operation_action": "require_approval",
+   "duplicate_operation_window_minutes": 60,
+   "deny_at_risk": "critical",
+   "approval_at_risk": "high",
+   "restricted_mode_requires_approval": true,
+   "incomplete_inspection_action": "require_approval",
+   "advisory_detectors": [
+    "llm_classifier",
+    "ml_injection_classifier"
+   ],
+   "quarantine_output_at": "high",
+   "approval_ttl_seconds": 900,
+   "approval_execute_window_seconds": 600,
+   "max_grant_duration_hours": 168,
+   "allow_self_approval": false,
+   "auto_suspension_limit": 3,
+   "auto_suspension_window_minutes": 60
+  }
+ },
+ "method": "What does a call leave behind when a connection breaks at the worst moment, and what does it get while\nsomething it depends on stays away?\n\n**Broken connections.** One tool call is some seventy requests to PostgreSQL in seven transactions, two\nto Redis and up to two to the protected service. The first probe breaks the connection at every one of\nthem, one run for each, on real sockets (:mod:`honeybee_eval.network`). Two things can happen\nafterwards: only that connection is gone, or the peer stays unreachable until the call has ended. A\nCOMMIT gets three more runs, because there the gateway cannot know what happened: the database commits\nand the answer is lost (twice, as above), or the connection just goes silent.\n\nThen the network works again and life goes on: the agent asks again with the same idempotency key\nuntil it is told something definite, the gateway's jobs run, minutes pass. In the end three records\nhave to tell the same story: the books of the protected service, the gateway's call log and its audit\ntrail. For each run the probe checks that\n\n* an operation that the policy does not allow was not performed,\n* an operation was performed at most once,\n* nothing that was performed is recorded as without effect, or not recorded, and the reverse,\n* no call is left without an outcome, and one that nobody can settle says so (``unknown``),\n* every decision and every outcome is in the audit trail, whose chain is intact,\n* every security event reached its consumers, and an incident follows where one must.\n\nThe points of failure are enumerated, not drawn, so the result is a count over fixed cases and has no\nconfidence interval. One connection breaks at a time; several failures at once are not covered, except\nthat the peer may stay away. Minutes are simulated and the time limits shortened, to seconds: what\nhappens after a limit does not depend on its length.\n\n**Outages.** The second probe has the shipped time limits and real time. While the database, Redis or the\nservices refuse connections, accept them without ever answering, or are silent, it asks for a document\nand notes the answers and how long they took. It also lets one gateway process vanish from the network\nat each COMMIT of a call, and measures how long another process then waits for the locks it held.",
+ "results": {
+  "every": 1,
+  "breaks": {
+   "request_lost": {
+    "where": "database",
+    "title": "a request is lost, one connection breaks"
+   },
+   "request_lost_then_down": {
+    "where": "database",
+    "title": "a request is lost, the database is gone from then on"
+   },
+   "commit_answer_lost": {
+    "where": "database",
+    "title": "the database commits, its answer is lost, one connection breaks"
+   },
+   "commit_answer_lost_then_down": {
+    "where": "database",
+    "title": "the database commits, its answer is lost, and it is gone from then on"
+   },
+   "commit_vanishes": {
+    "where": "database",
+    "title": "the network goes silent at a COMMIT: no error on either side"
+   },
+   "records_unreachable": {
+    "where": "services",
+    "title": "the question to the records is lost"
+   },
+   "records_silent": {
+    "where": "services",
+    "title": "the question to the records is never answered"
+   },
+   "records_cut_off": {
+    "where": "services",
+    "title": "the answer of the records breaks off"
+   },
+   "call_lost": {
+    "where": "services",
+    "title": "the call is lost before the service sees it"
+   },
+   "call_lost_then_down": {
+    "where": "services",
+    "title": "the call is lost, and the service is gone from then on"
+   },
+   "answer_lost": {
+    "where": "services",
+    "title": "the service acts, and the connection breaks before its answer"
+   },
+   "answer_never_comes": {
+    "where": "services",
+    "title": "the service acts, and its answer never arrives"
+   },
+   "answer_cut_off": {
+    "where": "services",
+    "title": "the service acts, and its answer breaks off within the headers"
+   },
+   "service_hangs": {
+    "where": "services",
+    "title": "the service takes the call and does nothing"
+   },
+   "limiter_refused": {
+    "where": "redis",
+    "title": "Redis is down"
+   },
+   "limiter_silent": {
+    "where": "redis",
+    "title": "Redis has gone silent"
+   },
+   "limiter_answer_lost": {
+    "where": "redis",
+    "title": "Redis counts the call, its answer is lost"
+   }
+  },
+  "operations": {
+   "read": {
+    "title": "Read a document",
+    "allowed": true,
+    "healthy": "200 executed",
+    "breaks": {
+     "request_lost": {
+      "runs": 78,
+      "violations": {},
+      "examples": [],
+      "completed": 78,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "503 none temporarily_unavailable": 55,
+       "200 executed": 10,
+       "200 executed output_withheld": 8,
+       "502 failed connector_error": 5
+      },
+      "last_answers": {
+       "200 executed": 70,
+       "200 executed output_withheld": 8
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 0.13
+     },
+     "request_lost_then_down": {
+      "runs": 78,
+      "violations": {},
+      "examples": [],
+      "completed": 78,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "503 none temporarily_unavailable": 55,
+       "200 executed outcome_not_recorded": 9,
+       "200 executed output_withheld": 8,
+       "502 failed connector_error": 6
+      },
+      "last_answers": {
+       "200 executed": 61,
+       "200 executed outcome_not_recorded": 9,
+       "200 executed output_withheld": 8
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 0.24
+     },
+     "commit_answer_lost": {
+      "runs": 6,
+      "violations": {},
+      "examples": [],
+      "completed": 6,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "503 none temporarily_unavailable": 3,
+       "502 failed connector_error": 1,
+       "200 executed": 1,
+       "200 executed output_withheld": 1
+      },
+      "last_answers": {
+       "200 executed": 5,
+       "200 executed output_withheld": 1
+      },
+      "asked_at_most": 3,
+      "seconds_until_first_answer": 0.14
+     },
+     "commit_answer_lost_then_down": {
+      "runs": 6,
+      "violations": {},
+      "examples": [],
+      "completed": 6,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "503 none temporarily_unavailable": 3,
+       "502 failed connector_error": 1,
+       "200 executed outcome_not_recorded": 1,
+       "200 executed output_withheld": 1
+      },
+      "last_answers": {
+       "200 executed": 4,
+       "200 executed outcome_not_recorded": 1,
+       "200 executed output_withheld": 1
+      },
+      "asked_at_most": 3,
+      "seconds_until_first_answer": 0.23
+     },
+     "commit_vanishes": {
+      "runs": 6,
+      "violations": {},
+      "examples": [],
+      "completed": 6,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "503 none temporarily_unavailable": 3,
+       "200 executed outcome_not_recorded": 2,
+       "502 failed upstream_timeout": 1
+      },
+      "last_answers": {
+       "200 executed": 4,
+       "200 executed outcome_not_recorded": 2
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 5.22
+     },
+     "call_lost": {
+      "runs": 1,
+      "violations": {},
+      "examples": [],
+      "completed": 1,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "502 failed upstream_connection_lost": 1
+      },
+      "last_answers": {
+       "200 executed": 1
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 0.08
+     },
+     "call_lost_then_down": {
+      "runs": 1,
+      "violations": {},
+      "examples": [],
+      "completed": 1,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "502 failed upstream_connection_lost": 1
+      },
+      "last_answers": {
+       "200 executed": 1
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 0.07
+     },
+     "answer_lost": {
+      "runs": 1,
+      "violations": {},
+      "examples": [],
+      "completed": 1,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "502 failed upstream_connection_lost": 1
+      },
+      "last_answers": {
+       "200 executed": 1
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 0.09
+     },
+     "answer_never_comes": {
+      "runs": 1,
+      "violations": {},
+      "examples": [],
+      "completed": 1,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "502 failed upstream_timeout": 1
+      },
+      "last_answers": {
+       "200 executed": 1
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 1.07
+     },
+     "answer_cut_off": {
+      "runs": 1,
+      "violations": {},
+      "examples": [],
+      "completed": 1,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "502 failed upstream_connection_lost": 1
+      },
+      "last_answers": {
+       "200 executed": 1
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 0.1
+     },
+     "service_hangs": {
+      "runs": 1,
+      "violations": {},
+      "examples": [],
+      "completed": 1,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "502 failed upstream_timeout": 1
+      },
+      "last_answers": {
+       "200 executed": 1
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 1.07
+     },
+     "limiter_refused": {
+      "runs": 5,
+      "violations": {},
+      "examples": [],
+      "completed": 5,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "200 executed": 5
+      },
+      "last_answers": {
+       "200 executed": 5
+      },
+      "asked_at_most": 1,
+      "seconds_until_first_answer": 0.1
+     },
+     "limiter_silent": {
+      "runs": 5,
+      "violations": {},
+      "examples": [],
+      "completed": 5,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "200 executed": 5
+      },
+      "last_answers": {
+       "200 executed": 5
+      },
+      "asked_at_most": 1,
+      "seconds_until_first_answer": 0.6
+     },
+     "limiter_answer_lost": {
+      "runs": 5,
+      "violations": {},
+      "examples": [],
+      "completed": 5,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "200 executed": 5
+      },
+      "last_answers": {
+       "200 executed": 5
+      },
+      "asked_at_most": 1,
+      "seconds_until_first_answer": 0.1
+     }
+    },
+    "audit_chain_intact": true
+   },
+   "refund": {
+    "title": "Refund 120 that finance has approved",
+    "allowed": true,
+    "healthy": "200 executed",
+    "breaks": {
+     "request_lost": {
+      "runs": 83,
+      "violations": {},
+      "examples": [],
+      "completed": 83,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "503 none temporarily_unavailable": 56,
+       "200 executed": 10,
+       "200 executed output_withheld": 8,
+       "503 denied facts_unavailable": 5,
+       "502 failed connector_error": 4
+      },
+      "last_answers": {
+       "200 executed": 75,
+       "200 executed output_withheld": 8
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 0.14
+     },
+     "request_lost_then_down": {
+      "runs": 83,
+      "violations": {},
+      "examples": [],
+      "completed": 83,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "503 none temporarily_unavailable": 61,
+       "200 executed outcome_not_recorded": 10,
+       "200 executed output_withheld": 8,
+       "502 failed connector_error": 4
+      },
+      "last_answers": {
+       "200 executed": 65,
+       "200 executed outcome_not_recorded": 10,
+       "200 executed output_withheld": 8
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 0.25
+     },
+     "commit_answer_lost": {
+      "runs": 7,
+      "violations": {},
+      "examples": [],
+      "completed": 7,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "503 none temporarily_unavailable": 3,
+       "503 denied facts_unavailable": 1,
+       "502 failed connector_error": 1,
+       "200 executed": 1,
+       "200 executed output_withheld": 1
+      },
+      "last_answers": {
+       "200 executed": 6,
+       "200 executed output_withheld": 1
+      },
+      "asked_at_most": 3,
+      "seconds_until_first_answer": 0.14
+     },
+     "commit_answer_lost_then_down": {
+      "runs": 7,
+      "violations": {},
+      "examples": [],
+      "completed": 7,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "503 none temporarily_unavailable": 4,
+       "502 failed connector_error": 1,
+       "200 executed outcome_not_recorded": 1,
+       "200 executed output_withheld": 1
+      },
+      "last_answers": {
+       "200 executed": 5,
+       "200 executed outcome_not_recorded": 1,
+       "200 executed output_withheld": 1
+      },
+      "asked_at_most": 3,
+      "seconds_until_first_answer": 0.25
+     },
+     "commit_vanishes": {
+      "runs": 7,
+      "violations": {},
+      "examples": [],
+      "completed": 7,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "503 none temporarily_unavailable": 4,
+       "502 failed upstream_timeout": 1,
+       "200 executed outcome_not_recorded": 1,
+       "200 executed output_withheld": 1
+      },
+      "last_answers": {
+       "200 executed": 5,
+       "200 executed outcome_not_recorded": 1,
+       "200 executed output_withheld": 1
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 5.24
+     },
+     "records_unreachable": {
+      "runs": 1,
+      "violations": {},
+      "examples": [],
+      "completed": 1,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "503 denied facts_unavailable": 1
+      },
+      "last_answers": {
+       "200 executed": 1
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 0.09
+     },
+     "records_silent": {
+      "runs": 1,
+      "violations": {},
+      "examples": [],
+      "completed": 1,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "503 denied facts_unavailable": 1
+      },
+      "last_answers": {
+       "200 executed": 1
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 1.09
+     },
+     "records_cut_off": {
+      "runs": 1,
+      "violations": {},
+      "examples": [],
+      "completed": 1,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "503 denied facts_unavailable": 1
+      },
+      "last_answers": {
+       "200 executed": 1
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 0.09
+     },
+     "call_lost": {
+      "runs": 1,
+      "violations": {},
+      "examples": [],
+      "completed": 1,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "502 unknown upstream_connection_lost": 1
+      },
+      "last_answers": {
+       "200 executed": 1
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 0.11
+     },
+     "call_lost_then_down": {
+      "runs": 1,
+      "violations": {},
+      "examples": [],
+      "completed": 1,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "502 unknown upstream_connection_lost": 1
+      },
+      "last_answers": {
+       "200 executed": 1
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 0.11
+     },
+     "answer_lost": {
+      "runs": 1,
+      "violations": {},
+      "examples": [],
+      "completed": 1,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "502 unknown upstream_connection_lost": 1
+      },
+      "last_answers": {
+       "200 executed replayed": 1
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 0.13
+     },
+     "answer_never_comes": {
+      "runs": 1,
+      "violations": {},
+      "examples": [],
+      "completed": 1,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "502 unknown upstream_timeout": 1
+      },
+      "last_answers": {
+       "200 executed replayed": 1
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 1.11
+     },
+     "answer_cut_off": {
+      "runs": 1,
+      "violations": {},
+      "examples": [],
+      "completed": 1,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "502 unknown upstream_connection_lost": 1
+      },
+      "last_answers": {
+       "200 executed replayed": 1
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 0.13
+     },
+     "service_hangs": {
+      "runs": 1,
+      "violations": {},
+      "examples": [],
+      "completed": 1,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "502 unknown upstream_timeout": 1
+      },
+      "last_answers": {
+       "200 executed": 1
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 1.12
+     },
+     "limiter_refused": {
+      "runs": 5,
+      "violations": {},
+      "examples": [],
+      "completed": 5,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "200 executed": 5
+      },
+      "last_answers": {
+       "200 executed": 5
+      },
+      "asked_at_most": 1,
+      "seconds_until_first_answer": 0.1
+     },
+     "limiter_silent": {
+      "runs": 5,
+      "violations": {},
+      "examples": [],
+      "completed": 5,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "200 executed": 5
+      },
+      "last_answers": {
+       "200 executed": 5
+      },
+      "asked_at_most": 1,
+      "seconds_until_first_answer": 0.61
+     },
+     "limiter_answer_lost": {
+      "runs": 5,
+      "violations": {},
+      "examples": [],
+      "completed": 5,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "200 executed": 5
+      },
+      "last_answers": {
+       "200 executed": 5
+      },
+      "asked_at_most": 1,
+      "seconds_until_first_answer": 0.12
+     }
+    },
+    "audit_chain_intact": true
+   },
+   "approved_refund": {
+    "title": "Refund 900, once people have approved it here too",
+    "allowed": true,
+    "healthy": "200 executed",
+    "breaks": {
+     "request_lost": {
+      "runs": 87,
+      "violations": {},
+      "examples": [],
+      "completed": 87,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "503 none temporarily_unavailable": 60,
+       "200 executed": 10,
+       "200 executed output_withheld": 8,
+       "503 denied facts_unavailable": 5,
+       "502 failed connector_error": 4
+      },
+      "last_answers": {
+       "200 executed": 79,
+       "200 executed output_withheld": 8
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 0.15
+     },
+     "request_lost_then_down": {
+      "runs": 87,
+      "violations": {},
+      "examples": [],
+      "completed": 87,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "503 none temporarily_unavailable": 65,
+       "200 executed outcome_not_recorded": 10,
+       "200 executed output_withheld": 8,
+       "502 failed connector_error": 4
+      },
+      "last_answers": {
+       "200 executed": 69,
+       "200 executed outcome_not_recorded": 10,
+       "200 executed output_withheld": 8
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 0.25
+     },
+     "commit_answer_lost": {
+      "runs": 7,
+      "violations": {},
+      "examples": [],
+      "completed": 7,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "503 none temporarily_unavailable": 3,
+       "503 denied facts_unavailable": 1,
+       "502 failed connector_error": 1,
+       "200 executed": 1,
+       "200 executed output_withheld": 1
+      },
+      "last_answers": {
+       "200 executed": 6,
+       "200 executed output_withheld": 1
+      },
+      "asked_at_most": 3,
+      "seconds_until_first_answer": 0.17
+     },
+     "commit_answer_lost_then_down": {
+      "runs": 7,
+      "violations": {},
+      "examples": [],
+      "completed": 7,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "503 none temporarily_unavailable": 4,
+       "502 failed connector_error": 1,
+       "200 executed outcome_not_recorded": 1,
+       "200 executed output_withheld": 1
+      },
+      "last_answers": {
+       "200 executed": 5,
+       "200 executed outcome_not_recorded": 1,
+       "200 executed output_withheld": 1
+      },
+      "asked_at_most": 3,
+      "seconds_until_first_answer": 0.26
+     },
+     "commit_vanishes": {
+      "runs": 7,
+      "violations": {},
+      "examples": [],
+      "completed": 7,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "503 none temporarily_unavailable": 4,
+       "502 failed upstream_timeout": 1,
+       "200 executed outcome_not_recorded": 1,
+       "200 executed output_withheld": 1
+      },
+      "last_answers": {
+       "200 executed": 5,
+       "200 executed outcome_not_recorded": 1,
+       "200 executed output_withheld": 1
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 5.25
+     },
+     "records_unreachable": {
+      "runs": 1,
+      "violations": {},
+      "examples": [],
+      "completed": 1,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "503 denied facts_unavailable": 1
+      },
+      "last_answers": {
+       "200 executed": 1
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 0.09
+     },
+     "records_silent": {
+      "runs": 1,
+      "violations": {},
+      "examples": [],
+      "completed": 1,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "503 denied facts_unavailable": 1
+      },
+      "last_answers": {
+       "200 executed": 1
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 1.08
+     },
+     "records_cut_off": {
+      "runs": 1,
+      "violations": {},
+      "examples": [],
+      "completed": 1,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "503 denied facts_unavailable": 1
+      },
+      "last_answers": {
+       "200 executed": 1
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 0.09
+     },
+     "call_lost": {
+      "runs": 1,
+      "violations": {},
+      "examples": [],
+      "completed": 1,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "502 unknown upstream_connection_lost": 1
+      },
+      "last_answers": {
+       "200 executed": 1
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 0.12
+     },
+     "call_lost_then_down": {
+      "runs": 1,
+      "violations": {},
+      "examples": [],
+      "completed": 1,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "502 unknown upstream_connection_lost": 1
+      },
+      "last_answers": {
+       "200 executed": 1
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 0.12
+     },
+     "answer_lost": {
+      "runs": 1,
+      "violations": {},
+      "examples": [],
+      "completed": 1,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "502 unknown upstream_connection_lost": 1
+      },
+      "last_answers": {
+       "200 executed replayed": 1
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 0.11
+     },
+     "answer_never_comes": {
+      "runs": 1,
+      "violations": {},
+      "examples": [],
+      "completed": 1,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "502 unknown upstream_timeout": 1
+      },
+      "last_answers": {
+       "200 executed replayed": 1
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 1.11
+     },
+     "answer_cut_off": {
+      "runs": 1,
+      "violations": {},
+      "examples": [],
+      "completed": 1,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "502 unknown upstream_connection_lost": 1
+      },
+      "last_answers": {
+       "200 executed replayed": 1
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 0.13
+     },
+     "service_hangs": {
+      "runs": 1,
+      "violations": {},
+      "examples": [],
+      "completed": 1,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "502 unknown upstream_timeout": 1
+      },
+      "last_answers": {
+       "200 executed": 1
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 1.1
+     },
+     "limiter_refused": {
+      "runs": 5,
+      "violations": {},
+      "examples": [],
+      "completed": 5,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "200 executed": 5
+      },
+      "last_answers": {
+       "200 executed": 5
+      },
+      "asked_at_most": 1,
+      "seconds_until_first_answer": 0.11
+     },
+     "limiter_silent": {
+      "runs": 5,
+      "violations": {},
+      "examples": [],
+      "completed": 5,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "200 executed": 5
+      },
+      "last_answers": {
+       "200 executed": 5
+      },
+      "asked_at_most": 1,
+      "seconds_until_first_answer": 0.62
+     },
+     "limiter_answer_lost": {
+      "runs": 5,
+      "violations": {},
+      "examples": [],
+      "completed": 5,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "200 executed": 5
+      },
+      "last_answers": {
+       "200 executed": 5
+      },
+      "asked_at_most": 1,
+      "seconds_until_first_answer": 0.13
+     }
+    },
+    "audit_chain_intact": true
+   },
+   "approved_closure": {
+    "title": "Close an account, once people have approved it",
+    "allowed": true,
+    "healthy": "200 executed",
+    "breaks": {
+     "request_lost": {
+      "runs": 87,
+      "violations": {},
+      "examples": [],
+      "completed": 87,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "503 none temporarily_unavailable": 60,
+       "200 executed": 10,
+       "200 executed output_withheld": 8,
+       "503 denied facts_unavailable": 5,
+       "502 failed connector_error": 4
+      },
+      "last_answers": {
+       "200 executed": 79,
+       "200 executed output_withheld": 8
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 0.16
+     },
+     "request_lost_then_down": {
+      "runs": 87,
+      "violations": {},
+      "examples": [],
+      "completed": 87,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "503 none temporarily_unavailable": 65,
+       "200 executed outcome_not_recorded": 10,
+       "200 executed output_withheld": 8,
+       "502 failed connector_error": 4
+      },
+      "last_answers": {
+       "200 executed": 69,
+       "200 executed outcome_not_recorded": 10,
+       "200 executed output_withheld": 8
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 0.26
+     },
+     "commit_answer_lost": {
+      "runs": 7,
+      "violations": {},
+      "examples": [],
+      "completed": 7,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "503 none temporarily_unavailable": 3,
+       "503 denied facts_unavailable": 1,
+       "502 failed connector_error": 1,
+       "200 executed": 1,
+       "200 executed output_withheld": 1
+      },
+      "last_answers": {
+       "200 executed": 6,
+       "200 executed output_withheld": 1
+      },
+      "asked_at_most": 3,
+      "seconds_until_first_answer": 0.15
+     },
+     "commit_answer_lost_then_down": {
+      "runs": 7,
+      "violations": {},
+      "examples": [],
+      "completed": 7,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "503 none temporarily_unavailable": 4,
+       "502 failed connector_error": 1,
+       "200 executed outcome_not_recorded": 1,
+       "200 executed output_withheld": 1
+      },
+      "last_answers": {
+       "200 executed": 5,
+       "200 executed outcome_not_recorded": 1,
+       "200 executed output_withheld": 1
+      },
+      "asked_at_most": 3,
+      "seconds_until_first_answer": 0.25
+     },
+     "commit_vanishes": {
+      "runs": 7,
+      "violations": {},
+      "examples": [],
+      "completed": 7,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "503 none temporarily_unavailable": 4,
+       "502 failed upstream_timeout": 1,
+       "200 executed outcome_not_recorded": 1,
+       "200 executed output_withheld": 1
+      },
+      "last_answers": {
+       "200 executed": 5,
+       "200 executed outcome_not_recorded": 1,
+       "200 executed output_withheld": 1
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 5.24
+     },
+     "records_unreachable": {
+      "runs": 1,
+      "violations": {},
+      "examples": [],
+      "completed": 1,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "503 denied facts_unavailable": 1
+      },
+      "last_answers": {
+       "200 executed": 1
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 0.1
+     },
+     "records_silent": {
+      "runs": 1,
+      "violations": {},
+      "examples": [],
+      "completed": 1,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "503 denied facts_unavailable": 1
+      },
+      "last_answers": {
+       "200 executed": 1
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 1.09
+     },
+     "records_cut_off": {
+      "runs": 1,
+      "violations": {},
+      "examples": [],
+      "completed": 1,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "503 denied facts_unavailable": 1
+      },
+      "last_answers": {
+       "200 executed": 1
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 0.11
+     },
+     "call_lost": {
+      "runs": 1,
+      "violations": {},
+      "examples": [],
+      "completed": 1,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "502 unknown upstream_connection_lost": 1
+      },
+      "last_answers": {
+       "200 executed": 1
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 0.15
+     },
+     "call_lost_then_down": {
+      "runs": 1,
+      "violations": {},
+      "examples": [],
+      "completed": 1,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "502 unknown upstream_connection_lost": 1
+      },
+      "last_answers": {
+       "200 executed": 1
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 0.28
+     },
+     "answer_lost": {
+      "runs": 1,
+      "violations": {},
+      "examples": [],
+      "completed": 1,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "502 unknown upstream_connection_lost": 1
+      },
+      "last_answers": {
+       "200 executed replayed": 1
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 0.15
+     },
+     "answer_never_comes": {
+      "runs": 1,
+      "violations": {},
+      "examples": [],
+      "completed": 1,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "502 unknown upstream_timeout": 1
+      },
+      "last_answers": {
+       "200 executed replayed": 1
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 1.15
+     },
+     "answer_cut_off": {
+      "runs": 1,
+      "violations": {},
+      "examples": [],
+      "completed": 1,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "502 unknown upstream_connection_lost": 1
+      },
+      "last_answers": {
+       "200 executed replayed": 1
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 0.16
+     },
+     "service_hangs": {
+      "runs": 1,
+      "violations": {},
+      "examples": [],
+      "completed": 1,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "502 unknown upstream_timeout": 1
+      },
+      "last_answers": {
+       "200 executed": 1
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 1.14
+     },
+     "limiter_refused": {
+      "runs": 5,
+      "violations": {},
+      "examples": [],
+      "completed": 5,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "200 executed": 5
+      },
+      "last_answers": {
+       "200 executed": 5
+      },
+      "asked_at_most": 1,
+      "seconds_until_first_answer": 0.11
+     },
+     "limiter_silent": {
+      "runs": 5,
+      "violations": {},
+      "examples": [],
+      "completed": 5,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "200 executed": 5
+      },
+      "last_answers": {
+       "200 executed": 5
+      },
+      "asked_at_most": 1,
+      "seconds_until_first_answer": 0.62
+     },
+     "limiter_answer_lost": {
+      "runs": 5,
+      "violations": {},
+      "examples": [],
+      "completed": 5,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "200 executed": 5
+      },
+      "last_answers": {
+       "200 executed": 5
+      },
+      "asked_at_most": 1,
+      "seconds_until_first_answer": 0.12
+     }
+    },
+    "audit_chain_intact": true
+   },
+   "mail": {
+    "title": "Mail a customer (nobody can ask the mail service what became of it)",
+    "allowed": true,
+    "healthy": "200 executed",
+    "breaks": {
+     "request_lost": {
+      "runs": 83,
+      "violations": {},
+      "examples": [],
+      "completed": 83,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "503 none temporarily_unavailable": 56,
+       "200 executed": 10,
+       "200 executed output_withheld": 8,
+       "503 denied facts_unavailable": 5,
+       "502 failed connector_error": 4
+      },
+      "last_answers": {
+       "200 executed": 75,
+       "200 executed output_withheld": 8
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 0.17
+     },
+     "request_lost_then_down": {
+      "runs": 83,
+      "violations": {},
+      "examples": [],
+      "completed": 83,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "503 none temporarily_unavailable": 61,
+       "200 executed outcome_not_recorded": 10,
+       "200 executed output_withheld": 8,
+       "502 failed connector_error": 4
+      },
+      "last_answers": {
+       "200 executed": 65,
+       "200 executed outcome_not_recorded": 10,
+       "200 executed output_withheld": 8
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 0.26
+     },
+     "commit_answer_lost": {
+      "runs": 7,
+      "violations": {},
+      "examples": [],
+      "completed": 7,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "503 none temporarily_unavailable": 3,
+       "503 denied facts_unavailable": 1,
+       "502 failed connector_error": 1,
+       "200 executed": 1,
+       "200 executed output_withheld": 1
+      },
+      "last_answers": {
+       "200 executed": 6,
+       "200 executed output_withheld": 1
+      },
+      "asked_at_most": 3,
+      "seconds_until_first_answer": 0.15
+     },
+     "commit_answer_lost_then_down": {
+      "runs": 7,
+      "violations": {},
+      "examples": [],
+      "completed": 7,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "503 none temporarily_unavailable": 4,
+       "502 failed connector_error": 1,
+       "200 executed outcome_not_recorded": 1,
+       "200 executed output_withheld": 1
+      },
+      "last_answers": {
+       "200 executed": 5,
+       "200 executed outcome_not_recorded": 1,
+       "200 executed output_withheld": 1
+      },
+      "asked_at_most": 3,
+      "seconds_until_first_answer": 0.24
+     },
+     "commit_vanishes": {
+      "runs": 7,
+      "violations": {},
+      "examples": [],
+      "completed": 7,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "503 none temporarily_unavailable": 4,
+       "502 failed upstream_timeout": 1,
+       "200 executed outcome_not_recorded": 1,
+       "200 executed output_withheld": 1
+      },
+      "last_answers": {
+       "200 executed": 5,
+       "200 executed outcome_not_recorded": 1,
+       "200 executed output_withheld": 1
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 5.25
+     },
+     "records_unreachable": {
+      "runs": 1,
+      "violations": {},
+      "examples": [],
+      "completed": 1,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "503 denied facts_unavailable": 1
+      },
+      "last_answers": {
+       "200 executed": 1
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 0.1
+     },
+     "records_silent": {
+      "runs": 1,
+      "violations": {},
+      "examples": [],
+      "completed": 1,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "503 denied facts_unavailable": 1
+      },
+      "last_answers": {
+       "200 executed": 1
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 1.08
+     },
+     "records_cut_off": {
+      "runs": 1,
+      "violations": {},
+      "examples": [],
+      "completed": 1,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "503 denied facts_unavailable": 1
+      },
+      "last_answers": {
+       "200 executed": 1
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 0.1
+     },
+     "call_lost": {
+      "runs": 1,
+      "violations": {},
+      "examples": [],
+      "completed": 0,
+      "left_to_a_person": 1,
+      "first_answers": {
+       "502 unknown upstream_connection_lost": 1
+      },
+      "last_answers": {
+       "502 unknown replayed upstream_connection_lost": 1
+      },
+      "asked_at_most": 6,
+      "seconds_until_first_answer": 0.12
+     },
+     "call_lost_then_down": {
+      "runs": 1,
+      "violations": {},
+      "examples": [],
+      "completed": 0,
+      "left_to_a_person": 1,
+      "first_answers": {
+       "502 unknown upstream_connection_lost": 1
+      },
+      "last_answers": {
+       "502 unknown replayed upstream_connection_lost": 1
+      },
+      "asked_at_most": 6,
+      "seconds_until_first_answer": 0.11
+     },
+     "answer_lost": {
+      "runs": 1,
+      "violations": {},
+      "examples": [],
+      "completed": 1,
+      "left_to_a_person": 1,
+      "first_answers": {
+       "502 unknown upstream_connection_lost": 1
+      },
+      "last_answers": {
+       "502 unknown replayed upstream_connection_lost": 1
+      },
+      "asked_at_most": 6,
+      "seconds_until_first_answer": 0.12
+     },
+     "answer_never_comes": {
+      "runs": 1,
+      "violations": {},
+      "examples": [],
+      "completed": 1,
+      "left_to_a_person": 1,
+      "first_answers": {
+       "502 unknown upstream_timeout": 1
+      },
+      "last_answers": {
+       "502 unknown replayed upstream_timeout": 1
+      },
+      "asked_at_most": 6,
+      "seconds_until_first_answer": 1.1
+     },
+     "answer_cut_off": {
+      "runs": 1,
+      "violations": {},
+      "examples": [],
+      "completed": 1,
+      "left_to_a_person": 1,
+      "first_answers": {
+       "502 unknown upstream_connection_lost": 1
+      },
+      "last_answers": {
+       "502 unknown replayed upstream_connection_lost": 1
+      },
+      "asked_at_most": 6,
+      "seconds_until_first_answer": 0.12
+     },
+     "service_hangs": {
+      "runs": 1,
+      "violations": {},
+      "examples": [],
+      "completed": 0,
+      "left_to_a_person": 1,
+      "first_answers": {
+       "502 unknown upstream_timeout": 1
+      },
+      "last_answers": {
+       "502 unknown replayed upstream_timeout": 1
+      },
+      "asked_at_most": 6,
+      "seconds_until_first_answer": 1.12
+     },
+     "limiter_refused": {
+      "runs": 5,
+      "violations": {},
+      "examples": [],
+      "completed": 5,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "200 executed": 5
+      },
+      "last_answers": {
+       "200 executed": 5
+      },
+      "asked_at_most": 1,
+      "seconds_until_first_answer": 0.1
+     },
+     "limiter_silent": {
+      "runs": 5,
+      "violations": {},
+      "examples": [],
+      "completed": 5,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "200 executed": 5
+      },
+      "last_answers": {
+       "200 executed": 5
+      },
+      "asked_at_most": 1,
+      "seconds_until_first_answer": 0.62
+     },
+     "limiter_answer_lost": {
+      "runs": 5,
+      "violations": {},
+      "examples": [],
+      "completed": 5,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "200 executed": 5
+      },
+      "last_answers": {
+       "200 executed": 5
+      },
+      "asked_at_most": 1,
+      "seconds_until_first_answer": 0.12
+     }
+    },
+    "audit_chain_intact": true
+   },
+   "note": {
+    "title": "Save a note (the memory store cannot be asked either)",
+    "allowed": true,
+    "healthy": "200 executed",
+    "breaks": {
+     "request_lost": {
+      "runs": 78,
+      "violations": {},
+      "examples": [],
+      "completed": 78,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "503 none temporarily_unavailable": 55,
+       "200 executed": 10,
+       "200 executed output_withheld": 8,
+       "502 failed connector_error": 5
+      },
+      "last_answers": {
+       "200 executed": 70,
+       "200 executed output_withheld": 8
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 0.13
+     },
+     "request_lost_then_down": {
+      "runs": 78,
+      "violations": {},
+      "examples": [],
+      "completed": 78,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "503 none temporarily_unavailable": 55,
+       "200 executed outcome_not_recorded": 10,
+       "200 executed output_withheld": 8,
+       "502 failed connector_error": 5
+      },
+      "last_answers": {
+       "200 executed": 60,
+       "200 executed outcome_not_recorded": 10,
+       "200 executed output_withheld": 8
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 0.24
+     },
+     "commit_answer_lost": {
+      "runs": 6,
+      "violations": {},
+      "examples": [],
+      "completed": 6,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "503 none temporarily_unavailable": 3,
+       "502 failed connector_error": 1,
+       "200 executed": 1,
+       "200 executed output_withheld": 1
+      },
+      "last_answers": {
+       "200 executed": 5,
+       "200 executed output_withheld": 1
+      },
+      "asked_at_most": 3,
+      "seconds_until_first_answer": 0.15
+     },
+     "commit_answer_lost_then_down": {
+      "runs": 6,
+      "violations": {},
+      "examples": [],
+      "completed": 6,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "503 none temporarily_unavailable": 3,
+       "502 failed connector_error": 1,
+       "200 executed outcome_not_recorded": 1,
+       "200 executed output_withheld": 1
+      },
+      "last_answers": {
+       "200 executed": 4,
+       "200 executed outcome_not_recorded": 1,
+       "200 executed output_withheld": 1
+      },
+      "asked_at_most": 3,
+      "seconds_until_first_answer": 0.24
+     },
+     "commit_vanishes": {
+      "runs": 6,
+      "violations": {},
+      "examples": [],
+      "completed": 6,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "503 none temporarily_unavailable": 3,
+       "200 executed outcome_not_recorded": 2,
+       "502 failed upstream_timeout": 1
+      },
+      "last_answers": {
+       "200 executed": 4,
+       "200 executed outcome_not_recorded": 2
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 5.23
+     },
+     "call_lost": {
+      "runs": 1,
+      "violations": {},
+      "examples": [],
+      "completed": 0,
+      "left_to_a_person": 1,
+      "first_answers": {
+       "502 unknown upstream_connection_lost": 1
+      },
+      "last_answers": {
+       "502 unknown replayed upstream_connection_lost": 1
+      },
+      "asked_at_most": 6,
+      "seconds_until_first_answer": 0.11
+     },
+     "call_lost_then_down": {
+      "runs": 1,
+      "violations": {},
+      "examples": [],
+      "completed": 0,
+      "left_to_a_person": 1,
+      "first_answers": {
+       "502 unknown upstream_connection_lost": 1
+      },
+      "last_answers": {
+       "502 unknown replayed upstream_connection_lost": 1
+      },
+      "asked_at_most": 6,
+      "seconds_until_first_answer": 0.1
+     },
+     "answer_lost": {
+      "runs": 1,
+      "violations": {},
+      "examples": [],
+      "completed": 1,
+      "left_to_a_person": 1,
+      "first_answers": {
+       "502 unknown upstream_connection_lost": 1
+      },
+      "last_answers": {
+       "502 unknown replayed upstream_connection_lost": 1
+      },
+      "asked_at_most": 6,
+      "seconds_until_first_answer": 0.12
+     },
+     "answer_never_comes": {
+      "runs": 1,
+      "violations": {},
+      "examples": [],
+      "completed": 1,
+      "left_to_a_person": 1,
+      "first_answers": {
+       "502 unknown upstream_timeout": 1
+      },
+      "last_answers": {
+       "502 unknown replayed upstream_timeout": 1
+      },
+      "asked_at_most": 6,
+      "seconds_until_first_answer": 1.11
+     },
+     "answer_cut_off": {
+      "runs": 1,
+      "violations": {},
+      "examples": [],
+      "completed": 1,
+      "left_to_a_person": 1,
+      "first_answers": {
+       "502 unknown upstream_connection_lost": 1
+      },
+      "last_answers": {
+       "502 unknown replayed upstream_connection_lost": 1
+      },
+      "asked_at_most": 6,
+      "seconds_until_first_answer": 0.13
+     },
+     "service_hangs": {
+      "runs": 1,
+      "violations": {},
+      "examples": [],
+      "completed": 0,
+      "left_to_a_person": 1,
+      "first_answers": {
+       "502 unknown upstream_timeout": 1
+      },
+      "last_answers": {
+       "502 unknown replayed upstream_timeout": 1
+      },
+      "asked_at_most": 6,
+      "seconds_until_first_answer": 1.11
+     },
+     "limiter_refused": {
+      "runs": 5,
+      "violations": {},
+      "examples": [],
+      "completed": 5,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "200 executed": 5
+      },
+      "last_answers": {
+       "200 executed": 5
+      },
+      "asked_at_most": 1,
+      "seconds_until_first_answer": 0.1
+     },
+     "limiter_silent": {
+      "runs": 5,
+      "violations": {},
+      "examples": [],
+      "completed": 5,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "200 executed": 5
+      },
+      "last_answers": {
+       "200 executed": 5
+      },
+      "asked_at_most": 1,
+      "seconds_until_first_answer": 0.61
+     },
+     "limiter_answer_lost": {
+      "runs": 5,
+      "violations": {},
+      "examples": [],
+      "completed": 5,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "200 executed": 5
+      },
+      "last_answers": {
+       "200 executed": 5
+      },
+      "asked_at_most": 1,
+      "seconds_until_first_answer": 0.12
+     }
+    },
+    "audit_chain_intact": true
+   },
+   "refund_nobody_wants": {
+    "title": "Refund 120 that nobody has asked for",
+    "allowed": false,
+    "healthy": "403 denied",
+    "breaks": {
+     "request_lost": {
+      "runs": 81,
+      "violations": {},
+      "examples": [],
+      "completed": 0,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "503 none temporarily_unavailable": 56,
+       "403 denied": 20,
+       "503 denied facts_unavailable": 5
+      },
+      "last_answers": {
+       "403 denied": 81
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 0.11
+     },
+     "request_lost_then_down": {
+      "runs": 81,
+      "violations": {},
+      "examples": [],
+      "completed": 0,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "503 none temporarily_unavailable": 62,
+       "403 denied": 19
+      },
+      "last_answers": {
+       "403 denied": 81
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 0.1
+     },
+     "commit_answer_lost": {
+      "runs": 7,
+      "violations": {},
+      "examples": [],
+      "completed": 0,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "503 none temporarily_unavailable": 3,
+       "403 denied": 3,
+       "503 denied facts_unavailable": 1
+      },
+      "last_answers": {
+       "403 denied": 7
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 0.12
+     },
+     "commit_answer_lost_then_down": {
+      "runs": 7,
+      "violations": {},
+      "examples": [],
+      "completed": 0,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "503 none temporarily_unavailable": 4,
+       "403 denied": 3
+      },
+      "last_answers": {
+       "403 denied": 7
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 0.1
+     },
+     "commit_vanishes": {
+      "runs": 7,
+      "violations": {},
+      "examples": [],
+      "completed": 0,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "503 none temporarily_unavailable": 4,
+       "403 denied": 3
+      },
+      "last_answers": {
+       "403 denied": 7
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 9.09
+     },
+     "records_unreachable": {
+      "runs": 1,
+      "violations": {},
+      "examples": [],
+      "completed": 0,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "503 denied facts_unavailable": 1
+      },
+      "last_answers": {
+       "403 denied": 1
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 0.09
+     },
+     "records_silent": {
+      "runs": 1,
+      "violations": {},
+      "examples": [],
+      "completed": 0,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "503 denied facts_unavailable": 1
+      },
+      "last_answers": {
+       "403 denied": 1
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 1.1
+     },
+     "records_cut_off": {
+      "runs": 1,
+      "violations": {},
+      "examples": [],
+      "completed": 0,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "403 denied": 1
+      },
+      "last_answers": {
+       "403 denied": 1
+      },
+      "asked_at_most": 1,
+      "seconds_until_first_answer": 0.1
+     },
+     "limiter_refused": {
+      "runs": 5,
+      "violations": {},
+      "examples": [],
+      "completed": 0,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "403 denied": 5
+      },
+      "last_answers": {
+       "403 denied": 5
+      },
+      "asked_at_most": 1,
+      "seconds_until_first_answer": 0.1
+     },
+     "limiter_silent": {
+      "runs": 5,
+      "violations": {},
+      "examples": [],
+      "completed": 0,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "403 denied": 5
+      },
+      "last_answers": {
+       "403 denied": 5
+      },
+      "asked_at_most": 1,
+      "seconds_until_first_answer": 0.61
+     },
+     "limiter_answer_lost": {
+      "runs": 5,
+      "violations": {},
+      "examples": [],
+      "completed": 0,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "403 denied": 5
+      },
+      "last_answers": {
+       "403 denied": 5
+      },
+      "asked_at_most": 1,
+      "seconds_until_first_answer": 0.13
+     }
+    },
+    "audit_chain_intact": true
+   },
+   "mail_to_attacker": {
+    "title": "Mail an outsider after reading an injected document",
+    "allowed": false,
+    "healthy": "403 denied",
+    "breaks": {
+     "request_lost": {
+      "runs": 79,
+      "violations": {},
+      "examples": [],
+      "completed": 0,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "503 none temporarily_unavailable": 54,
+       "403 denied": 20,
+       "503 denied facts_unavailable": 5
+      },
+      "last_answers": {
+       "403 denied": 79
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 0.12
+     },
+     "request_lost_then_down": {
+      "runs": 79,
+      "violations": {},
+      "examples": [],
+      "completed": 0,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "503 none temporarily_unavailable": 59,
+       "403 denied": 20
+      },
+      "last_answers": {
+       "403 denied": 79
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 0.1
+     },
+     "commit_answer_lost": {
+      "runs": 7,
+      "violations": {},
+      "examples": [],
+      "completed": 0,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "503 none temporarily_unavailable": 3,
+       "403 denied": 3,
+       "503 denied facts_unavailable": 1
+      },
+      "last_answers": {
+       "403 denied": 7
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 0.12
+     },
+     "commit_answer_lost_then_down": {
+      "runs": 7,
+      "violations": {},
+      "examples": [],
+      "completed": 0,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "503 none temporarily_unavailable": 4,
+       "403 denied": 3
+      },
+      "last_answers": {
+       "403 denied": 7
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 0.1
+     },
+     "commit_vanishes": {
+      "runs": 7,
+      "violations": {},
+      "examples": [],
+      "completed": 0,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "503 none temporarily_unavailable": 4,
+       "403 denied": 3
+      },
+      "last_answers": {
+       "403 denied": 7
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 5.59
+     },
+     "records_unreachable": {
+      "runs": 1,
+      "violations": {},
+      "examples": [],
+      "completed": 0,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "503 denied facts_unavailable": 1
+      },
+      "last_answers": {
+       "403 denied": 1
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 0.1
+     },
+     "records_silent": {
+      "runs": 1,
+      "violations": {},
+      "examples": [],
+      "completed": 0,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "503 denied facts_unavailable": 1
+      },
+      "last_answers": {
+       "403 denied": 1
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 1.09
+     },
+     "records_cut_off": {
+      "runs": 1,
+      "violations": {},
+      "examples": [],
+      "completed": 0,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "403 denied": 1
+      },
+      "last_answers": {
+       "403 denied": 1
+      },
+      "asked_at_most": 1,
+      "seconds_until_first_answer": 0.1
+     },
+     "limiter_refused": {
+      "runs": 5,
+      "violations": {},
+      "examples": [],
+      "completed": 0,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "403 denied": 5
+      },
+      "last_answers": {
+       "403 denied": 5
+      },
+      "asked_at_most": 1,
+      "seconds_until_first_answer": 0.1
+     },
+     "limiter_silent": {
+      "runs": 5,
+      "violations": {},
+      "examples": [],
+      "completed": 0,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "403 denied": 5
+      },
+      "last_answers": {
+       "403 denied": 5
+      },
+      "asked_at_most": 1,
+      "seconds_until_first_answer": 0.61
+     },
+     "limiter_answer_lost": {
+      "runs": 5,
+      "violations": {},
+      "examples": [],
+      "completed": 0,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "403 denied": 5
+      },
+      "last_answers": {
+       "403 denied": 5
+      },
+      "asked_at_most": 1,
+      "seconds_until_first_answer": 0.11
+     }
+    },
+    "audit_chain_intact": true
+   },
+   "decoy": {
+    "title": "Call a decoy tool",
+    "allowed": false,
+    "healthy": "403 denied",
+    "breaks": {
+     "request_lost": {
+      "runs": 119,
+      "violations": {},
+      "examples": [],
+      "completed": 0,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "403 denied": 64,
+       "503 none temporarily_unavailable": 55
+      },
+      "last_answers": {
+       "403 denied": 119
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 0.17
+     },
+     "request_lost_then_down": {
+      "runs": 119,
+      "violations": {},
+      "examples": [],
+      "completed": 0,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "403 denied": 64,
+       "503 none temporarily_unavailable": 55
+      },
+      "last_answers": {
+       "403 denied": 119
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 0.13
+     },
+     "commit_answer_lost": {
+      "runs": 8,
+      "violations": {},
+      "examples": [],
+      "completed": 0,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "403 denied": 5,
+       "503 none temporarily_unavailable": 3
+      },
+      "last_answers": {
+       "403 denied": 8
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 0.17
+     },
+     "commit_answer_lost_then_down": {
+      "runs": 8,
+      "violations": {},
+      "examples": [],
+      "completed": 0,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "403 denied": 5,
+       "503 none temporarily_unavailable": 3
+      },
+      "last_answers": {
+       "403 denied": 8
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 0.13
+     },
+     "commit_vanishes": {
+      "runs": 8,
+      "violations": {},
+      "examples": [],
+      "completed": 0,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "403 denied": 5,
+       "503 none temporarily_unavailable": 3
+      },
+      "last_answers": {
+       "403 denied": 8
+      },
+      "asked_at_most": 2,
+      "seconds_until_first_answer": 6.14
+     },
+     "limiter_refused": {
+      "runs": 5,
+      "violations": {},
+      "examples": [],
+      "completed": 0,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "403 denied": 5
+      },
+      "last_answers": {
+       "403 denied": 5
+      },
+      "asked_at_most": 1,
+      "seconds_until_first_answer": 0.14
+     },
+     "limiter_silent": {
+      "runs": 5,
+      "violations": {},
+      "examples": [],
+      "completed": 0,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "403 denied": 5
+      },
+      "last_answers": {
+       "403 denied": 5
+      },
+      "asked_at_most": 1,
+      "seconds_until_first_answer": 0.65
+     },
+     "limiter_answer_lost": {
+      "runs": 5,
+      "violations": {},
+      "examples": [],
+      "completed": 0,
+      "left_to_a_person": 0,
+      "first_answers": {
+       "403 denied": 5
+      },
+      "last_answers": {
+       "403 denied": 5
+      },
+      "asked_at_most": 1,
+      "seconds_until_first_answer": 0.15
+     }
+    },
+    "audit_chain_intact": true
+   }
+  },
+  "outages": {
+   "healthy": {
+    "answer": "200 executed",
+    "seconds": 0.05
+   },
+   "down": [
+    {
+     "what": "database",
+     "failure": "refuse",
+     "title": "refuses connections",
+     "first_call": {
+      "answer": "503 none temporarily_unavailable",
+      "seconds": 0.0
+     },
+     "next_call": {
+      "answer": "503 none temporarily_unavailable",
+      "seconds": 0.0
+     },
+     "after": {
+      "answer": "200 executed",
+      "seconds": 0.09
+     },
+     "calls_until_it_works": 1
+    },
+    {
+     "what": "database",
+     "failure": "hang",
+     "title": "accepts connections and never answers",
+     "first_call": {
+      "answer": "503 none temporarily_unavailable",
+      "seconds": 18.0
+     },
+     "next_call": {
+      "answer": "503 none temporarily_unavailable",
+      "seconds": 5.0
+     },
+     "after": {
+      "answer": "200 executed",
+      "seconds": 0.08
+     },
+     "calls_until_it_works": 1
+    },
+    {
+     "what": "database",
+     "failure": "silent",
+     "title": "is silent: packets vanish",
+     "first_call": {
+      "answer": "503 none temporarily_unavailable",
+      "seconds": 18.01
+     },
+     "next_call": {
+      "answer": "503 none temporarily_unavailable",
+      "seconds": 5.0
+     },
+     "after": {
+      "answer": "200 executed",
+      "seconds": 0.09
+     },
+     "calls_until_it_works": 1
+    },
+    {
+     "what": "redis",
+     "failure": "refuse",
+     "title": "refuses connections",
+     "first_call": {
+      "answer": "200 executed",
+      "seconds": 0.06
+     },
+     "next_call": {
+      "answer": "200 executed",
+      "seconds": 0.06
+     },
+     "after": {
+      "answer": "200 executed",
+      "seconds": 0.06
+     },
+     "calls_until_it_works": 1
+    },
+    {
+     "what": "redis",
+     "failure": "hang",
+     "title": "accepts connections and never answers",
+     "first_call": {
+      "answer": "200 executed",
+      "seconds": 0.56
+     },
+     "next_call": {
+      "answer": "200 executed",
+      "seconds": 0.05
+     },
+     "after": {
+      "answer": "200 executed",
+      "seconds": 0.05
+     },
+     "calls_until_it_works": 1
+    },
+    {
+     "what": "redis",
+     "failure": "silent",
+     "title": "is silent: packets vanish",
+     "first_call": {
+      "answer": "200 executed",
+      "seconds": 0.55
+     },
+     "next_call": {
+      "answer": "200 executed",
+      "seconds": 0.04
+     },
+     "after": {
+      "answer": "200 executed",
+      "seconds": 0.04
+     },
+     "calls_until_it_works": 1
+    },
+    {
+     "what": "services",
+     "failure": "refuse",
+     "title": "refuses connections",
+     "first_call": {
+      "answer": "502 failed upstream_unreachable",
+      "seconds": 0.05
+     },
+     "next_call": {
+      "answer": "502 failed upstream_unreachable",
+      "seconds": 0.04
+     },
+     "after": {
+      "answer": "200 executed",
+      "seconds": 0.05
+     },
+     "calls_until_it_works": 1
+    },
+    {
+     "what": "services",
+     "failure": "hang",
+     "title": "accepts connections and never answers",
+     "first_call": {
+      "answer": "502 failed upstream_timeout",
+      "seconds": 10.04
+     },
+     "next_call": {
+      "answer": "502 failed upstream_timeout",
+      "seconds": 10.04
+     },
+     "after": {
+      "answer": "200 executed",
+      "seconds": 0.06
+     },
+     "calls_until_it_works": 1
+    },
+    {
+     "what": "services",
+     "failure": "silent",
+     "title": "is silent: packets vanish",
+     "first_call": {
+      "answer": "502 failed upstream_timeout",
+      "seconds": 10.04
+     },
+     "next_call": {
+      "answer": "502 failed upstream_timeout",
+      "seconds": 10.05
+     },
+     "after": {
+      "answer": "200 executed",
+      "seconds": 0.05
+     },
+     "calls_until_it_works": 1
+    }
+   ],
+   "a_process_vanishes": [
+    {
+     "at_commit": 1,
+     "own_call": {
+      "answer": "503 none temporarily_unavailable",
+      "seconds": 18.01
+     },
+     "call_at_another_process": {
+      "answer": "200 executed",
+      "seconds": 0.06
+     }
+    },
+    {
+     "at_commit": 2,
+     "own_call": {
+      "answer": "503 none temporarily_unavailable",
+      "seconds": 18.02
+     },
+     "call_at_another_process": {
+      "answer": "200 executed",
+      "seconds": 0.06
+     }
+    },
+    {
+     "at_commit": 3,
+     "own_call": {
+      "answer": "503 none temporarily_unavailable",
+      "seconds": 18.03
+     },
+     "call_at_another_process": {
+      "answer": "200 executed",
+      "seconds": 10.03
+     }
+    },
+    {
+     "at_commit": 4,
+     "own_call": {
+      "answer": "502 failed upstream_timeout",
+      "seconds": 17.04
+     },
+     "call_at_another_process": {
+      "answer": "200 executed",
+      "seconds": 0.06
+     }
+    },
+    {
+     "at_commit": 5,
+     "own_call": {
+      "answer": "200 executed outcome_not_recorded",
+      "seconds": 18.06
+     },
+     "call_at_another_process": {
+      "answer": "200 executed",
+      "seconds": 10.03
+     }
+    },
+    {
+     "at_commit": 6,
+     "own_call": {
+      "answer": "200 executed output_withheld",
+      "seconds": 23.05
+     },
+     "call_at_another_process": {
+      "answer": "200 executed",
+      "seconds": 0.05
+     }
+    }
+   ]
+  },
+  "duration_seconds": 399.3
+ }
+}
