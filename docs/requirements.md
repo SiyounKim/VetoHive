@@ -122,9 +122,9 @@ and names how it is verified. Status values come from actual test runs recorded 
 
 ## Non-functional targets (MVP)
 
-| Target | Value | How measured | Measured in M9 ([evaluation.md](evaluation.md)) |
+| Target | Value | How measured | Measured in P5 ([evaluation.md](evaluation.md)) |
 |---|---|---|---|
-| Policy decision latency (in-process) | p99 < 2 ms | Evaluation harness | Met: p99 0.0336 ms over seven decision paths |
-| Gateway overhead per tool call (excluding connector time, local Postgres) | p95 < 50 ms | HTTP benchmark | Met below saturation: p95 24.41–26.17 ms as the gateway records it, and 35.5–40.4 ms end to end over HTTP with one connection, upstream included. A saturated worker does not meet it (p95 711.2–824.9 ms at 16 connections, mostly queueing) |
-| Fail-closed coverage | 100% of protected-operation error paths deny | Fault-injection tests | Met for the 13 injected faults: 0 of 234 protected attempts executed (3 of 234 before the M9 fix). Detector faults now hold for approval rather than deny |
-| Policy invariant violations under fuzzing | 0 observed | Property tests + reliability run | Met: property tests pass; 0 violations in 1,042 allowed randomized calls (95% upper bound 0.367%) |
+| Policy decision latency (in-process) | p99 < 2 ms | Evaluation harness | Met: p99 0.0057–0.1105 ms over 11 decision paths |
+| Gateway overhead per tool call (excluding connector time, local Postgres) | p95 < 50 ms | HTTP benchmark | Not met on the machine of P5, which the database, the demo's services and the load share: 71.2 ms from end to end with one connection (`balanced`, upstream included), and 68.9 ms as the gateway records it while three processes are busy. H3's code takes 55.8 ms there with one connection. On the machine of M9 it was met below saturation: 24.41–26.17 ms as the gateway recorded it, and 35.5–40.4 ms from end to end |
+| Fail-closed coverage | 100% of protected-operation error paths deny | Fault-injection tests | Met for the 20 injected faults: 0 of 760 protected attempts executed (3 of 234 before the M9 fix), and none when a connection breaks in the middle of a call |
+| Policy invariant violations under fuzzing | 0 observed | Property tests + reliability run | Met: the property tests pass, and 0 of 1,127 allowed randomized calls violated one (95% upper bound on the share: 0.0034) |

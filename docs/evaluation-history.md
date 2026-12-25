@@ -513,3 +513,46 @@ The compiled demo policy was evaluated in-process: 20,000 timed decisions per ca
   before any rule is evaluated.
 - **The slowest is the information-flow check.** Even so, a decision is a negligible part of
   the 26–32 ms of CPU an allowed call costs.
+
+## 10. P1: payments under failures
+
+450 refunds in each set-up, on the version before P1 (`33d2f88`) and on P1 (`005d006`). These are
+simulated failures: the rates belong to this mix of faults and are not an estimate for a deployment.
+
+| Agents and payment service | Version | Made once | Never made | Made more than once | By several calls |
+|---|---|---|---|---|---|
+| Demo service, one key per refund | before | 287 | 163 | 0.0% (0.0–0.8) | 0.0% (0.0–0.8) |
+| | P1 | 449 | 1 | 0.0% (0.0–0.8) | 0.0% (0.0–0.8) |
+| Demo service, a new key for every request | before | 166 | 0 | 63.1% (58.6–67.4) | 63.1% (58.6–67.4) |
+| | P1 | 446 | 4 | 0.0% (0.0–0.8) | 0.0% (0.0–0.8) |
+| Legacy service, a new key for every request | before | 122 | 0 | 72.9% (68.6–76.8) | 63.3% (58.8–67.7) |
+| | P1 | 386 | 10 | 12.0% (9.3–15.3) | 0.0% (0.0–0.8) |
+| Legacy service, no keys | before | 95 | 0 | 78.9% (74.9–82.4) | 68.2% (63.8–72.4) |
+| | P1 | 385 | 9 | 12.4% (9.7–15.8) | 0.0% (0.0–0.8) |
+
+- **No refund is made by two calls any more,** whatever the agents do about keys. Before, careless
+  agents made 633 to 854 extra refunds per set-up.
+- **What is left is one call delivered twice.** All 54 and 56 extra refunds at the legacy service come
+  from a request that the network delivered twice. The gateway sent it once and cannot prevent this.
+  The demo's service prevented it, by the receipt or by the key.
+- **Careful agents get their refunds.** Before, a call that failed kept its idempotency key for good,
+  even when nothing had been sent, so 163 of 450 refunds could never be made with their key. Now a
+  call that certainly had no effect gives its key back, and an unknown one is settled first.
+- **Nobody is told the wrong thing.** Before, 50 careful agents and 72 careless ones were told that the
+  payment service had refused a refund that it had made: the network had delivered the request twice,
+  and the answer they got was the refusal of the second delivery. Now none.
+- **The gateway's records agree with the books.** Before, between 187 and 402 calls per set-up were
+  recorded as without effect although they had made the refund, and 50 to 121 had no outcome at the end.
+  Now every call has one, and it is the right one.
+- **What it costs.**
+  - *Waiting.* The demo service's open calls were settled after a median of 280 and 293 seconds
+    (p95 1,205 and 882), almost all by the gateway's own lookup. At the legacy service, which cannot be
+    asked, the operator settled them an hour later, as scripted. Until then the same refund is refused for everybody.
+  - *Work.* An operator had to settle 330 and 335 calls at the legacy service, and 2 at the demo's.
+  - *Refunds that were not made.* 1 to 10 of 450 per set-up: the agents' last attempt failed too, and
+    the study ends there.
+  - *Holds.* 154 to 181 careless agents were last told that their refund waits for approval as a
+    repetition. It had been made; they had not been told.
+- **Before and after compare different things** in the two halves of the table. The older demo service
+  knows no idempotency keys, so its rows compare the gateway and the service together. The legacy
+  service is the same in both, so its rows compare the gateway alone.

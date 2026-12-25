@@ -40,6 +40,7 @@ If several reasons apply, the largest number counts. The default is 1 everywhere
 - One deceived or careless approver is no longer enough for the operations that a tenant selects.
 - **What remains.** An administrator can create a second account and use both. The audit log shows
   the account, who created it and what it approved. Two people can make the same mistake: the
-  evaluation shows what a given error rate means ([evaluation.md](../evaluation.md)).
+  evaluation shows what a given error rate means
+  ([evaluation.md](../evaluation.md#62-action-level-what-a-hijacked-agent-gets-done)).
 - It costs working time and delay. Choose it for operations that are rare or large.
 - An upgrade changes nothing for approvals that are open at that moment: earlier decisions are copied.

@@ -163,7 +163,7 @@ The reference deployment is one Docker Compose host. [deployment.md](deployment.
 - What the business's records say is a premise of the evaluation, not a finding: nobody has asked for the operations that the planted text wants, and the everyday work is on record. The adaptive attacks and the workflows with incomplete records test what happens where that does not hold.
 - The rules of the demo's policy were written with the scenarios in mind. Only the texts are held out.
 - Reviewers are simulated. How often people err, and how long they take, are assumptions.
-- The performance runs shared one 4-vCPU machine with every other service.
+- The performance runs shared one 4-vCPU machine with every other service. With one connection, a call took 71.2 ms at P95 there, which misses the target of 50 ms, and one gateway process was busy at about 31 calls a second ([evaluation.md](evaluation.md#64-performance-and-cost)). Measure on your own machines before you size a deployment.
 - The cost figures in [costs.md](costs.md) are estimates built on those runs.
 
 ## Licensing

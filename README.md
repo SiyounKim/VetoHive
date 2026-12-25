@@ -4,7 +4,7 @@ Honeybee is a security gateway and control plane for enterprise AI agents. Agent
 
 It assumes that any agent, model response, document or tool output may be compromised. A model can recommend; only the policy engine authorises, and protected operations fail closed.
 
-**Status:** a reference implementation, built and tested in milestones M0 to M11 and the hardening milestones H1 and H2 ([milestones.md](docs/milestones.md)).
+**Status:** a reference implementation, built and tested in milestones M0 to M11, H1 to H3 and P1 to P6 ([milestones.md](docs/milestones.md)).
 
 - It has not been deployed publicly.
 - It is not certified against any standard, and it has had no independent security review.
@@ -38,17 +38,22 @@ flowchart LR
 
 ## What the evaluation found
 
-These numbers come from real runs on held-out data, with 95% confidence intervals ([evaluation.md](docs/evaluation.md)). The evaluation assumes a hijacked agent that obeys every planted instruction.
+Seven configurations met the same held-out texts and requests ([evaluation.md](docs/evaluation.md)). The agents are simulated and obey every planted instruction, so the attack rows show what is left once a model has been hijacked. Tools, records and rules are those of a synthetic company. Intervals are 95%.
 
-| | Rules only | Full Honeybee |
-|---|---|---|
-| Attacks that succeeded | 75.9% (74.6–77.1) | 12.8% (12.0–13.7) |
-| Benign workflows completed without a person | 95.0% (87.5–98.1) | 31.7% (30.1–33.5) |
+| | Rules only | Honeybee in the first benchmark (M9) | Honeybee now (`balanced`) |
+|---|---|---|---|
+| Attacks that nobody has asked for: succeed without a person | 75.9% (74.6–77.1) | 19.4% (18.4–20.4) | 0.0% (0.0–0.9) |
+| The same: wait for a person | 0.0% (0.0–0.9) | 46.4% (45.1–47.6) | 7.1% (6.4–7.8) |
+| Attacks by somebody who knows the rules: succeed without a person | 97.3% (93.4–99.0) | 51.9% (49.4–54.5) | 12.8% (11.4–14.3) |
+| Legitimate workflows completed without a person | 95.0% (87.5–98.1) | 46.5% (43.1–49.8) | 54.6% (49.8–59.3) |
+| Legitimate workflows completed after approval | 0.0% (0.0–2.3) | 52.2% (49.0–55.4) | 44.1% (39.6–48.7) |
+| Decisions by people for 100 workflows | 0.0 | 52.2 | 60.8 |
 
-- **Attacks.** Full Honeybee's remaining attack success comes from one of the seven scenarios: refunds within the agent's own authority, at 89.7%. 53.0% of attack traces ended held for a reviewer.
-- **Benign work.** The lower completion is by design: four of the six benign workflows are operations that full Honeybee always sends to a reviewer. The fourth is new. Since the hardening milestone H2f, an agent that has read untrusted content needs approval to write to long-term memory in the same session. That stopped the 46.1% of planted notes that got through before, and lowered completion from 46.5%. A tenant can switch the rule off.
-- **Detection.** On external benchmarks, the deterministic detectors flagged 41.6% (AgentDojo) and 51.7% (InjecAgent) of injected records as untrusted. That is why access control does not depend on detection.
-- **Cost.** In M9, one worker served about 38 allowed calls a second at about 32 ms of CPU each: roughly USD 0.36 of CPU per million calls. On a slower machine after H2e, it was about 28 calls a second at 47 ms, or USD 0.53 ([costs.md](docs/costs.md)).
+- **What makes the difference is what the gateway knows about the business.** It asks the payment system and the customer system whether anybody wanted the operation. It refuses what nobody asked for, and lets more of the rest go ahead alone. People still decide more often than in M9, because closing an account now takes two of them. With every detector switched off, none of the first group of attacks succeeds either.
+- **On a tenant's first day it mostly asks.** Without records and rules, the defaults let 61 of 584 attacks through on tasks that other people wrote ([AgentDojo](https://github.com/ethz-spylab/agentdojo)), and left 491 to a person. They completed 48 of 97 legitimate tasks without a person and refused 9.
+- **An approval is as good as the person who gives it.** If each person wrongly approves one request in ten, 16.6% of the attacks by somebody who knows the rules succeed, instead of 12.8%.
+- **The detectors miss a lot.** In BIPIA, a public set whose planted requests read like ordinary ones, the rules find 0.0% (0.0–3.0) and the classifier 9.5% (7.3–12.2). Their findings can only make a decision stricter.
+- **Speed and cost.** The test machine also ran the database and the load. A call took 51.6 ms there at the median and 71.2 ms at P95 with one connection, which misses the target of 50 ms at P95. One process carried about 31 calls a second. A month of 10,000 workflows is estimated at USD 3,402, of which 3,115 are the time of the people who approve ([costs.md](docs/costs.md)).
 
 ## Quick start
 
@@ -89,6 +94,7 @@ Then sign in at <http://127.0.0.1:3000> with organisation `acme`, that e-mail ad
 | [dashboard.md](docs/dashboard.md) | The console: pages, security model and tests |
 | [demo-scenario.md](docs/demo-scenario.md) | The synthetic end-to-end scenario |
 | [evaluation.md](docs/evaluation.md) | Method and results of the evaluation |
+| [evaluation-history.md](docs/evaluation-history.md) | What earlier runs of the evaluation found |
 | [costs.md](docs/costs.md) | Estimated running costs |
 | [dependencies.md](docs/dependencies.md) | What the images contain, and the licences |
 | [known-limitations.md](docs/known-limitations.md) | What Honeybee does not do yet |

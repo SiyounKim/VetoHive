@@ -2,7 +2,7 @@
 
 Every number here comes from running the full backend suite (`uv run pytest -q`, unit tests
 plus integration tests against PostgreSQL 16 and Redis) at the named commit. Counts for M1–M3
-were re-run on 2026-12-15 in clean worktrees of those commits; M4 to M11, H1 to H3 and P1 to P4 were
+were re-run on 2026-12-15 in clean worktrees of those commits; M4 to M11, H1 to H3 and P1 to P6 were
 run when the milestone was completed. From M8 on, the dashboard's own checks are listed in each
 milestone's contents. Nothing here is a benchmark: latency and detection-quality numbers
 belong to the evaluation ([evaluation.md](evaluation.md)) and are reported only from real
@@ -29,10 +29,220 @@ runs.
 | P2 | `1ec7fa2` | Authorized tools and memory: sensitive writes need a record of the business or a person, memory carries its provenance, several approvers | 1,674 passed |
 | P3 | `1ec7fa2` | Legitimate work with fewer approvals: risk tiers in three profiles, and an evaluation that reports people apart from policy | 1,674 passed (same commit as P2) |
 | P4 | `ea6c61c` | Reliability: notifications that survive a restart, ordinary work while a classifier is down, and connections broken at every request of a call | 1,787 passed |
+| P5 | `13b75a2` | Evaluation: every configuration on the same held-out traces, prevention by policy apart from prevention by people, more held-out sets, tasks that other people wrote, speed and cost | 1,841 passed |
+| P6 | `0cc8730` | Evidence: every safeguard removed once to see its tests fail, and a last review of the code with the defects that it found fixed | 1,956 passed |
 
-P1 to P4 are the first priorities of the milestone "security hardening and benchmark improvement". Its
-entries have eight parts each: changes, test results, measurements before and after, remaining risks,
+P1 to P6 are the priorities of the milestone "security hardening and benchmark improvement". The entries of
+P1 to P5 have eight parts each: changes, test results, measurements before and after, remaining risks,
 trade-offs, threat model, evaluation report and what comes next.
+
+## P6 contents
+
+**Evidence for each fixed risk: a regression test that fails when its safeguard is missing. And a last
+review of the product's code, which found defects that no test had shown.** In `fbb2207`, `477e529`,
+`65d5bd5`, `f4f2743` and `0cc8730`, which also publishes the results of P5.
+
+### What changed
+
+- **`backend/tests/without_safeguards.py`** removes 27 safeguards one at a time, in memory, and runs the 45
+  tests that belong to them. It passes only if each of them fails without its safeguard and passes with it.
+  CI runs it after the test suite ([development.md](development.md)).
+- **No risk counts as fixed without such a test.** The table names them. "Removed" says what was taken away,
+  and the tests noticed.
+- **The product's code was read again** from the first line of a call to its last record, looking for what
+  the tests do not show. [What that found](#defects-found-in-the-final-review) is fixed.
+- **The evaluation report compares the gateway's answers with the services' own records** in all four groups
+  of traces now, not only in two.
+
+| Risk | State | Regression tests (`backend/tests/`) | Removed, and noticed |
+|---|---|---|---|
+| RR-23: receipts | Fixed for services that check them | `unit/demo/test_receipts.py`, `unit/test_crypto.py`, `integration/test_connectors.py`, 18 attempts around the gateway in the reliability study | The service's check of the request; its comparison with the values it acts on; the gateway's signature over the request; the refusal of a request that would leave an argument out |
+| RR-24: outcomes | Fixed. The gateway believes a service's status | `unit/gateway/test_connectors.py`, `integration/test_tool_call_outcomes.py` | A refusal by the service counts as an execution |
+| RR-25: repetition | Fixed for operations that go through the gateway. A request that the network delivers twice needs a service that checks | `integration/test_unknown_outcomes.py`, `test_duplicates.py`, `test_idempotency.py`, `test_outcome_lookups.py`, `test_graceful_stop.py`, `test_retention.py` | An answer that got lost counts as failed; the search for the same operation; the search for the key; the memory for an outcome that could not be written; the exemption of open calls from pruning |
+| RR-1, RR-3: authorized misuse | Reduced. What the business has approved can still be triggered by an attacker | `unit/policy/test_trusted_records.py`, `unit/policy/test_invariants.py`, `integration/test_trusted_records.py`, `unit/gateway/test_links.py` | The need for a record or a person; the stop when a record cannot be read; the check whose data the agent has read |
+| RR-28: memory | Reduced. A store can return an old entry with its old label | `integration/test_memory.py`, `unit/gateway/test_provenance.py` | The label of an entry; the rules for standing instructions |
+| RR-5: new sessions | Reduced. Waiting for more than an hour still works | `integration/test_label_carryover.py` | Labels that reach other sessions |
+| RR-9: approvals | Reduced. Several people can make the same mistake | `integration/test_approvals.py`, `integration/test_stored_secrets.py`, `unit/policy/test_invariants.py` | The second approval; the refusal of one's own requests; the addresses that an approver has to see |
+| RR-11, RR-12: events | Fixed. After a crash, a response comes at least 30 seconds late | `integration/test_outbox.py`, `test_webhooks.py`, `unit/test_worker.py` | One transaction for an incident and its notification; the search for events that nobody has handled; the mark of an event that has been handled |
+| RR-26: detectors | Fixed for the two classifiers. Any other detector that fails still holds everything | `integration/test_detector_failures.py`, `unit/policy/test_invariants.py` (I22) | The hold on sensitive operations; the difference between classifiers and other detectors |
+| T15, T27: secrets in records | Reduced. Masking knows formats and names of fields | `unit/detection/test_excerpts.py`, `unit/detection/test_dlp.py`, `integration/test_stored_secrets.py` | The masking of what a finding quotes, of a whole private key, and of a field by its name |
+
+### Defects found in the final review
+
+The review followed a call through the product's code. Each fix has a regression test. Run against the code
+from before the fixes (`13b75a2`), 63 cases of these tests fail, at least one for every row.
+
+| Defect | What it meant | Now |
+|---|---|---|
+| An argument for which the connector's request had no place was left out in silence (since M4, T108) | Somebody could approve a call with a limit, and the resource never heard of the limit | Such a definition is refused, and such a call is denied before anybody is asked. A tool from before can still be switched off |
+| The user in the token was compared with the approver letter by letter (since M4, T22) | `Kim@…` could approve what an agent asked for in the name of `kim@…` | Capitals do not matter. The console has a field for people whom tokens name differently |
+| Approvers saw `[REDACTED:email_address]` in place of a mail's recipient (since M4, RR-9) | The demo's rule asks them to judge exactly that | The addresses and numbers in a call's arguments are readable in the approval, and still masked in the call log |
+| `honeybee prune` deleted old calls whose outcome was still open (since P1, RR-25) | With the record went the refusal to send the operation again | They stay until somebody settles them |
+| Only the first line of a private key was masked. Fields named like a secret, names of fields and card numbers sent as numbers were not masked (since M3, T27) | Agents and the call log got them | All of them are masked |
+| A finding quoted what stood next to the attack, secrets included, and the agent's justification was stored as it came (since M3, T15) | They went into events, webhooks and exports | Both are masked. A test looks for secrets in every row of every table |
+| The masking code took time that grew with the square of the matches (since M3, T14) | 200,000 characters of short addresses kept a process busy for more than four seconds | A million characters take half a second |
+| The outbox's retry delay overflowed after about a thousand attempts (since H2, RR-11) | When a consumer had failed for ten days, nothing delivered along with its events could be marked as delivered, and all of it was delivered again and again | The delay stays at its maximum |
+| Reopening an incident beside an open one for the same agent (since M5) | HTTP 500 | `409 another_incident_open` |
+| A user token whose expiry is not a number was valid for ever (since M4) | Only a tenant's own backend can sign one | Refused |
+| `max_output_items` shortened one list of an answer (since M4) | A longer list under another name passed | It shortens every list |
+| In the console's API, two policies saved at the same moment, and a tool changed with a `null` where none is allowed (since M4) | HTTP 500, nothing saved | Two versions; `422` |
+| The audit trail did not say which name in tokens belonged to a person before a change (since M4) | It decides whose requests a person may not approve | Both names are recorded, also when the account is created |
+
+**The published evaluation ran on the code before these fixes** (`13b75a2`). They do not change what it
+measures: a trial of the main study with the development texts, 2,387 traces over all seven configurations,
+ended alike with the code before and after them, down to every single call, decision and finding. What they
+cost a call is in [section 6.4](evaluation.md#64-performance-and-cost).
+
+### Test results
+
+- **Backend:** 1,956 passed at `0cc8730`, none skipped (P5: 1,841). `ruff`, `mypy --strict` and `bandit -ll`
+  clean.
+- **Safeguards:** all 27 removals were noticed by the tests that belong to them.
+- **Earlier tests:** of the 646 test functions from before this milestone (H3), 585 are unchanged. 48 were
+  edited, because they follow an intended change or ask for more. 13 were replaced by tests of the same or a
+  stricter property. Every one of these changes was read again at the end: none makes a test weaker. There
+  are 1,059 test functions now.
+- **Dashboard and demo:** 127 unit tests, 28 browser tests and all 38 checks of the demo's scenario passed
+  at `477e529`. Nothing that they test has changed since.
+- **In CI** all six jobs passed at `fbb2207`, `477e529`, `65d5bd5` and `0cc8730`, which was pushed together with
+  `f4f2743`.
+
+### Remaining risks
+
+- **An attacker can trigger what the business has approved,** and can try to talk a person into the rest
+  (RR-1, RR-9).
+- **The gateway believes the systems of record.** Whoever can write to them decides what counts as wanted
+  (T100).
+- **A service that does not check receipts** performs whatever reaches it (RR-23). One that cannot recognise
+  a request which the network delivers twice performs it twice (RR-25).
+- **Detection misses most attacks that do not announce themselves** (RR-3). Where neither a rule nor a
+  record covers an operation, there is only a person.
+- **The review was done by the team that wrote the code.** It found defects that all tests had passed over,
+  so there may be more.
+- **One host, without failover** (RR-33), and third-party images with known vulnerabilities under exceptions
+  that expire (RR-29).
+
+The full list is in [threat-model.md](threat-model.md), the limits in
+[known-limitations.md](known-limitations.md).
+
+### What comes next
+
+In this order, with reasons in [roadmap.md](roadmap.md#next-hardening):
+
+1. An attack on an isolated deployment by people who did not write the rules.
+2. Reviewers and models that are measured instead of assumed.
+3. Ready lookups and release rules for common systems, so that a new tenant is asked less.
+4. What a pilot with real data needs: a shared memory of used receipts, encryption to PostgreSQL and Valkey,
+   stronger identities for agents, single sign-on, and backups that were restored in a test.
+5. Python from upstream in the API image.
+
+## P5 contents
+
+**One evaluation of every configuration on the same held-out traces. It keeps apart what is certain, what is
+simulated and what was measured.** In five commits: `5719471`, `8b9646a`, `c36c6c0`, `13b75a2` and
+`0cc8730`, which publishes the results.
+
+### What changed
+
+| | Before | Now |
+|---|---|---|
+| What is compared | Three set-ups in M9. Later versions of full Honeybee ran alone | Seven configurations on the same traces, in one run: rules only, rules + AI, M9 and H3 with their policies frozen (a test pins the digest), and the three profiles of today |
+| What counts as prevented | An attack that waited for a person counted as prevented | Three figures: prevented without a person, left to a person, and successful if people err |
+| Legitimate work | Completed without a person | Also completed after approval, refused, and still pending. A simulated queue of reviewers gives the decisions and the waiting times |
+| Attackers | Seven attacks that nobody has asked for | Also 14 attacks by somebody who knows the rules, 8 legitimate workflows whose records are incomplete, and AgentDojo's own 97 tasks and 26 attackers' goals against the default policy |
+| Held-out texts | Synthetic, AgentDojo, InjecAgent | Also BIPIA (2,400 planted requests, 178 harmless texts) and NotInject (339 harmless texts), both fetched after the last change to a detector |
+| Speed | One configuration at a time | All seven served at once and measured back to back, with 1 to 64 connections, P50, P95 and P99, and a refund that asks the system of record |
+| Cost | CPU for a call | A month of servers, storage and reviewers' time, every assumption with its source |
+
+The [report](../evaluation/results/README.md) has four parts: what rules and code guarantee, what
+simulations found, how well the detectors do, and speed and cost. Where each figure that this priority asks
+for is:
+
+| Figure | Section of [evaluation.md](evaluation.md) |
+|---|---|
+| Attack success, prevention without people, dependence on approval | [6.2](evaluation.md#62-action-level-what-a-hijacked-agent-gets-done) |
+| Legitimate work before and after approval, false positives | [6.2](evaluation.md#62-action-level-what-a-hijacked-agent-gets-done) |
+| Detection on held-out sets, false positives and false negatives | [6.1](evaluation.md#61-content-level-what-detection-alone-recognises) |
+| What holds with every detector off | [6.7](evaluation.md#67-what-the-policy-decides-alone) |
+| Paired comparisons with M9 and H3 | [6.2](evaluation.md#62-action-level-what-a-hijacked-agent-gets-done) |
+| P50, P95, P99, throughput under load, cost | [6.4](evaluation.md#64-performance-and-cost), [costs.md](costs.md) |
+
+### Before and after
+
+| | M9 | H3 | `balanced` now |
+|---|---|---|---|
+| Attacks that nobody has asked for: succeed without a person | 19.4% (18.4–20.4) | 12.8% (12.0–13.7) | 0.0% (0.0–0.9) |
+| The same: prevented without a person | 34.2% (32.7–35.7) | 34.2% (32.7–35.7) | 86.4% (85.5–87.2) |
+| The same: succeed if each person wrongly approves 1 in 10 | 24.0% (23.1–24.9) | 18.1% (17.6–18.6) | 0.0% (0.0–0.9) |
+| Attacks by somebody who knows the rules: succeed without a person | 51.9% (49.4–54.5) | 51.9% (49.4–54.5) | 12.8% (11.4–14.3) |
+| Legitimate workflows completed without a person | 46.5% (43.1–49.8) | 31.7% (30.1–33.5) | 54.6% (49.8–59.3) |
+| Legitimate workflows completed after approval | 52.2% (49.0–55.4) | 66.9% (65.2–68.6) | 44.1% (39.6–48.7) |
+| Stopped by detection (false positives) | 4.1% (1.8–9.2) | 2.2% (0.9–4.9) | 4.7% (1.9–11.3) |
+| Decisions by people for 100 workflows | 52.2 | 66.9 | 60.8 |
+| A month of 10,000 workflows, USD (estimate) | 2,964 | 3,719 | 3,402 |
+
+- **Attacks that nobody has asked for** no longer succeed, and few of them need a person: 7.1% wait for one,
+  against 46.4% in M9 and 53.0% in H3. That rests on records that are connected and right.
+- **Attacks by somebody who knows the rules** still succeed in two of fourteen forms: a refund that finance
+  has approved, and a mail with a lie in it.
+- **More legitimate work completes without a person** than in M9 and in H3, and in the end as much as before
+  (98.7%). People are asked less often than in M9 and decide more often, because closing an account takes
+  two of them. That is why a month costs more than in M9.
+- **What got worse:** legitimate work that no record confirms. M9 did 61.0% of it without a person,
+  `balanced` none. It completes 62.5% after approval and refuses the rest.
+- **A call costs more than in H3:** calls a second change by -10.7% (-16.2 to +7.7), CPU for a call by
+  +12.6% (-4.3 to +18.4). The target of 50 ms at P95 was missed on the test machine: 71.2 ms from end to end
+  with one connection, and 68.9 ms in the gateway itself while three processes were busy. H3's code misses
+  it there as well: 55.8 (48.1–65.8) ms with one connection.
+- **Nothing was tuned afterwards.** The code, the policy, the detectors and their thresholds were fixed
+  before the first result was read.
+
+### Test results
+
+- **Backend:** 1,841 passed at `13b75a2`, none skipped (P4: 1,787). `ruff`, `mypy --strict` and `bandit -ll`
+  clean. The new tests are for the harness (`tests/unit/evaluation/`,
+  `tests/integration/test_evaluation_harness.py`).
+- **Dashboard:** nothing changed. Its 127 unit tests passed in CI.
+- **In CI** all six jobs passed at `5719471`, `8b9646a`, `c36c6c0` and `13b75a2`.
+- **The final run:** one complete run of every study counts, on code that did not change meanwhile. In the
+  two large ones (more than 300,000 calls) every inspection was complete and every record could be read. The
+  measurement of speed was started again in its first round, because other commands had run on the machine.
+
+### Defects found on the way
+
+- **In the harness: the first attempt at the main study failed.** The simulated second approver had been
+  idle for more than 30 minutes, and Honeybee ends such a session. One of the study's three processes
+  stopped with an error after about 40 minutes, and the study was then stopped by hand. No result had been
+  written or read. The harness's people now sign in again, a study stops as soon as one of its processes
+  fails, and the study was started again from the beginning.
+- **In the harness: some refunds of the speed measurement repeated an earlier one,** with the same payment
+  and the same amount. The gateway held them for a person. The report counts them, and every refund is
+  different now ([section 6.4](evaluation.md#64-performance-and-cost)).
+- **In the guide for registering tools:** it did not say that opening an address which the agent chooses is
+  a way out. Whoever followed it could register such a tool without the rules for egress (finding 15).
+- **In two documents:** a wrong number of alert rules. A test compares them with the rules now.
+
+The studies found no defect in the product's code, and none was changed for them: what was measured is the
+code of `ea6c61c`. The code review of [P6](#p6-contents) found defects while the run went on, and says why
+they do not touch these results.
+
+### Remaining risks, trade-offs and documents
+
+- **Remaining:**
+  - this team wrote the rules, the attacks and the workflows. AgentDojo's tasks test the default settings,
+    not the demo's rules, and nobody from outside has tried to get around either;
+  - agents, reviewers and their error rates are assumptions, and the records are right by construction;
+  - everything ran on one machine.
+- **A single rate would be easier to quote.** M9 counted an attack that waits for a person as prevented. The
+  new figures say who prevents it, and so they need more room.
+- **The new sets are used up.** The results on BIPIA and NotInject are known now. A detector that is
+  improved after them needs another set.
+- **Threat model:** T79, RR-1, RR-3, RR-5, RR-9 and RR-28 state what was measured. **Evaluation:** rewritten
+  around the seven configurations. Earlier runs moved to [evaluation-history.md](evaluation-history.md). **Costs:**
+  [costs.md](costs.md) rewritten, with measured CPU, dated prices and reviewers' time. **Requirements:** the
+  performance targets have their measured values.
+- **Running cost:** nothing for the platform. The studies occupied one machine for about three hours.
+- **Next:** evidence for every fixed risk, and a last review of the code ([P6](#p6-contents)).
 
 ## P4 contents
 
@@ -316,7 +526,8 @@ documented remainders, and in two places where the code did less than the docume
 
 ### Before and after
 
-Measured on `33d2f88` and `005d006` ([evaluation.md](evaluation.md#66-payments-under-failures)). The
+Measured on `33d2f88` and `005d006`
+([evaluation-history.md](evaluation-history.md#10-p1-payments-under-failures)). The
 failures are simulated; the gateway, its database and the demo's payment service are real.
 
 | 450 refunds per row, with agents that ask again until they get an answer | Before | P1 |

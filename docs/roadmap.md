@@ -143,6 +143,7 @@ None of this is certification. Honeybee makes no compliance claim until an accre
 | Next | Attacks by people who did not write the rules | [evaluation.md](evaluation.md#8-limitations) |
 | Next | Runs with real models instead of assumed compromise, and reviewers whose errors and response times are measured | [evaluation.md](evaluation.md#8-limitations), RR-9 |
 | Then | Performance on separate hosts, with the resources over the network | [evaluation.md](evaluation.md#8-limitations) |
+| Then | A profile of a call, and fewer round trips to the database, until 95% of the calls take less than 50 ms on the evaluation's machine | [requirements.md](requirements.md), [evaluation.md](evaluation.md#64-performance-and-cost) |
 
 ## Deferred scope
 
