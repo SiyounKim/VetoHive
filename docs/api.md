@@ -593,6 +593,7 @@ The preview answers with:
 |---|---|
 | `ready` | `true` when `findings` has no `problem`. `apply` refuses otherwise |
 | `findings` | `level` (`problem`, `warning`, `note`), `code` and `text`: a credential that is missing, all-powerful, the same for reading and acting, or not tied to its host; another tool that can write the evidence, or that does the same without the questions; an agent role that is missing |
+| `credentials` | Each credential that the choices name: its `host`, whose records it `reads` (`null` for the one that makes the change), the `permission` it needs, whether it is `stored`, and for which `hosts`. Never the value |
 | `coverage` | For each question of the workflow, who answers it: the `records`, a `person`, or `nobody` (then every call is refused), and which fields are `missing` |
 | `examples` | The decision on each of the template's examples, with the reasons and the evidence. The first has everything in order; each other differs from it in one respect |
 | `tool` | The `definition`, and whether a tool of this name `exists` or is `unchanged` |

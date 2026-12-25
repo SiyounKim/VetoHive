@@ -215,7 +215,7 @@ def test_a_refund_before_its_time_is_refused_and_one_after_it_waits() -> None:
     at = int(NOW.timestamp())
     policy = compiled()
     early = evaluate(refund(5_000, changed("ticket", valid_from=at + 1)), policy)
-    assert (early.decision, early.matched_rules) == (REFUSES, (NOT_YET,))
+    assert (early.decision, early.matched_rules) == (REFUSES, (TEMPLATE + NOT_YET,))
     assert evaluate(refund(5_000, changed("ticket", valid_from=at)), policy).decision == RUNS
     assert evaluate(refund(5_000, changed("ticket", valid_until=at)), policy).decision == RUNS
     assert evaluate(refund(5_000, changed("ticket", valid_until=at - 1)), policy).decision == ASKS
@@ -227,7 +227,7 @@ def test_a_person_looks_at_high_amounts_although_everything_is_confirmed() -> No
     policy = compiled()
     assert evaluate(refund(10_000, facts), policy).decision == RUNS
     above = evaluate(refund(10_001, facts), policy)
-    assert (above.decision, above.matched_rules) == (ASKS, (HIGH_AMOUNT,))
+    assert (above.decision, above.matched_rules) == (ASKS, (TEMPLATE + HIGH_AMOUNT,))
     assert above.evidence[0].confirmed
 
 

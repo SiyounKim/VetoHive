@@ -147,7 +147,7 @@ class IntercomTicket(Source):
     approval: ApprovalAttributes | None = Field(
         default=None,
         title="Your company's approval on the ticket",
-        description="Without it, a person approves each refund in VetoHive.",
+        description="Without it, a person approves each refund in the console.",
     )
 
 

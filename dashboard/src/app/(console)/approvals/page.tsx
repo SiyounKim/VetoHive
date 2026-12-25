@@ -4,6 +4,7 @@ import { Suspense, useState, type ReactNode } from "react";
 import { useAuth } from "@/components/auth";
 import { SeverityBadge, StateBadge, StatusBadge } from "@/components/badges";
 import { ConfirmDialog } from "@/components/dialog";
+import { Evidence, Sources } from "@/components/evidence";
 import { useShell } from "@/components/shell";
 import { JsonBlock, UntrustedText } from "@/components/untrusted";
 import { Button, Chips, EmptyState, ErrorBanner, FilterBar, KeyValues, Loading, Mono, Notice, PageHeader, Refetch, Segmented, TextLink } from "@/components/ui";
@@ -107,7 +108,8 @@ function ApprovalCard({ approval, onAct, canDecide, me }: { approval: Approval; 
   const pending = approval.status === "pending";
   const { approved, required } = approvalProgress(approval);
   const mine = decisionBy(approval, me);
-  const record = recordRows(approval.facts);
+  const bySystem = Object.keys(approval.sources).length > 0;
+  const record = bySystem ? [] : recordRows(approval.facts);
   return (
     <article className="rounded-lg border border-line bg-surface" aria-labelledby={`approval-${approval.id}`}>
       <header className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-line px-4 py-3">
@@ -166,7 +168,13 @@ function ApprovalCard({ approval, onAct, canDecide, me }: { approval: Approval; 
             ["On behalf of", approval.user_subject ? <UntrustedText text={approval.user_subject} label="Delegated user" /> : "No end user"],
             ["Resource", approval.resource ? <Mono>{approval.resource}</Mono> : "–"],
             ["Why approval is needed", <Reasons key="r" reasons={approval.reasons} />],
+            ...(approval.evidence.length
+              ? ([["What the records confirm", <Evidence key="q" reports={approval.evidence} />]] as [string, ReactNode][])
+              : []),
             ...(record.length ? ([["Your records say", <RecordRows key="f" rows={record} />]] as [string, ReactNode][]) : []),
+            ...(bySystem
+              ? ([["Your records say", <Sources key="s" sources={approval.sources} facts={approval.facts} />]] as [string, ReactNode][])
+              : []),
             ...(approval.earlier_calls.length
               ? ([["Same operation before", <EarlierCalls key="e" calls={approval.earlier_calls} agentId={approval.agent_id} />]] as [string, ReactNode][])
               : []),

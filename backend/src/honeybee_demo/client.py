@@ -163,6 +163,10 @@ class ServicesOperator:
     async def closure_request(self, account_id: str, status: str) -> None:
         await self._put(f"/admin/closure-requests/{account_id}", {"status": status})
 
+    async def provider_fails(self, shop: str, provider: str, status: int | None) -> None:
+        """Every answer of a provider of the web shop has this status from now on. None: it works again."""
+        await self._put(f"/admin/shops/{shop}/{provider}", {"status": status})
+
     async def rewrite_note(self, note_id: str, text: str) -> None:
         """What somebody with access to the memory store could do behind the gateway's back."""
         await self._put(f"/admin/memory/notes/{note_id}", {"text": text})

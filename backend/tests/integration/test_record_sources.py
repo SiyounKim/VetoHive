@@ -15,7 +15,7 @@ import pytest
 
 from honeybee.clock import FixedClock
 from honeybee.gateway.outcomes import LOOKUP_DELAYS, SETTLED_AFTER, OpenCalls
-from honeybee.integrations.refunds import HIGH_AMOUNT, NOT_YET
+from honeybee.integrations.refunds import HIGH_AMOUNT, NOT_YET, TEMPLATE
 from honeybee.services import Services
 from honeybee_demo.providers import (
     BOT,
@@ -281,7 +281,7 @@ async def test_a_refund_before_its_time_is_refused_and_runs_when_the_time_has_co
     desk.approve(ticket, **{"Not before": int(desk.clock.now().timestamp()) + 2 * DAY})
     early = await desk.refund(payment, ticket)
     assert early.status_code == 403
-    assert (await desk.record_of(early))["decision_detail"]["policy"]["matched_rules"] == [NOT_YET]
+    assert (await desk.record_of(early))["decision_detail"]["policy"]["matched_rules"] == [TEMPLATE + NOT_YET]
     desk.clock.advance(days=2)
     assert (await desk.refund(payment, ticket)).json()["status"] == "executed"
     payment, ticket = desk.ordinary()
@@ -294,7 +294,7 @@ async def test_a_person_looks_at_high_amounts_in_any_case(desk: Desk, approver: 
     payment, ticket = desk.ordinary(20_001)
     r = await desk.refund(payment, ticket, 20_001, idempotency_key="high")
     assert (r.status_code, codes(r)) == (202, ["policy_rule_approval", "evidence_confirmed"]), r.text
-    assert (await desk.record_of(r))["decision_detail"]["policy"]["matched_rules"] == [HIGH_AMOUNT]
+    assert (await desk.record_of(r))["decision_detail"]["policy"]["matched_rules"] == [TEMPLATE + HIGH_AMOUNT]
     approval = await desk.agree(approver, r)
     done = await desk.refund(payment, ticket, 20_001, idempotency_key="high", approval_id=approval)
     assert done.json()["status"] == "executed", done.text

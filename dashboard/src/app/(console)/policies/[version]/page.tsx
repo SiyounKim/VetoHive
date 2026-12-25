@@ -5,9 +5,11 @@ import { useParams, useRouter } from "next/navigation";
 import { useAuth } from "@/components/auth";
 import { DecisionBadge, StateBadge } from "@/components/badges";
 import { ConfirmDialog } from "@/components/dialog";
+import { ReplayCard } from "@/components/replay";
 import { JsonBlock } from "@/components/untrusted";
 import { Button, Card, Chips, ErrorBanner, Field, Input, Loading, Mono, Notice, PageHeader, Select, Textarea } from "@/components/ui";
-import { api, apiPath, ApiError } from "@/lib/api";
+import { ValidationDetails } from "@/components/validation";
+import { api, apiPath } from "@/lib/api";
 import { useApi } from "@/lib/use-api";
 import { fmtDateTime, humanize } from "@/lib/format";
 import { prettyJson } from "@/lib/text";
@@ -19,19 +21,6 @@ interface Simulation {
   obligations: Record<string, unknown>;
   matched_rules: string[];
   would_execute: boolean;
-}
-
-function ValidationDetails({ error }: { error: unknown }) {
-  if (!(error instanceof ApiError) || !Array.isArray(error.details)) return null;
-  return (
-    <ul className="mb-3 list-disc space-y-1 pl-5 text-xs text-ink">
-      {(error.details as { loc?: string[]; message?: string; type?: string }[]).map((d, i) => (
-        <li key={i}>
-          <Mono>{(d.loc ?? []).join(".") || "document"}</Mono> {d.message ?? d.type}
-        </li>
-      ))}
-    </ul>
-  );
 }
 
 function DraftEditor({ source, onCancel }: { source: PolicyVersion; onCancel: () => void }) {
@@ -289,6 +278,11 @@ export default function PolicyVersionPage() {
         </div>
         <div className="space-y-4">{can("policies:simulate") && <Simulator version={p.version} />}</div>
       </div>
+      {can("policies:simulate") && can("tool_calls:read") && (
+        <div className="mt-4">
+          <ReplayCard policy={{ version: p.version }} />
+        </div>
+      )}
       <ConfirmDialog
         open={confirm}
         title={`Activate policy v${p.version}?`}

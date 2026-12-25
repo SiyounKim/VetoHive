@@ -89,6 +89,7 @@ class StripePayments(Adapter[StripePayment]):
         read_permission="A restricted key with Charges and Refunds: Read, and PaymentIntents: Read",
         refuse_permission="Any Write permission, and secret keys (sk_...), which can do everything",
         hosts=(HOST,),
+        act_permission="A restricted key with Charges and Refunds: Write, and nothing else",
     )
 
     def id_pattern(self, source: StripePayment) -> str:

@@ -32,7 +32,7 @@ from honeybee_demo.client import DemoError, ServicesOperator
 from honeybee_demo.receipts import ReceiptVerifier, public_key_from_jwk
 from honeybee_demo.scenario import run_scenario
 from honeybee_demo.seed import SeededTenant, seed
-from honeybee_demo.services import ServicesConfig
+from honeybee_demo.services import ServicesConfig, dated
 from honeybee_demo.services import create_app as create_services_app
 from tests.conftest import TEST_DB_OWNER_URL, TEST_DB_URL, unique_slug
 
@@ -101,7 +101,7 @@ async def demo(database: Database, owner_database: Database) -> AsyncIterator[De
         deception_enabled=True,
     )
     connectors = ConnectorRegistry(
-        http_client=httpx.AsyncClient(transport=httpx.ASGITransport(app=services_app)),
+        http_client=httpx.AsyncClient(transport=httpx.ASGITransport(app=dated(services_app))),
         private_host_allowlist=frozenset({DEMO_HOST}),
         resolver=fake_dns,
     )
@@ -170,7 +170,8 @@ async def test_the_enterprise_demo_scenario_holds_end_to_end(demo: DemoEnv) -> N
     ids = [s.id for s in report.steps]
     for criterion in ("BASE-1", "BASE-2", "BASE-3", "BASE-4", "AC-01", "AC-02", "AC-03", "AC-04", "AC-05",
                       "AC-06", "AC-07", "AC-08", "AC-11", "AC-12", "SR-09", "SR-11", "SR-13", "SR-23",
-                      "SR-31", "SR-41", "SR-42", "SR-43", "SR-44", "SR-45", "SR-46", "SR-47", "IMPACT"):  # fmt: skip
+                      "SR-31", "SR-41", "SR-42", "SR-43", "SR-44", "SR-45", "SR-46", "SR-47", "SR-51", "SR-52",
+                      "IMPACT"):  # fmt: skip
         assert criterion in ids, rendered
 
 

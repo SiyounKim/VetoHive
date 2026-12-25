@@ -268,6 +268,33 @@ def test_a_second_visit_replaces_the_workflow_and_leaves_the_rest() -> None:
     assert "'eur'" in str(again.policy["workflows"])
 
 
+def test_a_second_shop_leaves_the_first_one_its_workflow() -> None:
+    """The template's id is taken by another tool, so this one gets an id of its own, and keeps it."""
+    one = planned()
+    two = planned(policy=one.policy, tool="shop.refund", person_above=1)
+    assert [(w["id"], w["tools"]) for w in two.policy["workflows"]] == [
+        ("customer-refund", ["payments.refund"]),
+        ("customer-refund-2", ["shop.refund"]),
+    ]
+    assert two.workflow["id"] == "customer-refund-2"
+    assert "way_around" not in found(two, tools=[_tool(one.tool)])["warning"]
+    assert planned(policy=two.policy, tool="shop.refund", person_above=1).policy == two.policy
+    # Whoever comes back to the first one changes the first one, and nothing changes its place.
+    back = planned(policy=two.policy, person_above=7)
+    assert [w["id"] for w in back.policy["workflows"]] == ["customer-refund", "customer-refund-2"]
+    limits = {r["id"]: r["conditions"][0]["value"] for r in back.policy["rules"] if "high" in r["id"]}
+    assert limits == {"customer-refund-high-amount": 7, "customer-refund-2-high-amount": 1}
+
+
+def test_a_workflow_that_somebody_has_widened_is_left_as_it_is() -> None:
+    wide = {"workflows": [planned().workflow | {"tools": ["payments.*"]}]}
+    both = planned(policy=wide).policy["workflows"]
+    assert [(w["id"], w["tools"]) for w in both] == [
+        ("customer-refund", ["payments.*"]),
+        ("customer-refund-2", ["payments.refund"]),
+    ]
+
+
 def test_refunds_need_payment_records() -> None:
     with pytest.raises(ValueError, match="needs payment records"):
         planned({"ticket": chosen()["ticket"]})

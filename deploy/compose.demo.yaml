@@ -48,6 +48,13 @@ services:
       # The demo's scripted SOC analyst signs in over plain HTTP inside the Compose network; an
       # HTTP client does not send a Secure cookie there. (Browsers on loopback still work.)
       HONEYBEE_COOKIE_SECURE: "false"
+      # The web shop's payment provider and support desk are stand-ins that demo-services shows. Real
+      # ones are on the internet, where the admin API can ask them for an integration's check; for the
+      # stand-ins it needs the resources network, which it is not on in compose.yaml.
+      HONEYBEE_CONNECTOR_PRIVATE_HOSTS: '["demo-services"]'
+      HONEYBEE_OUTBOUND_CA_FILE: /run/secrets/tls_ca.crt
+    secrets: [tls_ca.crt]
+    networks: [resources]
 
   demo-services:  # the protected resources: a CRM, documents, email, payments, agent memory
     <<: *demo

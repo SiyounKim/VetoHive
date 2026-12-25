@@ -25,7 +25,8 @@
 #   admin           dashboard -> api-admin
 #   data            api-gateway, api-admin, migrate, ops -> postgres, valkey
 #   telemetry       prometheus -> /metrics of both APIs; both APIs -> the trace backend
-#   egress          api-gateway, api-admin -> the internet (LLM providers, webhooks); publishes the gateway
+#   egress          api-gateway, api-admin -> the internet (LLM providers, webhooks, companies that hold a
+#                   customer's records); publishes the gateway
 #   dashboard-edge  publishes the dashboard
 
 name: honeybee
@@ -188,6 +189,8 @@ services:
     command: ["serve", "--surface", "admin", "--host", "0.0.0.0", "--port", "8000"]
     environment:
       <<: *honeybee-env
+      # The same as the gateway's: an integration may name a private host only if the operator allows it.
+      HONEYBEE_CONNECTOR_PRIVATE_HOSTS: ${HONEYBEE_CONNECTOR_PRIVATE_HOSTS:-}
     secrets:
       - database_url
       - redis_url

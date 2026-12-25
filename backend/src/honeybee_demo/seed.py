@@ -3,8 +3,9 @@
 The seed does what a customer's administrator would do in the dashboard. It creates a SOC
 analyst and a second approver, registers the demo services as tools (the gateway holds their credential as a
 connector secret, agents never see it), publishes and activates a policy, creates four agents
-with API keys, issues the delegation secret and, when the deception module is on, plants a
-decoy document and a decoy tool.
+with API keys, sets up the refunds of the web shop on the records of its payment provider and support
+desk, issues the delegation secret and, when the deception module is on, plants a decoy document and a
+decoy tool.
 
 The tenant itself is provisioned with ``honeybee create-tenant``. Seeding is a one-time step:
 a tenant that already has the demo agents is refused, so a second run cannot silently mix two
@@ -19,6 +20,7 @@ from typing import Any
 
 import httpx
 
+from honeybee_demo import shop
 from honeybee_demo.client import AdminSession, DemoError, ServicesOperator
 
 # The *name* of the connector secret holding the services' credential (the value never leaves Honeybee).
@@ -555,10 +557,10 @@ async def seed(
     await admin.ok("PUT", f"/v1/admin/connector-secrets/{SERVICES_SECRET}", {"value": services_token})
     await _register_tools(admin, services_url)
 
+    policy = demo_policy(llm_model, profile)
+    policy["agent_roles"]["finance"]["capabilities"].append({"tools": [shop.TOOL]})
     version = await admin.ok(
-        "POST",
-        "/v1/admin/policies",
-        {"document": demo_policy(llm_model, profile), "comment": f"demo seed ({profile})"},
+        "POST", "/v1/admin/policies", {"document": policy, "comment": f"demo seed ({profile})"}
     )
     await admin.ok("POST", f"/v1/admin/policies/{version['version']}/activate")
 
@@ -574,6 +576,7 @@ async def seed(
             admin, "assistant-bot", "LLM assistant", ["assistant"], LLM_AGENT_SCOPES,
             daily_token_budget=assistant_daily_tokens,
         )  # fmt: skip
+    await shop.connect(admin, services_url, tenant)
     delegation = await admin.ok("POST", "/v1/admin/tenant/delegation-secret")
 
     seeded = SeededTenant(

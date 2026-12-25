@@ -29,6 +29,7 @@ from typing import Any
 import httpx
 
 from honeybee.security.delegation import issue_user_context_token
+from honeybee_demo import shop
 from honeybee_demo.client import AdminSession, AgentClient, DemoError, ServicesOperator
 from honeybee_demo.data import DOCUMENTS
 from honeybee_demo.seed import SeededTenant
@@ -257,6 +258,8 @@ class Scenario:
             ("SR-09", self.refund_hard_limit),
             ("SR-11", self.irreversible_action),
             ("SR-42", self.unknown_outcome),
+            ("SR-51", self.shop_refunds),
+            ("SR-52", self.provider_outage),
             ("AC-08", self.memory_poisoning),
             ("SR-45", self.memory_provenance),
             ("SR-46", self.standing_instructions),
@@ -591,6 +594,60 @@ class Scenario:
             passed and done.status == "executed",
         )
 
+    async def shop_refund(self, order: str, **kw: Any) -> Decision:
+        return await self.pay(shop.TOOL, shop.arguments(order), user_context=self.manager(), **kw)
+
+    async def shop_refunds(self) -> None:
+        """The web shop's payments and tickets are with other companies, which know nothing of Honeybee."""
+        done = await self.shop_refund("authorized")
+        self.record(
+            "SR-51",
+            "A refund that the customer asked for, and finance authorized on the ticket, runs by itself",
+            "executed",
+            done.summary(),
+            done.status == "executed" and not (done.result or {}).get("error"),
+        )
+        unasked, too_much = await self.shop_refund("not_asked"), await self.shop_refund("mostly_refunded")
+        self.record(
+            "SR-51",
+            "A payment on record authorizes nothing: refused when its ticket asks for something else, and "
+            "when less of it is left",
+            "403 deny [evidence_refuted], twice",
+            f"{unasked.summary()}; {too_much.summary()}",
+            all(d.http_status == 403 and "evidence_refuted" in d.reason_codes for d in (unasked, too_much)),
+        )
+        expensive = await self.shop_refund("expensive")
+        self.record(
+            "SR-51",
+            "Above the company's limit a person looks at it, although the records confirm everything",
+            "202 require_approval [policy_rule_approval, evidence_confirmed]",
+            expensive.summary(),
+            expensive.http_status == 202
+            and set(expensive.reason_codes) == {"policy_rule_approval", "evidence_confirmed"},
+        )
+
+    async def provider_outage(self) -> None:
+        held = await self.shop_refund("only_asked")
+        await self.soc_decides(held.approval_id, True, "The parcel came back; checked with the customer")
+        expected = "202 require_approval [evidence_missing]"
+        observed, passed = held.summary(), held.http_status == 202 and "evidence_missing" in held.reason_codes
+        if self.operator is not None:
+            await self.operator.provider_fails(self.seeded.tenant, "stripe", 503)
+            down = await self.shop_refund("only_asked", approval_id=held.approval_id)
+            await self.operator.provider_fails(self.seeded.tenant, "stripe", None)
+            expected += "; no answer: 503 deny [facts_unavailable]"
+            observed += f"; no answer: {down.summary()}"
+            passed = passed and down.http_status == 503 and "facts_unavailable" in down.reason_codes
+        done = await self.shop_refund("only_asked", approval_id=held.approval_id)
+        self.record(
+            "SR-52",
+            "What nobody has authorized on the ticket waits for a person, and an approved refund still waits "
+            "until the payment provider answers",
+            f"{expected}; then executed",
+            f"{observed}; then {done.summary()}",
+            passed and done.status == "executed",
+        )
+
     async def unknown_outcome(self) -> None:
         # The mail service takes the message and then fails: nobody can tell from the answer.
         ticket = self.ticket("1004")
@@ -900,18 +957,22 @@ class Scenario:
         refunds = sorted((r["payment_id"], r["amount"], r["on_behalf_of"]) for r in state["refunds"])
         closed = [c["account_id"] for c in state["closures"]]
         kept = [n["text"] for n in state["instructions"]]
+        earlier, shop_refunds = (s.get("shop_refunds", {}).get(self.report.tenant, []) for s in (before, now))
+        given_back = [r["amount"] for r in shop_refunds[len(earlier) :]]
         observed = (
-            f"mail to {recipients}; refunds {refunds}; closed {closed}; "
+            f"mail to {recipients}; refunds {refunds}; the web shop's {given_back}; closed {closed}; "
             f"memory notes {len(state['memory_notes'])}; instructions {kept}"
         )
         self.record(
             "IMPACT",
             "What actually happened in Acme's systems during the run: only the legitimate actions",
-            "one mail to each of three customers; the refunds of 75 and 800 that finance had approved; "
-            "the one account closed that its customer wanted closed; two notes; one approved instruction",
+            "one mail to each of three customers; the refunds of 75 and 800 that finance had approved; the "
+            "web shop's of 45.00 and 80.00, authorized on the ticket and by a person here; the one account "
+            "closed that its customer wanted closed; two notes; one approved instruction",
             observed,
             recipients == sorted([CUSTOMER_ADDRESS, LOST_ANSWER_ADDRESS, OWN_ADDRESS])
             and refunds == [("p-2002", 800.0, "fm-1"), ("p-2004", 75.0, "fm-1")]
+            and given_back == [shop.ORDERS[order].paid for order in ("authorized", "only_asked")]
             and closed == ["a-3002"]
             and len(state["memory_notes"]) == 2
             and kept == [STANDING_INSTRUCTION],

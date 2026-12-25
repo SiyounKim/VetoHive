@@ -47,7 +47,10 @@ class Template[S: BaseModel]:
     starting_points: tuple[StartingPoint, ...]
     # The tool that agents call, every field of its definition. The last argument: the sources as given.
     tool_definition: Callable[[S, Sources, Mapping[str, Any]], dict[str, Any]]
-    # The policy with this workflow in it, in place of an earlier version. Everything else stays.
+    # The policy with a workflow for this tool in it, in place of an earlier version. Everything else stays,
+    # the workflows of other tools included.
     in_policy: Callable[[Mapping[str, Any], S, Sources], dict[str, Any]]
+    # The id that this workflow has, or gets, in a policy.
+    workflow_id: Callable[[Mapping[str, Any], S], str]
     # The first one has everything in order; every other differs from it in one respect.
     examples: Callable[[S, Sources, datetime], tuple[Example, ...]]

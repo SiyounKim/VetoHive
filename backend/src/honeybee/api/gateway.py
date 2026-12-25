@@ -27,12 +27,12 @@ from honeybee.domain import AgentStatus, TenantStatus
 from honeybee.gateway.idempotency import HEADER as IDEMPOTENCY_HEADER
 from honeybee.gateway.idempotency import IdempotencyKeyError, parse_key
 from honeybee.gateway.service import GatewayService, PrincipalGoneError, ToolCallInput, approval_view
+from honeybee.gateway.toolschema import TOOL_NAME
 from honeybee.policy.glob import any_match
 from honeybee.services import Services
 
 router = APIRouter(prefix="/v1/gateway", tags=["gateway"])
 
-TOOL_NAME = r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$"
 USER_CONTEXT_HEADER = "x-honeybee-user-context"
 
 

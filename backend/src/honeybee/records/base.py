@@ -140,16 +140,21 @@ class About:
     read_permission: str  # all that the credential needs
     refuse_permission: str  # what it must not have
     hosts: tuple[str, ...] = ()  # the provider's own; none: the company names its own system
+    act_permission: str | None = None  # of the other credential, that a tool makes a change with there
+
+
+ARGUMENT_NAME = r"^[a-z_][a-z0-9_]{0,63}$"
+CREDENTIAL_NAME = r"^[a-z0-9][a-z0-9_.-]{0,62}$"
 
 
 def _argument(v: str) -> str:
-    if not re.fullmatch(r"[a-z_][a-z0-9_]{0,63}", v):
+    if not re.fullmatch(ARGUMENT_NAME, v):
         raise ValueError("must be the name of an argument of the tool")
     return v
 
 
 def _secret(v: str) -> str:
-    if not re.fullmatch(r"[a-z0-9][a-z0-9_.-]{0,62}", v):
+    if not re.fullmatch(CREDENTIAL_NAME, v):
         raise ValueError("must be the name of a connector secret, never the secret itself")
     return v
 
@@ -160,8 +165,9 @@ def _label(v: str) -> str:
     return v
 
 
-ArgumentName = Annotated[str, AfterValidator(_argument)]
-SecretName = Annotated[str, AfterValidator(_secret)]
+# The schema says the pattern too, so that a form can stop a key that was pasted instead of its name.
+ArgumentName = Annotated[str, AfterValidator(_argument), Field(json_schema_extra={"pattern": ARGUMENT_NAME})]
+SecretName = Annotated[str, AfterValidator(_secret), Field(json_schema_extra={"pattern": CREDENTIAL_NAME})]
 Label = Annotated[str, Field(min_length=1, max_length=200), AfterValidator(_label)]
 Labels = Annotated[list[Label], Field(min_length=1, max_length=20)]
 

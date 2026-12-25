@@ -36,6 +36,7 @@ const NAV: { section: string; items: NavItem[] }[] = [
     items: [
       { href: "/agents", label: "Agents", icon: Icon.agents, permission: "agents:read" },
       { href: "/policies", label: "Policies", icon: Icon.policies, permission: "policies:read" },
+      { href: "/integrations", label: "Integrations", icon: Icon.integrations, permission: "tools:read" },
       { href: "/audit", label: "Audit log", icon: Icon.audit, permission: "audit:read" },
     ],
   },

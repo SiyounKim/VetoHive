@@ -2,6 +2,8 @@
 // API exactly. Every string that originates from an agent, a tool, a document or an end user is
 // typed `string` like any other: the rendering layer treats them as untrusted text.
 
+import type { EvidenceReport, Source } from "./integrations";
+
 export type Severity = "info" | "low" | "medium" | "high" | "critical";
 export const SEVERITIES: readonly Severity[] = ["info", "low", "medium", "high", "critical"];
 
@@ -205,6 +207,9 @@ export interface Approval {
   /** What the customer's own records say about the operation, by the names the tool gives them; {} without records. */
   facts: Record<string, unknown>;
   facts_sha256: string | null;
+  /** What the records say to each question of the workflow, and which system each came from; empty without one. */
+  evidence: EvidenceReport[];
+  sources: Record<string, Source>;
   /** How many different people have to approve, and what each has decided so far. */
   approvers_required: number;
   decisions: ApproverDecision[];

@@ -39,7 +39,7 @@ TEMPLATES: dict[str, Template[Any]] = {template.id: template for template in (RE
 WITHOUT_DECIMALS = frozenset(
     {"bif", "clp", "djf", "gnf", "jpy", "kmf", "krw", "pyg", "rwf", "vnd", "vuv", "xaf", "xof", "xpf"}
 )
-PROBLEM, WARNING, NOTE = "problem", "warning", "note"
+PROBLEM, WARNING, NOTE = LEVELS = ("problem", "warning", "note")  # what a person reads first, first
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,7 +88,8 @@ def plan(
         raise ValueError(f"{template.title} needs {', '.join(missing)} records")
     tool = template.tool_definition(settings, sources, records)
     document = template.in_policy(policy, settings, sources)
-    workflow = next(w for w in document["workflows"] if w["id"] == template.id)
+    own = template.workflow_id(policy, settings)
+    workflow = next(w for w in document["workflows"] if w["id"] == own)
     return Plan(template, settings, sources, tool, document, workflow)
 
 
@@ -170,6 +171,30 @@ def credentials(found: Plan) -> list[Use]:
     if isinstance(secret, str):
         used.append(Use(secret, _host_of(connector)))
     return used
+
+
+def credentials_view(found: Plan, stored: Mapping[str, Credential]) -> list[dict[str, Any]]:
+    """For a person who has to store them: each with its host, and with what it has to be able to do."""
+    return [
+        {
+            "name": use.name,
+            "host": use.host,
+            "reads": use.kind.value if use.kind is not None else None,  # None: it makes the change
+            "permission": _permission(found, use),
+            "stored": use.name in stored,
+            "hosts": list(stored[use.name].hosts) if use.name in stored else [],
+        }
+        for use in credentials(found)
+    ]
+
+
+def _permission(found: Plan, use: Use) -> str:
+    if use.kind is not None:
+        return found.sources[use.kind].adapter.about.read_permission
+    there = [s.adapter for s in found.sources.values() if s.host == use.host]
+    there += [a for a in ADAPTERS.values() if use.host in a.about.hosts]
+    known = (a.about.act_permission for a in there)
+    return next((text for text in known if text), "What this operation takes, and nothing else")
 
 
 def not_bound(uses: Iterable[Use], stored: Mapping[str, Credential]) -> list[Use]:
@@ -254,7 +279,7 @@ def _about_tools(found: Plan, tools: Sequence[Tool]) -> Iterable[Finding]:
         yield Finding(
             NOTE,
             "decides_only",
-            "VetoHive only decides. Whatever makes the refund has to check the receipt that it gets",
+            "The gateway only decides. Whatever makes the refund has to check the receipt that it gets",
         )
 
 
@@ -307,7 +332,7 @@ def _about_sources(found: Plan) -> Iterable[Finding]:
         yield Finding(
             NOTE,
             "permissions_unseen",
-            f"{about.title}: VetoHive cannot see what the credential may do. It needs: "
+            f"{about.title}: the gateway cannot see what the credential may do. It needs: "
             f"{about.read_permission}. It must not have: {about.refuse_permission}",
         )
         if getattr(source, "mode", None) == "live":

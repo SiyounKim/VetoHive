@@ -31,7 +31,7 @@ each is answered on its own:
 | Is enough of the payment left? | The provider says so, all earlier refunds counted | Refused |
 
 A refund with six confirmed answers is made at once, up to the limit that you set. Above it a person
-decides in VetoHive in any case. If a system does not answer, nothing is refunded, and the agent can
+decides in the console in any case. If a system does not answer, nothing is refunded, and the agent can
 try again.
 
 What you get from each further system:
@@ -112,7 +112,7 @@ exporting them is up to you.
   somebody changes the address of a tool. A ready-made workflow takes no credential without a host.
 - **Never the key that can do everything.** Stripe's secret keys (`sk_…`) are refused at every use, for
   reading and for refunds. Use restricted keys (`rk_…`).
-- **VetoHive cannot see what a restricted key may do.** The provider does not say. Set its permissions as
+- **The gateway cannot see what a restricted key may do.** The provider does not say. Set its permissions as
   below, and look at them again when you rotate it.
 
 | For | Permissions | Must not have |
@@ -154,7 +154,7 @@ found again.
 - Stripe's answer lists at most a first page of refunds. If there are more, what is left of an approval is
   unknown, and a person decides.
 - **An accepted refund is not a completed one.** Stripe can take it as `pending` and fail it later, for
-  example when your balance is too low. VetoHive records that Stripe has accepted it.
+  example when your balance is too low. The gateway records that Stripe has accepted it.
 
 ### Intercom (`intercom`, support tickets)
 

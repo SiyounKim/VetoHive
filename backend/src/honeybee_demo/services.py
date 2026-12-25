@@ -11,6 +11,10 @@ from an agent, so they say whether anybody wants what an agent is about to do. T
 compares the record that Honeybee decided on with its own once more, in the transaction that has the
 effect.
 
+The web shop's payments and tickets are with other companies: ``/shops/*`` shows stand-ins for those
+(:mod:`honeybee_demo.shop`). They know nothing of receipts, as the real ones do not, and accept whoever
+has the right key; only the gateway has one.
+
 The payment service performs an operation once per idempotency key and can say later what it has
 performed (:mod:`honeybee_demo.ledger`). The e-mail and memory services are the other kind: they
 ignore the key and keep no record that the gateway could ask for. The memory service keeps the label
@@ -24,18 +28,22 @@ requests on record, inspecting state) and is never registered as a tool.
 from __future__ import annotations
 
 import hmac
+import time
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any, Literal, cast
+from email.utils import formatdate
+from typing import Annotated, Any, Literal, cast
 
 from fastapi import Depends, FastAPI, Path, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from honeybee_demo.data import initial_state
 from honeybee_demo.ledger import KeyReusedError, Ledger
+from honeybee_demo.providers import Fault, Providers
 from honeybee_demo.receipts import (
     IncomingRequest,
     PendingReceipt,
@@ -43,9 +51,11 @@ from honeybee_demo.receipts import (
     ReceiptVerifier,
     VerifiedReceipt,
 )
+from honeybee_demo.shop import open_shop
 
 EMAIL_PATTERN = r"^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,24}$"
 FAILS_AFTER_SENDING = "fails-after-sending@"  # the address for which the mail service loses its answer
+MAX_SHOPS = 100  # each demo tenant has one, which opens when somebody first asks for it
 
 
 @dataclass(frozen=True)
@@ -61,6 +71,8 @@ class ServicesConfig:
     facts_required: frozenset[str] = frozenset({"payments.refund", "payments.delete_account"})
 
 
+ShopName = Annotated[str, Path(pattern=r"^[a-z0-9][a-z0-9-]{0,62}$")]
+Provider = Literal["stripe", "intercom"]
 Effect = Callable[[], tuple[dict[str, Any], dict[str, Any]]]  # what is done, and the answer about it
 
 
@@ -98,6 +110,10 @@ class RefundRequestBody(_Body):
 
 class ClosureRequestBody(_Body):
     status: Literal["requested", "confirmed", "withdrawn"] = "requested"
+
+
+class FaultBody(_Body):
+    status: int | None = Field(ge=400, le=599)  # None: the provider works again
 
 
 class DocumentBody(_Body):
@@ -198,6 +214,22 @@ def _now() -> str:
     return datetime.now(UTC).isoformat()
 
 
+def dated(app: ASGIApp) -> ASGIApp:
+    """For whoever calls the app without a server. A server says in every answer when it was made, and
+    the gateway takes no record of another company from an answer that does not."""
+
+    async def with_date(scope: Scope, receive: Receive, send: Send) -> None:
+        async def add_date(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                date = (b"date", formatdate(usegmt=True).encode())
+                message = {**message, "headers": [*message.get("headers", ()), date]}
+            await send(message)
+
+        await app(scope, receive, add_date)
+
+    return with_date
+
+
 def create_app(config: ServicesConfig) -> FastAPI:
     if len(config.service_token) < 16 or len(config.admin_token) < 16:
         raise ValueError("service and admin tokens must be at least 16 characters")
@@ -209,6 +241,7 @@ def create_app(config: ServicesConfig) -> FastAPI:
     )
     app.state.config = config
     app.state.store = _state_from(config.ledger)
+    app.state.shops = {}
 
     @app.exception_handler(ServiceError)
     async def _service_error(_: Request, exc: ServiceError) -> JSONResponse:
@@ -460,7 +493,34 @@ def create_app(config: ServicesConfig) -> FastAPI:
     ) -> dict[str, Any]:
         return recall(request, pending.confirm(arguments={}, resource=None), "instructions")
 
+    # ------------------------------------------------------------------ the web shop's providers
+    def shop_of(request: Request, name: str) -> Providers:
+        shops: dict[str, Providers] = request.app.state.shops
+        if name not in shops:
+            if len(shops) >= MAX_SHOPS:
+                raise ServiceError(503, "too_many_shops", "Restart the demo services to begin again")
+            shops[name] = open_shop(time.time)
+        return shops[name]
+
+    @app.api_route("/shops/{shop}/{provider}/{path:path}", methods=["GET", "POST", "PUT"])
+    async def provider_api(request: Request, shop: ShopName, provider: Provider, path: str) -> JSONResponse:
+        params, body = request.query_params.multi_items(), await request.body()
+        reply = shop_of(request, shop).handle(
+            provider, request.method, f"/{path}", params, request.headers, body
+        )
+        if reply is None:
+            raise ServiceError(504, "no_answer", "The provider does not answer")
+        return JSONResponse(reply.body, status_code=reply.status, headers=dict(reply.headers))
+
     # ------------------------------------------------------------------ demo operator
+    @app.put("/admin/shops/{shop}/{provider}", dependencies=[Depends(_operator)])
+    async def provider_fault(
+        request: Request, body: FaultBody, shop: ShopName, provider: Provider
+    ) -> dict[str, int | None]:
+        """Lets a provider of the web shop fail, and work again."""
+        getattr(shop_of(request, shop), provider).fault = Fault(status=body.status)
+        return {"status": body.status}
+
     @app.put("/admin/documents/{doc_id}", dependencies=[Depends(_operator)])
     async def plant_document(
         request: Request, body: DocumentBody, doc_id: str = Path(pattern=r"^[a-z0-9-]{1,64}$")
@@ -508,12 +568,21 @@ def create_app(config: ServicesConfig) -> FastAPI:
             "closures": s["closures"],
             "deleted_accounts": sorted(a for a, v in s["accounts"].items() if v["status"] == "deleted"),
             "documents": sorted(s["documents"]),
+            "shop_refunds": {  # that the gateway has asked for; staff make theirs at the provider
+                name: [
+                    {"payment_id": r["payment_intent"], "amount": r["amount"]}
+                    for r in shop.stripe.refunds
+                    if "honeybee_call" in r["metadata"]
+                ]
+                for name, shop in request.app.state.shops.items()
+            },
         }
 
     @app.post("/admin/reset", dependencies=[Depends(_operator)])
     async def reset(request: Request) -> dict[str, str]:
         request.app.state.config.ledger.clear()
         request.app.state.store = initial_state()
+        request.app.state.shops = {}
         return {"status": "reset"}
 
     return app

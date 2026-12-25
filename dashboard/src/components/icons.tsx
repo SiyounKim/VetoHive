@@ -98,6 +98,11 @@ export const Icon = {
       <path d="M8 1.5 13.5 3.5v4c0 3.5-2.5 5.8-5.5 7-3-1.2-5.5-3.5-5.5-7v-4z" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
     </Svg>
   ),
+  integrations: (
+    <Svg>
+      <path d="M5.5 1.5v3M10.5 1.5v3M3.5 4.5h9v3a4.5 4.5 0 0 1-9 0zM8 12v2.5" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+    </Svg>
+  ),
   audit: (
     <Svg>
       <path d="M3.5 1.5h6l3 3v10h-9z M5.5 7.5h5M5.5 10h5M5.5 12.5h3" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />

@@ -29,13 +29,14 @@ from fastapi.responses import JSONResponse
 
 from honeybee.api.deps import agent_scope, client_ip, get_services
 from honeybee.api.errors import ApiError
-from honeybee.api.gateway import TOOL_NAME, USER_CONTEXT_HEADER, read_body_limited, visible_tools
+from honeybee.api.gateway import USER_CONTEXT_HEADER, read_body_limited, visible_tools
 from honeybee.auth.agents import AgentPrincipal
 from honeybee.canonical import CanonicalizationError, parse_json_strict
 from honeybee.gateway.idempotency import MCP_KEY_REQUIRED as KEY_REQUIRED_META
 from honeybee.gateway.idempotency import MCP_META as IDEMPOTENCY_META
 from honeybee.gateway.idempotency import IdempotencyKeyError, parse_key
 from honeybee.gateway.service import GatewayService, PrincipalGoneError, ToolCallInput
+from honeybee.gateway.toolschema import TOOL_NAME
 from honeybee.services import Services
 
 router = APIRouter(prefix="/v1", tags=["mcp"])

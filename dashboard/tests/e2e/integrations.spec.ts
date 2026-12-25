@@ -1,0 +1,126 @@
+import type { Locator, Page } from "@playwright/test";
+import { requestShopRefundApproval, SHOP_ORDER } from "./agent";
+import { E2E, NOT_CONFIGURED } from "./env";
+import { expect, expectAccessible, settled, test } from "./fixtures";
+
+test.skip(!E2E.configured, NOT_CONFIGURED);
+
+// The demo's web shop: the seed has set up its refunds, and the scenario has made some. Its payment provider
+// and its support desk are stand-ins with synthetic records.
+const TOOL = "shop.refund";
+const APPROVER = "991268011";
+const QUESTIONS = 6;
+
+function step(page: Page, title: RegExp): Locator {
+  return page.locator("section").filter({ has: page.getByRole("heading", { level: 2, name: title }) });
+}
+
+test("the list says what a tool is decided on, and switching it off takes a confirmation", async ({ page }) => {
+  await page.goto("/integrations");
+  await settled(page, "Integrations");
+  const card = step(page, new RegExp(`^${TOOL}$`));
+  await expect(card.getByRole("row", { name: /^Payment.*Stripe.*stored for this host only/ })).toBeVisible();
+  await expect(card.getByRole("row", { name: /^Ticket.*Intercom.*stored for this host only/ })).toBeVisible();
+  for (const [button, after] of [["Switch off", "Switched off"], ["Switch on", "Switched on"]] as const) {
+    await card.getByRole("button", { name: `${button}…` }).click();
+    const dialog = page.getByRole("dialog", { name: new RegExp(`^Switch ${TOOL} `) });
+    await dialog.getByRole("button", { name: button, exact: true }).click();
+    await expect(page.getByRole("status").filter({ hasText: `${TOOL} is ${after.toLowerCase()}.` })).toBeVisible();
+    await expect(card.getByText(after, { exact: true })).toBeVisible();
+  }
+});
+
+test("customer refunds are set up on a company's own records, tried out and saved as a draft", async ({ page }) => {
+  const shop = (await (await page.request.get(`/v1/admin/tools/${TOOL}`)).json()) as {
+    facts: { records: Record<string, { base_url: string }> };
+  };
+  await page.goto("/integrations/customer-refund");
+  await settled(page, "Set up customer refunds");
+  await page.getByRole("radio", { name: /your approvals on them/ }).check();
+  const payment = page.getByRole("group", { name: "Payment records" });
+  const ticket = page.getByRole("group", { name: "Ticket records" });
+  const rules = page.getByRole("group", { name: "Your rules" });
+  const preview = page.getByRole("button", { name: "Preview" });
+  const result = page.getByRole("heading", { level: 2, name: /What it comes to/ });
+
+  await preview.click(); // nobody's approval counts yet: the form asks for a name, and nothing is sent
+  await expect(ticket.getByLabel("Teammates whose approval counts")).toBeFocused();
+  await ticket.getByLabel("Teammates whose approval counts").fill(APPROVER);
+  await payment.getByLabel("Name of the credential").fill("rk_test_Pasted0Key"); // the key in place of its name
+  await preview.click();
+  await expect(payment.getByLabel("Name of the credential")).toBeFocused();
+  await expect(result).toHaveCount(0);
+
+  await payment.getByLabel("Name of the credential").fill("shop-payments-read");
+  await payment.getByText(/^More settings/).click();
+  await payment.getByLabel("Address").fill(shop.facts.records.payment!.base_url);
+  await ticket.getByLabel("Name of the credential").fill("shop-tickets-read");
+  await ticket.getByText(/^More settings/).last().click();
+  await ticket.getByLabel("Address").fill(shop.facts.records.ticket!.base_url);
+  await rules.getByLabel("Name of the credential").fill("shop-refunds");
+  await rules.getByText(/^More settings/).last().click();
+  const tool = `shop.refund_${Date.now().toString(36)}`;
+  await rules.getByLabel("Name of the tool").fill(tool);
+  await preview.click();
+
+  await expect(result).toBeVisible();
+  const answers = page.getByRole("table", { name: "Who answers each question" });
+  await expect(answers.getByText("Your records")).toHaveCount(QUESTIONS);
+  const examples = page.getByRole("table", { name: "What the policy decides on examples" });
+  await expect(examples.getByRole("row", { name: /^Everything in order/ })).toContainText("Allowed");
+  await expect(examples.getByRole("row", { name: /^An amount above your limit/ })).toContainText("Needs approval");
+  await expect(examples.getByRole("row", { name: /^No such payment/ })).toContainText("Denied");
+  await expect(step(page, /Credentials/).getByText("Stored", { exact: true })).toHaveCount(3);
+
+  const check = step(page, /one real case/);
+  for (const [name, value] of Object.entries(SHOP_ORDER)) await check.getByLabel(name, { exact: true }).fill(String(value));
+  await check.getByRole("button", { name: "Read the records" }).click();
+  await expect(check.getByText("Needs approval")).toBeVisible();
+  await expect(check.getByText("Confirmed", { exact: true })).toHaveCount(QUESTIONS);
+  // The console words the questions as the workflow's catalogue does.
+  const titles = await answers.locator("tbody td:first-child").allTextContents();
+  expect(titles).toHaveLength(QUESTIONS);
+  for (const title of titles) await expect(check).toContainText(title);
+
+  const past = step(page, /past work/);
+  const facts = {
+    payment: { found: true, id: "pi_a", status: "paid", currency: "usd", customer: "c-1", disputed: false, created_at: 1_793_000_000, captured_amount: 4500, refunded_amount: 0, remaining_amount: 4500 },
+    ticket: { found: true, id: "1", status: "open", request: "refund", payment: "pi_a", customer: "c-1", approval: "approved", approved_amount: 4500, currency: "usd", open_amount: 4500, valid_from: 1_793_100_000, valid_until: 1_793_700_000 },
+  };
+  const made = { id: "case-1", at: new Date(1_793_200_000_000).toISOString(), arguments: { payment_id: "pi_a", ticket_id: "1", amount: 4500 }, facts, outcome: "approved" };
+  const refused = { ...made, id: "case-2", facts: { ...facts, payment: { found: false } }, outcome: "refused" };
+  await past.getByLabel("File with cases").setInputFiles({
+    name: "cases.jsonl",
+    mimeType: "application/json",
+    buffer: Buffer.from([made, refused].map((c) => JSON.stringify(c)).join("\n")),
+  });
+  await expect(past.getByText("2 cases in cases.jsonl")).toBeVisible();
+  await past.getByRole("button", { name: "Replay" }).click();
+  await expect(past.getByRole("status")).toContainText("Of 2: 1 would run by themselves, 0 would wait for a person, 1 would be refused.");
+  await expectAccessible(page, "the set-up of customer refunds");
+
+  await page.getByRole("button", { name: "Save the tool and a policy draft" }).click();
+  await expect(step(page, /Save it/)).toContainText(`The tool ${tool} is saved, switched off, and the policy as draft v`);
+  await page.getByRole("link", { name: /^policy v\d+/ }).click();
+  await settled(page, /^Policy v\d+/);
+  const replay = step(page, /^Replay past work/);
+  await replay.getByRole("radio", { name: "Calls on record" }).click();
+  await replay.getByLabel(/^Tool/).fill(TOOL);
+  await replay.getByRole("button", { name: "Replay" }).click();
+  await expect(replay.getByRole("table", { name: "What happened then, and what would happen now" })).toBeVisible();
+  await expect(replay.getByRole("status")).toContainText("Nothing was sent or changed.");
+  await expectAccessible(page, "a replay on the page of a policy");
+});
+
+test("an approval says what the records confirm and where they came from", async ({ page, request }) => {
+  const id = await requestShopRefundApproval(request);
+  await page.goto(`/approvals?id=${id}`);
+  await settled(page, "Approvals");
+  const card = page.getByRole("article", { name: TOOL });
+  await expect(card.getByText("Confirmed", { exact: true })).toHaveCount(QUESTIONS);
+  await expect(card).toContainText("Did the customer who paid ask for this refund?");
+  await expect(card).toContainText("Intercom, 127.0.0.1");
+  await expect(card).toContainText("remaining_amount950.00 USD (95000)");
+  await expect(card).toContainText("A person looks at every refund above this amount");
+  await expectAccessible(page, "an approval with evidence");
+});

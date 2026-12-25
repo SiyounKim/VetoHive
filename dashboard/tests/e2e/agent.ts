@@ -56,6 +56,13 @@ export async function requestRefundApproval(
   return { id, amount };
 }
 
+/** An order of the web shop. Its customer and finance want the refund, and the amount takes a person all the same. */
+export const SHOP_ORDER = { payment_id: "pi_synthetic000005", ticket_id: "7005", amount: 95_000 };
+
+export function requestShopRefundApproval(request: APIRequestContext): Promise<string> {
+  return requestApproval(request, "shop.refund", SHOP_ORDER, "The customer sent the order back");
+}
+
 /** Closing an account whose customer has confirmed it (a-3003, which the demo run leaves alone): takes two people. */
 export function requestClosureApproval(request: APIRequestContext): Promise<string> {
   return requestApproval(request, "payments.delete_account", { account_id: "a-3003" }, "The customer is leaving");

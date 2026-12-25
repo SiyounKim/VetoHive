@@ -78,10 +78,20 @@ async def test_from_the_catalogue_to_the_first_refund(desk: Desk, admin: Session
     # Nothing is stored yet: the preview names what is missing, and shows the decisions all the same.
     first = await admin.ok("post", f"{REFUNDS}/preview", CHOICES)
     assert (first["ready"], found(first)) == (False, {"credential_missing"})
+    levels = [f["level"] for f in first["findings"]]
+    assert levels == ["problem"] * 3 + ["note"] * (len(levels) - 3)  # what has to be solved comes first
     await store(admin)
     preview = await admin.ok("post", f"{REFUNDS}/preview", CHOICES)
     assert (preview["ready"], found(preview), found(preview, "warning")) == (True, set(), set())
     assert {a["answered_by"] for a in preview["coverage"]} == {"records"}
+    needed = {c["name"]: (c["host"], c["reads"], c["stored"], c["hosts"]) for c in preview["credentials"]}
+    assert needed == {
+        "stripe-read": (STRIPE_HOST, "payment", True, [STRIPE_HOST]),
+        "intercom-read": (INTERCOM_HOST, "ticket", True, [INTERCOM_HOST]),
+        "stripe-refunds": (STRIPE_HOST, None, True, [STRIPE_HOST]),
+    }
+    assert not any(c["stored"] for c in first["credentials"])
+    assert "Write" in next(c["permission"] for c in first["credentials"] if c["reads"] is None)
     decisions = {e["id"]: e["decision"] for e in preview["examples"]}
     assert decisions["in-order"] == "allow"
     assert decisions["unapproved"] == decisions["high-amount"] == "require_approval"
@@ -135,6 +145,22 @@ async def test_a_second_visit_changes_only_what_is_different(desk: Desk, admin: 
 
 
 # ---------------------------------------------------------------------- nothing happens by itself
+async def test_a_stand_in_for_a_provider_needs_the_operators_consent_and_the_same_credentials(
+    services: Services, admin: Session
+) -> None:
+    await store(admin)
+    payment = COMPLETE["payment"] | {"base_url": "https://stripe.internal/v1-stand-in"}
+    choices = CHOICES | {"sources": COMPLETE | {"payment": payment}}
+    r = await admin.post(f"{REFUNDS}/preview", choices)
+    assert (r.status_code, "consent of the gateway's operator" in r.text) == (422, True)
+    services.settings.connector_private_hosts = ["stripe.internal"]
+    preview = await admin.ok("post", f"{REFUNDS}/preview", choices)
+    acting = next(c for c in preview["credentials"] if c["reads"] is None)
+    assert (acting["host"], "Refunds: Write" in acting["permission"]) == ("stripe.internal", True)
+    assert (acting["stored"], acting["hosts"]) == (True, [STRIPE_HOST])  # stored, but not for that host
+    assert "credential_other_host" in found(preview)
+
+
 async def test_a_preview_sends_and_changes_nothing(
     desk: Desk, admin: Session, database: Database, tenant: TenantInfo
 ) -> None:

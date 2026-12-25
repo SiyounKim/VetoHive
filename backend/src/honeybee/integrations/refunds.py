@@ -27,7 +27,7 @@ refund is never made without a person. Every further source answers more of the 
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any, Literal
 
@@ -40,7 +40,7 @@ from honeybee.records.base import MAX_AMOUNT, SecretName
 from honeybee.records.stripe import API_VERSION, StripePayment
 
 TEMPLATE = "customer-refund"
-NOT_YET, HIGH_AMOUNT = f"{TEMPLATE}-not-yet", f"{TEMPLATE}-high-amount"
+NOT_YET, HIGH_AMOUNT = "-not-yet", "-high-amount"  # the rules' ids, after that of their workflow
 DAY = 86_400
 AMOUNT = "amount"
 QUESTIONS = {
@@ -86,7 +86,8 @@ class RefundSettings(BaseModel):
         pattern=TOOL_NAME,
         max_length=128,
         title="Name of the tool",
-        description="By this name agents call it.",
+        description="Agents call it by this name. Small letters, digits and _, with dots between the parts, "
+        "such as payments.refund.",
     )
     currency: str = Field(
         pattern=r"^[a-z]{3}$",
@@ -119,12 +120,12 @@ class RefundSettings(BaseModel):
         pattern=USER_PERMISSION,
         max_length=128,
         title="Permission that the served user needs",
-        description="Empty: agents may ask for refunds on their own.",
+        description="Such as payments:refund. Empty: agents may ask for refunds on their own.",
     )
     execution: StripeRefunds | OwnService | None = Field(
         default=None,
         title="Who makes the refund",
-        description="Empty: VetoHive only decides, and your own runtime makes the refund.",
+        description="Empty: the gateway only decides, and your own runtime makes the refund.",
     )
 
 
@@ -145,7 +146,16 @@ def _question(refuted: str, unknown: str, *conditions: dict[str, Any]) -> dict[s
     return {"conditions": list(conditions), "refuted": refuted, "unknown": unknown}
 
 
-def workflow(settings: RefundSettings, sources: Sources) -> dict[str, Any]:
+def workflow_id(document: Mapping[str, Any], settings: RefundSettings) -> str:
+    """The id of the workflow that the policy has for this tool alone, or else a free one. A company with two
+    shops has two tools, and setting up the second must not leave the first one without its workflow."""
+    there = {w.get("id"): w.get("tools") for w in document.get("workflows") or []}
+    ids = [TEMPLATE, *(f"{TEMPLATE}-{n}" for n in range(2, len(there) + 2))]
+    own = (i for i in ids if there.get(i) == [settings.tool])
+    return next(own, None) or next(i for i in ids if i not in there)
+
+
+def workflow(own_id: str, settings: RefundSettings, sources: Sources) -> dict[str, Any]:
     """The six questions, as a policy states them."""
     ask, deny = "require_approval", "deny"
     amount = f"args.{AMOUNT}"
@@ -158,7 +168,7 @@ def workflow(settings: RefundSettings, sources: Sources) -> dict[str, Any]:
         if "refunds_allowed" in stated(sources)[Kind.CUSTOMER]:
             customer.append(_is("facts.customer.refunds_allowed", True))
     return {
-        "id": TEMPLATE,
+        "id": own_id,
         "description": "A refund needs a collected payment, a customer who asked, somebody who authorized "
         "it, and enough left to refund. A payment record alone authorizes nothing.",
         "kind": "refund",
@@ -210,11 +220,11 @@ def workflow(settings: RefundSettings, sources: Sources) -> dict[str, Any]:
     }
 
 
-def rules(settings: RefundSettings) -> list[dict[str, Any]]:
+def rules(own_id: str, settings: RefundSettings) -> list[dict[str, Any]]:
     match = {"tools": [settings.tool]}
     return [
         {
-            "id": NOT_YET,
+            "id": own_id + NOT_YET,
             "description": "The refund is authorized for later",
             "effect": "deny",
             "match": match,
@@ -224,7 +234,7 @@ def rules(settings: RefundSettings) -> list[dict[str, Any]]:
             ],
         },
         {
-            "id": HIGH_AMOUNT,
+            "id": own_id + HIGH_AMOUNT,
             "description": "A person looks at every refund above this amount",
             "effect": "require_approval",
             "approvers": settings.people_needed,
@@ -235,14 +245,19 @@ def rules(settings: RefundSettings) -> list[dict[str, Any]]:
 
 
 def in_policy(document: Mapping[str, Any], settings: RefundSettings, sources: Sources) -> dict[str, Any]:
-    """A policy with this workflow, in place of an earlier version of it. Everything else stays."""
-    ours = {NOT_YET, HIGH_AMOUNT}
+    """A policy with a workflow for this tool, in place of an earlier version of it. Everything else stays."""
+    own_id = workflow_id(document, settings)
     return {
         **document,
-        "rules": [r for r in document.get("rules") or [] if r.get("id") not in ours] + rules(settings),
-        "workflows": [w for w in document.get("workflows") or [] if w.get("id") != TEMPLATE]
-        + [workflow(settings, sources)],
+        "rules": _put(document.get("rules"), rules(own_id, settings)),
+        "workflows": _put(document.get("workflows"), [workflow(own_id, settings, sources)]),
     }
+
+
+def _put(there: Sequence[Any] | None, ours: Sequence[dict[str, Any]]) -> list[Any]:
+    """Each of ours in the place of what has its id, or at the end."""
+    new = {o["id"]: o for o in ours}
+    return [new.pop(t.get("id"), t) for t in there or []] + list(new.values())
 
 
 def _connector(settings: RefundSettings, sources: Sources) -> dict[str, Any]:
@@ -471,5 +486,6 @@ REFUNDS = Template(
     ),
     tool_definition=tool_definition,
     in_policy=in_policy,
+    workflow_id=workflow_id,
     examples=examples,
 )

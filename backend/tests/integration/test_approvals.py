@@ -198,6 +198,23 @@ async def test_kill_switch_overrides_an_approved_operation(
     assert recorder.calls == []
 
 
+async def test_a_tool_that_is_switched_off_refuses_approved_calls_too(
+    client: httpx.AsyncClient, admin: Session, recorder: Recorder, clock: FixedClock
+) -> None:
+    agent, token = await _setup(admin, clock)
+    approval_id = (await _request(client, agent, token)).json()["approval"]["id"]
+    await admin.ok("post", f"/v1/admin/approvals/{approval_id}/decision", {"approve": True})
+    await admin.ok("patch", "/v1/admin/tools/payments.refund", {"enabled": False})
+    for extra in ({}, {"approval_id": approval_id}):
+        r = await _request(client, agent, token, **extra)
+        assert (r.status_code, codes(r)) == (403, ["tool_disabled"])
+    assert recorder.calls == []
+    # Switched on again, the same person's approval of the same operation is good until it expires.
+    await admin.ok("patch", "/v1/admin/tools/payments.refund", {"enabled": True})
+    r = await _request(client, agent, token, approval_id=approval_id)
+    assert (r.json()["status"], len(recorder.calls)) == ("executed", 1)
+
+
 async def test_changing_the_tool_definition_invalidates_pending_approvals(
     client: httpx.AsyncClient, admin: Session, recorder: Recorder, clock: FixedClock
 ) -> None:

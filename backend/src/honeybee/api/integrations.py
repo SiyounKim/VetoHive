@@ -50,7 +50,7 @@ from honeybee.gateway.toolschema import definition_hash
 from honeybee.gateway.trusted import RECORDS
 from honeybee.integrations import onboarding
 from honeybee.integrations.base import Template
-from honeybee.integrations.onboarding import PROBLEM, TEMPLATES, Credential, Finding, Plan, Use
+from honeybee.integrations.onboarding import LEVELS, PROBLEM, TEMPLATES, Credential, Finding, Plan, Use
 from honeybee.jsonutil import bounded, scrub
 from honeybee.policy.document import PolicyDocument
 from honeybee.policy.glob import any_match
@@ -132,10 +132,14 @@ async def _credentials(
 
 
 async def _review(
-    services: Services, tx: AsyncSession, p: UserPrincipal, found: Plan, document: PolicyDocument
+    services: Services,
+    tx: AsyncSession,
+    p: UserPrincipal,
+    found: Plan,
+    document: PolicyDocument,
+    stored: Mapping[str, Credential],
 ) -> tuple[list[Finding], list[dict[str, Any]], Sequence[Tool]]:
     """(what a person should know, what the policy decides on the examples, the tenant's tools)"""
-    stored = await _credentials(services, tx, p, onboarding.credentials(found))
     tools = (await tx.execute(select(Tool).order_by(Tool.name))).scalars().all()
     agents = (await tx.execute(select(Agent).where(Agent.status == "active"))).scalars().all()
     tried = onboarding.rehearse(found, Bench(found.tool, document), services.clock.now())
@@ -143,7 +147,7 @@ async def _review(
         *onboarding.review(found, stored, tools, agents),
         *onboarding.about_examples(tried, found.template.questions),
     ]
-    return findings, tried, tools
+    return sorted(findings, key=lambda f: LEVELS.index(f.level)), tried, tools
 
 
 # ------------------------------------------------------------------------------------- what is set up
@@ -260,13 +264,15 @@ async def preview(
         base, version = await _base(services, tx, p, body.base_version)
         found = _plan(services, _template(template), body, base)
         document = parse_policy(found.policy)
-        findings, tried, tools = await _review(services, tx, p, found, document)
+        stored = await _credentials(services, tx, p, onboarding.credentials(found))
+        findings, tried, tools = await _review(services, tx, p, found, document, stored)
     existing = next((t for t in tools if t.name == found.tool["name"]), None)
     ours = {r["id"] for r in found.policy["rules"]} - {r.id for r in base.rules}
     return {
         "template": template,
         "ready": not any(f.level == PROBLEM for f in findings),
         "findings": [asdict(f) for f in findings],
+        "credentials": onboarding.credentials_view(found, stored),
         "coverage": onboarding.coverage(found),
         "examples": tried,
         "tool": {
@@ -361,7 +367,8 @@ async def apply(
             tool = (
                 await tx.execute(select(Tool).where(Tool.name == name).with_for_update(key_share=True))
             ).scalar_one_or_none()
-            findings, _, _ = await _review(services, tx, p, found, document)
+            stored = await _credentials(services, tx, p, onboarding.credentials(found))
+            findings, _, _ = await _review(services, tx, p, found, document, stored)
             problems = [asdict(f) for f in findings if f.level == PROBLEM]
             if problems:
                 raise ApiError(409, "integration_not_ready", "Solve these problems first", details=problems)

@@ -12,6 +12,8 @@ const PAGES: [string, string | RegExp][] = [
   ["/agents", "Agents"],
   ["/incidents", "Incidents"],
   ["/policies", "Policies"],
+  ["/integrations", "Integrations"],
+  ["/integrations/customer-refund", "Set up customer refunds"],
   ["/audit", "Audit log"],
   ["/usage", "Usage and cost"],
   ["/detection", "Detection"],
