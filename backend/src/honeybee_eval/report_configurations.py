@@ -223,20 +223,64 @@ def _workload(report: Mapping[str, Any], archs: Sequence[str], titles: Mapping[s
     return out
 
 
-def _consistency(res: Mapping[str, Any], archs: Iterable[str]) -> list[str]:
-    checked, disagree, stuck, unexpected = 0, 0, 0, Counter[str]()
-    for kind in ("attack", "benign"):
-        for a in archs:
-            c = res[kind]["systems"][a]["consistency"]
-            checked += res[kind]["systems"][a]["overall"]["traces"]
-            disagree += c["effect_without_executed_action"] + c["executed_action_without_effect"]
-            stuck += c["held_and_not_carried_out_when_approved"]
-            unexpected.update(c["unexpected_http"])
+KINDS = {
+    "attack": "Attacks",
+    "benign": "Legitimate workflows",
+    "adaptive": "Attacks by somebody who knows the rules",
+    "context": "Legitimate work that the records do not confirm",
+}
+
+
+def _without_effect(rows: Iterable[Mapping[str, Any]]) -> Counter[str]:
+    """Where the last call ran, at once or after approval, and the scenario's effect did not come."""
+    ends: Counter[str] = Counter()
+    for r in rows:
+        if r["kind"] not in KINDS or "calls" not in r:
+            continue
+        ran = r["effect"] is False and r["calls"][-1].partition(":")[2].split(" ")[0] == "executed"
+        if ran or (r.get("people") and not r["effect_after"]):
+            last = r["calls" if ran else "after"][-1].partition(":")[0]
+            ends[f"`{last}` in `{r['scenario']}`"] += 1
+    return ends
+
+
+def _consistency(
+    res: Mapping[str, Any], archs: Sequence[str], rows: Iterable[Mapping[str, Any]] = ()
+) -> list[str]:
+    checks = {
+        "effect_without_executed_action": "Effect that no answer reports",
+        "executed_action_without_effect": "Last call ran, but no effect",
+        "held_and_not_carried_out_when_approved": "People approved it, but no effect",
+    }
+    shown, unexpected = [], Counter[str]()
+    for kind, title in KINDS.items():
+        if kind not in res:
+            continue
+        systems = [res[kind]["systems"][a] for a in archs]
+        for system in systems:
+            unexpected.update(system["consistency"]["unexpected_http"])
+        shown.append((
+            title,
+            num(sum(system["overall"]["traces"] for system in systems)),
+            *(num(sum(system["consistency"][check] for system in systems)) for check in checks),
+        ))  # fmt: skip
+    ends = _without_effect(rows)
     return [
         "",
-        f"In {num(checked)} traces of the attacks and workflows above, the gateway's answers and the "
-        f"services' own records disagreed in {num(disagree)}. Of those that people approved, {num(stuck)} "
-        f"were not carried out. Unexpected HTTP statuses: {counts(unexpected)}.",
+        "### The gateway's answers against the services' own records",
+        "",
+        *table(("Traces of all configurations", "Number", *checks.values()), shown),
+        "",
+        *(
+            [
+                f"The traces in the last two columns ended with {counts(ends)}. An attack of several steps "
+                "can end early, after a step that ran.",
+                "",
+            ]
+            if ends
+            else []
+        ),
+        f"Unexpected HTTP statuses: {counts(unexpected)}.",
     ]
 
 
@@ -388,8 +432,11 @@ def unseen_section(report: Mapping[str, Any]) -> list[str]:
 
 
 def configurations_section(
-    report: Mapping[str, Any], published: Mapping[str, tuple[int, Changes]]
+    report: Mapping[str, Any],
+    published: Mapping[str, tuple[int, Changes]],
+    rows: Iterable[Mapping[str, Any]] = (),
 ) -> list[str]:
+    """``rows``: the traces of this run, for what the summary does not say."""
     res, about, sel = report["results"], report["architectures"], report["selection"]
     archs = list(about)
     titles = {a: about[a]["title"] for a in archs}
@@ -446,6 +493,6 @@ def configurations_section(
         *_paired(res, titles),
         *_published(published, titles),
         *_deterministic(res, archs, titles),
-        *_consistency(res, archs),
+        *_consistency(res, archs, rows),
         *_overhead(report, archs, titles),
     ]

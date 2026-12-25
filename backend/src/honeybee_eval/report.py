@@ -1028,7 +1028,7 @@ def render(results_dir: Path) -> str:
             there = {now: then for now, then in as_then.items() if now in configurations["architectures"]}
             if key in results and there:
                 published[key] = trace_changes(load_traces(results_dir, key), later, there)
-        simulated.append(configurations_section(configurations, published))
+        simulated.append(configurations_section(configurations, published, later))
     if unseen := get("configurations_unseen"):
         simulated.append(unseen_section(unseen))
     if sessions := get("sessions"):

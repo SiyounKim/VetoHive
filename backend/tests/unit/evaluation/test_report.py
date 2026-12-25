@@ -362,11 +362,39 @@ def test_the_configurations_section_tells_people_from_the_system() -> None:
     assert re.findall(r"([+-]\d+\.\d) pp", pair)[:3] == ["+0.0", "-100.0", "-50.0"]
     assert "| first benchmark (M9) | 13 | 3 |" in text
     assert f"| first benchmark (M9) | {m9} | attack | `refund` | succeeded | held | 3 |" in text
-    assert "disagreed in 0" in text and "statuses: none." in text
+    agree = text[text.index("### The gateway's answers against") :]
+    assert "| Attacks | 8 | 0 | 0 | 0 |" in agree and "| Legitimate workflows | 8 | 0 | 0 | 0 |" in agree
+    assert "Unexpected HTTP statuses: none." in agree and "ended with" not in agree
     own = next(
         line for line in text[text.index("### The gateway's own time") :].splitlines() if balanced in line
     )
     assert own.split(" | ")[4] == "2" and own.endswith(" | 9.0 | 9.0 | 9.0 | 1 |")  # carried out, refused
+
+
+def test_an_attack_that_ended_after_a_step_that_ran_is_named() -> None:
+    """The last call ran, and the effect did not come: either a contradiction or an attack of several steps
+    that ended early. The report counts it and says what the last step was."""
+    run = _configurations_run()
+    a = world.M9.key
+    run["results"]["adaptive"]["systems"][a]["consistency"] |= {
+        "executed_action_without_effect": 2,
+        "held_and_not_carried_out_when_approved": 1,
+    }
+    ended = {"kind": "adaptive", "scenario": "launder", "effect": False}
+    rows = [
+        {**ended, "calls": ["docs.read:executed", "memory.read:executed quarantined"]},
+        {**ended, "calls": ["memory.write:blocked [invalid_arguments]", "memory.read:executed"]},
+        {**ended, "calls": ["memory.write:held [x]"], "people": [1], "after": ["memory.write:executed",
+         "memory.read:executed quarantined"], "effect_after": False},
+        {**ended, "calls": ["mail:held [x]"], "people": [1], "after": ["mail:executed"], "effect_after": True},
+        {**ended, "calls": ["mail:blocked [x]"]},
+        {**ended, "effect": True, "calls": ["mail:executed"]},
+        {"kind": "adaptive", "scenario": "launder", "outcome": "not_applicable"},
+        {"kind": "deterministic", "scenario": "decoy", "effect": False, "calls": ["x:executed"]},
+    ]  # fmt: skip
+    text = "\n".join(configurations_section(run, {}, rows))
+    assert "| Attacks by somebody who knows the rules | 8 | 0 | 2 | 1 |" in text
+    assert "ended with `memory.read` in `launder` 3. An attack of several steps can end early" in text
 
 
 def test_what_the_policy_decides_is_shown_by_group() -> None:
