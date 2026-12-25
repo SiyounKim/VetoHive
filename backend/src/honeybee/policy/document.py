@@ -8,6 +8,9 @@ A tenant's authorization policy is a single versioned JSON document with:
   ``allow`` rules attach obligations (e.g. output redaction) but can never grant a capability:
   capability comes only from roles and time-limited grants (deny by default). ``release`` rules
   lift the holds they name, and only on what trusted records say (ADR-0015).
+* ``workflows``: operations that need evidence. Each question about a refund (does the payment exist,
+  did the customer ask, is it eligible, who authorized it, for when, how much is left) is answered by
+  the records on its own, and only all the answers together stand for a person's look (ADR-0019).
 * ``settings``: built-in safety invariants (irreversible operations, information flow, risk).
 * ``response_rules``: incident-response playbooks (consumed by the response engine).
 * ``llm``: which models agents may reach through the LLM proxy, token budgets, redaction.
@@ -32,6 +35,8 @@ MAX_ROLES = 200
 MAX_PATTERNS = 64
 MAX_PATTERN_LEN = 256
 MAX_CONDITIONS = 16
+MAX_WORKFLOWS = 50
+MAX_AGE_DAYS = 3650
 
 # Operators that are monotone non-decreasing in "how risky" an attribute is. Restrictive rules
 # may only use these on risk/session attributes, so higher risk or more session taint can never
@@ -50,6 +55,8 @@ _ATTR_RE = re.compile(r"^[a-z_]+(\.[A-Za-z0-9_-]{1,64}){0,8}$")
 # What no agent can influence: the records that the gateway looked up itself, and what the
 # customer's backend signed about the delegated user.
 TRUSTED_ROOTS = ("facts.", "user.attributes.")
+# A payment record says what was paid, never that anybody wants it back.
+PAYMENT_ROOT = "facts.payment."
 
 ConditionOp = Literal[
     "eq",
@@ -73,6 +80,8 @@ ConditionOp = Literal[
     "not_exists",
     "domain_in",
     "domain_not_in",
+    "younger_than_days",
+    "older_than_days",
 ]
 
 
@@ -91,6 +100,8 @@ class _Strict(BaseModel):
 
 # Operators that compare with a list.
 LIST_OPS = frozenset({"in", "not_in", "contains_any", "all_in", "not_all_in", "domain_in", "domain_not_in"})
+# Operators that compare a time (seconds since 1970) with the time of the call.
+AGE_OPS = frozenset({"younger_than_days", "older_than_days"})
 # Operators that compare two values, so the second may come from another attribute.
 COMPARING_OPS = frozenset(
     {
@@ -120,6 +131,14 @@ class Condition(_Strict):
         """Whether the condition looks at something that no agent can influence."""
         return any(path.startswith(TRUSTED_ROOTS) for path in (self.attr, self.value_from or ""))
 
+    @property
+    def beyond_payment(self) -> bool:
+        """Whether it cannot be true without a trusted attribute that is not of a payment record. An
+        attribute that is missing makes every condition but ``not_exists`` indeterminate."""
+        paths = (self.attr, self.value_from or "")
+        others = (p for p in paths if p.startswith(TRUSTED_ROOTS) and not p.startswith(PAYMENT_ROOT))
+        return self.op != "not_exists" and any(others)
+
     @model_validator(mode="after")
     def _value_shape(self) -> Condition:
         op, value = self.op, self.value
@@ -143,6 +162,9 @@ class Condition(_Strict):
                 or value[0] > value[1]
             ):
                 raise ValueError(f"{op} requires [low, high] numbers")
+        elif op in AGE_OPS:
+            if isinstance(value, bool) or not isinstance(value, int | float) or not 0 < value <= MAX_AGE_DAYS:
+                raise ValueError(f"{op} requires a number of days, at most {MAX_AGE_DAYS}")
         elif op in LIST_OPS:
             if not isinstance(value, list) or not value or len(value) > 256:
                 raise ValueError(f"{op} requires a non-empty list (max 256)")
@@ -242,8 +264,148 @@ class Rule(_Strict):
                     f"rule {self.id}: a release rule needs a condition on trusted records (facts.*) or on "
                     "what the customer's backend signed (user.attributes.*)"
                 )
+            if "unvalidated_write" in self.releases and not any(c.beyond_payment for c in self.conditions):
+                raise ValueError(
+                    f"rule {self.id}: a payment record alone cannot confirm a write: it says what was paid, "
+                    "not that anybody wants it back"
+                )
             if self.obligations is not None:
                 raise ValueError(f"rule {self.id}: a release rule has no obligations")
+        return self
+
+
+Unconfirmed = Literal["deny", "require_approval"]
+
+
+class Evidence(_Strict):
+    """One question about an operation: the conditions that answer it with yes, and what happens when
+    the records say no (``refuted``) or do not say (``unknown``)."""
+
+    conditions: list[Condition] = Field(min_length=1, max_length=MAX_CONDITIONS)
+    refuted: Unconfirmed = "deny"
+    unknown: Unconfirmed = "require_approval"
+
+
+class RefundEvidence(_Strict):
+    """The six questions about a refund. None of them answers another."""
+
+    payment_exists: Evidence
+    customer_intent: Evidence
+    eligibility: Evidence
+    financial_authorization: Evidence
+    execution_timing: Evidence
+    remaining_amount: Evidence
+
+    def questions(self) -> tuple[tuple[str, Evidence], ...]:
+        return tuple((name, getattr(self, name)) for name in type(self).model_fields)
+
+
+class Workflow(_Strict):
+    """An operation that needs evidence. A call of one of its tools is held or refused until every
+    question is answered, whoever makes it and whatever the settings say about sensitive writes; and only
+    that, no ``release`` rule, spares it a person's look. When several workflows name a tool, a call needs
+    the evidence of each."""
+
+    id: str
+    description: str = Field(default="", max_length=500)
+    kind: Literal["refund"] = "refund"
+    tools: list[str] = Field(min_length=1)
+    evidence: RefundEvidence
+
+    _v_id = field_validator("id")(_check_id)
+    _v_tools = field_validator("tools")(_check_patterns)
+
+    @model_validator(mode="after")
+    def _each_record_answers_for_itself(self) -> Workflow:
+        """Conditions can be added to a question, but these cannot be left out: without them, one record
+        would stand in for another, or what is on record about one payment would let another be refunded."""
+        e = self.evidence
+        conditions = [c for _, evidence in e.questions() for c in evidence.conditions]
+
+        def need(ok: bool, question: str, what: str) -> None:
+            if not ok:
+                raise ValueError(f"workflow {self.id}: {question} needs a condition that {what}")
+
+        def limited(evidence: Evidence, field: str) -> set[str]:
+            """The arguments of the call that must not exceed this field of a record."""
+            return {
+                c.attr
+                for c in evidence.conditions
+                if c.op == "lte" and c.value_from == field and c.attr.startswith("args.")
+            }
+
+        def equal(evidence: Evidence, one: str, other: str) -> bool:
+            """Whether two fields have to be the same."""
+            return any(c.op == "eq" and {c.attr, c.value_from} == {one, other} for c in evidence.conditions)
+
+        for c in conditions:
+            if c.attr.startswith(MONOTONE_ROOTS):
+                raise ValueError(f"workflow {self.id}: {c.attr} is no evidence, use a rule for it")
+        need(
+            any(c.attr == "facts.payment.status" and c.op == "eq" for c in e.payment_exists.conditions),
+            "payment_exists",
+            "says which facts.payment.status it has to have (eq)",
+        )
+        amounts = limited(e.remaining_amount, "facts.payment.remaining_amount")
+        need(
+            bool(amounts),
+            "remaining_amount",
+            "limits the amount (lte value_from facts.payment.remaining_amount)",
+        )
+        positive = {
+            c.attr
+            for c in e.remaining_amount.conditions
+            if c.op in ("gt", "gte") and isinstance(c.value, int | float) and c.value >= (c.op == "gte")
+        }
+        need(amounts <= positive, "remaining_amount", "keeps the same amount above zero (gt 0)")
+        need(
+            any(
+                c.attr == "facts.ticket.request" and c.op in ("eq", "in")
+                for c in e.customer_intent.conditions
+            ),
+            "customer_intent",
+            "says which facts.ticket.request it has to be (eq, in)",
+        )
+        need(
+            equal(e.customer_intent, "facts.payment.id", "facts.ticket.payment"),
+            "customer_intent",
+            "compares the payment with that of the request (facts.payment.id eq value_from "
+            "facts.ticket.payment)",
+        )
+        need(
+            equal(e.customer_intent, "facts.payment.customer", "facts.ticket.customer"),
+            "customer_intent",
+            "compares who paid with who asks (facts.payment.customer eq value_from facts.ticket.customer)",
+        )
+        need(
+            any(c.trusted and c.op != "not_exists" for c in e.eligibility.conditions),
+            "eligibility",
+            "looks at a trusted record (facts.*)",
+        )
+        need(
+            amounts <= limited(e.financial_authorization, "facts.ticket.open_amount"),
+            "financial_authorization",
+            "limits the same amount (lte value_from facts.ticket.open_amount)",
+        )
+        for op, end in (("gte", "facts.ticket.valid_from"), ("lte", "facts.ticket.valid_until")):
+            need(
+                any(
+                    c.attr == "request.time" and c.op == op and c.value_from == end
+                    for c in e.execution_timing.conditions
+                ),
+                "execution_timing",
+                f"compares request.time with the authorization ({op} value_from {end})",
+            )
+        if any(
+            path.startswith("facts.customer.") for c in conditions for path in (c.attr, c.value_from or "")
+        ):
+            # The agent names the customer record, so it has to be the record of whoever paid.
+            need(
+                equal(e.eligibility, "facts.customer.id", "facts.payment.customer"),
+                "eligibility",
+                "compares the customer record with who paid (facts.customer.id eq value_from "
+                "facts.payment.customer)",
+            )
         return self
 
 
@@ -438,6 +600,7 @@ class PolicyDocument(_Strict):
     agent_roles: dict[str, AgentRole] = Field(default_factory=dict)
     user_roles: dict[str, UserRole] = Field(default_factory=dict)
     rules: list[Rule] = Field(default_factory=list, max_length=MAX_RULES)
+    workflows: list[Workflow] = Field(default_factory=list, max_length=MAX_WORKFLOWS)
     # None = the built-in defaults below; [] = no automated response at all (explicit opt-out).
     response_rules: list[ResponseRule] | None = Field(default=None, max_length=100)
     llm: LLMPolicy = Field(default_factory=LLMPolicy)
@@ -460,6 +623,9 @@ class PolicyDocument(_Strict):
         rids = [r.id for r in self.response_rules or ()]
         if len(rids) != len(set(rids)):
             raise ValueError("response rule ids must be unique")
+        wids = [w.id for w in self.workflows]
+        if len(wids) != len(set(wids)):
+            raise ValueError("workflow ids must be unique")
         return self
 
     def effective_response_rules(self) -> tuple[ResponseRule, ...]:

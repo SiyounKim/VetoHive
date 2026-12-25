@@ -25,6 +25,7 @@ from prometheus_client import (
 from prometheus_client.core import GaugeMetricFamily, Metric
 
 from honeybee.domain import Severity
+from honeybee.records import ADAPTERS
 
 # Fast-path phases are sub-millisecond; connector and LLM-classifier phases take seconds.
 _PHASE_BUCKETS = (0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0)
@@ -36,6 +37,7 @@ WITHHELD_REASONS = ("unreadable", "inspection_failed", "not_recorded")
 OUTCOMES = ("executed", "rejected", "failed", "unknown")
 LOOKUP_RESULTS = ("executed", "not_executed", "inconclusive", "error")
 FACTS_RESULTS = ("found", "not_found", "unavailable")
+RECORD_RESULTS = ("found", "not_found", "stale", "unavailable")
 MEMORY_TRUST = ("trusted", "untrusted")
 DROPPED_REASONS = ("expired", "backlog_full")
 
@@ -149,6 +151,13 @@ class Metrics:
             "The gateway's questions to the customer's records before a decision, by result: found, "
             "not_found, or unavailable (the call is then denied, whatever the policy says)",
             ["result"],
+            registry=self.registry,
+        )
+        self.record_lookups = Counter(
+            "honeybee_record_lookups_total",
+            "Records read at a payment provider, a support desk or a CRM before a decision, by result: "
+            "found, not_found, stale (too old, or without a date) or unavailable",
+            ["kind", "provider", "result"],
             registry=self.registry,
         )
         self.memory_entries = Counter(
@@ -334,6 +343,10 @@ class Metrics:
             self.outcome_lookups.labels(result)
         for result in FACTS_RESULTS:
             self.facts_lookups.labels(result)
+        for provider, adapter in ADAPTERS.items():
+            for kind in adapter.kinds:
+                for result in RECORD_RESULTS:
+                    self.record_lookups.labels(kind.value, provider, result)
         for trust in MEMORY_TRUST:
             self.memory_entries.labels(trust)
         for reason in DROPPED_REASONS:

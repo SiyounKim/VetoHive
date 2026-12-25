@@ -23,19 +23,27 @@ somebody does. So a tool can name the record that settles it (``facts`` of the t
   changed) and into the receipt of the call (``fct``). The resource compares it with its own
   record in the transaction that has the effect, so nothing can change in between. For that, the
   answer must depend on the record only: no timestamps of the question, no counters of reads.
+
+This is for a service of the company's own that already knows what is wanted. Records of a payment
+provider, a support desk or a CRM have another form, ``{"records": {...}}`` (:mod:`honeybee.records`,
+:mod:`honeybee.gateway.lookups`, ADR-0019): several systems, each asked in its own way, and none of them
+knows the whole story.
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from typing import Any
 from urllib.parse import urlsplit
 
 from honeybee.canonical import arguments_sha256
-from honeybee.gateway.connectors import Answer, ConnectorConfigError, check_auth
+from honeybee.gateway.connectors import Answer, ConnectorConfigError, check_auth, unusable_in_url
 from honeybee.policy.facts import TrustedFacts
+from honeybee.records import SourceConfigError, is_provider_host, parse_sources
 
 UNAVAILABLE = "facts_unavailable"
+RECORDS = "records"
 FOUND = "found"
 DEFAULT_TIMEOUT_SECONDS = 3.0
 MAX_TIMEOUT_SECONDS = 10.0
@@ -50,11 +58,58 @@ _SCALARS = {"string", "integer", "number", "boolean"}
 
 def arguments_of(config: dict[str, Any]) -> frozenset[str]:
     """The arguments that name the record: it vouches for them, so they are not free text."""
+    if RECORDS in config:
+        named = (source.get("id") for source in config[RECORDS].values())
+        return frozenset(name for name in named if isinstance(name, str))
     return frozenset(_PLACEHOLDER.findall(str(config.get("url", ""))))
 
 
-def validate_facts(config: dict[str, Any], schema: dict[str, Any]) -> None:
+def unusable_arguments(config: dict[str, Any], args: Mapping[str, Any]) -> list[str]:
+    """The arguments that cannot name a record in a URL."""
+    template = str(config.get("url", ""))
+    if RECORDS in config:
+        template = "".join(f"{{{name}}}" for name in arguments_of(config))
+    return unusable_in_url(template, args)
+
+
+def _validate_sources(
+    config: dict[str, Any], schema: dict[str, Any], own_hosts: frozenset[str], acting_with: str | None
+) -> None:
+    if set(config) != {RECORDS}:
+        raise ConnectorConfigError("facts has records, or else url, auth, fields and timeout_seconds")
+    try:
+        sources = parse_sources(config[RECORDS], own_hosts)
+    except SourceConfigError as exc:
+        raise ConnectorConfigError(f"facts.{exc}") from exc
+    for kind, configured in sources.items():
+        _check_names_record(schema, configured.source.id, f"facts.records.{kind}.id")
+        if hasattr(configured.source, "auth"):
+            check_auth(configured.source.auth, f"facts.records.{kind}.auth")
+        if acting_with in configured.source.secrets():
+            raise ConnectorConfigError(
+                f"facts.records.{kind} reads with '{acting_with}', the credential that the tool acts with. "
+                "It needs one of its own that can only read"
+            )
+
+
+def _check_names_record(schema: dict[str, Any], name: str, where: str) -> None:
+    prop = schema.get("properties", {}).get(name)
+    kind = prop.get("type") if isinstance(prop, dict) else None
+    if name not in set(schema.get("required", [])) or not isinstance(kind, str) or kind not in _SCALARS:
+        raise ConnectorConfigError(f"{where} can only use required, plain arguments, not '{name}'")
+
+
+def validate_facts(
+    config: dict[str, Any],
+    schema: dict[str, Any],
+    own_hosts: frozenset[str] = frozenset(),
+    connector: Mapping[str, Any] | None = None,
+) -> None:
+    """``own_hosts``: as for :func:`honeybee.records.parse_sources`. ``connector``: of the same tool."""
     if not config:
+        return
+    if RECORDS in config:
+        _validate_sources(config, schema, own_hosts, ((connector or {}).get("auth") or {}).get("secret"))
         return
     unknown = set(config) - {"url", "auth", "fields", "timeout_seconds"}
     if unknown:
@@ -67,14 +122,13 @@ def validate_facts(config: dict[str, Any], schema: dict[str, Any]) -> None:
         raise ConnectorConfigError("facts.url must be an absolute http(s) URL")
     if parts.username or parts.password or parts.fragment:
         raise ConnectorConfigError("facts.url must be a plain URL; credentials go into facts.auth")
+    if is_provider_host(parts.hostname):  # "succeeded" there is no word about what anybody wants
+        raise ConnectorConfigError(f"facts.url: {parts.hostname} is read through facts.records")
     host = re.split(r"[/?]", url.split("://", 1)[1], maxsplit=1)[0]
     if "{" in host or "{" in _PLACEHOLDER.sub("", url):
         raise ConnectorConfigError("facts.url takes the names of arguments in its path and query only")
-    properties, required = schema.get("properties", {}), set(schema.get("required", []))
     for name in sorted(arguments_of(config)):
-        kind = properties[name].get("type") if isinstance(properties.get(name), dict) else None
-        if name not in required or not isinstance(kind, str) or kind not in _SCALARS:
-            raise ConnectorConfigError(f"facts.url can only use required, plain arguments, not '{name}'")
+        _check_names_record(schema, name, "facts.url")
     check_auth(config.get("auth"), "facts.auth")
     fields = config.get("fields", {})
     if not isinstance(fields, dict) or len(fields) > MAX_FIELDS:

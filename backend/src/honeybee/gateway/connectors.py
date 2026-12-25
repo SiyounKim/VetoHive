@@ -39,6 +39,12 @@ second kind, a connector may say how to ask the resource (``outcome_lookup``,
 :meth:`ConnectorRegistry.look_up`): a GET on the connector's own origin, with its credential and a
 receipt of its own that authorizes nothing but the question. The question about a call's trusted
 records (:meth:`ConnectorRegistry.ask`) is another such GET, before the decision.
+
+**Another company's API** (``third_party``, always so for the hosts that :mod:`honeybee.records` knows)
+gets the request that its documentation describes and nothing of ours: no receipt and none of the
+``X-Honeybee-*`` headers, which name the tenant, the agent and the user. It cannot check a receipt, so it
+does not know what was decided. What protects the operation there is the provider's own limits, the
+idempotency key, and that nobody else has the credential.
 """
 
 from __future__ import annotations
@@ -58,6 +64,7 @@ import httpx
 
 from honeybee.canonical import CanonicalizationError, parse_json_strict
 from honeybee.egress import EgressError, EgressGuard, Resolver, pinned_http_client
+from honeybee.records import RecordRequest, is_provider_host, value_at
 from honeybee.security.receipts import CLOCK_TOLERANCE_SECONDS, RequestBinding
 
 log = logging.getLogger("honeybee.connectors")
@@ -68,7 +75,11 @@ _PLACEHOLDER = re.compile(r"\{([a-z_][a-z0-9_]{0,63})\}")
 _METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE"}
 _HEADER_NAME = re.compile(r"[A-Za-z0-9-]{1,64}")
 _FIELD_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
-LOOKUP_PLACEHOLDERS = frozenset({"idempotency_key", "tool_call_id"})
+_FIELD_PATH = re.compile(r"[A-Za-z0-9_-]{1,64}(\.[A-Za-z0-9_-]{1,64}){0,3}")
+_PARAMETER = re.compile(r"[A-Za-z0-9_-]{1,64}(\[[A-Za-z0-9_-]{1,64}\])?")
+CALL_PLACEHOLDERS = frozenset({"idempotency_key", "tool_call_id"})  # they name one call
+LOOKUP_PLACEHOLDERS = CALL_PLACEHOLDERS | {"decided_at"}
+MAX_CONSTANTS = 20
 LOOKUP_TIMEOUT_SECONDS = 10.0
 _FORBIDDEN_STATIC_HEADERS = {"host", "authorization", "cookie", "content-length", "transfer-encoding"}
 IDEMPOTENCY_HEADER = "Idempotency-Key"
@@ -99,6 +110,9 @@ class Answer:
     status: int | None = None
     unreadable: str | None = None  # why the body could not be read; the payload is then None
     is_json: bool = False  # the resource sent JSON; otherwise the payload only wraps its text
+    # When the answer was made, as far as its headers say: ``Date``, and ``Age`` when a cache kept it.
+    date: str | None = None
+    age: str | None = None
 
     @property
     def rejected(self) -> bool:
@@ -126,6 +140,7 @@ class ExecutionContext:
     idempotency_key: str | None = None
     sign_receipt: SignReceipt | None = None
     provenance: str | None = None  # the label a memory store keeps with what this call writes
+    decided_at: int | None = None  # of an earlier call that is looked up, in seconds since 1970
 
 
 @dataclass(slots=True)
@@ -168,11 +183,28 @@ def _arguments_in_url(config: Mapping[str, Any]) -> set[str]:
     return {*_PLACEHOLDER.findall(str(config.get("url", ""))), *(config.get("query") or [])}
 
 
-def _sends_body(config: Mapping[str, Any]) -> bool:
-    """Whether the arguments that are not in the URL go into a JSON body: by default, except for GET and
-    DELETE."""
+def _body_kind(config: Mapping[str, Any]) -> str:
+    """Where the arguments go that are not in the URL: into a JSON object (``arguments``, the default
+    except for GET and DELETE), into a ``form``, or nowhere."""
     without = str(config.get("method", "POST")).upper() in ("GET", "DELETE")
-    return bool(config.get("body", "none" if without else "arguments") == "arguments")
+    return str(config.get("body", "none" if without else "arguments"))
+
+
+def _sends_body(config: Mapping[str, Any]) -> bool:
+    return _body_kind(config) != "none"
+
+
+def _form(config: Mapping[str, Any], args: Mapping[str, Any], ctx: ExecutionContext) -> dict[str, str]:
+    """The fields of a form, by the names that the resource gives them, with the connector's constants."""
+    names, in_url = config.get("names") or {}, _arguments_in_url(config)
+    fields = {
+        str(names.get(name, name)): str(value).lower() if isinstance(value, bool) else str(value)
+        for name, value in args.items()
+        if name not in in_url
+    }
+    ours = {"tool_call_id": str(ctx.tool_call_id), "idempotency_key": ctx.idempotency_key or ""}
+    constants = config.get("constants") or {}
+    return fields | {k: _PLACEHOLDER.sub(lambda m: ours[m.group(1)], v) for k, v in constants.items()}
 
 
 def unsendable_arguments(config: Mapping[str, Any], args: Mapping[str, Any]) -> dict[str, str]:
@@ -181,9 +213,13 @@ def unsendable_arguments(config: Mapping[str, Any], args: Mapping[str, Any]) -> 
         return {}
     unusable = unusable_in_url(str(config.get("url", "")), args)
     unusable += [name for name in config.get("query") or [] if isinstance(args.get(name), dict | list)]
-    left_out = set() if _sends_body(config) else set(args) - _arguments_in_url(config)
-    return dict.fromkeys(left_out, "is not sent by the tool's connector") | dict.fromkeys(
-        unusable, "cannot be used in a URL"
+    beside_url = set(args) - _arguments_in_url(config)
+    left_out = set() if _sends_body(config) else beside_url
+    nested = {name for name in beside_url if not isinstance(args[name], str | int | float)}
+    return (
+        dict.fromkeys(left_out, "is not sent by the tool's connector")
+        | dict.fromkeys(nested if _body_kind(config) == "form" else (), "cannot be sent in a form")
+        | dict.fromkeys(unusable, "cannot be used in a URL")
     )
 
 
@@ -220,17 +256,33 @@ def check_auth(auth: Any, where: str) -> None:
 
 
 def _validate_lookup(lookup: Any, connector_url: str) -> None:
-    if not isinstance(lookup, dict) or not set(lookup) <= {
-        "url", "field", "executed", "not_executed", "not_found"
-    }:  # fmt: skip
-        raise ConnectorConfigError("outcome_lookup has url, field, executed, not_executed and not_found")
+    known = {"url", "field", "executed", "not_executed", "not_found", "list", "match", "more"}
+    if not isinstance(lookup, dict) or not set(lookup) <= known:
+        raise ConnectorConfigError(
+            "outcome_lookup has url, field, executed, not_executed and not_found, and for a list of "
+            "operations list, match and more"
+        )
     url = lookup.get("url")
     if not isinstance(url, str) or len(url) > 2048:
         raise ConnectorConfigError("outcome_lookup.url is required")
+    # A list of operations is asked for as a whole: ``match`` then finds the call in it.
+    match = lookup.get("match", {})
+    if ("list" in lookup) != bool(match) or ("more" in lookup and "list" not in lookup):
+        raise ConnectorConfigError("outcome_lookup.list and match belong together, and more to them")
+    if not isinstance(match, dict) or not all(isinstance(text, str) for text in match.values()):
+        raise ConnectorConfigError("outcome_lookup.match names fields and what they have to say")
+    for path in (*match, *(lookup[name] for name in ("list", "more") if name in lookup)):
+        if not _FIELD_PATH.fullmatch(str(path)):
+            raise ConnectorConfigError(
+                "outcome_lookup: list, match and more take paths such as metadata.call"
+            )
     names = set(_PLACEHOLDER.findall(url))
-    if not names or not names <= LOOKUP_PLACEHOLDERS:
+    # What the call is recognized by: its place in the URL, or in the entry of the list.
+    named = {name for text in match.values() for name in _PLACEHOLDER.findall(text)} if match else names
+    if not names | named <= LOOKUP_PLACEHOLDERS or not named & CALL_PLACEHOLDERS:
         raise ConnectorConfigError(
-            "outcome_lookup.url must name the call with {idempotency_key} or {tool_call_id}"
+            f"outcome_lookup.{'match' if match else 'url'} must name the call with {{idempotency_key}} or "
+            "{tool_call_id}"
         )
     # The connector's credential goes along, so the question may only go where the calls go.
     fixed = _PLACEHOLDER.sub("x", url)
@@ -290,8 +342,13 @@ def validate_connector(config: dict[str, Any], schema_properties: set[str]) -> N
     for name in config.get("query", []) or []:
         if name not in schema_properties:
             raise ConnectorConfigError(f"query argument '{name}' is not declared")
-    if config.get("body", "none") not in ("arguments", "none"):
-        raise ConnectorConfigError("body must be arguments or none")
+    if config.get("body", "none") not in ("arguments", "form", "none"):
+        raise ConnectorConfigError("body must be arguments, form or none")
+    _validate_form(config, schema_properties - _arguments_in_url(config))
+    if not isinstance(config.get("third_party", False), bool):
+        raise ConnectorConfigError("third_party must be true or false")
+    if is_provider_host(probe.hostname) and config.get("third_party") is not True:
+        raise ConnectorConfigError(f"{probe.hostname} belongs to another company: set third_party to true")
     left_out = set() if _sends_body(config) else schema_properties - _arguments_in_url(config)
     if left_out:
         raise ConnectorConfigError(
@@ -312,6 +369,27 @@ def validate_connector(config: dict[str, Any], schema_properties: set[str]) -> N
         raise ConnectorConfigError(f"timeout_seconds must be in (0, {MAX_TIMEOUT_SECONDS:g}]")
     if config.get("outcome_lookup") is not None:
         _validate_lookup(config["outcome_lookup"], url)
+
+
+def _validate_form(config: Mapping[str, Any], sent: set[str]) -> None:
+    """``names``: what the resource calls the arguments. ``constants``: what goes along with every call."""
+    names, constants = config.get("names") or {}, config.get("constants") or {}
+    if (names or constants) and _body_kind(config) != "form":
+        raise ConnectorConfigError("names and constants belong to body form")
+    if not isinstance(names, dict) or not isinstance(constants, dict) or len(constants) > MAX_CONSTANTS:
+        raise ConnectorConfigError(f"names and constants are objects, with at most {MAX_CONSTANTS} constants")
+    if not set(names) <= sent:
+        raise ConnectorConfigError(f"names: '{min(set(names) - sent)}' is no argument that the form sends")
+    fields = [*(names.get(name, name) for name in sent), *constants]
+    if not all(isinstance(f, str) and _PARAMETER.fullmatch(f) for f in (*names.values(), *constants)):
+        raise ConnectorConfigError("names and constants take field names such as amount or metadata[ticket]")
+    if (names or constants) and len(fields) != len(set(fields)):
+        raise ConnectorConfigError("two arguments or constants have the same field of the form")
+    for name, value in constants.items():
+        if not isinstance(value, str) or len(value) > 500:
+            raise ConnectorConfigError(f"constants.{name} must be a text")
+        if not set(_PLACEHOLDER.findall(value)) <= CALL_PLACEHOLDERS:
+            raise ConnectorConfigError(f"constants.{name} can name the call only: {{tool_call_id}}")
 
 
 def public_connector_view(config: dict[str, Any]) -> dict[str, Any]:
@@ -406,12 +484,14 @@ class ConnectorRegistry:
         method = str(config.get("method", "POST")).upper()
         url = fill_url(str(config["url"]), args)
         params = {n: args[n] for n in config.get("query") or [] if n in args}
-        body = None
-        if _sends_body(config):
+        content: dict[str, Any] = {}
+        if _body_kind(config) == "form":
+            content = {"data": _form(config, args, ctx)}
+        elif _sends_body(config):
             in_url = _arguments_in_url(config)
-            body = {k: v for k, v in args.items() if k not in in_url}
+            content = {"json": {k: v for k, v in args.items() if k not in in_url}}
         timeout = float(config.get("timeout_seconds", self._timeout))
-        return await self._send(config, method, url, params, body, timeout, ctx, secrets, progress)
+        return await self._send(config, method, url, params, content, timeout, ctx, secrets, progress)
 
     async def look_up(
         self, config: dict[str, Any], ctx: ExecutionContext, secrets: SecretResolver
@@ -420,13 +500,17 @@ class ConnectorRegistry:
         when it did not, None when its answer does not settle that. A read without side effects, so
         it may be repeated; raises :class:`ConnectorError` when the resource cannot be asked."""
         lookup = config["outcome_lookup"]
-        names = {"tool_call_id": str(ctx.tool_call_id), "idempotency_key": ctx.idempotency_key or ""}
+        names = {
+            "tool_call_id": str(ctx.tool_call_id),
+            "idempotency_key": ctx.idempotency_key or "",
+            "decided_at": str(ctx.decided_at or 0),
+        }
         url = _PLACEHOLDER.sub(lambda m: quote(names[m.group(1)], safe=""), str(lookup["url"]))
         progress = _Progress()
         try:
             async with asyncio.timeout(LOOKUP_TIMEOUT_SECONDS):
                 answer = await self._send(
-                    config, "GET", url, {}, None, LOOKUP_TIMEOUT_SECONDS, ctx, secrets, progress
+                    config, "GET", url, {}, {}, LOOKUP_TIMEOUT_SECONDS, ctx, secrets, progress
                 )
         except TimeoutError as exc:
             raise ConnectorError("upstream_timeout") from exc
@@ -434,11 +518,25 @@ class ConnectorRegistry:
             return False if lookup.get("not_found") == "not_executed" else None
         if answer.rejected or answer.unreadable or not isinstance(answer.payload, dict):
             return None
-        value = answer.payload.get(str(lookup["field"]))
-        for finding, values in ((True, lookup["executed"]), (False, lookup.get("not_executed") or [])):
-            if any(type(value) is type(known) and value == known for known in values):
-                return finding
-        return None
+        if "list" not in lookup:
+            return _finding(lookup, answer.payload)
+        wanted = {
+            path: _PLACEHOLDER.sub(lambda m: names[m.group(1)], text)
+            for path, text in lookup["match"].items()
+        }
+        listed = value_at(answer.payload, str(lookup["list"]))
+        if not isinstance(listed, list):
+            return None
+        findings = {
+            _finding(lookup, item)
+            for item in listed
+            if all(value_at(item, path) == text for path, text in wanted.items())
+        }
+        if findings:  # should it be there twice, one that ran decides
+            return True if True in findings else None if None in findings else False
+        if "more" in lookup and value_at(answer.payload, str(lookup["more"])) is not False:
+            return None  # it may be on another page
+        return False if lookup.get("not_found") == "not_executed" else None
 
     async def ask(
         self,
@@ -455,7 +553,19 @@ class ConnectorRegistry:
         question = {"auth": config.get("auth"), "forward_user": False}
         try:
             async with asyncio.timeout(seconds):
-                return await self._send(question, "GET", url, {}, None, seconds, ctx, secrets, _Progress())
+                return await self._send(question, "GET", url, {}, {}, seconds, ctx, secrets, _Progress())
+        except TimeoutError as exc:
+            raise ConnectorError("upstream_timeout") from exc
+
+    async def read(self, request: RecordRequest, secrets: SecretResolver, seconds: float) -> Answer:
+        """Read a record at the system that keeps it (:mod:`honeybee.records`). It learns which record is
+        wanted and nothing about the call. Raises :class:`ConnectorError` when there is no answer."""
+        config = {"auth": request.auth, "headers": request.headers, "third_party": True}
+        try:
+            async with asyncio.timeout(seconds):
+                return await self._send(
+                    config, "GET", request.url, request.params, {}, seconds, None, secrets, _Progress()
+                )
         except TimeoutError as exc:
             raise ConnectorError("upstream_timeout") from exc
 
@@ -464,10 +574,10 @@ class ConnectorRegistry:
         config: dict[str, Any],
         method: str,
         url: str,
-        params: dict[str, Any],
-        body: dict[str, Any] | None,
+        params: dict[str, Any] | tuple[tuple[str, str], ...],
+        content: Mapping[str, Any],  # {"json": ...}, {"data": ...} or nothing
         seconds: float,
-        ctx: ExecutionContext,
+        ctx: ExecutionContext | None,  # None: there is no call that the receiver should know of
         secrets: SecretResolver,
         progress: _Progress,
     ) -> Answer:
@@ -478,16 +588,19 @@ class ConnectorRegistry:
         headers = {"User-Agent": "honeybee-gateway/1.0"}
         # Checked when the tool is registered; checked again for tools registered before that rule.
         headers |= {str(k): str(v) for k, v in (config.get("headers") or {}).items() if not _reserved(k)}
-        headers["X-Honeybee-Tool-Call"] = str(ctx.tool_call_id)
-        headers["X-Honeybee-Agent"] = str(ctx.agent_id)
         headers.update(target.headers())
-        user = ctx.user_subject if config.get("forward_user", True) else None
-        if user is not None:
-            headers["X-Honeybee-User"] = user_header(user)
-        if ctx.idempotency_key is not None:
-            headers[str(config.get("idempotency_header", IDEMPOTENCY_HEADER))] = ctx.idempotency_key
-        if ctx.provenance is not None:
-            headers["X-Honeybee-Provenance"] = ctx.provenance
+        idempotency_key = ctx.idempotency_key if ctx is not None else None
+        if idempotency_key is not None:
+            headers[str(config.get("idempotency_header", IDEMPOTENCY_HEADER))] = idempotency_key
+        ours = None if config.get("third_party") else ctx  # another company learns nothing about us
+        user = ours.user_subject if ours is not None and config.get("forward_user", True) else None
+        if ours is not None:
+            headers["X-Honeybee-Tool-Call"] = str(ours.tool_call_id)
+            headers["X-Honeybee-Agent"] = str(ours.agent_id)
+            if user is not None:
+                headers["X-Honeybee-User"] = user_header(user)
+            if ours.provenance is not None:
+                headers["X-Honeybee-Provenance"] = ours.provenance
         auth = config.get("auth") or {"type": "none"}
         if auth.get("type") == "bearer":
             headers["Authorization"] = "Bearer " + await secrets(str(auth["secret"]))
@@ -503,21 +616,22 @@ class ConnectorRegistry:
                 method,
                 target.url,
                 params=params or None,
-                json=body,
+                **content,
                 headers=headers,
                 timeout=seconds,  # of each step; the callers limit the whole exchange
                 extensions={**target.extensions, "trace": trace},
             )
-            if ctx.sign_receipt is not None:  # over the bytes that go on the wire, after encoding
+            if ours is not None and ours.sign_receipt is not None:
+                # Over the bytes that go on the wire, after encoding.
                 binding = RequestBinding(
                     method=request.method,
                     target=request.url.raw_path,
                     body=request.content,
                     origin=origin_of(url),
                     user=user,
-                    idempotency_key=ctx.idempotency_key,
+                    idempotency_key=idempotency_key,
                 )
-                receipt = ctx.sign_receipt(binding, seconds + CLOCK_TOLERANCE_SECONDS)
+                receipt = ours.sign_receipt(binding, seconds + CLOCK_TOLERANCE_SECONDS)
                 request.headers["X-Honeybee-Receipt"] = receipt
             progress.sent = not self._reports_sending
             response = await self._client.send(request, stream=True)
@@ -551,15 +665,25 @@ class ConnectorRegistry:
             raise ConnectorError(
                 "upstream_duplicate_delivery", "the request arrived twice", status=status, sent=True
             )
+        dated = {"date": response.headers.get("date"), "age": response.headers.get("age")}
         if "json" not in content_type:
-            return Answer(_as_text(raw), status)
+            return Answer(_as_text(raw), status, **dated)
         try:
             payload = parse_json_strict(raw, max_bytes=MAX_RESPONSE_BYTES, max_depth=64)
-            return Answer(payload, status, is_json=True)
+            return Answer(payload, status, is_json=True, **dated)
         except CanonicalizationError:
             if 200 <= status < 300:  # it performed the call, but its answer cannot be read
                 return _unreadable("upstream_invalid_response", status)
             return Answer(_as_text(raw), status)  # a refusal: its status says what matters
+
+
+def _finding(lookup: Mapping[str, Any], operation: Any) -> bool | None:
+    """Whether the resource's record of an operation says that it ran."""
+    value = operation.get(str(lookup["field"])) if isinstance(operation, dict) else None
+    for finding, values in ((True, lookup["executed"]), (False, lookup.get("not_executed") or [])):
+        if any(type(value) is type(known) and value == known for known in values):
+            return finding
+    return None
 
 
 def _as_text(raw: bytes) -> dict[str, str]:

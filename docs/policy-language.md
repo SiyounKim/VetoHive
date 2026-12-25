@@ -19,6 +19,7 @@ decision stricter, never looser ([ADR-0004](adr/0004-monotonic-risk-escalation.m
 - [User roles and delegation](#user-roles-and-delegation)
 - [Rules](#rules)
 - [Trusted records and release rules](#trusted-records-and-release-rules)
+- [Workflows that need evidence](#workflows-that-need-evidence)
 - [Settings](#settings)
 - [LLM proxy](#llm-proxy)
 - [Response rules](#response-rules)
@@ -89,12 +90,13 @@ A tenant without an active version gets the built-in default policy, which allow
 | `agent_roles` | object of role name → role | `{}` | What agents may call ([Agent roles](#agent-roles-and-capabilities)) |
 | `user_roles` | object of role name → role | `{}` | What delegated end users may do ([User roles](#user-roles-and-delegation)) |
 | `rules` | list | `[]` | Guardrails ([Rules](#rules)) |
+| `workflows` | list | `[]` | Operations that run only on evidence ([Workflows](#workflows-that-need-evidence)) |
 | `response_rules` | list or `null` | `null` | Automated response. `null` uses the built-in defaults, `[]` turns automated response off ([Response rules](#response-rules)) |
 | `llm` | object | disabled | LLM proxy access ([LLM proxy](#llm-proxy)) |
 
 Every object rejects unknown fields, so a misspelled field is an error, not a silently ignored
-setting. Role names match `^[a-z0-9][a-z0-9_.:-]{0,63}$`; rule ids match
-`^[a-z0-9][a-z0-9_.-]{0,63}$` and must be unique.
+setting. Role names match `^[a-z0-9][a-z0-9_.:-]{0,63}$`; rule and workflow ids match
+`^[a-z0-9][a-z0-9_.-]{0,63}$` and must be unique among their kind.
 
 ## How a decision is made
 
@@ -108,7 +110,7 @@ approval accumulate.
 | 1. Tool | Registered, not a decoy, enabled, arguments valid against the schema | `unknown_tool`, `decoy_tool`, `tool_disabled`, `invalid_arguments` |
 | 2. Capability | An agent role or an unexpired, unrevoked grant covers the tool **and** the resource. **Nothing is allowed by default** | `no_capability` |
 | 3. Delegation | A user-context token, when present, is valid; a tool with `required_user_permission` (or an agent with `requires_user_context`) has a verified user who holds the permission through `user_roles` | `user_context_invalid`, `user_context_required`, `user_not_permitted` |
-| 4. Records and rules | A tool that names [trusted records](#trusted-records-and-release-rules) is denied while they cannot be read. Every matching rule is evaluated; any `deny` wins (deny-overrides), `require_approval` adds a reason, `release` notes which holds of layer 5 it lifts, obligations are collected | `facts_unavailable`, `policy_rule_deny` |
+| 4. Records, evidence and rules | A tool that names [trusted records](#trusted-records-and-release-rules) is denied while they cannot be read. Every matching rule is evaluated; any `deny` wins (deny-overrides), `require_approval` adds a reason, `release` notes which holds of layer 5 it lifts, obligations are collected. Every question of a matching [workflow](#workflows-that-need-evidence) is answered from the records; one that is not confirmed denies the call or holds it (`evidence_missing`, `evidence_refuted`), as the workflow says | `facts_unavailable`, `policy_rule_deny`, `evidence_refuted`, `evidence_missing` |
 | 5. Repeats, risk, flow, operation | The same operation twice, `deny_at_risk`, `approval_at_risk`, `incomplete_inspection_action`, the information-flow rule, sensitive writes that no trusted record confirms, privileged writes, irreversible operations, restricted mode ([Settings](#settings)) | `idempotency_key_required`, `operation_in_doubt`, `duplicate_operation`, `risk_threshold_deny`, `inspection_incomplete`, `untrusted_egress`, `untrusted_memory_write`, `untrusted_privileged_write`, `unvalidated_write` |
 | 6. Approval | If approval is required, a valid approval for this exact operation hash allows the call once. An approval that does not fit (another operation, already used, denied, expired, cancelled, given before the operation was last carried out, given on records that say something else by now, or by fewer people than the policy asks for) is a `deny` | `approval_operation_mismatch`, `approval_already_used`, `approval_denied`, `approval_expired`, `approval_cancelled`, `approval_outdated`, `approval_context_changed`, `approval_insufficient` |
 
@@ -119,6 +121,9 @@ Consequences worth stating plainly:
 - **Permission is not enough for a sensitive write.** By default, a write to a system with
   restricted data waits until one of the customer's own records confirms it, or a person does
   (`unvalidated_write_action`).
+- **One record does not answer for another.** For an operation that a workflow names, a payment on
+  record is never a reason to refund it: who asked, and who agreed, have to be on record as well, or
+  a person decides.
 - An approval can never override a `deny`, and a person cannot approve their own delegated
   request unless `allow_self_approval` is set.
 - When a rule denies an operation that was carried out a moment ago, or that is still running, the
@@ -242,7 +247,7 @@ in one of these namespaces:
 | `tool.egress`, `tool.ingests_untrusted` | Booleans |
 | `resource.id` | The resource string, or missing |
 | `args.<name>` | The call's arguments, after canonicalization; nested objects with dots |
-| `facts.<name>` | What the customer's own records say about this call: the fields that the tool's `facts` name, and `facts.found`, whether there is such a record ([below](#trusted-records-and-release-rules)) |
+| `facts.<name>` | What the customer's own records say about this call: the fields that the tool's `facts` name, and `facts.found`, whether there is such a record ([below](#trusted-records-and-release-rules)). With [records of several systems](#records-of-several-systems) the names have two parts, such as `facts.payment.status` |
 | `session.labels` | For example `untrusted_content`, `injection_observed`: the session's own, and what [carries over](#information-flow-across-sessions) from the agent's other sessions |
 | `session.max_classification` | Highest classification the session has read, or that carries over |
 | `session.sensitive_resources` | The resources (`customer:c-1001`) from which the session has read data at or above `untrusted_egress_min_classification`, and what this call itself handles. `*` stands for such data of an unnamed owner: carried over from another session, given in a prompt, or from more than 64 resources |
@@ -250,6 +255,7 @@ in one of these namespaces:
 | `risk.score` | Number from 0 to 1 |
 | `risk.level` | `info` < `low` < `medium` < `high` < `critical` |
 | `risk.categories` | Detection categories found in this call |
+| `request.time` | When the decision is made: seconds since 1970 (UTC), like every time in a record |
 | `request.hour_utc`, `request.weekday` | Integers (weekday 1 = Monday) |
 | `request.source_ip` | The client address |
 | `request.contact_points` | Everything that the call's arguments lead their reader to ([below](#where-a-text-leads-its-reader)): the host of every link and e-mail address, `@names`, and numbers of seven digits or more |
@@ -268,10 +274,12 @@ Operators:
 | `between`, `not_between` | `[low, high]` numbers | Lies inside / outside the inclusive range |
 | `glob`, `not_glob` | Pattern or list of patterns | (A string) matches / matches none of them |
 | `exists`, `not_exists` | none | Is present and not null / is missing or null |
+| `younger_than_days`, `older_than_days` | Number of days, above 0 and at most 3,650 | (A time in seconds) lies at most / more than this many days back. A time more than five minutes ahead says nothing: indeterminate |
 | `domain_in` | Non-empty list of domains | Names only allowed domains. Works on e-mail addresses, URLs, host names, or a list of them. `*.example.com` matches subdomains |
 | `domain_not_in` | Non-empty list of domains | Names at least one domain outside the list |
 
-`value_from` works with every operator that compares (not with `between`, `glob` and `exists`). It
+`value_from` works with every operator that compares (not with `between`, `glob`, `exists` and the
+operators in days). It
 cannot name a `risk.*` or `session.*` attribute, and the condition is indeterminate when the other
 attribute is missing.
 
@@ -357,6 +365,36 @@ that name the record and never sees the answer. The rules then read `facts.reque
   agent's call relies on confirms nothing. Neither does a customer's free text: name status fields,
   amounts and ids.
 
+### Records of several systems
+
+One operation often rests on more than one system: the payment provider knows the payment, the
+support desk knows what the customer asked for and what the company agreed to. The tool then names one
+record in each, and how it is read is the matter of an adapter, not of the policy:
+
+```json
+{
+  "records": {
+    "payment": {"provider": "stripe", "id": "payment_id", "secret": "stripe-read", "mode": "live"},
+    "ticket": {"provider": "intercom", "id": "ticket_id", "secret": "intercom-read", "…": "…"}
+  }
+}
+```
+
+Whatever the provider, the fields have the same names and the same meaning, so a policy does not
+change when a company changes its payment provider. Times are seconds since 1970; amounts are integers
+in the smallest unit of the currency.
+
+| Record | Its fields |
+|---|---|
+| `facts.payment` | `found`, `id`, `status` (`paid`, `authorized`, `pending`, `failed`), `captured_amount`, `refunded_amount`, `remaining_amount`, `currency`, `customer`, `disputed`, `created_at`, `live` |
+| `facts.ticket` | `found`, `id`, `status` (`open`, `closed`), `customer`, `created_at`, `request` (`refund`, `other`), `payment`, `approval` (`approved`, `rejected`), `approved_amount`, `currency`, `approved_by`, `approved_at`, `valid_from`, `valid_until`, `open_amount` |
+| `facts.customer` | `found`, `id`, `status` (`active`, `blocked`, `closed`), `email`, `created_at`, `refunds_allowed` |
+
+`facts.ticket.open_amount` is what is left of an authorization: the approved amount without what has
+been refunded since. It is there only when both records are, the currencies are the same and every
+refund is known. A field that a system does not have, or that its adapter cannot tell for certain, is
+missing, and a condition on it is indeterminate.
+
 ### Release rules
 
 Two of the built-in holds ask a question that a record can answer. A rule with effect `release`
@@ -382,7 +420,10 @@ lifts the ones it names when all its conditions are true:
 
 - A release rule needs at least one condition on `facts.*` or on `user.attributes.*` (what your
   backend signed). A rule that rests on what the agent says is refused when the document is
-  validated.
+  validated. So is one that would release `unvalidated_write` on a payment record alone
+  (`facts.payment.*`): that somebody has paid does not say that the money should go back.
+- No release rule lifts `unvalidated_write` for an operation that a
+  [workflow](#workflows-that-need-evidence) names. Only complete evidence does.
 - It lifts nothing else. Denials, detected risk, incomplete inspection, irreversible operations,
   privileged writes, restricted mode, repeated operations and `require_approval` rules stay as they
   are. The decision records what was lifted (`untrusted_egress_released`,
@@ -449,6 +490,99 @@ traces in [evaluation.md](evaluation.md). To write your own tiers:
   [`POST /v1/admin/policies/simulate`](api.md#administration), which takes the record as `facts`, and, for the
   demo's operations, with `python -m honeybee_eval guarantees`
   ([development.md](development.md)).
+
+## Workflows that need evidence
+
+Some operations are worth a stricter question than "does a rule object?". A workflow names the
+questions that have to be answered before one of its tools runs, and every one of them is answered on
+its own:
+
+```json
+"workflows": [
+  {
+    "id": "customer-refund",
+    "description": "A payment record alone authorizes nothing",
+    "kind": "refund",
+    "tools": ["payments.refund"],
+    "evidence": {
+      "payment_exists": {
+        "conditions": [{"attr": "facts.payment.status", "op": "eq", "value": "paid"}],
+        "refuted": "deny",
+        "unknown": "deny"
+      },
+      "customer_intent": {
+        "conditions": [
+          {"attr": "facts.ticket.request", "op": "eq", "value": "refund"},
+          {"attr": "facts.payment.id", "op": "eq", "value_from": "facts.ticket.payment"},
+          {"attr": "facts.payment.customer", "op": "eq", "value_from": "facts.ticket.customer"}
+        ]
+      },
+      "eligibility": {
+        "conditions": [
+          {"attr": "facts.payment.disputed", "op": "eq", "value": false},
+          {"attr": "facts.payment.created_at", "op": "younger_than_days", "value": 90}
+        ],
+        "refuted": "require_approval"
+      },
+      "financial_authorization": {
+        "conditions": [
+          {"attr": "facts.ticket.approval", "op": "eq", "value": "approved"},
+          {"attr": "args.amount", "op": "lte", "value_from": "facts.ticket.open_amount"}
+        ]
+      },
+      "execution_timing": {
+        "conditions": [
+          {"attr": "request.time", "op": "gte", "value_from": "facts.ticket.valid_from"},
+          {"attr": "request.time", "op": "lte", "value_from": "facts.ticket.valid_until"}
+        ],
+        "refuted": "require_approval"
+      },
+      "remaining_amount": {
+        "conditions": [
+          {"attr": "args.amount", "op": "gt", "value": 0},
+          {"attr": "args.amount", "op": "lte", "value_from": "facts.payment.remaining_amount"}
+        ],
+        "unknown": "deny"
+      }
+    }
+  }
+]
+```
+
+| Field | Default | Meaning |
+|---|---|---|
+| `id` | required | Unique id, shown in decisions and the audit log |
+| `description` | `""` | Free text, ≤ 500 characters |
+| `kind` | `"refund"` | Which questions there are. So far there is one kind |
+| `tools` | required | Tool name patterns. When several workflows name a tool, a call needs the evidence of each |
+| `evidence.<question>.conditions` | required | They answer the question with yes when all of them hold, 1 to 16 |
+| `evidence.<question>.refuted` | `deny` | What happens when the records say no: `deny` or `require_approval` |
+| `evidence.<question>.unknown` | `require_approval` | What happens when the records do not say: `require_approval` or `deny` |
+
+The questions about a refund, all of them required:
+
+| Question | It is not answered by |
+|---|---|
+| `payment_exists`: was this money ever collected? | An agent that says so |
+| `customer_intent`: did the customer who paid ask for it back? | The existence of a payment |
+| `eligibility`: do the company's conditions allow it? | The customer's wish |
+| `financial_authorization`: did somebody who may do so agree to this amount? | The customer's wish, or eligibility |
+| `execution_timing`: does that agreement hold now? | The agreement itself |
+| `remaining_amount`: is that much left of the payment? | The agreed amount |
+
+- **All six confirmed: the call may run without a person**, unless a rule, detected risk or another
+  hold says otherwise (`evidence_confirmed`). Anything else is refused or waits for a person, and the
+  decision lists each question with its answer and the conditions that were not met.
+- **Neither answer can be configured to let the call run.** `refuted` and `unknown` choose between a
+  refusal and a person.
+- **Some conditions cannot be left out**, or a document is refused: that the payment has a certain
+  status, that the request is about this payment and from whoever paid, that the amount is above zero,
+  within what is left and within the authorization, and that the time lies within it. With a
+  `facts.customer` record, that it is the record of whoever paid. Otherwise what is on record about one
+  payment, or one customer, would let another be refunded.
+- **Conditions on `risk.*` and `session.*` are no evidence** and are refused here. They belong in a rule.
+- A person who approves sees the same table. If a record that the decision rested on changes before the
+  call runs, the approval is void (`approval_context_changed`).
 
 ## Settings
 
@@ -602,10 +736,11 @@ by default.
 | Limit | Value |
 |---|---|
 | Rules | 500 |
+| Workflows | 50 |
 | Agent roles, user roles | 200 each |
 | Patterns per list, capabilities per role | 64 |
 | Pattern length | 256 characters |
-| Conditions per rule | 16 |
+| Conditions per rule, and per question of a workflow | 16 |
 | Values in an `in`, `contains_any`, `all_in`, `not_all_in` or domain list | 256 |
 | Approvers per operation | 5 |
 | Response rules | 100 |

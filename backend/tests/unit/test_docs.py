@@ -3,7 +3,8 @@
 * docs/api.md lists every route with the scope or permission the code checks, and no other.
 * docs/database.md lists every table and column, and no other.
 * docs/configuration.md lists every setting with its default.
-* docs/policy-language.md covers every field, default, operator, attribute and response action.
+* docs/policy-language.md covers every field, default, operator, attribute and response action, every
+  field of a record, and its example of a workflow is one.
 * docs/threat-mappings.md lists every detection category with the framework IDs it records, and
   names every MITRE ATLAS ID the docs cite.
 * docs/dependencies.md lists every Python package the API image installs and every npm package the
@@ -37,6 +38,7 @@ from honeybee.domain import AgentStatus, SideEffect, TenantStatus
 from honeybee.policy import document as doc_model
 from honeybee.policy.engine import build_context
 from honeybee.policy.facts import AgentFacts, PolicyInput, TenantFacts, ToolFacts, UserFacts
+from honeybee.records.base import FIELDS
 
 ROOT = Path(__file__).resolve().parents[3]
 DOCS = ROOT / "docs"
@@ -289,6 +291,28 @@ def test_policy_doc_defaults_match_the_model(model: Any, heading: str) -> None:
             else None
         )
         assert rows[name] == f"`{expected or _doc_default(value)}`", name
+
+
+def test_policy_doc_lists_every_field_of_every_record() -> None:
+    section = _section(_read("policy-language.md"), "Trusted records and release rules")
+    rows = {cells[0]: cells[1] for cells in _table_rows(section)}
+    for kind, fields in FIELDS.items():
+        described = set(re.findall(r"`([a-z_]+)`", rows[f"`facts.{kind.value}`"]))
+        words = {word for values in fields.values() if isinstance(values, tuple) for word in values}
+        assert described == set(fields) | words, kind
+
+
+def test_the_workflow_in_the_policy_doc_is_one() -> None:
+    section = _section(_read("policy-language.md"), "Workflows that need evidence")
+    match = re.search(r"```json\n(.*?)```", section, re.S)
+    assert match is not None
+    [workflow] = doc_model.PolicyDocument.model_validate(json.loads(f"{{{match.group(1)}}}")).workflows
+    for name, evidence in workflow.evidence.questions():
+        assert f"`{name}`" in section
+        for given in ("refuted", "unknown"):
+            default = doc_model.Evidence.model_fields[given].default
+            assert f"| `evidence.<question>.{given}` | `{default}` |" in section
+            assert getattr(evidence, given) in ("deny", "require_approval")
 
 
 # ------------------------------------------------------------------------ threat mappings

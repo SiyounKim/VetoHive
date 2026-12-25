@@ -78,11 +78,11 @@ from honeybee.gateway.connectors import (
     ConnectorError,
     ExecutionContext,
     unsendable_arguments,
-    unusable_in_url,
 )
 from honeybee.gateway.credentials import secret_resolver
 from honeybee.gateway.idempotency import BoundCall
 from honeybee.gateway.links import contact_points
+from honeybee.gateway.lookups import Lookup, ask_all, trusted_facts
 from honeybee.gateway.outcomes import (
     NOT_RECORDED,
     SEND_WITHIN,
@@ -122,6 +122,7 @@ from honeybee.policy.facts import (
     UserFacts,
 )
 from honeybee.policy.flow import Exposure, carried_over
+from honeybee.records import SourceConfigError, parse_sources
 from honeybee.security.crypto import DecryptionError
 from honeybee.security.delegation import DelegationError, verify_user_context_token
 from honeybee.security.receipts import Authorization, RequestBinding
@@ -203,6 +204,7 @@ class _Inspected:
     risk: RiskAssessment
     det_ctx: DetectionContext
     facts: TrustedFacts | None  # None: the tool names no records, or they could not be read
+    lookups: tuple[Lookup, ...]  # what came of asking each source, for a tool with several
     contact_points: frozenset[str] | None  # None: no rule asks
 
 
@@ -277,8 +279,9 @@ def argument_errors(tool: Tool, args: dict[str, Any]) -> list[str]:
     up no approval, and nobody approves a call that would leave without one of its arguments."""
     errors = validate_arguments(tool.input_schema, args)
     if not errors:
-        asked = str((tool.facts or {}).get("url", ""))
-        problems = dict.fromkeys(unusable_in_url(asked, args), "cannot be used in a URL")
+        problems = dict.fromkeys(
+            trusted.unusable_arguments(tool.facts or {}, args), "cannot be used in a URL"
+        )
         if tool.execution_mode == ExecutionMode.EXECUTE.value:  # otherwise the agent's runtime performs it
             problems |= unsendable_arguments(tool.connector or {}, args)
         errors = [f"$.{name}: {problem}" for name, problem in sorted(problems.items())]
@@ -430,7 +433,7 @@ class GatewayService:
                 asked = asyncio.create_task(self._ask_records(principal, loaded, args, tool_call_id))
             try:
                 risk = await s.detection.scan_full_async(args, det_ctx)
-                facts = await asked if asked is not None else None
+                facts, lookups = await asked if asked is not None else (None, ())
             finally:
                 if asked is not None:
                     asked.cancel()  # without effect once it has answered
@@ -440,7 +443,7 @@ class GatewayService:
             if loaded.reads_contacts:
                 record = facts.values if facts is not None else None
                 points = contact_points(args, vouched=loaded.vouched, record=record)
-            inspected = _Inspected(risk=risk, det_ctx=det_ctx, facts=facts, contact_points=points)
+            inspected = _Inspected(risk, det_ctx, facts, lookups, points)
 
         with phase(s.tracer, s.metrics, "tool_call", "decide"):  # phase C
             try:
@@ -705,13 +708,15 @@ class GatewayService:
 
     async def _ask_records(
         self, principal: Any, loaded: _Loaded, args: dict[str, Any], tool_call_id: uuid.UUID
-    ) -> TrustedFacts | None:
+    ) -> tuple[TrustedFacts | None, tuple[Lookup, ...]]:
         """What the customer's records say about this call, None when that cannot be found out. The
         question names no user: what a record says does not depend on who asks."""
         s, tool, question = self.s, loaded.tool_facts, loaded.question
         assert tool is not None
         assert question is not None
         tid, agent_id = principal.tenant_id, principal.agent_id
+        if trusted.RECORDS in question.config:
+            return await self._ask_sources(tid, tool.name, question.config, args)
         authorization = Authorization(
             tenant_id=str(tid),
             agent_id=str(agent_id),
@@ -751,7 +756,38 @@ class GatewayService:
                 mark_error(current, trusted.UNAVAILABLE)
         found = "unavailable" if facts is None else "found" if facts.values[trusted.FOUND] else "not_found"
         s.metrics.facts_lookups.labels(found).inc()
-        return facts
+        return facts, ()
+
+    async def _ask_sources(
+        self, tid: uuid.UUID, tool_name: str, config: dict[str, Any], args: dict[str, Any]
+    ) -> tuple[TrustedFacts | None, tuple[Lookup, ...]]:
+        """The same for the records of a payment provider, a support desk or a CRM."""
+        s = self.s
+        with phase(s.tracer, s.metrics, "tool_call", "facts") as current:
+            try:
+                sources = parse_sources(
+                    config[trusted.RECORDS], frozenset(s.settings.connector_private_hosts)
+                )
+            except SourceConfigError as exc:  # the operator has withdrawn the consent to a host, say
+                log.error("the records of tool %s cannot be asked for: %s", tool_name, exc)
+                s.metrics.facts_lookups.labels("unavailable").inc()
+                mark_error(current, trusted.UNAVAILABLE)
+                return None, ()
+            found = await ask_all(sources, args, s.connectors, secret_resolver(s, tid), s.clock.now())
+            facts = trusted_facts(found)
+            for lookup in found:
+                provider = lookup.configured.adapter.provider
+                s.metrics.record_lookups.labels(lookup.configured.kind.value, provider, lookup.result).inc()
+                if lookup.problem is not None:
+                    log.warning("no usable %s from %s for tool %s: %s", lookup.configured.kind, provider,
+                                tool_name, lookup.problem)  # fmt: skip
+            if facts is None:
+                mark_error(current, trusted.UNAVAILABLE)
+        missing = any(lookup.result == "not_found" for lookup in found)
+        s.metrics.facts_lookups.labels(
+            "unavailable" if facts is None else "not_found" if missing else "found"
+        ).inc()
+        return facts, found
 
     def user_context(
         self, tenant: Tenant, agent: Agent, token: str | None
@@ -886,6 +922,9 @@ class GatewayService:
             approval_limited = False
             facts_digest = facts.sha256 if facts is not None else None
             facts_redacted = redact_value(dict(facts.values), {"*"})[0] if facts is not None else {}
+            sources = redact_value(
+                {s.configured.kind.value: s.provenance() for s in inspected.lookups}, {"*"}
+            )[0]
             if decision == Decision.REQUIRE_APPROVAL:
                 approval_out, replaced = await find_reusable_approval(
                     tx,
@@ -906,7 +945,8 @@ class GatewayService:
                     else:
                         approval_out = self._new_approval(
                             tid, agent.id, session.id, tool_call_id, op_hash, call, args, resource,
-                            user, result, full_risk, policy.document.settings.approval_ttl_seconds, now,
+                            user, result, sources, full_risk, policy.document.settings.approval_ttl_seconds,
+                            now,
                         )  # fmt: skip
                         approval_out.facts = bounded(scrub(facts_redacted))
                         approval_out.facts_sha256 = facts_digest
@@ -933,6 +973,8 @@ class GatewayService:
             detail: dict[str, Any] = {"policy": result.as_dict(), "risk": full_risk.summary()}
             if facts is not None:
                 detail["facts"] = {"values": facts_redacted, "sha256": facts_digest}
+            if sources:  # whether or not there were facts in the end
+                detail["sources"] = sources
             row = ToolCall(
                 id=tool_call_id,
                 tenant_id=tid,
@@ -1112,6 +1154,7 @@ class GatewayService:
         resource: str | None,
         user: UserFacts | None,
         result: DecisionResult,
+        sources: dict[str, Any],
         risk: RiskAssessment,
         ttl_seconds: int,
         now: datetime,
@@ -1134,7 +1177,16 @@ class GatewayService:
             args_redacted=bounded(scrub(args_redacted)),
             resource=resource,
             user_subject=user.subject if user else None,
-            reasons=bounded(scrub({"reasons": [r.as_dict() for r in result.reasons]})),
+            # With what the records say to each question of a workflow, and where they come from.
+            reasons=bounded(
+                scrub(
+                    {
+                        "reasons": [r.as_dict() for r in result.reasons],
+                        "evidence": [r.as_dict() for r in result.evidence],
+                        "sources": sources,
+                    }
+                )
+            ),
             risk=bounded(scrub(risk.summary() | {"justification_signals": justification_signals})),
             justification=redact_text(justification, SECRET_TYPES)[0] if justification else None,
             status="pending",

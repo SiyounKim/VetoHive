@@ -83,6 +83,7 @@ OVERDUE_AFTER = timedelta(minutes=5)
 SETTLED_AFTER = SEND_WITHIN + timedelta(seconds=RECEIPT_TTL_SECONDS + CLOCK_TOLERANCE_SECONDS)
 # Before each lookup; after the last one, the question is left to an operator.
 LOOKUP_DELAYS = tuple(timedelta(seconds=s) for s in (5, 30, 240, 900, 3600, 6 * 3600, 24 * 3600))
+CLOCKS_DIFFER = timedelta(minutes=5)
 INTERVAL_SECONDS = 15.0
 BATCH = 100  # calls marked in one transaction, which holds the tenant's audit chain
 LOOKUPS_PER_PASS = 20  # per tenant
@@ -333,6 +334,8 @@ class OpenCalls(Worker):
             user_subject=None,
             idempotency_key=idempotency.key_for_resource(call),
             sign_receipt=sign,
+            # A resource that lists its operations by time may have a clock that runs behind.
+            decided_at=int((call.created_at - CLOCKS_DIFFER).timestamp()),
         )
         return _Question(call.id, call.created_at, connector, context)
 

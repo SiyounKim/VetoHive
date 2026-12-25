@@ -1004,13 +1004,15 @@ _NULLABLE_TOOL_FIELDS = frozenset({"required_user_permission", "resource_templat
 _OBJECT_TOOL_FIELDS = frozenset({"connector", "facts", "memory"})
 
 
-def _check_tool_definition(defn: dict[str, Any]) -> None:
+def _check_tool_definition(services: Services, defn: dict[str, Any]) -> None:
+    connector = defn.get("connector") or {}
+    own_hosts = frozenset(services.settings.connector_private_hosts)
     try:
         check_input_schema(defn["input_schema"])
         check_resource_template(defn.get("resource_template"), defn["input_schema"])
         check_identity_arguments(defn["identity_arguments"], defn["input_schema"])
-        validate_connector(defn.get("connector") or {}, set(defn["input_schema"].get("properties", {})))
-        validate_facts(defn["facts"], defn["input_schema"])
+        validate_connector(connector, set(defn["input_schema"].get("properties", {})))
+        validate_facts(defn["facts"], defn["input_schema"], own_hosts, connector)
         validate_memory(
             defn["memory"],
             category=defn["category"],
@@ -1073,7 +1075,7 @@ async def create_tool(
 ) -> dict[str, Any]:
     services = get_services(request)
     defn = body.model_dump(mode="json", exclude={"acknowledge_description_findings", "enabled", "is_decoy"})
-    _check_tool_definition(defn)
+    _check_tool_definition(services, defn)
     risk = await _scan_description(services, defn)
     enabled = body.enabled and (not _needs_review(risk) or body.acknowledge_description_findings)
     tool = Tool(
@@ -1129,7 +1131,7 @@ async def update_tool(
             updates[field_name] = {}
         defn = current | updates
         if updates or enabled:  # not to switch it off: that has to work for every tool, whatever its age
-            _check_tool_definition(defn)
+            _check_tool_definition(services, defn)
         risk = await _scan_description(services, defn)
         new_hash = definition_hash(defn)
         for k, v in updates.items():

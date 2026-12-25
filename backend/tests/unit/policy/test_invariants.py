@@ -405,7 +405,8 @@ def test_i11_memory_writes_after_untrusted_content_need_approval(
     result = evaluate(write, p)
     action = p.document.settings.untrusted_memory_write_action
     if result.decision == Decision.ALLOW and action != "allow":
-        assert action == "require_approval" and result.approval_used is not None
+        # "label" as well: this store does not keep the gateway's labels.
+        assert action != "deny" and result.approval_used is not None
     if action == "deny":
         assert result.decision == Decision.DENY
 

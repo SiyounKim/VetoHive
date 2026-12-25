@@ -177,6 +177,9 @@ def _approval_detail(
         "resource": a.resource,
         "user_subject": a.user_subject,
         "reasons": (a.reasons or {}).get("reasons", []),
+        # What they say to each question about the operation (honeybee.policy), and where they come from.
+        "evidence": (a.reasons or {}).get("evidence", []),
+        "sources": (a.reasons or {}).get("sources", {}),
         "risk": risk,
         # Written by the agent: shown as untrusted text, never rendered as markup.
         "justification": {"text": a.justification, "trust": "untrusted", "manipulation_signals": signals},

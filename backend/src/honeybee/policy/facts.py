@@ -166,8 +166,11 @@ class TrustedFacts:
     """What the customer's own records say about this call, as the gateway looked them up for it
     (honeybee.gateway.trusted). The agent supplies only the arguments that name the record."""
 
-    values: Mapping[str, Any] = field(default_factory=dict)  # by the names the tool's definition gives
-    sha256: str = ""  # of the whole answer: the resource can recompute it before it acts
+    # By the names the tool's definition gives; for records of a known kind, {kind: {field: value}}.
+    values: Mapping[str, Any] = field(default_factory=dict)
+    sha256: str = ""  # of what the decision may rest on: void approvals are recognized by it
+    # Where each record comes from and as of when, for people. No rule sees it.
+    provenance: Mapping[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)

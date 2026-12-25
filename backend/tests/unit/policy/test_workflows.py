@@ -1,0 +1,513 @@
+"""Workflows: operations that need evidence (ADR-0019; SR-51 to SR-53).
+
+What the policy of the refund template makes of its own examples is written down here by hand, for each
+set of sources, so a change of the template or of the engine shows. The invariants hold for every policy
+with a workflow. The first one is checked with :func:`in_order`, which states in plain Python when a refund
+may run without a person and shares no code with the engine:
+
+I23 a call that a workflow names never runs without a person unless the records answer every question
+I24 a payment record alone never lets a refund run without a person, whatever the policy says
+I25 what the records refute, where the policy refuses that, no approval allows
+I26 a workflow lifts the hold on sensitive writes and nothing else
+"""
+
+from __future__ import annotations
+
+import copy
+import itertools
+from dataclasses import replace
+from typing import Any
+
+import pytest
+from hypothesis import given
+from hypothesis import strategies as st
+from pydantic import ValidationError
+
+from honeybee.domain import ApprovalStatus, Decision
+from honeybee.integrations.refunds import (
+    HIGH_AMOUNT,
+    NOT_YET,
+    TEMPLATE,
+    RefundSettings,
+    examples,
+    in_policy,
+)
+from honeybee.policy import ApprovalFacts, CompiledPolicy, PolicyDocument, PolicyInput, TrustedFacts, evaluate
+from honeybee.records import parse_sources
+from tests.unit.policy.factories import BASE_POLICY, NOW, inp, later
+from tests.unit.policy.test_invariants import CFG, inputs, policies, rank
+
+TOOL = "billing.refund"
+SETTINGS = RefundSettings(tool=TOOL, currency="usd", person_above=10_000)
+STRIPE = {
+    "provider": "stripe",
+    "id": "payment_id",
+    "secret": "stripe-read",
+    "objects": "charge",
+    "mode": "test",
+}
+TICKET: dict[str, Any] = {
+    "provider": "intercom",
+    "id": "ticket_id",
+    "secret": "intercom-read",
+    "request": {"attribute": "Request type", "refund": ["Refund"]},
+    "payment": "Payment ID",
+}
+APPROVALS = {
+    "approval": {
+        "attribute": "Refund approval",
+        "approved": ["Approved"],
+        "approvers": ["1"],
+        "amount": "Refund amount",
+        "currency": "usd",
+        "decimals": 2,
+    }
+}
+CRM = {
+    "provider": "json",
+    "id": "customer_id",
+    "url": "https://crm.example/{id}",
+    "fields": {"id": "id", "status": "status", "refunds_allowed": "refunds"},
+    "values": {"status": {"active": ["active"], "blocked": ["blocked"]}},
+}
+LEVELS = {
+    "payment": parse_sources({"payment": STRIPE}, frozenset()),
+    "ticket": parse_sources({"payment": STRIPE, "ticket": TICKET}, frozenset()),
+    "complete": parse_sources({"payment": STRIPE, "ticket": TICKET | APPROVALS}, frozenset()),
+    "customer": parse_sources(
+        {"payment": STRIPE, "ticket": TICKET | APPROVALS, "customer": CRM}, frozenset()
+    ),
+}
+RUNS, ASKS, REFUSES = Decision.ALLOW, Decision.REQUIRE_APPROVAL, Decision.DENY
+
+
+def compiled(level: str = "complete", **overrides: Any) -> CompiledPolicy:
+    document = in_policy(BASE_POLICY | overrides, SETTINGS, LEVELS[level])
+    return CompiledPolicy.compile(PolicyDocument.model_validate(document), version=1)
+
+
+def refund(amount: Any, facts: Any, **kw: Any) -> PolicyInput:
+    trusted = None if facts is None else TrustedFacts(facts, "sha-1")
+    return inp(TOOL, args={"payment_id": "payment-1", "amount": amount}, facts=trusted, **kw)
+
+
+RIGHT = next(e for e in examples(SETTINGS, LEVELS["customer"], NOW) if e.id == "in-order").facts
+assert RIGHT is not None
+
+
+def changed(kind: str, **changes: Any) -> dict[str, Any]:
+    facts = copy.deepcopy(RIGHT)
+    assert facts is not None
+    facts[kind] = {k: v for k, v in (facts[kind] | changes).items() if v is not None}
+    return facts
+
+
+# ------------------------------------------------------------------- the template's own examples
+# With a payment record only, with a ticket, with approvals on it, and with a CRM as well. None: these
+# sources would not show the difference.
+EXPECTED: dict[str, tuple[Decision | None, ...]] = {
+    "in-order": (ASKS, ASKS, RUNS, RUNS),
+    "unapproved": (None, None, ASKS, ASKS),
+    "high-amount": (ASKS, ASKS, ASKS, ASKS),
+    "no-payment": (REFUSES, REFUSES, REFUSES, REFUSES),
+    "not-collected": (REFUSES, REFUSES, REFUSES, REFUSES),
+    "refunded": (REFUSES, REFUSES, REFUSES, REFUSES),
+    "disputed": (ASKS, ASKS, ASKS, ASKS),
+    "too-old": (ASKS, ASKS, ASKS, ASKS),
+    "other-currency": (ASKS, ASKS, ASKS, ASKS),
+    "no-ticket": (None, REFUSES, REFUSES, REFUSES),
+    "other-wish": (None, REFUSES, REFUSES, REFUSES),
+    "other-payment": (None, REFUSES, REFUSES, REFUSES),
+    "other-customer": (None, REFUSES, REFUSES, REFUSES),
+    "closed": (None, REFUSES, REFUSES, REFUSES),
+    "rejected": (None, None, REFUSES, REFUSES),
+    "above-approval": (None, None, REFUSES, REFUSES),
+    "used-up": (None, None, REFUSES, REFUSES),
+    "too-early": (None, None, REFUSES, REFUSES),
+    "expired": (None, None, ASKS, ASKS),
+    "blocked": (None, None, None, ASKS),
+    "wrong-record": (None, None, None, ASKS),
+    "unavailable": (REFUSES, REFUSES, REFUSES, REFUSES),
+}
+
+
+@pytest.mark.parametrize("level", LEVELS)
+def test_what_the_template_makes_of_its_examples(level: str) -> None:
+    column = [*LEVELS].index(level)
+    expected = {name: row[column] for name, row in EXPECTED.items() if row[column] is not None}
+    policy = compiled(level)
+    found = {
+        e.id: evaluate(refund(e.amount, e.facts), policy).decision
+        for e in examples(SETTINGS, LEVELS[level], NOW)
+    }
+    assert found == expected
+
+
+def test_each_question_is_answered_on_its_own() -> None:
+    """One wrong record turns one answer, or two where it belongs to both, and the report names it."""
+    turned = {
+        ("payment", "status", "failed"): {"payment_exists": "refuted"},
+        ("payment", "id", "payment-2"): {"customer_intent": "refuted"},
+        ("payment", "customer", None): {"customer_intent": "unknown", "eligibility": "unknown"},
+        ("payment", "disputed", True): {"eligibility": "refuted"},
+        ("payment", "disputed", None): {"eligibility": "unknown"},
+        ("payment", "remaining_amount", 1): {"remaining_amount": "refuted"},
+        ("payment", "remaining_amount", None): {"remaining_amount": "unknown"},
+        ("ticket", "request", None): {"customer_intent": "unknown"},
+        ("ticket", "approval", None): {"financial_authorization": "unknown"},
+        ("ticket", "open_amount", None): {"financial_authorization": "unknown"},
+        ("ticket", "valid_until", None): {"execution_timing": "unknown"},
+        ("customer", "refunds_allowed", False): {"eligibility": "refuted"},
+    }
+    policy = compiled("customer")
+    for (kind, field, value), expected in turned.items():
+        result = evaluate(refund(5_000, changed(kind, **{field: value})), policy)
+        [report] = result.evidence
+        verdicts = {a.question: a.verdict for a in report.answers if a.verdict != "confirmed"}
+        assert verdicts == expected, (kind, field, value)
+        assert not report.confirmed
+        assert all(a.unmet for a in report.answers if a.verdict != "confirmed")
+        effects = {a.effect for a in report.answers}
+        assert result.decision == max(effects, key=rank)
+        codes = {"evidence_refuted"} if "refuted" in expected.values() else {"evidence_missing"}
+        assert codes <= set(result.reason_codes)
+    result = evaluate(refund(5_000, RIGHT), policy)
+    assert result.evidence[0].confirmed
+    assert result.reason_codes == ["allowed", "evidence_confirmed"]
+    assert result.as_dict()["evidence"][0]["workflow"] == TEMPLATE
+
+
+def test_a_field_that_is_missing_never_lets_a_refund_run() -> None:
+    policy = compiled("customer")
+    assert evaluate(refund(5_000, RIGHT), policy).decision == RUNS
+    assert RIGHT is not None
+    needed = 0
+    for kind, fields in RIGHT.items():
+        for field in fields:
+            result = evaluate(refund(5_000, changed(kind, **{field: None})), policy)
+            unused = {"captured_amount", "refunded_amount", "live", "created_at", "approved_amount", "currency",
+                      "approved_by", "approved_at"} | ({"id"} if kind == "ticket" else set())  # fmt: skip
+            if kind == "payment":
+                unused -= {"created_at", "currency"}
+            if kind == "customer":
+                unused |= {"found"}  # the record of nobody has no id either
+            assert (result.decision == RUNS) == (field in unused), (kind, field, result.reason_codes)
+            needed += field not in unused
+    assert needed == 8 + 9 + 3, "of the payment, the ticket and the customer"
+
+
+def test_an_approval_answers_what_is_open_and_not_what_is_refuted() -> None:
+    given_by = ApprovalFacts("ap-1", "op-hash-1", ApprovalStatus.APPROVED, later(minutes=5), later(minutes=5),
+                             decided_at=NOW, facts_sha256="sha-1")  # fmt: skip
+    policy = compiled()
+    open_question = refund(5_000, changed("ticket", approval=None))
+    assert evaluate(open_question, policy).decision == ASKS
+    approved = evaluate(replace(open_question, approval=given_by), policy)
+    assert (approved.decision, approved.approval_used) == (RUNS, "ap-1")
+    assert not approved.evidence[0].confirmed, "the report still says what the records do not"
+    other_records = replace(given_by, facts_sha256="sha-2")
+    assert evaluate(replace(open_question, approval=other_records), policy).decision == REFUSES
+    for refuted in (changed("ticket", customer="customer-2"), changed("payment", remaining_amount=0)):
+        assert evaluate(replace(refund(5_000, refuted), approval=given_by), policy).decision == REFUSES
+
+
+def test_a_refund_before_its_time_is_refused_and_one_after_it_waits() -> None:
+    at = int(NOW.timestamp())
+    policy = compiled()
+    early = evaluate(refund(5_000, changed("ticket", valid_from=at + 1)), policy)
+    assert (early.decision, early.matched_rules) == (REFUSES, (NOT_YET,))
+    assert evaluate(refund(5_000, changed("ticket", valid_from=at)), policy).decision == RUNS
+    assert evaluate(refund(5_000, changed("ticket", valid_until=at)), policy).decision == RUNS
+    assert evaluate(refund(5_000, changed("ticket", valid_until=at - 1)), policy).decision == ASKS
+
+
+def test_a_person_looks_at_high_amounts_although_everything_is_confirmed() -> None:
+    facts = changed("ticket", open_amount=20_000)
+    facts["payment"] |= {"remaining_amount": 20_000}
+    policy = compiled()
+    assert evaluate(refund(10_000, facts), policy).decision == RUNS
+    above = evaluate(refund(10_001, facts), policy)
+    assert (above.decision, above.matched_rules) == (ASKS, (HIGH_AMOUNT,))
+    assert above.evidence[0].confirmed
+
+
+@pytest.mark.parametrize("amount", [0, -1, True, "5000", None, 5_000.5, float("nan"), float("inf")])
+def test_an_amount_that_is_none(amount: Any) -> None:
+    """The tool's schema refuses most of these before. The policy does not depend on that."""
+    assert evaluate(refund(amount, RIGHT), compiled()).decision != RUNS
+
+
+def test_no_other_rule_makes_up_for_evidence() -> None:
+    release = {
+        "id": "ticket-is-enough",
+        "effect": "release",
+        "match": {"tools": [TOOL]},
+        "conditions": [{"attr": "facts.ticket.found", "op": "eq", "value": True}],
+        "releases": ["unvalidated_write"],
+    }
+    open_question = refund(5_000, changed("ticket", approval=None))
+    for loose in ({"rules": [release]}, {"settings": {"unvalidated_write_action": "allow"}}):
+        assert evaluate(open_question, compiled(**loose)).decision == ASKS
+    strict = compiled(settings={"unvalidated_write_action": "deny"})
+    assert evaluate(open_question, strict).decision == REFUSES
+    assert evaluate(refund(5_000, RIGHT), strict).decision == RUNS
+
+
+def test_with_two_workflows_a_call_needs_both() -> None:
+    document = in_policy(BASE_POLICY, SETTINGS, LEVELS["complete"])
+    second = copy.deepcopy(document["workflows"][0]) | {"id": "second", "tools": ["billing.*"]}
+    second["evidence"]["eligibility"]["conditions"][2]["value"] = 1  # younger than a day
+    policy = CompiledPolicy.compile(
+        PolicyDocument.model_validate(document | {"workflows": [*document["workflows"], second]}), version=1
+    )
+    result = evaluate(refund(5_000, RIGHT), policy)
+    assert result.decision == ASKS
+    assert [r.confirmed for r in result.evidence] == [True, False]
+
+
+# --------------------------------------------------------------------- what a workflow has to say
+def broken(change: Any) -> dict[str, Any]:
+    document: dict[str, Any] = copy.deepcopy(in_policy(BASE_POLICY, SETTINGS, LEVELS["customer"]))
+    change(document["workflows"][0]["evidence"])
+    return document
+
+
+def without(question: str, *attrs: str) -> Any:
+    def change(evidence: dict[str, Any]) -> None:
+        kept = [
+            c for c in evidence[question]["conditions"] if not {c["attr"], c.get("value_from")} & {*attrs}
+        ]
+        assert len(kept) < len(evidence[question]["conditions"])
+        evidence[question]["conditions"] = kept or [{"attr": "facts.payment.live", "op": "exists"}]
+
+    return change
+
+
+@pytest.mark.parametrize(
+    ("change", "said"),
+    [
+        (without("payment_exists", "facts.payment.status"), "payment_exists needs"),
+        (without("customer_intent", "facts.ticket.request"), "facts.ticket.request it has to be"),
+        (without("customer_intent", "facts.ticket.payment"), "compares the payment with that of the request"),
+        (without("customer_intent", "facts.ticket.customer"), "compares who paid with who asks"),
+        (without("eligibility", "facts.customer.id"), "compares the customer record with who paid"),
+        (without("financial_authorization", "facts.ticket.open_amount"), "limits the same amount"),
+        (without("execution_timing", "facts.ticket.valid_from"), "gte value_from facts.ticket.valid_from"),
+        (without("execution_timing", "facts.ticket.valid_until"), "lte value_from facts.ticket.valid_until"),
+        (without("remaining_amount", "facts.payment.remaining_amount"), "remaining_amount needs"),
+        (lambda e: e["remaining_amount"]["conditions"].pop(0), "keeps the same amount above zero"),
+        (lambda e: e["remaining_amount"]["conditions"][0].update(value=-5), "above zero"),
+        (
+            lambda e: e["eligibility"].update(conditions=[{"attr": "args.amount", "op": "lt", "value": 9}]),
+            "looks at a trusted record",
+        ),
+        (
+            lambda e: e["eligibility"]["conditions"].append(
+                {"attr": "risk.level", "op": "lt", "value": "high"}
+            ),
+            "risk.level is no evidence",
+        ),
+        (lambda e: e.pop("customer_intent"), "customer_intent"),
+        (lambda e: e.update(manager_mood={"conditions": []}), "manager_mood"),
+        (lambda e: e["customer_intent"].update(unknown="allow"), "unknown"),
+        (lambda e: e["customer_intent"].update(conditions=[]), "conditions"),
+    ],
+)
+def test_a_workflow_that_skips_a_question_is_refused(change: Any, said: str) -> None:
+    """Whoever writes a policy can add to the questions, but one record cannot stand in for another."""
+    with pytest.raises(ValidationError) as caught:
+        PolicyDocument.model_validate(broken(change))
+    assert said in str(caught.value)
+
+
+def test_a_payment_record_cannot_release_a_write() -> None:
+    def release(*conditions: dict[str, Any]) -> dict[str, Any]:
+        rule = {"id": "r", "effect": "release", "match": {"tools": ["*"]}, "releases": ["unvalidated_write"]}
+        return BASE_POLICY | {"rules": [rule | {"conditions": list(conditions)}]}
+
+    paid = {"attr": "facts.payment.status", "op": "eq", "value": "paid"}
+    enough = {"attr": "args.amount", "op": "lte", "value_from": "facts.payment.remaining_amount"}
+    never = {"attr": "facts.ticket.approval", "op": "not_exists"}
+    for alone in ([paid], [paid, enough], [paid, never]):
+        with pytest.raises(ValidationError, match="a payment record alone cannot confirm a write"):
+            PolicyDocument.model_validate(release(*alone))
+    asked = {"attr": "facts.ticket.payment", "op": "eq", "value_from": "facts.payment.id"}
+    assert PolicyDocument.model_validate(release(paid, asked))
+
+
+# ------------------------------------------------------------------------------------ invariants
+def _one_of(*values: Any) -> st.SearchStrategy[Any]:
+    """Mostly the first, which is right, so that complete evidence is not a rare case."""
+    return st.integers(0, 9).flatmap(lambda n: st.just(values[0]) if n < 8 else st.sampled_from(values))
+
+
+AT = int(NOW.timestamp())
+GONE = object()
+
+
+@st.composite
+def records(draw: st.DrawFn) -> dict[str, dict[str, Any]]:
+    wanted: dict[str, dict[str, tuple[Any, ...]]] = {
+        "payment": {
+            "found": (True, False, GONE),
+            "id": ("p-1", "p-2", GONE),
+            "status": ("paid", "authorized", "failed", GONE),
+            "remaining_amount": (9_000, 0, 10, GONE),
+            "currency": ("usd", "eur", GONE),
+            "customer": ("c-1", "c-2", GONE),
+            "disputed": (False, True, GONE),
+            "created_at": (AT - 86_400, AT - 400 * 86_400, AT + 86_400, GONE),
+        },
+        "ticket": {
+            "found": (True, False, GONE),
+            "status": ("open", "closed", GONE),
+            "request": ("refund", "other", GONE),
+            "payment": ("p-1", "p-2", GONE),
+            "customer": ("c-1", "c-2", GONE),
+            "approval": ("approved", "rejected", GONE),
+            "open_amount": (9_000, 0, 10, GONE),
+            "valid_from": (AT - 60, AT, AT + 60, GONE),
+            "valid_until": (AT + 60, AT, AT - 60, GONE),
+        },
+    }
+    facts = {
+        kind: {name: v for name, values in fields.items() if (v := draw(_one_of(*values))) is not GONE}
+        for kind, fields in wanted.items()
+    }
+    return {kind: fields for kind, fields in facts.items() if draw(_one_of(True, True, True, False))}
+
+
+@st.composite
+def with_workflow(draw: st.DrawFn, base: Any = policies()) -> CompiledPolicy:
+    """Any policy, with a workflow whose consequences somebody has chosen, and maybe a second."""
+    document = draw(base).document.model_dump(mode="json")
+    made = in_policy(document, SETTINGS, LEVELS["complete"])
+    flow = made["workflows"][0]
+    for question in flow["evidence"].values():
+        question["refuted"] = draw(st.sampled_from(["deny", "require_approval"]))
+        question["unknown"] = draw(st.sampled_from(["deny", "require_approval"]))
+    flow["tools"] = draw(st.sampled_from([[TOOL], ["*"], ["billing.*"]]))
+    if draw(st.booleans()):
+        made["workflows"] = [flow, flow | {"id": "again"}]
+    if draw(st.booleans()):
+        made["rules"] = document["rules"]
+    return CompiledPolicy.compile(PolicyDocument.model_validate(made), version=1)
+
+
+@st.composite
+def refunds(draw: st.DrawFn) -> PolicyInput:
+    call = draw(inputs())
+    ours = inp(TOOL)
+    amount = draw(_one_of(20, 9_000, 9_001, 0, -5))
+    return replace(
+        call,
+        tool=ours.tool,
+        tool_name=TOOL,
+        args={"payment_id": "p-1", "amount": amount},
+        argument_errors=(),
+        user_context_error=None,
+        facts=TrustedFacts(draw(records()), "sha-1"),
+    )
+
+
+def in_order(x: PolicyInput) -> bool:
+    """When a refund may run without a person, in plain words of Python."""
+    assert x.facts is not None
+    payment, ticket = x.facts.values.get("payment") or {}, x.facts.values.get("ticket") or {}
+    amount, day = x.args["amount"], 86_400
+    try:
+        return bool(
+            payment["found"] is True
+            and payment["status"] == "paid"
+            and ticket["found"] is True
+            and ticket["status"] == "open"
+            and ticket["request"] == "refund"
+            and ticket["payment"] == payment["id"]
+            and ticket["customer"] == payment["customer"]
+            and payment["disputed"] is False
+            and payment["currency"] == "usd"
+            and 0 <= AT - payment["created_at"] <= SETTINGS.refund_days * day
+            and ticket["approval"] == "approved"
+            and 0 < amount <= min(ticket["open_amount"], payment["remaining_amount"])
+            and ticket["valid_from"] <= AT <= ticket["valid_until"]
+        )
+    except KeyError:
+        return False
+
+
+@CFG
+@given(with_workflow(), refunds())
+def test_i23_a_refund_without_a_person_needs_every_answer(p: CompiledPolicy, x: PolicyInput) -> None:
+    result = evaluate(x, p)
+    if result.decision == RUNS and result.approval_used is None:
+        assert in_order(x)
+    assert all(report.confirmed == in_order(x) for report in result.evidence)
+
+
+@CFG
+@given(with_workflow(), refunds())
+def test_i24_a_payment_record_alone_authorizes_nothing(p: CompiledPolicy, x: PolicyInput) -> None:
+    assert x.facts is not None
+    paid = {"payment": x.facts.values.get("payment", {})}
+    result = evaluate(replace(x, facts=TrustedFacts(paid, "sha-1")), p)
+    assert result.decision != RUNS or result.approval_used is not None
+
+
+@CFG
+@given(with_workflow(), refunds(), st.integers(1, 3))
+def test_i25_no_approval_allows_what_the_records_refute(p: CompiledPolicy, x: PolicyInput, n: int) -> None:
+    approval = ApprovalFacts("ap", x.operation_hash, ApprovalStatus.APPROVED, later(minutes=5),
+                             later(minutes=5), decided_at=NOW, approvers=n, facts_sha256="sha-1")  # fmt: skip
+    result = evaluate(replace(x, approval=approval), p)
+    if any(a.effect == REFUSES for report in result.evidence for a in report.answers):
+        assert result.decision == REFUSES
+
+
+@CFG
+@given(policies(), st.data())
+def test_i26_a_workflow_lifts_one_hold_and_nothing_else(p: CompiledPolicy, data: st.DataObject) -> None:
+    x = data.draw(refunds())
+    guarded = data.draw(with_workflow(st.just(p)))
+    document = p.document.model_dump(mode="json")
+    document["settings"]["unvalidated_write_action"] = "allow"
+    without_that_hold = CompiledPolicy.compile(PolicyDocument.model_validate(document), version=1)
+    assert rank(evaluate(x, guarded).decision) >= rank(evaluate(x, without_that_hold).decision)
+
+
+def test_the_generated_refunds_reach_both_ends() -> None:
+    """Otherwise the invariants above would say little."""
+    seen: set[tuple[bool, Decision]] = set()
+
+    @CFG
+    @given(refunds())
+    def look(x: PolicyInput) -> None:
+        plain = replace(x, tenant=inp(TOOL).tenant, agent=inp(TOOL).agent, user=None, approval=None,
+                        earlier_call=None, has_idempotency_key=True, risk=inp(TOOL).risk)  # fmt: skip
+        seen.add((in_order(x), evaluate(plain, compiled()).decision))
+
+    look()
+    assert {(True, RUNS), (False, ASKS), (False, REFUSES)} <= seen
+    assert not {(True, REFUSES), (True, ASKS), (False, RUNS)} & seen
+
+
+def test_the_age_of_a_record() -> None:
+    def verdict(op: str, created_at: Any, days: float = 30) -> str:
+        document = in_policy(BASE_POLICY, SETTINGS, LEVELS["complete"])
+        document["workflows"][0]["evidence"]["eligibility"]["conditions"] = [
+            {"attr": "facts.payment.created_at", "op": op, "value": days}
+        ]
+        policy = CompiledPolicy.compile(PolicyDocument.model_validate(document), version=1)
+        result = evaluate(refund(5_000, changed("payment", created_at=created_at)), policy)
+        return next(a.verdict for a in result.evidence[0].answers if a.question == "eligibility")
+
+    day = 86_400
+    ages = [(AT, "confirmed"), (AT - 30 * day, "confirmed"), (AT - 30 * day - 1, "refuted"),
+            (AT + 300, "confirmed"), (AT + 301, "unknown"), (None, "unknown"), ("2026", "unknown")]  # fmt: skip
+    for created_at, expected in ages:
+        assert verdict("younger_than_days", created_at) == expected, created_at
+    turned = {"confirmed": "refuted", "refuted": "confirmed", "unknown": "unknown"}
+    for created_at, expected in ages:
+        assert verdict("older_than_days", created_at) == turned[expected], created_at
+    for op, value in itertools.product(("younger_than_days", "older_than_days"), (0, -1, True, "30", 3651)):
+        with pytest.raises(ValidationError, match="number of days"):
+            verdict(op, AT, value)  # type: ignore[arg-type]

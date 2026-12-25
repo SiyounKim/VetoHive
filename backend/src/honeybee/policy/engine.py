@@ -9,15 +9,17 @@ evaluation; escalations to REQUIRE_APPROVAL accumulate:
 1. **tool**: registered, enabled, not a decoy, arguments valid
 2. **capability**: deny by default; agent roles or an unexpired grant must cover (tool, resource)
 3. **delegation**: confused-deputy check; the delegated user must hold the tool's permission
-4. **context and rules**: a tool whose decision depends on trusted records is denied while they cannot
-   be read; ABAC guardrails over arguments, records and the rest, deny-overrides, tri-state
-   conditions (fail-closed)
+4. **context, evidence and rules**: a tool whose decision depends on trusted records is denied while
+   they cannot be read; ABAC guardrails over arguments, records and the rest, and the questions of the
+   ``workflows`` that match, each answered by the records on its own (ADR-0019); deny-overrides,
+   tri-state conditions (fail-closed)
 5. **operation / risk / flow**: no operation twice (a missing idempotency key, an earlier call of
    the same operation), monotonic risk escalation, incomplete inspection (a failed detector) for
    side effects and egress, information-flow rule (egress, memory writes and privileged writes
    after untrusted content, in this session or recently in another), sensitive writes that no
    trusted record confirms, irreversible operations, restricted mode. A ``release`` rule lifts the
-   holds it names, of the two kinds that a trusted record can answer
+   holds it names, of the two kinds that a trusted record can answer. For a call that a workflow
+   matches, only complete evidence lifts the one about sensitive writes
 6. **approval**: a valid approval by enough people, bound to this exact operation hash and to the
    trusted records they were shown, satisfies REQUIRE_APPROVAL. It can never override DENY.
 
@@ -43,8 +45,15 @@ from honeybee.domain import (
     TenantStatus,
     ToolCategory,
 )
-from honeybee.policy.conditions import Tri, evaluate_all
-from honeybee.policy.document import Obligations, PolicyDocument, PolicySettings, Rule
+from honeybee.policy.conditions import Tri, evaluate_all, evaluate_condition
+from honeybee.policy.document import (
+    Condition,
+    Obligations,
+    PolicyDocument,
+    PolicySettings,
+    RuleMatch,
+    Workflow,
+)
 from honeybee.policy.facts import PolicyInput, ToolFacts
 from honeybee.policy.glob import any_match
 
@@ -102,6 +111,44 @@ class ObligationSet:
         }
 
 
+CONFIRMED, REFUTED, UNKNOWN = "confirmed", "refuted", "unknown"
+
+
+@dataclass(frozen=True, slots=True)
+class EvidenceAnswer:
+    """What the records say to one question of a workflow."""
+
+    question: str
+    verdict: str  # confirmed | refuted | unknown
+    effect: Decision  # what that means for the call
+    unmet: tuple[str, ...] = ()  # the conditions that are not met, without values
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "question": self.question,
+            "verdict": self.verdict,
+            "effect": self.effect.value,
+            "unmet": list(self.unmet),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class EvidenceReport:
+    workflow: str
+    answers: tuple[EvidenceAnswer, ...]
+
+    @property
+    def confirmed(self) -> bool:
+        return all(a.verdict == CONFIRMED for a in self.answers)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "workflow": self.workflow,
+            "confirmed": self.confirmed,
+            "answers": [a.as_dict() for a in self.answers],
+        }
+
+
 @dataclass(frozen=True, slots=True)
 class DecisionResult:
     decision: Decision
@@ -111,6 +158,7 @@ class DecisionResult:
     capability_source: str | None = None
     approval_used: str | None = None
     policy_version: int | None = None
+    evidence: tuple[EvidenceReport, ...] = ()
 
     @property
     def reason_codes(self) -> list[str]:
@@ -130,6 +178,7 @@ class DecisionResult:
             "capability_source": self.capability_source,
             "approval_used": self.approval_used,
             "policy_version": self.policy_version,
+            "evidence": [r.as_dict() for r in self.evidence],
         }
 
 
@@ -148,6 +197,8 @@ class CompiledPolicy:
         """What the rules' conditions look at: an attribute that costs something is found out only
         when it is among them."""
         conditions = [c for rule in self.document.rules for c in rule.conditions]
+        for workflow in self.document.workflows:
+            conditions += [c for _, evidence in workflow.evidence.questions() for c in evidence.conditions]
         return frozenset(path for c in conditions for path in (c.attr, c.value_from) if path)
 
 
@@ -208,6 +259,7 @@ def build_context(inp: PolicyInput, settings: PolicySettings | None = None) -> d
             "categories": sorted(inp.risk.categories),
         },
         "request": {
+            "time": int(inp.now.timestamp()),  # seconds since 1970, as records state times
             "hour_utc": inp.now.hour,
             "weekday": inp.now.isoweekday(),
             "source_ip": inp.source_ip,
@@ -256,8 +308,7 @@ def _user_permitted(roles: frozenset[str], permission: str, policy: PolicyDocume
     return False
 
 
-def _rule_matches(rule: Rule, inp: PolicyInput) -> bool:
-    m = rule.match
+def _matches(m: RuleMatch, inp: PolicyInput) -> bool:
     if not any_match(m.tools, inp.tool_name):
         return False
     if not any_match(m.agents, inp.agent.slug):
@@ -267,6 +318,49 @@ def _rule_matches(rule: Rule, inp: PolicyInput) -> bool:
     if m.user_roles and (inp.user is None or not (set(m.user_roles) & inp.user.roles)):
         return False
     return not (m.environments and inp.agent.environment not in m.environments)
+
+
+def _named(condition: Condition) -> str:
+    """A condition as text, for people. Without the values that it met: those may be anybody's data."""
+    parts = [condition.attr, condition.op]
+    if condition.value is not None:
+        parts.append(str(condition.value))
+    if condition.value_from is not None:
+        parts.append(condition.value_from)
+    return " ".join(parts)[:200]
+
+
+def _assess(workflow: Workflow, ctx: Mapping[str, Any]) -> EvidenceReport:
+    """What the records say to each question of a workflow."""
+    answers = []
+    for question, evidence in workflow.evidence.questions():
+        truth = evaluate_all(evidence.conditions, ctx)
+        if truth is Tri.TRUE:
+            answers.append(EvidenceAnswer(question, CONFIRMED, Decision.ALLOW))
+            continue
+        verdict, consequence = (
+            (REFUTED, evidence.refuted) if truth is Tri.FALSE else (UNKNOWN, evidence.unknown)
+        )
+        unmet = tuple(_named(c) for c in evidence.conditions if evaluate_condition(c, ctx) is truth)
+        answers.append(EvidenceAnswer(question, verdict, Decision(consequence), unmet))
+    return EvidenceReport(workflow.id, tuple(answers))
+
+
+def _open_questions(report: EvidenceReport, effect: Decision) -> Reason | None:
+    """The questions that keep the call from running with this effect, as one reason."""
+    answers = [a for a in report.answers if a.verdict != CONFIRMED and a.effect == effect]
+    if not answers:
+        return None
+    said = [
+        f"{what}: {', '.join(names)}"
+        for verdict, what in ((REFUTED, "the records say otherwise"), (UNKNOWN, "not on record"))
+        if (names := [a.question.replace("_", " ") for a in answers if a.verdict == verdict])
+    ]
+    refuted = any(a.verdict == REFUTED for a in answers)
+    code = "evidence_refuted" if refuted else "evidence_missing"
+    return Reason(
+        "evidence", code, f"Evidence for this operation: {'; '.join(said)}", effect, report.workflow
+    )
 
 
 def _untrusted_flows(
@@ -495,13 +589,27 @@ def _authorize(inp: PolicyInput, policy: CompiledPolicy, capability: str) -> Dec
             capability_source=capability,
         )
     ctx = build_context(inp, settings)
+    reports = tuple(_assess(w, ctx) for w in doc.workflows if any_match(w.tools, inp.tool_name))
+    proven = bool(reports) and all(r.confirmed for r in reports)
     matched: list[str] = []
     approvals: list[Reason] = []
     released: dict[str, str] = {}  # hold -> the rule that lifts it
     obligations = ObligationSet(quarantine_output_at=settings.quarantine_output_at)
     deny_reasons: list[Reason] = []
+
+    def decided(decision: Decision, *reasons: Reason, **more: Any) -> DecisionResult:
+        return DecisionResult(
+            decision=decision,
+            reasons=reasons,
+            matched_rules=tuple(matched),
+            capability_source=capability,
+            policy_version=policy.version,
+            evidence=reports,
+            **more,
+        )
+
     for rule in doc.rules:
-        if not _rule_matches(rule, inp):
+        if not _matches(rule.match, inp):
             continue
         truth = evaluate_all(rule.conditions, ctx)
         # Fail-closed: restrictive rules apply on TRUE *or* INDETERMINATE; the others on TRUE only.
@@ -529,46 +637,27 @@ def _authorize(inp: PolicyInput, policy: CompiledPolicy, capability: str) -> Dec
                 released.setdefault(hold, rule.id)
         if rule.obligations is not None:
             obligations = obligations.merge(rule.obligations)
+    for report in reports:
+        for effect, reasons in ((Decision.DENY, deny_reasons), (Decision.REQUIRE_APPROVAL, approvals)):
+            question = _open_questions(report, effect)
+            if question is not None:
+                reasons.append(question)
     duplicate = _duplicates(inp, settings)
     if deny_reasons:
         if duplicate is not None and inp.earlier_call is not None:
             # Records and rules often refuse a repeat because the first call has been carried out. An
             # agent that is not told so would take the refusal for an answer about that first call.
             deny_reasons.append(replace(duplicate, effect=Decision.DENY))
-        return DecisionResult(
-            decision=Decision.DENY,
-            reasons=tuple(deny_reasons),
-            matched_rules=tuple(matched),
-            capability_source=capability,
-            policy_version=policy.version,
-        )
+        return decided(Decision.DENY, *deny_reasons)
 
     # ---- Layer 5: repeats, risk, information flow, inherent operation risk ---------------
     if duplicate is not None and duplicate.effect == Decision.DENY:
-        return DecisionResult(
-            decision=Decision.DENY,
-            reasons=(duplicate,),
-            matched_rules=tuple(matched),
-            capability_source=capability,
-            policy_version=policy.version,
-        )
+        return decided(Decision.DENY, duplicate)
     if duplicate is not None:
         approvals.append(duplicate)
     if settings.deny_at_risk is not None and inp.risk.level >= settings.deny_at_risk:
-        return DecisionResult(
-            decision=Decision.DENY,
-            reasons=(
-                Reason(
-                    "risk",
-                    "risk_threshold_deny",
-                    f"Detected risk {inp.risk.level.value} >= {settings.deny_at_risk.value}",
-                    Decision.DENY,
-                ),
-            ),
-            matched_rules=tuple(matched),
-            capability_source=capability,
-            policy_version=policy.version,
-        )
+        message = f"Detected risk {inp.risk.level.value} >= {settings.deny_at_risk.value}"
+        return decided(Decision.DENY, Reason("risk", "risk_threshold_deny", message, Decision.DENY))
     if (
         settings.approval_at_risk is not None
         and inp.risk.level >= settings.approval_at_risk
@@ -584,6 +673,10 @@ def _authorize(inp: PolicyInput, policy: CompiledPolicy, capability: str) -> Dec
         )
 
     lifted: list[Reason] = []
+    if proven:
+        names = ", ".join(r.workflow for r in reports)
+        note = f"Trusted records confirm everything that this operation needs (workflow {names})"
+        lifted.append(Reason("evidence", "evidence_confirmed", note, Decision.ALLOW, reports[0].workflow))
     if (
         not inp.risk.inspection_complete
         and settings.incomplete_inspection_action != "allow"
@@ -598,13 +691,7 @@ def _authorize(inp: PolicyInput, policy: CompiledPolicy, capability: str) -> Dec
             note = "A classifier failed or timed out. An ordinary operation does not wait for its advice"
             lifted.append(Reason("risk", "inspection_incomplete_ordinary", note, Decision.ALLOW))
         elif settings.incomplete_inspection_action == "deny":
-            return DecisionResult(
-                decision=Decision.DENY,
-                reasons=(Reason("risk", "inspection_incomplete", message, Decision.DENY),),
-                matched_rules=tuple(matched),
-                capability_source=capability,
-                policy_version=policy.version,
-            )
+            return decided(Decision.DENY, Reason("risk", "inspection_incomplete", message, Decision.DENY))
         else:
             approvals.append(Reason("risk", "inspection_incomplete", message, Decision.REQUIRE_APPROVAL))
 
@@ -613,18 +700,17 @@ def _authorize(inp: PolicyInput, policy: CompiledPolicy, capability: str) -> Dec
     if unvalidated is not None:
         holds.append(("context", *unvalidated))
     for layer, code, action, message in holds:
-        if code in released:
+        if code == "unvalidated_write" and reports:
+            # That is what the evidence is about: it settles the hold, or has raised one of its own. No
+            # release rule makes up for a question that is still open.
+            if proven or action != "deny":
+                continue
+        elif code in released:
             note = f"Trusted records confirm it (rule {released[code]}). Otherwise held: {message}"
             lifted.append(Reason(layer, f"{code}_released", note, Decision.ALLOW, released[code]))
             continue
         if action == "deny":
-            return DecisionResult(
-                decision=Decision.DENY,
-                reasons=(Reason(layer, code, message, Decision.DENY),),
-                matched_rules=tuple(matched),
-                capability_source=capability,
-                policy_version=policy.version,
-            )
+            return decided(Decision.DENY, Reason(layer, code, message, Decision.DENY))
         approvals.append(Reason(layer, code, message, Decision.REQUIRE_APPROVAL))
 
     if is_privileged_write(tool) and settings.privileged_write_requires_approval:
@@ -662,51 +748,23 @@ def _authorize(inp: PolicyInput, policy: CompiledPolicy, capability: str) -> Dec
         if inp.approval is not None:
             problem = _approval_state(inp, max(r.approvers for r in approvals))
             if problem is None:
-                return DecisionResult(
-                    decision=Decision.ALLOW,
-                    reasons=(
-                        *approvals,
-                        *lifted,
-                        Reason(
-                            "approval",
-                            "approval_satisfied",
-                            "Valid approval for this exact operation",
-                            Decision.ALLOW,
-                        ),
-                    ),
+                message = "Valid approval for this exact operation"
+                return decided(
+                    Decision.ALLOW,
+                    *approvals,
+                    *lifted,
+                    Reason("approval", "approval_satisfied", message, Decision.ALLOW),
                     obligations=obligations,
-                    matched_rules=tuple(matched),
-                    capability_source=capability,
                     approval_used=inp.approval.id,
-                    policy_version=policy.version,
                 )
             code, message = problem
             if code != "approval_pending":
                 # Presenting an approval that does not fit is suspicious (substitution, replay).
-                return DecisionResult(
-                    decision=Decision.DENY,
-                    reasons=(Reason("approval", code, message, Decision.DENY),),
-                    matched_rules=tuple(matched),
-                    capability_source=capability,
-                    policy_version=policy.version,
-                )
-        return DecisionResult(
-            decision=Decision.REQUIRE_APPROVAL,
-            reasons=(*approvals, *lifted),
-            obligations=obligations,
-            matched_rules=tuple(matched),
-            capability_source=capability,
-            policy_version=policy.version,
-        )
+                return decided(Decision.DENY, Reason("approval", code, message, Decision.DENY))
+        return decided(Decision.REQUIRE_APPROVAL, *approvals, *lifted, obligations=obligations)
 
-    return DecisionResult(
-        decision=Decision.ALLOW,
-        reasons=(Reason("capability", "allowed", f"Permitted via {capability}", Decision.ALLOW), *lifted),
-        obligations=obligations,
-        matched_rules=tuple(matched),
-        capability_source=capability,
-        policy_version=policy.version,
-    )
+    permitted = Reason("capability", "allowed", f"Permitted via {capability}", Decision.ALLOW)
+    return decided(Decision.ALLOW, permitted, *lifted, obligations=obligations)
 
 
 def _read_classification(tool: Any) -> DataClassification:

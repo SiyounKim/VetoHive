@@ -21,7 +21,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from honeybee.domain import DataClassification, Severity, SideEffect
-from honeybee.policy.document import LIST_OPS, Condition
+from honeybee.policy.document import AGE_OPS, LIST_OPS, Condition
 from honeybee.policy.glob import glob_match
 
 
@@ -38,6 +38,7 @@ class Tri(enum.Enum):
 MISSING: Any = object()
 
 _ORDERED_ENUMS: tuple[type[Any], ...] = (DataClassification, Severity, SideEffect)
+CLOCKS_DIFFER_SECONDS = 300  # a time further ahead than this is no clock's error: it says nothing about age
 
 
 def resolve(ctx: Mapping[str, Any], path: str) -> Any:
@@ -168,6 +169,16 @@ def evaluate_condition(cond: Condition, ctx: Mapping[str, Any]) -> Tri:
         a, b = keys
         result = {"gt": a > b, "gte": a >= b, "lt": a < b, "lte": a <= b}[op]
         return Tri.of(result)
+
+    if op in AGE_OPS:
+        now = resolve(ctx, "request.time")
+        if any(isinstance(t, bool) or not isinstance(t, int | float) for t in (actual, now)):
+            return Tri.INDETERMINATE
+        age = now - actual
+        if age < -CLOCKS_DIFFER_SECONDS:
+            return Tri.INDETERMINATE
+        younger = age <= expected * 86_400
+        return Tri.of(younger if op == "younger_than_days" else not younger)
 
     if op in ("between", "not_between"):
         if isinstance(actual, bool) or not isinstance(actual, int | float):

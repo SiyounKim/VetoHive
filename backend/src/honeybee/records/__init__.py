@@ -1,0 +1,173 @@
+"""Trusted records of other systems, in a form that does not depend on the provider (ADR-0019).
+
+A tool names its sources (``facts.records`` of the tool), one per kind of record::
+
+    {"records": {
+        "payment": {"provider": "stripe", "id": "payment_id", "secret": "stripe-read",
+                    "objects": "payment_intent", "mode": "test", "customer": "metadata.customer_id"},
+        "ticket":  {"provider": "intercom", "id": "ticket_id", "secret": "intercom-read",
+                    "request": {"attribute": "Request type", "refund": ["Refund"]},
+                    "payment": "Payment ID"}}}
+
+``id`` is the argument of the call that names the record: all that the agent supplies. The rules see
+``facts.payment.*``, ``facts.ticket.*`` and ``facts.customer.*``.
+
+**What two records say together** is worked out here and not left to the rules: an authorization covers
+the payment that it names, in its currency, and only once. :func:`combine` states what is left of it as
+``facts.ticket.open_amount``: the approved amount less every refund of that payment since the approval,
+whoever made it. When that cannot be known, the field is missing, and a person decides.
+
+A new provider is a new :class:`Adapter` in :data:`ADAPTERS`. Policies, the engine, the gateway and the
+console need no change.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any
+from urllib.parse import urlsplit
+
+from pydantic import ValidationError
+
+from honeybee.records.base import (
+    FIELDS,
+    FOUND,
+    MAX_AGE_SECONDS,
+    About,
+    Adapter,
+    FieldType,
+    Kind,
+    Record,
+    RecordRequest,
+    Refund,
+    Source,
+    UnusableRecordError,
+    value_at,
+)
+from honeybee.records.generic import JsonRecord, JsonRecords
+from honeybee.records.intercom import IntercomTickets
+from honeybee.records.stripe import StripePayments
+
+__all__ = [
+    "ADAPTERS",
+    "FIELDS",
+    "FOUND",
+    "About",
+    "Adapter",
+    "ConfiguredSource",
+    "FieldType",
+    "Kind",
+    "Record",
+    "RecordRequest",
+    "Refund",
+    "Source",
+    "SourceConfigError",
+    "UnusableRecordError",
+    "combine",
+    "is_provider_host",
+    "parse_sources",
+    "value_at",
+]
+
+ADAPTERS: dict[str, Adapter[Any]] = {
+    adapter.provider: adapter for adapter in (StripePayments(), IntercomTickets(), JsonRecords())
+}
+# The clocks of two providers may differ by this much. A refund this long before an approval counts as
+# one made after it: rather ask a person than refund twice.
+CLOCKS_DIFFER_SECONDS = 300
+
+
+class SourceConfigError(ValueError):
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class ConfiguredSource:
+    kind: Kind
+    adapter: Adapter[Any]
+    source: Any
+
+    @property
+    def host(self) -> str:
+        return urlsplit(self.source.host_url()).hostname or ""
+
+
+def is_provider_host(host: str | None) -> bool:
+    """Whether a host is one that an adapter knows: another company's, which gets nothing of ours."""
+    return host is not None and any(host.lower() in a.about.hosts for a in ADAPTERS.values())
+
+
+def parse_sources(config: Any, own_hosts: frozenset[str]) -> dict[Kind, ConfiguredSource]:
+    """The sources that a tool's definition names. ``own_hosts``: the hosts that the operator of the
+    gateway has allowed besides the providers' own, for a service with the same API. An administrator of a
+    tenant cannot name one, or a server of their choice could state that a payment exists."""
+    if not isinstance(config, Mapping) or not config:
+        raise SourceConfigError("records names a payment, a ticket or a customer source")
+    sources: dict[Kind, ConfiguredSource] = {}
+    for name, given in config.items():
+        where = f"records.{str(name)[:32]}"
+        if name not in list(Kind):
+            raise SourceConfigError(f"{where}: the kinds of records are {', '.join(Kind)}")
+        kind = Kind(name)
+        adapter = ADAPTERS.get(str(given.get("provider"))) if isinstance(given, Mapping) else None
+        if adapter is None or kind not in adapter.kinds:
+            choices = ", ".join(a.provider for a in ADAPTERS.values() if kind in a.kinds)
+            raise SourceConfigError(f"{where}.provider must be one of: {choices}")
+        try:
+            source = adapter.settings.model_validate(dict(given))
+            if isinstance(source, JsonRecord):
+                source.check(kind)
+        except ValidationError as exc:
+            first = exc.errors()[0]
+            path = ".".join(str(part) for part in (where, *first["loc"]))
+            raise SourceConfigError(f"{path}: {first['msg']}"[:500]) from exc
+        except ValueError as exc:
+            raise SourceConfigError(f"{where}.{exc}"[:500]) from exc
+        if source.max_age_seconds > MAX_AGE_SECONDS[kind]:
+            raise SourceConfigError(f"{where}.max_age_seconds: at most {MAX_AGE_SECONDS[kind]} for a {kind}")
+        _check_host(where, adapter, source.host_url(), own_hosts)
+        sources[kind] = ConfiguredSource(kind, adapter, source)
+    return sources
+
+
+def _check_host(where: str, adapter: Adapter[Any], url: str, own_hosts: frozenset[str]) -> None:
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    if not adapter.about.hosts:  # the company's own system
+        if is_provider_host(host):
+            raise SourceConfigError(f"{where}.url: {host} has an adapter of its own, use that")
+        return
+    plain = parts.scheme in ("http", "https") and not (parts.username or parts.query or parts.fragment)
+    if host in adapter.about.hosts:
+        if url != f"https://{host}":
+            raise SourceConfigError(f"{where}.base_url must be https://{host}")
+    elif not plain or url.endswith("/") or host not in {h.lower() for h in own_hosts}:
+        official = " or ".join(f"https://{h}" for h in adapter.about.hosts)
+        raise SourceConfigError(
+            f"{where}.base_url must be {official}. Another host needs the consent of the gateway's operator "
+            "(HONEYBEE_CONNECTOR_PRIVATE_HOSTS)"
+        )
+
+
+def combine(records: Mapping[Kind, Record]) -> dict[str, dict[str, Any]]:
+    """The records of one call as the rules see them, with what follows from two of them together."""
+    facts = {kind.value: dict(record.values) for kind, record in records.items()}
+    ticket = facts.get(Kind.TICKET.value)
+    if ticket is None:
+        return facts
+    stated = ticket.pop("open_amount", None)
+    payment = records.get(Kind.PAYMENT)
+    if payment is None or ticket.get("approval") != "approved":
+        return facts
+    for ours, theirs in (("payment", "id"), ("currency", "currency")):
+        if ticket.get(ours) is None or ticket[ours] != payment.values.get(theirs):
+            return facts
+    if stated is None:
+        approved, at = ticket.get("approved_amount"), ticket.get("approved_at")
+        if approved is None or at is None or payment.refunds is None:
+            return facts
+        since = sum(r.amount for r in payment.refunds if r.created_at >= at - CLOCKS_DIFFER_SECONDS)
+        stated = max(0, approved - since)
+    ticket["open_amount"] = stated
+    return facts

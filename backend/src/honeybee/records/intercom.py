@@ -1,0 +1,281 @@
+"""Support tickets kept by Intercom, or by a service with the same API.
+
+Written from Intercom's published OpenAPI description (github.com/intercom/intercom-openapi, commit
+5b91090 of 2026-12-23, version 2.19) and tested against the examples in it, never against Intercom
+itself. It reads ``GET /tickets/{ticket_id}`` and pins the version with the ``Intercom-Version`` header.
+
+A ticket has no fixed place for a refund, so a person says which of its attributes holds what
+(:class:`IntercomTicket`). Only those attributes are read, and only the values listed there have a
+meaning. **No text that somebody wrote is interpreted**: a comment "approved!" approves nothing.
+
+*The request* is the customer's or the staff's. When the ticket's history shows that a bot or an app has
+set what it asks for, or for which payment, that attribute does not count, unless ``bots_may_file``: an
+agent must not be able to file the request that it then acts on.
+
+*The approval* counts only when the ticket's history shows it: the last change of the approval attribute
+gave it its present value, a teammate on the list ``approvers`` made it, and neither a bot nor an app.
+Whoever is not on the list and changes the payment, the amount or the date after that voids it. So does a
+history that is not complete in the answer (Intercom returns 500 entries at most).
+
+Limits that a company has to know (docs/integrations.md):
+
+* A program with a token that may write tickets can name a teammate as the author of a change
+  (``admin_id``), and the history does not always show that a program made it. Such a token is as good as
+  an approver, so no agent may have one.
+* A ticket does not say who created it. What it said from the beginning may be anybody's.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
+from typing import Any, ClassVar, Literal
+from urllib.parse import quote
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from honeybee.records.base import (
+    FOUND,
+    About,
+    Adapter,
+    Kind,
+    Label,
+    Labels,
+    Record,
+    RecordRequest,
+    SecretName,
+    Source,
+    UnusableRecordError,
+    amount,
+    known,
+    moment,
+    name_of_customer,
+    one_of,
+    text,
+)
+
+API_VERSION = "2.19"
+HOSTS = ("api.intercom.io", "api.eu.intercom.io", "api.au.intercom.io")
+DAY = 86_400
+
+
+class RequestAttribute(BaseModel):
+    """The attribute that says what the customer wants, and its values that mean a refund."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    attribute: Label
+    refund: Labels
+
+
+class ApprovalAttributes(BaseModel):
+    """Where the company notes on the ticket that it approves a refund."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    attribute: Label
+    approved: Labels
+    rejected: list[Label] = Field(default_factory=list, max_length=20)
+    # Ids of the teammates whose approval counts (Intercom's admin ids).
+    approvers: list[str] = Field(min_length=1, max_length=100)
+    amount: Label  # the attribute with the approved amount
+    currency: str = Field(pattern=r"^[a-z]{3}$")
+    decimals: int = Field(ge=0, le=3)  # how the amount is written: 2 for 49.50
+    not_before: Label | None = None  # an attribute with a date, when a refund may have to wait
+    valid_days: int = Field(default=7, ge=1, le=90)
+
+    @model_validator(mode="after")
+    def _clear(self) -> ApprovalAttributes:
+        if not all(re.fullmatch(r"[0-9]{1,20}", a) for a in self.approvers):
+            raise ValueError("approvers are the ids of teammates, such as 991268011")
+        if set(self.approved) & set(self.rejected):
+            raise ValueError("a value cannot mean both approved and rejected")
+        return self
+
+
+class IntercomTicket(Source):
+    provider: Literal["intercom"]
+    secret: SecretName
+    base_url: str = f"https://{HOSTS[0]}"
+    # Who asks, by the same name as on the payment.
+    customer: Literal["external_id", "email"] = "external_id"
+    request: RequestAttribute
+    payment: Label  # the attribute with the payment's id
+    bots_may_file: bool = False
+    approval: ApprovalAttributes | None = None  # None: nobody approves refunds on tickets
+
+
+@dataclass(frozen=True, slots=True)
+class _Change:
+    """An entry of the ticket's history that gave an attribute a value."""
+
+    attribute: str
+    values: frozenset[str]
+    at: int
+    author_type: str | None
+    author_id: str | None
+    by_app: bool
+
+    @property
+    def by_machine(self) -> bool:
+        return self.by_app or self.author_type == "bot"
+
+
+class IntercomTickets(Adapter[IntercomTicket]):
+    provider: ClassVar[str] = "intercom"
+    kinds: ClassVar[frozenset[Kind]] = frozenset({Kind.TICKET})
+    settings = IntercomTicket
+    about: ClassVar[About] = About(
+        title="Intercom",
+        checked_against=f"OpenAPI description 5b91090 (2026-12-23), version {API_VERSION}",
+        docs="https://developers.intercom.com/docs/references/rest-api/api.intercom.io/tickets/getticket",
+        read_permission="An access token of an app with Read tickets",
+        refuse_permission="Write tickets: whoever has it can enter an approval in a teammate's name",
+        hosts=HOSTS,
+    )
+
+    def id_pattern(self, source: IntercomTicket) -> str:
+        return "[0-9]{1,30}"
+
+    def request(self, source: IntercomTicket, record_id: str) -> RecordRequest:
+        return RecordRequest(
+            url=f"{source.base_url}/tickets/{quote(record_id, safe='')}",
+            headers={"Intercom-Version": API_VERSION, "Accept": "application/json"},
+            auth={"type": "bearer", "secret": source.secret},
+        )
+
+    def says_absent(self, payload: Any) -> bool:
+        return isinstance(payload, Mapping) and payload.get("type") == "error.list"
+
+    def read(self, source: IntercomTicket, record_id: str, payload: Mapping[str, Any], kind: Kind) -> Record:
+        if payload.get("type") != "ticket":
+            raise UnusableRecordError("unexpected_object", "this is no ticket")
+        if text(payload.get("id")) != record_id:
+            raise UnusableRecordError("wrong_record", "the answer is about another ticket")
+        attributes, state = payload.get("ticket_attributes"), payload.get("ticket_state")
+        if not isinstance(attributes, Mapping):
+            raise UnusableRecordError("unexpected_object", "the ticket has no attributes")
+        category = state.get("category") if isinstance(state, Mapping) else None
+        if category not in ("submitted", "in_progress", "waiting_on_customer", "resolved"):
+            raise UnusableRecordError("inconsistent", "the ticket has an unknown state")
+        history, complete = _history(payload)
+        notes: list[str] = []
+
+        def set_by_people(name: str) -> Any:
+            last = max((c for c in history if c.attribute == name), key=lambda c: c.at, default=None)
+            if last is not None and last.by_machine and not source.bots_may_file:
+                notes.append(f"'{name}' was set by a bot or an app, so it does not count")
+                return None
+            return attributes.get(name)
+
+        wish = set_by_people(source.request.attribute)
+        request = None
+        if text(wish) is not None:
+            request = one_of(wish, {"refund": source.request.refund}) or "other"
+        values = {
+            FOUND: True,
+            "id": record_id,
+            "status": "closed" if category == "resolved" else "open",
+            "customer": self._customer(source, payload),
+            "created_at": moment(payload.get("created_at")),
+            "request": request,
+            "payment": text(set_by_people(source.payment)),
+        }
+        if source.approval is not None:
+            values |= self._approval(source, source.approval, attributes, history, complete, notes)
+        return Record(known(values), notes=tuple(notes))
+
+    @staticmethod
+    def _customer(source: IntercomTicket, payload: Mapping[str, Any]) -> str | None:
+        """The contact of the ticket. With several, nobody can say who of them asks."""
+        listed = payload.get("contacts")
+        contacts = listed.get("contacts") if isinstance(listed, Mapping) else None
+        if not isinstance(contacts, list) or len(contacts) != 1 or not isinstance(contacts[0], Mapping):
+            return None
+        return name_of_customer(contacts[0].get(source.customer))
+
+    @staticmethod
+    def _approval(
+        source: IntercomTicket,
+        wanted: ApprovalAttributes,
+        attributes: Mapping[str, Any],
+        history: list[_Change],
+        complete: bool,
+        notes: list[str],
+    ) -> dict[str, Any]:
+        """The company's decision, as far as the ticket's history proves it."""
+        meanings = {"approved": wanted.approved, "rejected": wanted.rejected}
+        decision = one_of(attributes.get(wanted.attribute), meanings)
+        if decision != "approved":
+            return {} if decision is None else {"approval": decision}
+        if not complete:
+            notes.append("The ticket's history is not complete, so it does not prove the approval")
+            return {}
+        changes = [c for c in history if c.attribute == wanted.attribute]
+        at = max((c.at for c in changes), default=0)
+        latest = [c for c in changes if c.at == at]
+
+        def by_approver(change: _Change) -> bool:
+            return (
+                change.author_type == "admin"
+                and change.author_id in wanted.approvers
+                and not change.by_machine
+            )
+
+        if not latest or not all(by_approver(c) and c.values & set(wanted.approved) for c in latest):
+            notes.append("The history does not show that a listed approver has set the approval")
+            return {}
+        terms = {name for name in (source.payment, wanted.amount, wanted.not_before) if name is not None}
+        later = [c for c in history if c.attribute in terms and c.at >= at]
+        if not all(by_approver(c) for c in later):
+            notes.append("Somebody else has changed the payment, the amount or the date since the approval")
+            return {}
+        at = max([at, *(c.at for c in later)])  # an approver who corrects the amount approves that one
+        start: int | None = at
+        if wanted.not_before is not None and attributes.get(wanted.not_before) not in (None, ""):
+            start = moment(attributes.get(wanted.not_before))
+            start = None if start is None else max(start, at)
+        return {
+            "approval": "approved",
+            "approved_amount": amount(attributes.get(wanted.amount), wanted.decimals),
+            "currency": wanted.currency,
+            "approved_by": latest[0].author_id,
+            "approved_at": at,
+            "valid_from": start,
+            "valid_until": None if start is None else start + wanted.valid_days * DAY,
+        }
+
+
+def _history(payload: Mapping[str, Any]) -> tuple[list[_Change], bool]:
+    """The changes of attributes on record, and whether the answer holds the whole history."""
+    listed = payload.get("ticket_parts")
+    parts = listed.get("ticket_parts") if isinstance(listed, Mapping) else None
+    total = listed.get("total_count") if isinstance(listed, Mapping) else None
+    if not isinstance(parts, list):
+        return [], False
+    changes = list(_changes(parts))
+    readable = all(isinstance(p, Mapping) and moment(p.get("created_at")) is not None for p in parts)
+    return changes, readable and type(total) is int and total <= len(parts)
+
+
+def _changes(parts: list[Any]) -> Iterator[_Change]:
+    for part in parts:
+        data = part.get("updated_attribute_data") if isinstance(part, Mapping) else None
+        at = moment(part.get("created_at")) if isinstance(part, Mapping) else None
+        if not isinstance(data, Mapping) or at is None:
+            continue
+        attribute, value, author = data.get("attribute"), data.get("value"), part.get("author")
+        name = attribute.get("label") if isinstance(attribute, Mapping) else None
+        if not isinstance(name, str):
+            continue
+        author = author if isinstance(author, Mapping) else {}
+        given = (value.get("label"), value.get("id")) if isinstance(value, Mapping) else ()
+        yield _Change(
+            attribute=name,
+            values=frozenset(v for v in map(text, given) if v is not None),
+            at=at,
+            author_type=text(author.get("type")),
+            author_id=text(author.get("id")),
+            by_app=part.get("app_package_code") is not None or part.get("redacted") is True,
+        )
