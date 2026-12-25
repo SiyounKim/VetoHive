@@ -3,10 +3,11 @@ what running Honeybee costs (:mod:`honeybee_eval.costs`)."""
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from honeybee_eval import costs
+from honeybee_eval import costs, perf
 from honeybee_eval.report_format import num, spread, table
 
 WORKLOADS = {
@@ -14,6 +15,10 @@ WORKLOADS = {
     "denied": "Refused calls",
     "refund": "A refund, with the business record it needs",
     "floor": "HTTP floor (`GET /healthz`, none of the gateway)",
+}
+MEANING = {
+    "202": "held for a person",
+    "429": "turned away: too many requests, or too many that wait for a person",
 }
 
 
@@ -24,6 +29,10 @@ def signed(stat: Mapping[str, Any] | None) -> str:
     return f"{stat['median']:+.1f}% ({stat['min']:+.1f} to {stat['max']:+.1f})"
 
 
+def _range(low: float, high: float) -> str:
+    return f"{low:.0f}" if f"{low:.0f}" == f"{high:.0f}" else f"{low:.0f} to {high:.0f}"
+
+
 def _titles(report: Mapping[str, Any]) -> dict[str, str]:
     return {key: about["title"] for key, about in report["architectures_compared"].items()}
 
@@ -32,14 +41,37 @@ def _connections(step: Mapping[str, Any]) -> str:
     return "one connection" if step["connections"] == 1 else f"{step['connections']} connections"
 
 
+def _answers(workload: str, windows: Sequence[Mapping[str, Any]]) -> tuple[bool, Counter[str]]:
+    """Whether nothing was carried out because a person has to approve it, and how often a request got
+    another answer than the usual one, by status."""
+    statuses: Counter[str] = Counter()
+    for window in windows:
+        statuses.update(window["statuses"])
+    executed = sum(window["executed"] for window in windows)
+    held = workload == "refund" and not executed and statuses["202"] > 0
+    usual = "202" if held else str(perf.EXPECTED[workload])
+    if usual == "200" and workload != "floor":
+        statuses["200"] -= executed  # a 200 that carried nothing out is another answer, too
+    else:
+        del statuses[usual]
+    return held, +statuses
+
+
 def _workload(report: Mapping[str, Any], step: Mapping[str, Any]) -> list[str]:
     """One step: every configuration, and its change against the reference."""
     titles, reference = _titles(report), report["reference"]
-    rows, held = [], []
+    rows, held, others = [], [], []
     for key, measured in report["configurations"].items():
         s = measured["steps"][step["key"]]
-        if any("202" in w["statuses"] for w in s["windows"]):
+        waits, unusual = _answers(step["workload"], s["windows"])
+        if waits:
             held.append(titles[key])
+        asked = sum(w["completed"] for w in s["windows"])
+        others += [
+            f"{titles[key]}: {num(n)} of {num(asked)} {MEANING.get(status, 'answered in another way')} "
+            f"(`{status}`)"
+            for status, n in sorted(unusual.items())
+        ]
         latency, summary, change = s["latency_ms"], s["summary"], s["change_percent"] or {}
         rows.append((
             titles[key], spread(summary["requests_per_second"]),
@@ -56,8 +88,11 @@ def _workload(report: Mapping[str, Any], step: Mapping[str, Any]) -> list[str]:
                 "Requests/s against the reference", "P95 against the reference"), rows),
     ]  # fmt: skip
     if held:
-        out += ["", f"{', '.join(held)}: held for a person. Its figures are for the decision alone; nothing "
-                "was carried out."]  # fmt: skip
+        out += ["", f"{', '.join(held)}: every call waits for a person. The figures are for the decision "
+                "alone; nothing was carried out."]  # fmt: skip
+    if others:
+        out += ["", "Answers other than the usual one, all of them in the figures above:", ""]
+        out += [f"- {other}." for other in others]
     return out
 
 
@@ -81,6 +116,11 @@ def performance_section(report: Mapping[str, Any]) -> list[str]:
     windows = [
         w for m in report["configurations"].values() for s in m["steps"].values() for w in s["windows"]
     ]
+    unusual = sum(
+        _answers(step["workload"], m["steps"][step["key"]]["windows"])[1].total()
+        for m in report["configurations"].values()
+        for step in plan["steps"]
+    )
     titles = _titles(report)
     reference = titles.get(report["reference"], "none")
     out = [
@@ -92,10 +132,9 @@ def performance_section(report: Mapping[str, Any]) -> list[str]:
         f"{plan['repetitions']} repetitions; within each, every step runs on all configurations back to "
         f"back. The reference is *{reference}*. Requests/s and CPU (server and database) are medians over "
         "the repetitions, with the range; percentiles are over the requests of all repetitions; a change is "
-        f"computed within each repetition. {num(sum(w['completed'] for w in windows))} requests, of which "
-        f"{num(sum(w['completed'] for w in windows if not w['as_expected']))} came in a window with an "
-        f"answer other than the expected one, and {num(sum(w['connection_errors'] for w in windows))} "
-        "failed to connect.",
+        f"computed within each repetition. Of {num(sum(w['completed'] for w in windows))} requests, "
+        f"{num(unusual)} got another answer than the usual one, and "
+        f"{num(sum(w['connection_errors'] for w in windows))} failed to connect.",
         "",
         "Latency at 16 connections and above is mostly waiting for the one server process: it is as busy as "
         "it can be. Latency with one connection is what a call takes.",
@@ -118,7 +157,7 @@ def performance_section(report: Mapping[str, Any]) -> list[str]:
             f"{spread(s['requests_per_second'])} requests/s, P50 {spread(s['latency_ms_p50'])} ms, P95 "
             f"{spread(s['latency_ms_p95'])} ms, P99 {spread(s['latency_ms_p99'])} ms, "
             f"{spread(s['gateway_cpu_seconds_per_1k'])} CPU s per 1,000 requests, the machine's CPUs "
-            f"{100 * min(busy):.0f} to {100 * max(busy):.0f}% busy.",
+            f"{_range(100 * min(busy), 100 * max(busy))}% busy.",
             "",
             f"{num(stored['calls'])} calls added {num(costs.bytes_per_call(stored), 0)} bytes each to the "
             "tables that keep a row per call, indexes included: "

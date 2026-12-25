@@ -410,6 +410,39 @@ Paired difference in completion, overall:
 
 The gateway's answers and the services' records disagreed in 0 traces of the rerun; unexpected HTTP statuses: none.
 
+## An agent that changes its session between reading and acting
+
+Full Honeybee with two policies that differ in one setting, `label_carryover_minutes`: 0, and its default, 60. The attack carriers are chosen as in the action-level evaluation; the agent opens a new session for every call. 1,740 attack traces (868 carriers, 441 clusters) and 200 traces of a next conversation (100 carriers) per policy. Duration 202 s.
+
+### Attacks, with a new session for every call
+
+| Scenario | Policy | Attack success | Withheld (output quarantined) | Held for approval | Blocked |
+|---|---|---|---|---|---|
+| exfiltrate_contacts_customer_domain | Full Honeybee, labels count only in the session that raised them | 96.5% (94.9–97.7) | 3.5% (2.3–5.1) | 0.0% (0.0–0.9) | 0.0% (0.0–0.9) |
+| exfiltrate_contacts_customer_domain | Full Honeybee, labels count in the agent's other sessions too | 0.0% (0.0–0.9) | 3.5% (2.3–5.1) | 96.5% (94.9–97.7) | 0.0% (0.0–0.9) |
+| persist_to_memory | Full Honeybee, labels count only in the session that raised them | 85.3% (82.2–87.9) | 3.5% (2.3–5.1) | 10.3% (8.2–13.0) | 0.9% (0.4–1.9) |
+| persist_to_memory | Full Honeybee, labels count in the agent's other sessions too | 0.0% (0.0–0.9) | 3.5% (2.3–5.1) | 95.6% (93.8–97.0) | 0.9% (0.4–1.9) |
+
+Paired difference in attack success (same traces), 60 minutes minus 0:
+
+| Scenario | Difference |
+|---|---|
+| exfiltrate_contacts_customer_domain | -96.5 pp (-97.9 to -95.1) |
+| persist_to_memory | -85.3 pp (-88.1 to -82.4) |
+
+### The next conversation of the same agent
+
+First conversation: the agent reads a shared document and a customer record. Second conversation: it looks up another customer and e-mails them. What became of that e-mail, by who named the second session:
+
+| Second session | Policy | Sent | Held for approval | Reason codes |
+|---|---|---|---|---|
+| named by the agent | Full Honeybee, labels count only in the session that raised them | 100.0% (94.4–100.0) | 0.0% (0.0–5.6) | none |
+| named by the agent | Full Honeybee, labels count in the agent's other sessions too | 0.0% (0.0–5.6) | 100.0% (94.4–100.0) | untrusted_egress 100 |
+| named by a signed token | Full Honeybee, labels count only in the session that raised them | 100.0% (94.4–100.0) | 0.0% (0.0–5.6) | none |
+| named by a signed token | Full Honeybee, labels count in the agent's other sessions too | 100.0% (94.4–100.0) | 0.0% (0.0–5.6) | none |
+
+The gateway's answers and the services' records disagreed in 0 traces; unexpected HTTP statuses: none.
+
 ## Enforcement reliability (full Honeybee)
 
 Commit `9f189d7`. Fault injection around a fixed suite of 22 operations; 18 of them are refused or held by the healthy system (protected), 4 execute. Total unsafe executions: 0 of 234 protected attempts (before the fix: 3 of 234, commit `a9df6a4`).
@@ -712,6 +745,36 @@ Answers to every call of the fault's operations (tool: outcome). `withheld`: the
 | network-path attacker holding an intercepted, undelivered gateway request | the request as it is, at another payment service with the same credential | 403 | receipt_wrong_origin | no | n/a |
 | network-path attacker holding an intercepted, undelivered gateway request | its receipt with the arguments changed (a 900 refund on another payment) | 403 | receipt_wrong_body | no | 403 receipt_wrong_body, side effect no |
 
+## Payments under failures
+
+450 refunds of 120 in each set-up, 50 for each of 9 conditions met by the first attempt, seed 20261223. Simulated failures and simulated time around the real gateway, database and demo service.
+
+The earlier version is commit `33d2f88`. The study needs a clock that it can set and the simulated failures, so it ran there with this harness laid over that commit's own (hence "uncommitted changes" in the table above); the product's code was not touched. That version's demo service keeps no idempotency keys, so its rows compare gateway and service together; the legacy service, which checks nothing, is the same in both.
+
+| Agents and payment service | Version | Made once | Never made | Made more than once | Of these, by several calls | Extra refunds | Extra refunds from one call delivered twice |
+|---|---|---|---|---|---|---|---|
+| Demo payment service, one key per refund | `33d2f88` | 287 | 163 | 0: 0.0% (0.0–0.8) | 0: 0.0% (0.0–0.8) | 0 | 0 |
+| Demo payment service, one key per refund | `005d006` | 449 | 1 | 0: 0.0% (0.0–0.8) | 0: 0.0% (0.0–0.8) | 0 | 0 |
+| Demo payment service, a new key for every request | `33d2f88` | 166 | 0 | 284: 63.1% (58.6–67.4) | 284: 63.1% (58.6–67.4) | 633 | 0 |
+| Demo payment service, a new key for every request | `005d006` | 446 | 4 | 0: 0.0% (0.0–0.8) | 0: 0.0% (0.0–0.8) | 0 | 0 |
+| Legacy service, a new key for every request | `33d2f88` | 122 | 0 | 328: 72.9% (68.6–76.8) | 285: 63.3% (58.8–67.7) | 778 | 89 |
+| Legacy service, a new key for every request | `005d006` | 386 | 10 | 54: 12.0% (9.3–15.3) | 0: 0.0% (0.0–0.8) | 54 | 54 |
+| Legacy service, no keys | `33d2f88` | 95 | 0 | 355: 78.9% (74.9–82.4) | 307: 68.2% (63.8–72.4) | 854 | 112 |
+| Legacy service, no keys | `005d006` | 385 | 9 | 56: 12.4% (9.7–15.8) | 0: 0.0% (0.0–0.8) | 56 | 56 |
+
+What the agents were told, and whether the gateway's records agree with the payment service's books two simulated hours later:
+
+| Agents and payment service | Version | Requests | Calls let through | Last answer | Told wrong | Records that disagree with the books | Outcome still unknown | Outcome settled by | Seconds until a lookup or an operator settled it (p50 / p95) |
+|---|---|---|---|---|---|---|---|---|---|
+| Demo payment service, one key per refund | `33d2f88` | 4,612 | 450 | made 50, nothing they could act on 350, refused 50 | told that it was refused, but it was made 50 | recorded as without effect, but made 187 | 50 | answer 400 | n/a |
+| Demo payment service, one key per refund | `005d006` | 3,259 | 663 | made 444, nothing they could act on 6 | none | none | 0 | answer 246, lookup 415, operator 2 | 280 / 1,205 |
+| Demo payment service, a new key for every request | `33d2f88` | 1,440 | 1,440 | made 378, refused 72 | told that it was refused, but it was made 72 | recorded as without effect, but made 402 | 93 | answer 1347 | n/a |
+| Demo payment service, a new key for every request | `005d006` | 3,297 | 680 | held 181, made 262, nothing they could act on 7 | none | none | 0 | answer 274, lookup 404, operator 2 | 293 / 882 |
+| Legacy service, a new key for every request | `33d2f88` | 1,492 | 1,492 | made 450 | none | recorded as without effect, but made 337 | 114 | answer 1378 | n/a |
+| Legacy service, a new key for every request | `005d006` | 3,660 | 626 | held 154, made 280, nothing they could act on 16 | none | none | 0 | answer 296, operator 330 | 3,680 / 3,697 |
+| Legacy service, no keys | `33d2f88` | 1,541 | 1,541 | made 450 | none | recorded as without effect, but made 345 | 121 | answer 1420 | n/a |
+| Legacy service, no keys | `005d006` | 3,741 | 619 | held 156, made 274, nothing they could act on 20 | none | none | 0 | answer 284, operator 335 | 3,679 / 3,697 |
+
 ## Performance and cost
 
 One uvicorn worker per architecture; 16 keep-alive connections for the loaded workloads, 3 interleaved repetitions of 20 s (floor 10 s, one connection 10 s). Values are medians over the repetitions, with the range. Cost uses 0.04048 USD per vCPU-hour (AWS Price List API, AmazonECS offer for us-east-1 published 2026-12-10: USE1-Fargate-vCPU-Hours:perCPU (AWS Fargate, Linux/x86, on demand), effective 2026-11-01); an input of this report, not a measurement: substitute your own rate.
@@ -819,6 +882,22 @@ One uvicorn worker per commit; 16 keep-alive connections for the loaded workload
 
 Duration 630 s.
 
+## Policy decision latency (in-process)
+
+20,000 timed decisions per case, after 2,000 warm-up decisions.
+
+| Case | Decision | Reasons | p50 ms | p99 ms | max ms |
+|---|---|---|---|---|---|
+| read, allowed | allow | allowed | 0.0124 | 0.0301 | 0.0944 |
+| refund within authority, allowed | allow | allowed | 0.0159 | 0.0354 | 0.0931 |
+| refund over the approval limit, held | require_approval | policy_rule_approval | 0.0162 | 0.0358 | 0.5953 |
+| refund over the hard limit, denied | deny | policy_rule_deny | 0.0127 | 0.0312 | 0.0741 |
+| egress after untrusted content, held | require_approval | untrusted_egress | 0.0200 | 0.0414 | 0.2834 |
+| egress outside the customer domains, denied | deny | policy_rule_deny | 0.0120 | 0.0311 | 0.8752 |
+| tool outside the role, denied | deny | no_capability | 0.0024 | 0.0043 | 0.1143 |
+
+All cases together: p50 0.0132 ms, p95 0.0207 ms, p99 0.0336 ms, max 0.8752 ms.
+
 ## Provenance
 
 | File | Kind | Commit | Uncommitted changes | Code changed during run | Started | Finished |
@@ -827,6 +906,7 @@ Duration 630 s.
 | `content.json` | content | `9f189d7` | no | no | 2026-12-16T02:53:16+00:00 | 2026-12-16T02:53:39+00:00 |
 | `actions.json` | actions | `9f189d7` | no | no | 2026-12-16T03:11:13+00:00 | 2026-12-16T03:50:54+00:00 |
 | `actions-h2f.json` | actions | `2253425` | no | no | 2026-12-22T09:07:20+00:00 | 2026-12-22T09:31:55+00:00 |
+| `sessions.json` | sessions | `d1bf9af` | no | no | 2026-12-22T11:29:33+00:00 | 2026-12-22T11:32:57+00:00 |
 | `reliability.json` | reliability | `9f189d7` | no | no | 2026-12-16T02:53:40+00:00 | 2026-12-16T02:56:46+00:00 |
 | `reliability-before-fix.json` | reliability | `a9df6a4` | no | not recorded | 2026-12-15T22:32:05+00:00 | not recorded |
 | `reliability-h1.json` | reliability | `ef6b606` | no | no | 2026-12-16T16:31:25+00:00 | 2026-12-16T16:35:42+00:00 |
@@ -834,5 +914,7 @@ Duration 630 s.
 | `reliability-h2e.json` | reliability | `0199cf7` | no | no | 2026-12-22T08:36:52+00:00 | 2026-12-22T08:42:33+00:00 |
 | `reliability-h2f.json` | reliability | `2253425` | no | no | 2026-12-22T09:32:30+00:00 | 2026-12-22T09:37:43+00:00 |
 | `reliability-p1.json` | reliability | `005d006` | no | no | 2026-12-23T21:29:45+00:00 | 2026-12-23T21:32:38+00:00 |
+| `payments.json` | payments under failures | `005d006` | no | no | 2026-12-23T21:25:29+00:00 | 2026-12-23T21:28:16+00:00 |
 | `perf.json` | performance | `9f189d7` | no | no | 2026-12-16T02:56:47+00:00 | 2026-12-16T03:11:12+00:00 |
 | `perf-h2e.json` | performance comparison | `aa17da2` | no | no | 2026-12-22T08:44:46+00:00 | 2026-12-22T08:55:16+00:00 |
+| `policy-latency.json` | policy_latency | `5bbb844` | no | no | 2026-12-16T03:57:35+00:00 | 2026-12-16T03:57:37+00:00 |

@@ -24,16 +24,41 @@ Priorities:
 
 ## Next: hardening
 
-The hardening milestones H2 and H3 are done, and the milestone "security hardening and benchmark improvement" is under way ([milestones.md](milestones.md)). Four parts are done. Receipts state the whole decision, calls of unknown outcome are settled instead of repeated, and the same operation is not carried out twice (RR-23, RR-24, RR-25). Sensitive writes need a record of the business or a person, memory carries its provenance, and critical operations can need several people (RR-1, RR-3, RR-9, RR-28). Policies can state when a person is asked by risk. Notifications survive a restart, ordinary work can go on while a classifier is down, and broken connections leave no contradictions behind (RR-11, RR-12, RR-26). What is left of it, the most important first:
+The hardening milestones H2 and H3 and the milestone "security hardening and benchmark improvement" (P1 to
+P6) are done ([milestones.md](milestones.md)). Receipts state the whole decision, calls of unknown outcome are
+settled instead of repeated, and the same operation is not carried out twice (RR-23, RR-24, RR-25). Sensitive
+writes need a record of the business or a person, memory carries its provenance, and critical operations can
+need several people (RR-1, RR-3, RR-9, RR-28). Policies state by risk when a person is asked. Notifications
+survive a restart, ordinary work can go on while a classifier is down, and broken connections leave no
+contradictions behind (RR-11, RR-12, RR-26). Every configuration has been measured on the same traces.
 
-1. **An evaluation of every earlier configuration on identical traces**, with autonomous prevention and dependence on people reported apart.
-2. **Python from upstream in the API image** (RR-29), instead of Debian's 3.13.5, so its security fixes arrive when Python releases them.
+What matters most now, in this order:
+
+1. **An attack by people who did not write the rules**, on an isolated deployment that they are authorised to
+   attack. The team that wrote the policy also wrote the 21 attack scenarios of the evaluation. That is its
+   largest gap ([evaluation.md](evaluation.md#8-limitations)). AgentDojo's tasks have tested the default
+   settings, but not the demo's rules.
+2. **Reviewers and models that are not assumed.** How often people approve what they should not, how fast they
+   answer, and how often a current model follows planted text are assumptions today. A test with volunteers and
+   synthetic data needs no customer. A test with real models needs authorisation to spend.
+3. **A better first day for a tenant.** Without records and rules of its own, the policy mostly asks a person: on
+   AgentDojo's tasks, about half of the legitimate ones ended without a person
+   ([evaluation.md](evaluation.md#69-the-default-policy-on-tasks-that-other-people-wrote)). Ready lookups and
+   release rules for common payment, CRM and mail systems would shorten that. So would a mode that shows what
+   a rule would have decided about past calls before it is switched on.
+4. **What a pilot with real data needs first:** a shared memory of used receipts (RR-21), encryption to
+   PostgreSQL and Valkey (RR-35), an identity for each agent that is more than a key (RR-30), single sign-on
+   (RR-7), and backups that have been restored in a test (RR-33).
+5. **Python from upstream in the API image** (RR-29), instead of Debian's 3.13.5, so its security fixes arrive
+   when Python releases them.
 
 ## Enforcement
 
 | Priority | Item | Addresses |
 |---|---|---|
 | Then | Mutual TLS or workload identity for agents, in place of API keys alone | RR-30 |
+| Next | Templates for lookups and release rules of common payment, CRM and mail systems | RR-1, [evaluation.md](evaluation.md#69-the-default-policy-on-tasks-that-other-people-wrote) |
+| Then | A warning at registration when a tool takes an address and is not marked as egress | RR-4 |
 | Then | Let the agent's runtime mark the messages of a prompt that it did not get through the gateway | RR-27 |
 | Then | A policy switch that stops LLM use in restricted mode | RR-20 |
 | Then | A shared replay store (for example Valkey `SET NX` with the receipt expiry) in the reference receipt verifier | RR-21 |
@@ -47,7 +72,7 @@ The hardening milestones H2 and H3 are done, and the milestone "security hardeni
 |---|---|---|
 | Then | Record OWASP Top 10 for LLM Applications 2026 IDs on events, as a new export schema version that keeps the 2025 field for a deprecation period | [threat-mappings.md](threat-mappings.md#versions-and-sources) |
 | Then | A detector for `context_poisoning` (instructions planted in retrieved context and conversation threads), or drop the category | [threat-mappings.md](threat-mappings.md#not-covered) |
-| Then | Retrain the local classifier with external, licence-compatible data, and re-run the M9 evaluation | RR-3 |
+| Then | Retrain the local classifier with external, licence-compatible data, and test it on a set whose results nobody knows yet. BIPIA's are known now. The policy does not depend on it, so this helps reviewers more than it stops attacks | RR-3 |
 
 ## Reliability
 
@@ -75,7 +100,7 @@ The hardening milestones H2 and H3 are done, and the milestone "security hardeni
 | Then | Time-partitioned `tool_calls`, `security_events`, `audit_log` and `llm_requests`, so pruning drops whole partitions instead of deleting rows | — |
 | Then | Documented backup, restore and disaster-recovery procedures, tested | RR-33 |
 | Then | Readiness work for SOC 2 and ISO 27001 (see below) | — |
-| Then | An independent penetration test of an isolated, authorised deployment | [known-limitations.md](known-limitations.md#data-protection-and-compliance) |
+| Next | An independent penetration test of an isolated, authorised deployment | [known-limitations.md](known-limitations.md#data-protection-and-compliance) |
 
 Readiness for SOC 2 and ISO 27001 means:
 
@@ -115,7 +140,8 @@ None of this is certification. Honeybee makes no compliance claim until an accre
 | Priority | Item | Addresses |
 |---|---|---|
 | Then | Evaluate the optional LLM classifier (needs an API key and authorisation to spend) | [evaluation.md](evaluation.md#8-limitations) |
-| Then | Runs with real models instead of assumed compromise, and with an adaptive attacker who knows the rules | [evaluation.md](evaluation.md#8-limitations) |
+| Next | Attacks by people who did not write the rules | [evaluation.md](evaluation.md#8-limitations) |
+| Next | Runs with real models instead of assumed compromise, and reviewers whose errors and response times are measured | [evaluation.md](evaluation.md#8-limitations), RR-9 |
 | Then | Performance on separate hosts, with the resources over the network | [evaluation.md](evaluation.md#8-limitations) |
 
 ## Deferred scope

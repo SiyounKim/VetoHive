@@ -163,18 +163,45 @@ def test_the_performance_section_compares_within_each_repetition() -> None:
     [row] = [line for line in single.splitlines() if line.startswith(f"| {balanced} |")]
     assert "| +100.0% (+100.0 to +100.0) |" in row  # 20 against 10 ms, 40 against 20 ms
     assert f"| {balanced} | 2.0 / 40 | 2.0 / 220 |" in text  # throughput as connections grow
-    assert "held for a person" not in text
+    assert "waits for a person" not in text and "Answers other than" not in text
+    assert "requests, 0 got another answer than the usual one, and 0 failed to connect." in text
+    assert "the machine's CPUs 0% busy" in text
     assert "10 calls added 5,000 bytes each" in text and "`tool_calls` 4,000, `audit_log` 1,000." in text
     assert "`agents`" not in text  # its rows do not multiply with calls
 
 
 def test_a_refund_that_waits_for_a_person_is_not_shown_as_a_fast_one() -> None:
     run = _performance()
-    for window in run["configurations"]["balanced"]["steps"]["refund@1"]["windows"]:
-        window["statuses"] = {"202": window["completed"]}
+    windows = run["configurations"]["balanced"]["steps"]["refund@1"]["windows"]
+    for window in windows:
+        window |= {"statuses": {"202": window["completed"]}, "executed": 0}
     text = "\n".join(performance_section(run))
     balanced = run["architectures_compared"]["balanced"]["title"]
-    assert text.count(f"{balanced}: held for a person. Its figures are for the decision alone") == 1
+    assert (
+        text.count(f"{balanced}: every call waits for a person. The figures are for the decision alone") == 1
+    )
+    assert "Answers other than" not in text
+    windows[1] |= {"statuses": {"202": 1, "429": 3}}
+    text = "\n".join(performance_section(run))
+    assert (
+        f"- {balanced}: 3 of 8 turned away: too many requests, or too many that wait for a person (`429`)."
+        in text
+    )
+    assert "3 got another answer than the usual one" in text
+
+
+def test_a_few_answers_that_differ_are_counted_and_do_not_hide_the_others() -> None:
+    """The published run reused some amounts. The gateway held those refunds, and carried out the others."""
+    run = _performance()
+    windows = run["configurations"]["balanced"]["steps"]["refund@1"]["windows"]
+    windows[1] |= {"statuses": {"200": 3, "202": 1}, "executed": 3}
+    windows[0] |= {"executed": 2}  # two answers say 200 and that nothing was carried out
+    text = "\n".join(performance_section(run))
+    balanced = run["architectures_compared"]["balanced"]["title"]
+    assert "waits for a person." not in text
+    assert f"- {balanced}: 2 of 8 answered in another way (`200`)." in text
+    assert f"- {balanced}: 1 of 8 held for a person (`202`)." in text
+    assert "3 got another answer than the usual one" in text
 
 
 RAW = costs.read(REPO / "evaluation" / costs.FILE)

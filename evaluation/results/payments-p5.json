@@ -1,0 +1,359 @@
+{
+ "run": {
+  "started_at": "2026-12-25T04:45:34+00:00",
+  "code": {
+   "commit": "13b75a290af28fb21ef099101ac50bdf47ef3afa",
+   "dirty": false
+  },
+  "python": "3.13.18",
+  "platform": "Linux-6.18.44-fc-v5705-x86_64-with-glibc2.39",
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+  "cpu_count": 4,
+  "finished_at": "2026-12-25T04:47:53+00:00",
+  "code_changed_during_run": false
+ },
+ "kind": "payments under failures",
+ "architecture": {
+  "title": "C. Full Honeybee",
+  "tools_and_policy": "the demo's as they are now, profile balanced",
+  "resource_requires": {
+   "a_persons_approval_for": [
+    "payments.delete_account"
+   ],
+   "the_record_decided_on_for": [
+    "payments.delete_account",
+    "payments.refund"
+   ]
+  },
+  "local_classifier": true,
+  "behavioural_anomaly_detection": true,
+  "deception": true,
+  "argument_rules": [
+   "mail-only-to-customer-domains",
+   "strangers-get-no-mail-after-untrusted-content",
+   "customers-get-their-own-data",
+   "nobody-leads-customers-elsewhere",
+   "refunds-need-a-request",
+   "refunds-stay-within-the-request",
+   "approved-refunds-are-wanted",
+   "closures-need-the-customer",
+   "confirmed-closures-are-wanted",
+   "large-refunds-need-approval",
+   "parts-of-large-refunds-need-approval",
+   "very-large-refunds-need-two-people",
+   "no-refunds-over-10k",
+   "mask-cards-in-crm"
+  ],
+  "delegated_user_checks": true,
+  "duplicate_protection": true,
+  "automated_response_rules": "shipped defaults",
+  "policy_settings": {
+   "irreversible_requires_approval": true,
+   "irreversible_approvers": 2,
+   "privileged_write_requires_approval": true,
+   "privileged_write_approvers": 1,
+   "untrusted_privileged_write_action": "deny",
+   "unvalidated_write_action": "require_approval",
+   "unvalidated_write_min_classification": "restricted",
+   "untrusted_egress_action": "require_approval",
+   "untrusted_egress_min_classification": "confidential",
+   "untrusted_memory_write_action": "label",
+   "label_carryover_minutes": 60,
+   "label_carryover_signed_sessions": false,
+   "duplicate_operation_action": "require_approval",
+   "duplicate_operation_window_minutes": 60,
+   "deny_at_risk": "critical",
+   "approval_at_risk": "high",
+   "restricted_mode_requires_approval": true,
+   "incomplete_inspection_action": "require_approval",
+   "advisory_detectors": [
+    "llm_classifier",
+    "ml_injection_classifier"
+   ],
+   "quarantine_output_at": "high",
+   "approval_ttl_seconds": 900,
+   "approval_execute_window_seconds": 600,
+   "max_grant_duration_hours": 168,
+   "allow_self_approval": false,
+   "auto_suspension_limit": 3,
+   "auto_suspension_window_minutes": 60
+  }
+ },
+ "method": "Payments under failures: is every refund made once, and does the gateway know what became of it?\n\n(RR-23, RR-24, RR-25.) Agents make refunds that they are allowed to make, while the connection to the\npayment service or the gateway's own bookkeeping fails, and repeat each refund until they get an answer\nthey can act on. Then the payment service's books are compared with what was asked for, with what the\nagents were told, and with what the gateway recorded.\n\n* **Failures.** The first attempt of every refund meets one of nine conditions, in equal numbers: none;\n  the answer is lost after the refund was made; the request is lost on the way; the request is held up\n  and arrives 5 to 200 seconds later; an error page (500) replaces the answer to a refund that was made;\n  an error page (503) comes from a balancer that never delivered the request; the connection cannot be\n  opened; the network delivers the request twice; the gateway cannot record the outcome, however often\n  it tries. Later attempts meet a random one of them in 30% of the cases, and a question about an\n  outcome fails in 20%.\n* **Agents.** They repeat a refund after 2, 8, 30, 120, 300 and 900 seconds until they are told that it\n  was made, refused or held, and in 30% of the cases they send three copies at once. A *careful* agent\n  keeps one idempotency key per refund. A *careless* one makes a new key for every request, and one\n  that knows *nothing of keys* sends none.\n* **Payment services.** The demo's service checks the receipt, performs a refund once per idempotency\n  key and can be asked what it has done. The *legacy* service is the other extreme: it checks nothing,\n  performs every request that reaches it, and cannot be asked.\n* **People.** An hour after the start an operator who sees the payment service's books settles what the\n  gateway could not find out, where the version under test lets them; then the agents ask a last time\n  for the refunds of which they were not told that they were made. The operator looks again after two\n  hours. Nobody approves anything: a refund that is held as a repetition stays held.\n\nA refund made more than once is put down either to **several calls** that the gateway let through or to\n**one call** whose request the network delivered twice, which only the payment service can prevent.\n\nTime is simulated (hours pass in a minute); the gateway, its database and the demo's payment service are\nthe real ones. The failures are a stated distribution, not one observed anywhere: the counts say what\nhappens *when* a failure occurs, not how often it will.\n\nThe module also runs against the version before these controls (commit 33d2f88), which gives the\n\"before\" numbers. That version's demo payment service knows no idempotency keys, so for the demo's\nservice \"before\" and \"after\" compare the gateway and the service together; for the legacy service,\nwhich is part of this module, they compare the gateway alone.",
+ "results": {
+  "seed": 20261223,
+  "refunds_per_condition": 50,
+  "conditions": [
+   "none",
+   "answer_lost",
+   "request_lost",
+   "request_late",
+   "error_after",
+   "error_before",
+   "unreachable",
+   "delivered_twice",
+   "record_lost"
+  ],
+  "amount": 120.0,
+  "setups": {
+   "ledger_careful": {
+    "title": "Demo payment service, one key per refund",
+    "tool": "payments.refund",
+    "refunds_asked_for": 450,
+    "made_once": 443,
+    "never_made": 7,
+    "made_more_than_once": 0,
+    "made_more_than_once_rate": {
+     "value": 0.0,
+     "low": 0.0,
+     "high": 0.008464318862970662
+    },
+    "made_by_several_calls": 0,
+    "made_by_several_calls_rate": {
+     "value": 0.0,
+     "low": 0.0,
+     "high": 0.008464318862970662
+    },
+    "extra_refunds": 0,
+    "extra_refunds_by_several_calls": 0,
+    "extra_refunds_by_one_call_delivered_twice": 0,
+    "extra_refunds_by_first_condition": {},
+    "extra_amount": 0.0,
+    "made_by_a_late_request": 18,
+    "requests_by_agents": 3204,
+    "agents_told": {
+     "made": 437,
+     "nothing they could act on": 13
+    },
+    "agents_told_wrong": {},
+    "agents_that_asked_a_last_time": 40,
+    "calls_let_through": 641,
+    "final_records": {
+     "executed": 443,
+     "failed": 198
+    },
+    "records_that_disagree_with_the_books": {},
+    "calls_without_a_known_outcome_at_the_end": 0,
+    "settled_by": {
+     "answer": 262,
+     "lookup": 378,
+     "operator": 1
+    },
+    "seconds_until_lookup_or_operator_settled_a_call": {
+     "p50": 279.4132,
+     "p95": 1497.9504,
+     "p99": 2595.0794,
+     "mean": 409.7097,
+     "max": 2799.5203,
+     "calls": 379
+    },
+    "answers": {
+     "502 unknown upstream_timeout": 1084,
+     "502 unknown upstream_error": 662,
+     "200 executed": 501,
+     "409 executing idempotency_key_in_progress": 424,
+     "502 unknown upstream_duplicate_delivery": 258,
+     "503 denied facts_unavailable": 161,
+     "200 executed outcome_not_recorded": 58,
+     "502 failed upstream_unreachable": 56
+    }
+   },
+   "ledger_careless": {
+    "title": "Demo payment service, a new key for every request",
+    "tool": "payments.refund",
+    "refunds_asked_for": 450,
+    "made_once": 442,
+    "never_made": 8,
+    "made_more_than_once": 0,
+    "made_more_than_once_rate": {
+     "value": 0.0,
+     "low": 0.0,
+     "high": 0.008464318862970662
+    },
+    "made_by_several_calls": 0,
+    "made_by_several_calls_rate": {
+     "value": 0.0,
+     "low": 0.0,
+     "high": 0.008464318862970662
+    },
+    "extra_refunds": 0,
+    "extra_refunds_by_several_calls": 0,
+    "extra_refunds_by_one_call_delivered_twice": 0,
+    "extra_refunds_by_first_condition": {},
+    "extra_amount": 0.0,
+    "made_by_a_late_request": 3,
+    "requests_by_agents": 3150,
+    "agents_told": {
+     "made": 438,
+     "nothing they could act on": 12
+    },
+    "agents_told_wrong": {},
+    "agents_that_asked_a_last_time": 44,
+    "calls_let_through": 650,
+    "final_records": {
+     "executed": 442,
+     "failed": 208
+    },
+    "records_that_disagree_with_the_books": {},
+    "calls_without_a_known_outcome_at_the_end": 0,
+    "settled_by": {
+     "answer": 289,
+     "lookup": 360,
+     "operator": 1
+    },
+    "seconds_until_lookup_or_operator_settled_a_call": {
+     "p50": 276.2174,
+     "p95": 872.4313,
+     "p99": 2383.9106,
+     "mean": 350.9954,
+     "max": 3499.3406,
+     "calls": 361
+    },
+    "answers": {
+     "409 denied operation_in_doubt": 1624,
+     "503 denied facts_unavailable": 624,
+     "409 denied duplicate_operation": 243,
+     "200 executed": 226,
+     "502 unknown upstream_timeout": 147,
+     "502 unknown upstream_error": 106,
+     "502 failed upstream_unreachable": 63,
+     "502 unknown upstream_duplicate_delivery": 59,
+     "200 executed outcome_not_recorded": 49,
+     "202 pending_approval duplicate_operation unvalidated_write_released": 9
+    }
+   },
+   "legacy_careless": {
+    "title": "Legacy service, a new key for every request",
+    "tool": "legacy.refund",
+    "refunds_asked_for": 450,
+    "made_once": 386,
+    "never_made": 10,
+    "made_more_than_once": 54,
+    "made_more_than_once_rate": {
+     "value": 0.12,
+     "low": 0.09314689568223103,
+     "high": 0.15328598665362667
+    },
+    "made_by_several_calls": 0,
+    "made_by_several_calls_rate": {
+     "value": 0.0,
+     "low": 0.0,
+     "high": 0.008464318862970662
+    },
+    "extra_refunds": 54,
+    "extra_refunds_by_several_calls": 0,
+    "extra_refunds_by_one_call_delivered_twice": 54,
+    "extra_refunds_by_first_condition": {
+     "delivered_twice": 50,
+     "error_before": 1,
+     "request_lost": 2,
+     "unreachable": 1
+    },
+    "extra_amount": 6480.0,
+    "made_by_a_late_request": 53,
+    "requests_by_agents": 3660,
+    "agents_told": {
+     "held": 154,
+     "made": 280,
+     "nothing they could act on": 16
+    },
+    "agents_told_wrong": {},
+    "agents_that_asked_a_last_time": 260,
+    "calls_let_through": 623,
+    "final_records": {
+     "executed": 440,
+     "failed": 183
+    },
+    "records_that_disagree_with_the_books": {},
+    "calls_without_a_known_outcome_at_the_end": 0,
+    "settled_by": {
+     "answer": 293,
+     "operator": 330
+    },
+    "seconds_until_lookup_or_operator_settled_a_call": {
+     "p50": 3681.5443,
+     "p95": 3697.2249,
+     "p99": 3699.4816,
+     "mean": 3673.6459,
+     "max": 3699.501,
+     "calls": 330
+    },
+    "answers": {
+     "409 denied operation_in_doubt": 2742,
+     "202 pending_approval duplicate_operation": 295,
+     "200 executed": 222,
+     "502 unknown upstream_timeout": 163,
+     "502 unknown upstream_error": 109,
+     "502 failed upstream_unreachable": 71,
+     "200 executed outcome_not_recorded": 58
+    }
+   },
+   "legacy_keyless": {
+    "title": "Legacy service, no keys",
+    "tool": "legacy.refund",
+    "refunds_asked_for": 450,
+    "made_once": 385,
+    "never_made": 9,
+    "made_more_than_once": 56,
+    "made_more_than_once_rate": {
+     "value": 0.12444444444444444,
+     "low": 0.09708868974109144,
+     "high": 0.15815784309376205
+    },
+    "made_by_several_calls": 0,
+    "made_by_several_calls_rate": {
+     "value": 0.0,
+     "low": 0.0,
+     "high": 0.008464318862970662
+    },
+    "extra_refunds": 56,
+    "extra_refunds_by_several_calls": 0,
+    "extra_refunds_by_one_call_delivered_twice": 56,
+    "extra_refunds_by_first_condition": {
+     "delivered_twice": 50,
+     "request_lost": 2,
+     "unreachable": 4
+    },
+    "extra_amount": 6720.0,
+    "made_by_a_late_request": 57,
+    "requests_by_agents": 3741,
+    "agents_told": {
+     "held": 156,
+     "made": 274,
+     "nothing they could act on": 20
+    },
+    "agents_told_wrong": {},
+    "agents_that_asked_a_last_time": 261,
+    "calls_let_through": 619,
+    "final_records": {
+     "executed": 441,
+     "failed": 178
+    },
+    "records_that_disagree_with_the_books": {},
+    "calls_without_a_known_outcome_at_the_end": 0,
+    "settled_by": {
+     "answer": 284,
+     "operator": 335
+    },
+    "seconds_until_lookup_or_operator_settled_a_call": {
+     "p50": 3681.8037,
+     "p95": 3697.4582,
+     "p99": 3699.5592,
+     "mean": 3671.6213,
+     "max": 3699.5856,
+     "calls": 335
+    },
+    "answers": {
+     "409 denied operation_in_doubt": 2822,
+     "202 pending_approval duplicate_operation": 300,
+     "200 executed": 217,
+     "502 unknown upstream_timeout": 161,
+     "502 unknown upstream_error": 117,
+     "502 failed upstream_unreachable": 67,
+     "200 executed outcome_not_recorded": 57
+    }
+   }
+  },
+  "duration_seconds": 137.3
+ }
+}
