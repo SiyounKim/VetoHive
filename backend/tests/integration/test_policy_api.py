@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import httpx
 import pytest
 
@@ -49,6 +51,20 @@ async def test_policy_versions_validation_and_simulation(admin: Session) -> None
     )  # fmt: skip
     assert sim["decision"] == "deny"
     assert sim["reasons"][0]["code"] == "invalid_arguments"
+
+
+async def test_policies_saved_and_activated_at_the_same_time(admin: Session) -> None:
+    """Each version gets a number of its own, and exactly one of them is active afterwards."""
+    saved = await asyncio.gather(
+        *(admin.ok("post", "/v1/admin/policies", {"document": BASE_POLICY}) for _ in range(5))
+    )
+    versions = [v["version"] for v in saved]
+    assert len(set(versions)) == 5
+    await asyncio.gather(*(admin.ok("post", f"/v1/admin/policies/{v}/activate") for v in versions))
+    listed = (await admin.ok("get", "/v1/admin/policies"))["versions"]
+    active = [v["version"] for v in listed if v["status"] == "active"]
+    assert len(active) == 1
+    assert active[0] in versions
 
 
 async def test_new_tenant_is_deny_by_default(client: httpx.AsyncClient, admin: Session) -> None:

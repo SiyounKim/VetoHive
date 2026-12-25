@@ -60,6 +60,18 @@ async def test_admin_cannot_lock_themselves_out(admin: Session) -> None:
     assert r.status_code == 409
 
 
+async def test_the_trail_has_every_name_that_tokens_may_use_for_a_person(admin: Session) -> None:
+    """Whose own requests a person may not approve depends on it (SR-12)."""
+    body = {"email": "kim@people.example", "display_name": "Kim", "password": "a-long-Phrase-7431-here",
+            "roles": ["approver"], "external_subject": "kim-1"}  # fmt: skip
+    user = await admin.ok("post", "/v1/admin/users", body)
+    await admin.ok("patch", f"/v1/admin/users/{user['id']}", {"external_subject": "kim-2"})
+    entries = (await admin.ok("get", "/v1/admin/audit?limit=10"))["entries"]
+    details = {e["action"]: e["details"] for e in entries}
+    assert details["user.create"]["external_subject"] == "kim-1"
+    assert details["user.update"]["external_subject"] == ["kim-1", "kim-2"]
+
+
 async def test_cross_tenant_isolation_through_the_api(
     admin: Session, services: Services, owner_database: Database
 ) -> None:

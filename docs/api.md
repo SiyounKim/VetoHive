@@ -464,7 +464,7 @@ Tenant configuration: agents, keys, grants, tools, connector secrets, policies, 
 | `GET /v1/admin/tools` | `tools:read` | Registered tools |
 | `POST /v1/admin/tools` | `tools:write` | Register a tool: JSON Schema, side effect, data classification, egress, connector. The description is scanned for hidden instructions: at medium risk or above the tool is registered disabled unless the findings are acknowledged (T39) |
 | `GET /v1/admin/tools/{name}` | `tools:read` | One tool, its definition hash and description findings |
-| `PATCH /v1/admin/tools/{name}` | `tools:write` | Change a tool. A changed definition gets a new hash and version, so approvals for the old definition no longer match |
+| `PATCH /v1/admin/tools/{name}` | `tools:write` | Change a tool. A changed definition gets a new hash and version, so approvals for the old definition no longer match. A `null` empties `connector`, `facts`, `memory`, `resource_template` and `required_user_permission`, and is refused for every other field. Switching a tool off works even if today's checks would refuse its definition |
 | `GET /v1/admin/connector-secrets` | `tools:read` | Connector secret names and hints (never values) |
 | `PUT /v1/admin/connector-secrets/{name}` | `tools:write` | Store or rotate a connector credential, encrypted with AES-256-GCM (write only) |
 | `GET /v1/admin/policies` | `policies:read` | Policy versions |

@@ -414,7 +414,8 @@ async def create_user(
             tx.add(user)
             await tx.flush()
             await _audit(services, tx, p, "user.create", target_type="user", target_id=str(user.id),
-                         details={"email": user.email, "roles": roles})  # fmt: skip
+                         details={"email": user.email, "roles": roles,
+                                  "external_subject": user.external_subject})  # fmt: skip
     except IntegrityError as exc:
         raise ApiError(409, "conflict", "A user with this email already exists") from exc
     return _user_view(user, services.clock.now())
@@ -446,8 +447,8 @@ async def update_user(
             user.status = body.status
         if body.display_name is not None:
             user.display_name = body.display_name
-        if body.external_subject is not None:
-            changes["external_subject"] = body.external_subject
+        if body.external_subject is not None:  # it decides which approvals are this person's own requests
+            changes["external_subject"] = (user.external_subject, body.external_subject)
             user.external_subject = body.external_subject
         await _audit(
             services, tx, p, "user.update", target_type="user", target_id=str(user.id), details=changes
@@ -998,6 +999,11 @@ class ToolPatch(_In):
     acknowledge_description_findings: bool = False
 
 
+# In a change, an explicit null means "none" for these fields. For any other it is a mistake.
+_NULLABLE_TOOL_FIELDS = frozenset({"required_user_permission", "resource_template"})
+_OBJECT_TOOL_FIELDS = frozenset({"connector", "facts", "memory"})
+
+
 def _check_tool_definition(defn: dict[str, Any]) -> None:
     try:
         check_input_schema(defn["input_schema"])
@@ -1117,6 +1123,10 @@ async def update_tool(
             mode="json", exclude_unset=True, exclude={"acknowledge_description_findings"}
         )
         enabled = updates.pop("enabled", None)
+        for field_name in [k for k, v in updates.items() if v is None and k not in _NULLABLE_TOOL_FIELDS]:
+            if field_name not in _OBJECT_TOOL_FIELDS:
+                raise ApiError(422, "invalid_tool_definition", f"{field_name} cannot be null")
+            updates[field_name] = {}
         defn = current | updates
         if updates or enabled:  # not to switch it off: that has to work for every tool, whatever its age
             _check_tool_definition(defn)
@@ -1259,6 +1269,8 @@ async def create_policy(
     services = get_services(request)
     doc = _parse_policy(body.document)
     async with services.db.tenant_tx(p.tenant_id) as tx:
+        # Two versions saved at the same time get two numbers. Calls of the tenant go on meanwhile.
+        await tx.get(Tenant, p.tenant_id, with_for_update={"key_share": True})
         latest = (await tx.execute(select(func.coalesce(func.max(PolicyVersion.version), 0)))).scalar_one()
         row = PolicyVersion(
             id=uuid.uuid4(),

@@ -8,6 +8,7 @@ import httpx
 import pytest
 from sqlalchemy import update
 
+from honeybee.api.admin import ToolPatch
 from honeybee.db.models import Tool
 from honeybee.services import Services
 from tests.integration.conftest import (
@@ -57,6 +58,22 @@ async def test_a_tool_that_newer_rules_would_refuse_can_be_switched_off_and_corr
         assert (r.status_code, r.json()["error"]["code"]) == (422, "invalid_tool_definition")
     fixed = {"connector": connector | {"query": ["id"]}, "enabled": True}
     assert (await admin.ok("patch", "/v1/admin/tools/x.old", fixed))["enabled"] is True
+
+
+async def test_a_change_to_null_empties_a_field_or_is_refused(admin: Session) -> None:
+    """Never an error of the server, and never a value that the definition may not have."""
+    tool = tool_def("x.nulls", required_user_permission="refunds:write", resource_template="x:1")
+    before = await admin.ok("post", "/v1/admin/tools", tool)
+    empty = {"required_user_permission": None, "resource_template": None, "connector": {}, "facts": {},
+             "memory": {}}  # fmt: skip
+    for name in sorted(set(ToolPatch.model_fields) - {"enabled", "acknowledge_description_findings"}):
+        r = await admin.patch("/v1/admin/tools/x.nulls", {name: None})
+        after = await admin.ok("get", "/v1/admin/tools/x.nulls")
+        if name in empty:
+            assert (r.status_code, after[name]) == (200, empty[name]), name
+        else:
+            assert (r.status_code, r.json()["error"]["code"]) == (422, "invalid_tool_definition"), name
+            assert after[name] == before[name], name
 
 
 async def test_poisoned_tool_description_is_registered_disabled(
