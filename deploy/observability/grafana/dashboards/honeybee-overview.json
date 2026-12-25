@@ -1813,7 +1813,7 @@
       "gridPos": {
         "x": 0,
         "y": 37,
-        "w": 6,
+        "w": 5,
         "h": 4
       },
       "datasource": {
@@ -1884,9 +1884,9 @@
       },
       "id": 31,
       "gridPos": {
-        "x": 6,
+        "x": 5,
         "y": 37,
-        "w": 6,
+        "w": 5,
         "h": 4
       },
       "datasource": {
@@ -1953,9 +1953,9 @@
       },
       "id": 32,
       "gridPos": {
-        "x": 12,
+        "x": 10,
         "y": 37,
-        "w": 6,
+        "w": 5,
         "h": 4
       },
       "datasource": {
@@ -2026,9 +2026,78 @@
       },
       "id": 33,
       "gridPos": {
-        "x": 18,
+        "x": 15,
         "y": 37,
-        "w": 6,
+        "w": 5,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Records that could not be read",
+      "description": "Lookups of trusted records without a usable answer: the calls were denied with facts_unavailable, whatever the policy says. honeybee_record_lookups_total says which system it was (RR-39).",
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(increase(honeybee_facts_lookups_total{result=\"unavailable\"}[$__range])) or vector(0)",
+          "legendFormat": "__auto",
+          "refId": "A",
+          "range": false,
+          "instant": true,
+          "format": "time_series"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#9c9c9c",
+                "value": null
+              },
+              {
+                "color": "#fbb315",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "value",
+        "orientation": "auto",
+        "showPercentChange": false,
+        "wideLayout": true
+      },
+      "id": 34,
+      "gridPos": {
+        "x": 20,
+        "y": 37,
+        "w": 4,
         "h": 4
       },
       "datasource": {

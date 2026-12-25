@@ -13,12 +13,13 @@ permission on every request, so a hand-crafted request gets the same answer as a
 | Section | Page | What it is for | Permission |
 |---|---|---|---|
 | Monitor | Overview | Key figures (tool calls, denied, awaiting approval, open incidents, untriaged high and critical events, median gateway overhead), decisions over time, events by severity, top event categories, most denied agents | `metrics:read` |
-| | Approvals | Pending requests: the exact operation, the agent's justification (untrusted), what your own records say about it, risk and manipulation signals, who has approved so far, and the latest calls that carried out the same operation before. Approve or deny. Approving authorizes that one operation; the policy engine checks it again when the agent retries | `approvals:read`, `approvals:decide` |
+| | Approvals | Pending requests: the exact operation, the agent's justification (untrusted), what your own records say about it, which questions they confirm and where each came from, risk and manipulation signals, who has approved so far, and the latest calls that carried out the same operation before. Approve or deny. Approving authorizes that one operation; the policy engine checks it again when the agent retries | `approvals:read`, `approvals:decide` |
 | | Security events | Filterable findings with evidence, recommended response and triage | `events:read`, `events:write` |
 | | Incidents | Events grouped for response, with evidence, a timeline, notes and proposed response actions to approve or reject | `incidents:read`, `incidents:write`, `response:decide` |
-| | Tool calls | Every gateway decision with its reasons, risk, redacted arguments, operation hash and related events. A call whose outcome nobody knows says so, with its lookups so far, and is settled here with the resource's records at hand | `tool_calls:read`; `tool_calls:reconcile` to settle |
+| | Tool calls | Every gateway decision with its reasons, risk, redacted arguments, operation hash and related events, and what the records said where a decision rests on them. A call whose outcome nobody knows says so, with its lookups so far, and is settled here with the resource's records at hand | `tool_calls:read`; `tool_calls:reconcile` to settle |
 | Govern | Agents | Status, restricted mode, configuration, API keys, time-limited grants, recent sessions and calls. Suspend, reactivate, revoke keys and grants | `agents:read`, `agents:suspend`, `agents:reactivate`, `keys:revoke`, `grants:revoke` |
-| | Policies | Versions and their documents. Write a new draft from a version, simulate a request against it (with an assumed record, untrusted content and data the session has read), activate it | `policies:read`, `policies:write`, `policies:simulate`, `policies:activate` |
+| | Policies | Versions and their documents. Write a new draft from a version, simulate a request against it (with an assumed record, untrusted content and data the session has read), replay past work against it, activate it | `policies:read`, `policies:write`, `policies:simulate`, `policies:activate`; `tool_calls:read` too for a replay |
+| | Integrations | The tools that are decided on with records of other systems: which systems, whether their credentials are stored and for which hosts, and what the last day's lookups came to. Switch such a tool on or off. Set up customer refunds, step by step | `tools:read`; `policies:simulate` to preview, `tools:write` for credentials, the check and the switch, `tools:write` and `policies:write` to save |
 | | Audit log | The hash-chained audit trail, with on-demand chain verification | `audit:read` |
 | Analyze | Usage and cost | Tool calls and LLM tokens per UTC day, estimated LLM cost by agent and by model | `metrics:read` |
 | | Detection | Findings by source (detectors and deterministic controls), why tool calls were denied, LLM proxy outcomes, and the share of analyst-labelled findings that were confirmed, with a 95% Wilson interval | `metrics:read` |
@@ -31,6 +32,19 @@ While the kill switch is engaged, every page shows a banner with the reason.
 **Approval by several people.** Where the policy asks for more than one person, the card says how many
 have approved and who they are. After approving, a person sees no second button: the API counts each
 person once ([ADR-0017](adr/0017-approval-by-several-people.md)).
+
+**Setting up customer refunds** ([integrations.md](integrations.md#setting-it-up)). The page follows the
+order in which things can go wrong: choose the systems and settings, look at the preview, store the
+credentials that the preview names, try one real case, replay past cases, save. The forms are built from the
+schemas that the API sends, so a new provider needs no change here. Each step works on the choices of the
+last preview: a change of a setting closes the later steps until there is a new one. A credential goes only
+to the hosts that the preview names for it, and is gone from the page once it is stored. Saving leaves the
+tool switched off and the policy a draft.
+
+**Replaying past work.** The page of a policy version takes the calls on record of some days, or a file of
+past cases, and shows what this version would have allowed, held and refused, next to what happened. What
+contradicts a person's decision of the time comes first. What was left out is counted with the reason. A
+file is read in the browser and sent for this one answer; nobody stores it.
 
 **Settling a call of unknown outcome.** The page of such a call asks for what the resource's own
 records say: it ran, or it had no effect. A note is required, and the entry goes into the audit log.
@@ -164,7 +178,7 @@ All from `dashboard/`:
 |---|---|---|
 | Types | `npm run typecheck` | TypeScript strict |
 | Lint | `npm run lint` | Next.js rules, plus the raw-HTML and `eval` bans; zero warnings allowed |
-| Unit | `npm test` | Vitest: proxy allowlist, header dropping, CSP, redirect sanitizer, invisible-character reveal, API client, chart scales, Wilson interval, formatting, two-factor helpers |
+| Unit | `npm test` | Vitest: proxy allowlist, header dropping, CSP, redirect sanitizer, invisible-character reveal, API client, chart scales, Wilson interval, formatting, two-factor helpers, forms built from a schema, files of past cases, the wording of a replay |
 | End to end | `npm run e2e` | Playwright with axe-core against a running, seeded stack (below) |
 
 The end-to-end suite needs the API, the demo services and a production build of the dashboard,
@@ -190,6 +204,9 @@ It checks:
 - approve, deny and triage flows;
 - a mail whose answer is lost: the call shows as unknown, "it did not run" is refused while the
   request could still arrive, and an operator settles it with a note;
+- customer refunds are set up on the stand-ins of a payment provider and a support desk: a missing approver
+  is asked for, the preview's answers, a credential, a check with a real case, a replay of a file, saving as a
+  draft, and a replay of calls on record; an approval shows what the records confirm;
 - suspending an agent cuts it off at the gateway (`403 agent_suspended`, including tool
   listing) and reactivating it restores access;
 - audit chain verification, the kill switch banner, the sign-in page's headers and error
@@ -256,5 +273,8 @@ repository's own code, and is not part of the built server.
 - Policy drafts are edited as raw JSON, with no structured editor. The API validates them on save
   and again on activation.
 - These have no screens yet and use the admin API directly: agent registration, connectors, the
-  tool registry, webhooks, response rules and deception assets.
+  tool registry, webhooks, response rules and deception assets. A ready-made workflow registers its own
+  tool, but giving an agent role the right to use it is an edit of the policy.
+- A set-up that is in use is changed by going through the steps again. The form starts from a starting
+  point, not from the choices that were saved.
 - The end-to-end suite needs a running, seeded stack. CI provides one with Docker Compose.

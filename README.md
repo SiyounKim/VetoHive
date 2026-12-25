@@ -4,7 +4,7 @@ Honeybee is a security gateway and control plane for enterprise AI agents. Agent
 
 It assumes that any agent, model response, document or tool output may be compromised. A model can recommend; only the policy engine authorises, and protected operations fail closed.
 
-**Status:** a reference implementation, built and tested in milestones M0 to M11, H1 to H3 and P1 to P6 ([milestones.md](docs/milestones.md)).
+**Status:** a reference implementation, built and tested in milestones M0 to M11, H1 to H3, P1 to P6 and C1 ([milestones.md](docs/milestones.md)).
 
 - It has not been deployed publicly.
 - It is not certified against any standard, and it has had no independent security review.
@@ -16,10 +16,11 @@ It assumes that any agent, model response, document or tool output may be compro
 |---|---|
 | **A. Gateway** | A tool-call API, an MCP endpoint, and an LLM proxy for OpenAI, Anthropic, Gemini and OpenAI-compatible local servers. It executes approved tool calls with credentials the agent never sees, and signs a receipt bound to each request |
 | **B. Policy engine** | A pure, deterministic engine over versioned JSON policies. Layers: per-role capabilities, delegated user permissions, argument rules, information-flow labels, risk thresholds and approvals bound to the exact operation |
+| **Integrations** | Customer refunds that run only when a company's own records confirm six things: the payment, the customer's request, eligibility, the authorization, the timing and the amount left. Ready-made for Stripe-compatible payments, Intercom-compatible tickets and any JSON API, with a guided set-up and a replay of past cases that changes nothing |
 | **C. Detection** | Rules for direct and indirect prompt injection, DLP, tool-call risk, memory poisoning, behavioural anomalies and honeytokens. An optional local classifier and an optional LLM classifier can only raise risk |
 | **D. Deception** (optional) | Decoy tools and documents carrying honeytokens, isolated from production and holding no real data |
 | **E. Response** | Incidents, restricted mode, grant revocation, suspension, a tenant kill switch, webhooks and a SIEM export (CEF or JSON) tagged with MITRE ATLAS and OWASP IDs. No action ever reaches outside the organisation |
-| **F. Dashboard** | A Next.js console for approvals, events, incidents, agents, policies and audit verification, with two-factor sign-in |
+| **F. Dashboard** | A Next.js console for approvals, events, incidents, agents, policies, integrations and audit verification, with two-factor sign-in |
 
 ```mermaid
 flowchart LR
@@ -87,7 +88,7 @@ Then sign in at <http://127.0.0.1:3000> with organisation `acme`, that e-mail ad
 | [requirements.md](docs/requirements.md) | Security requirements and scope |
 | [api.md](docs/api.md) | Every REST route, with the permission it requires |
 | [policy-language.md](docs/policy-language.md) | The policy document: fields, conditions, defaults and response rules |
-| [integrations.md](docs/integrations.md) | Connecting payment, support and customer records, and what was verified about each provider |
+| [integrations.md](docs/integrations.md) | Refunds that rest on your payment, ticket and customer records: setting them up, trying them on past cases, and what was verified about each provider |
 | [database.md](docs/database.md) | Every table and column, row-level security and roles |
 | [configuration.md](docs/configuration.md) | Every setting, with its default |
 | [deployment.md](docs/deployment.md) | Images, the Compose stack, network segmentation, TLS and secrets |

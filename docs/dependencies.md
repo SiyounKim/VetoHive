@@ -185,6 +185,10 @@ The texts of the four public sets are not in this repository, only their manifes
 
 The injection classifier in the API image was trained only on the synthetic-v1 train split ([evaluation.md](evaluation.md)), so no third-party data is in the model.
 
+## Test data
+
+`backend/tests/unit/records/official.json` holds excerpts of two published API descriptions, against which the adapters for payment and ticket records are tested: Stripe's (`stripe/openapi`) and Intercom's (`intercom/intercom-openapi`), both MIT. `NOTICE.txt` beside the file has the licence texts. None of it is in an image. The gateway uses no SDK of either provider.
+
 ## Keeping this list current
 
 - `backend/tests/unit/test_docs.py` fails when a package enters or leaves the API image's dependency set in `uv.lock`. A new runtime dependency therefore gets a licence review before it merges. Version bumps that keep the same set of packages still pass; most of Dependabot's weekly groups are like that.

@@ -60,6 +60,10 @@ In the console: **Integrations**. You need an administrator, or an agent manager
 7. **Activate the policy** (administrators only), then **switch the tool on**, and give an agent the role
    that may use it.
 
+**Several shops or payment accounts:** one tool for each, set up one after the other. Each keeps a workflow of
+its own (`customer-refund`, `customer-refund-2`, …), so the choices for one do not change the other. A
+workflow that somebody has edited to cover more tools is left alone.
+
 To change a set-up that is in use, preview the new choices and take the tool's definition and the policy
 from there. A changed source makes a new version of the tool, and approvals given for the old one no
 longer count.
@@ -67,6 +71,11 @@ longer count.
 **Limits you decide on:** the amount above which a person looks (`person_above`), how many people
 (`people_needed`), how old a payment may be (`refund_days`), and whether refunds that nobody has asked for
 go to a person or are refused (`unasked`).
+
+**Notice when it stops working.** An expired credential or an outage at a provider stops every refund, and
+nobody is asked in its place. The page **Integrations** shows what the last day's lookups of each system came
+to, and the alert `HoneybeeRecordsUnavailable` fires when most of them fail
+([observability.md](observability.md#alerts)).
 
 ## Trying it on past refunds
 
@@ -88,7 +97,8 @@ There are two kinds of past work:
                "ticket": {"id": "631", "type": "ticket", "…": "…"}}}
   ```
 
-  Take the answers of the requests that [Providers](#providers) names, unchanged. Do include the refund
+  The console shows an example for your own set-up under "What a case looks like". Take the answers of the
+  requests that [Providers](#providers) names, unchanged. Do include the refund
   itself: the replay takes the records back to the moment of the case. `null` instead of a record says
   that there was none.
 - **Calls on record.** What your agents asked the gateway for. Connect the systems first and leave the old
@@ -203,6 +213,12 @@ the URL with `{id}` in it, and for each field where in the answer it is.
 Write a small service in front of it and use `json`, or add an adapter: a class in
 `backend/src/honeybee/records/` that says what to request, how to read the answer, and which credentials to
 refuse. Nothing else changes ([development.md](development.md)).
+
+### What a provider sees
+
+The request that its documentation describes, from the address of your deployment, with
+`User-Agent: honeybee-gateway/1.0`. Not who your agent, your user or your company is, and nothing about the
+decision. A refund carries the ticket's id and the gateway's id of the call in its metadata.
 
 ## What was verified
 

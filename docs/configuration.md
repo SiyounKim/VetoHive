@@ -80,7 +80,7 @@ production secrets; `deploy/gen-secrets.sh` writes them as files for Compose.
 | `HONEYBEE_MAX_REQUEST_BYTES` | `262144` | Largest request body (except the LLM proxy) |
 | `HONEYBEE_MAX_JSON_DEPTH` | `32` | Deepest JSON nesting in gateway requests |
 | `HONEYBEE_CONNECTOR_TIMEOUT_SECONDS` | `10.0` | Time limit for a whole call to a protected resource, unless the tool sets its own `timeout_seconds` (at most 60) |
-| `HONEYBEE_CONNECTOR_PRIVATE_HOSTS` | none | Host names of protected resources on private networks. Other private addresses are refused; link-local and cloud metadata addresses always are (T16) |
+| `HONEYBEE_CONNECTOR_PRIVATE_HOSTS` | none | Host names of protected resources on private networks. Other private addresses are refused; link-local and cloud metadata addresses always are (T16). Also the operator's consent to read a provider's records at a host that is not the provider's own (T114). Give both API surfaces the same list |
 | `HONEYBEE_DEFAULT_AGENT_RATE_PER_MINUTE` | `120` | Requests per agent per minute, unless the agent sets its own |
 | `HONEYBEE_DEFAULT_TENANT_RATE_PER_MINUTE` | `2400` | Requests per tenant per minute |
 | `HONEYBEE_MAX_PENDING_APPROVALS_PER_AGENT` | `20` | Pending approvals per agent before new ones are refused (T23) |

@@ -2,8 +2,8 @@
 
 What the policy of the refund template makes of its own examples is written down here by hand, for each
 set of sources, so a change of the template or of the engine shows. The invariants hold for every policy
-with a workflow. The first one is checked with :func:`in_order`, which states in plain Python when a refund
-may run without a person and shares no code with the engine:
+with a workflow. What the records say to each question is worked out by :func:`said_by_the_records`, in
+plain Python that shares no code with the engine:
 
 I23 a call that a workflow names never runs without a person unless the records answer every question
 I24 a payment record alone never lets a refund run without a person, whatever the policy says
@@ -15,7 +15,9 @@ from __future__ import annotations
 
 import copy
 import itertools
+from collections.abc import Callable
 from dataclasses import replace
+from operator import eq, le
 from typing import Any
 
 import pytest
@@ -410,29 +412,47 @@ def refunds(draw: st.DrawFn) -> PolicyInput:
     )
 
 
-def in_order(x: PolicyInput) -> bool:
-    """When a refund may run without a person, in plain words of Python."""
+def said_by_the_records(x: PolicyInput) -> dict[str, bool | None]:
+    """The answer to each question, in plain words of Python. None: the records do not say."""
     assert x.facts is not None
     payment, ticket = x.facts.values.get("payment") or {}, x.facts.values.get("ticket") or {}
-    amount, day = x.args["amount"], 86_400
-    try:
-        return bool(
-            payment["found"] is True
-            and payment["status"] == "paid"
-            and ticket["found"] is True
-            and ticket["status"] == "open"
-            and ticket["request"] == "refund"
-            and ticket["payment"] == payment["id"]
-            and ticket["customer"] == payment["customer"]
-            and payment["disputed"] is False
-            and payment["currency"] == "usd"
-            and 0 <= AT - payment["created_at"] <= SETTINGS.refund_days * day
-            and ticket["approval"] == "approved"
-            and 0 < amount <= min(ticket["open_amount"], payment["remaining_amount"])
-            and ticket["valid_from"] <= AT <= ticket["valid_until"]
-        )
-    except KeyError:
-        return False
+    p, t, amount = payment.get, ticket.get, x.args["amount"]
+    made = p("created_at", AT + 1)  # a time that lies ahead says nothing
+    longest = SETTINGS.refund_days * 86_400
+
+    def so(test: Callable[..., bool], *values: Any) -> bool | None:
+        return None if None in values else test(*values)
+
+    def all_of(*said: bool | None) -> bool | None:
+        return False if False in said else None if None in said else True
+
+    return {
+        "payment_exists": all_of(p("found"), so(eq, p("status"), "paid")),
+        "customer_intent": all_of(
+            t("found"),
+            so(eq, t("status"), "open"),
+            so(eq, t("request"), "refund"),
+            so(eq, t("payment"), p("id")),
+            so(eq, t("customer"), p("customer")),
+        ),
+        "eligibility": all_of(
+            so(eq, p("disputed"), False),
+            so(eq, p("currency"), "usd"),
+            None if made > AT else AT - made <= longest,
+        ),
+        "financial_authorization": all_of(
+            so(eq, t("approval"), "approved"), so(le, amount, t("open_amount"))
+        ),
+        "execution_timing": all_of(so(le, t("valid_from"), AT), so(le, AT, t("valid_until"))),
+        "remaining_amount": all_of(amount > 0, so(le, amount, p("remaining_amount"))),
+    }
+
+
+def in_order(x: PolicyInput) -> bool:
+    return all(said_by_the_records(x).values())
+
+
+VERDICTS = {True: "confirmed", False: "refuted", None: "unknown"}
 
 
 @CFG
@@ -441,7 +461,10 @@ def test_i23_a_refund_without_a_person_needs_every_answer(p: CompiledPolicy, x: 
     result = evaluate(x, p)
     if result.decision == RUNS and result.approval_used is None:
         assert in_order(x)
-    assert all(report.confirmed == in_order(x) for report in result.evidence)
+    expected = {question: VERDICTS[said] for question, said in said_by_the_records(x).items()}
+    for report in result.evidence:
+        assert {a.question: a.verdict for a in report.answers} == expected
+        assert report.confirmed == in_order(x)
 
 
 @CFG
@@ -458,9 +481,15 @@ def test_i24_a_payment_record_alone_authorizes_nothing(p: CompiledPolicy, x: Pol
 def test_i25_no_approval_allows_what_the_records_refute(p: CompiledPolicy, x: PolicyInput, n: int) -> None:
     approval = ApprovalFacts("ap", x.operation_hash, ApprovalStatus.APPROVED, later(minutes=5),
                              later(minutes=5), decided_at=NOW, approvers=n, facts_sha256="sha-1")  # fmt: skip
-    result = evaluate(replace(x, approval=approval), p)
-    if any(a.effect == REFUSES for report in result.evidence for a in report.answers):
-        assert result.decision == REFUSES
+    # What the policy wants to happen, by the policy and the records, not by what the engine says of them.
+    wanted = {
+        getattr(getattr(w.evidence, question), "refuted" if said is False else "unknown")
+        for w in p.document.workflows
+        for question, said in said_by_the_records(x).items()
+        if said is not True
+    }
+    if "deny" in wanted:
+        assert evaluate(replace(x, approval=approval), p).decision == REFUSES
 
 
 @CFG

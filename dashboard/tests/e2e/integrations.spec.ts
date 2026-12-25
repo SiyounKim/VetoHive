@@ -15,6 +15,14 @@ function step(page: Page, title: RegExp): Locator {
   return page.locator("section").filter({ has: page.getByRole("heading", { level: 2, name: title }) });
 }
 
+/** Where the stand-ins are: another host in every deployment. */
+async function addresses(page: Page): Promise<{ payment: string; ticket: string }> {
+  const tool = (await (await page.request.get(`/v1/admin/tools/${TOOL}`)).json()) as {
+    facts: { records: { payment: { base_url: string }; ticket: { base_url: string } } };
+  };
+  return { payment: tool.facts.records.payment.base_url, ticket: tool.facts.records.ticket.base_url };
+}
+
 test("the list says what a tool is decided on, and switching it off takes a confirmation", async ({ page }) => {
   await page.goto("/integrations");
   await settled(page, "Integrations");
@@ -31,9 +39,7 @@ test("the list says what a tool is decided on, and switching it off takes a conf
 });
 
 test("customer refunds are set up on a company's own records, tried out and saved as a draft", async ({ page }) => {
-  const shop = (await (await page.request.get(`/v1/admin/tools/${TOOL}`)).json()) as {
-    facts: { records: Record<string, { base_url: string }> };
-  };
+  const at = await addresses(page);
   await page.goto("/integrations/customer-refund");
   await settled(page, "Set up customer refunds");
   await page.getByRole("radio", { name: /your approvals on them/ }).check();
@@ -53,10 +59,10 @@ test("customer refunds are set up on a company's own records, tried out and save
 
   await payment.getByLabel("Name of the credential").fill("shop-payments-read");
   await payment.getByText(/^More settings/).click();
-  await payment.getByLabel("Address").fill(shop.facts.records.payment!.base_url);
+  await payment.getByLabel("Address").fill(at.payment);
   await ticket.getByLabel("Name of the credential").fill("shop-tickets-read");
   await ticket.getByText(/^More settings/).last().click();
-  await ticket.getByLabel("Address").fill(shop.facts.records.ticket!.base_url);
+  await ticket.getByLabel("Address").fill(at.ticket);
   await rules.getByLabel("Name of the credential").fill("shop-refunds");
   await rules.getByText(/^More settings/).last().click();
   const tool = `shop.refund_${Date.now().toString(36)}`;
@@ -119,7 +125,7 @@ test("an approval says what the records confirm and where they came from", async
   const card = page.getByRole("article", { name: TOOL });
   await expect(card.getByText("Confirmed", { exact: true })).toHaveCount(QUESTIONS);
   await expect(card).toContainText("Did the customer who paid ask for this refund?");
-  await expect(card).toContainText("Intercom, 127.0.0.1");
+  await expect(card).toContainText(`Intercom, ${new URL((await addresses(page)).ticket).hostname}`);
   await expect(card).toContainText("remaining_amount950.00 USD (95000)");
   await expect(card).toContainText("A person looks at every refund above this amount");
   await expectAccessible(page, "an approval with evidence");

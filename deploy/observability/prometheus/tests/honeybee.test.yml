@@ -458,6 +458,54 @@ tests:
   - eval_time: 6m
     alertname: HoneybeeCriticalSecurityEvent
     exp_alerts: []
+# A credential for one system expires: every second lookup fails at first, then all of them, then none.
+- interval: 1m
+  input_series:
+  - series: honeybee_facts_lookups_total{job="honeybee", instance="api-gateway:8000", result="found"}
+    values: 0+1x10 10x20 10+1x40
+  - series: honeybee_facts_lookups_total{job="honeybee", instance="api-gateway:8000", result="not_found"}
+    values: 0x70
+  - series: honeybee_facts_lookups_total{job="honeybee", instance="api-gateway:8000", result="unavailable"}
+    values: 0x10 0+1x20 20x40
+  alert_rule_test:
+  - eval_time: 12m
+    alertname: HoneybeeRecordsUnavailable
+    exp_alerts: []
+  - eval_time: 30m
+    alertname: HoneybeeRecordsUnavailable
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+      exp_annotations:
+        summary: "Most operations that rest on your records are refused: the records cannot be read"
+        description: Of the last 15 minutes' lookups, more than half got no usable answer, so those calls were
+          denied with facts_unavailable and nothing was carried out (RR-39). A credential that expired or was
+          changed at the provider is the usual reason, then an outage there. honeybee_record_lookups_total and
+          the console's Integrations page say which system it is, and the API logs say why.
+  - eval_time: 60m
+    alertname: HoneybeeRecordsUnavailable
+    exp_alerts: []
+# Single failures among many answers, and two failures without any other call, are no outage.
+- interval: 1m
+  input_series:
+  - series: honeybee_facts_lookups_total{job="honeybee", instance="api-gateway:8000", result="found"}
+    values: 0+4x60
+  - series: honeybee_facts_lookups_total{job="honeybee", instance="api-gateway:8000", result="unavailable"}
+    values: 0+1x60
+  alert_rule_test:
+  - eval_time: 40m
+    alertname: HoneybeeRecordsUnavailable
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: honeybee_facts_lookups_total{job="honeybee", instance="api-gateway:8000", result="found"}
+    values: 0x30
+  - series: honeybee_facts_lookups_total{job="honeybee", instance="api-gateway:8000", result="unavailable"}
+    values: 0x5 1x4 2x30
+  alert_rule_test:
+  - eval_time: 12m
+    alertname: HoneybeeRecordsUnavailable
+    exp_alerts: []
 - interval: 1m
   input_series:
   - series: honeybee_upstream_refusals_total{job="honeybee", instance="api-gateway:8000", status="403"}

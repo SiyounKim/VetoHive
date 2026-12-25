@@ -22,24 +22,36 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from sqlalchemy import select
 
+import honeybee.api.integrations as integrations
 import honeybee.api.ops as ops
 import honeybee.detection.dlp as dlp
 import honeybee.detection.engine as detection
 import honeybee.detection.excerpts as excerpts
 import honeybee.gateway.connectors as connectors
+import honeybee.gateway.credentials as credentials
 import honeybee.gateway.duplicates as duplicates
 import honeybee.gateway.idempotency as idempotency
+import honeybee.gateway.lookups as lookups
 import honeybee.gateway.outcomes as outcomes
 import honeybee.gateway.provenance as provenance
 import honeybee.gateway.service as service
 import honeybee.outbox as outbox
+import honeybee.policy.document as document
 import honeybee.policy.engine as engine
+import honeybee.policy.snapshot as snapshot
+import honeybee.records as records
+import honeybee.records.intercom as intercom
+import honeybee.records.stripe as stripe
+import honeybee.replay as replay
 import honeybee.response as response
 import honeybee.retention as retention
 import honeybee.security.receipts as receipts
 import honeybee.webhooks as webhooks
 import honeybee_demo.receipts as demo_receipts
+from honeybee.db.models import ConnectorSecret
+from honeybee.domain import Decision
 from honeybee.policy.document import PolicySettings
 from honeybee.policy.facts import CarriedFacts
 
@@ -357,6 +369,197 @@ def _() -> None:
 )  # fmt: skip
 def _() -> None:
     dlp._names_a_secret = lambda name: False
+
+
+# --- RR-39 to RR-42: evidence from other companies' systems (ADR-0019) ---
+
+
+def _answers_instead(change: Callable[[Any], Any]) -> None:
+    assess = engine._assess
+
+    def changed(*args: Any) -> Any:
+        report = assess(*args)
+        return replace(report, answers=tuple(change(answer) for answer in report.answers))
+
+    engine._assess = changed
+
+
+@without(
+    "T109", "a payment that exists is reason enough to refund it",
+    "unit/policy/test_workflows.py::test_i24_a_payment_record_alone_authorizes_nothing",
+    "integration/test_record_sources.py::test_a_payment_record_alone_refunds_nothing",
+    "integration/test_record_sources.py::test_a_ticket_without_approval_waits_for_a_person",
+)  # fmt: skip
+def _() -> None:
+    about_payments = ("payment_exists", "remaining_amount")
+    yes = {"verdict": engine.CONFIRMED, "effect": Decision.ALLOW, "unmet": ()}
+    _answers_instead(lambda answer: answer if answer.question in about_payments else replace(answer, **yes))
+
+
+@without(
+    "T109", "a policy may say that a payment on record confirms a write",
+    "unit/policy/test_workflows.py::test_a_payment_record_cannot_release_a_write",
+    "integration/test_record_sources.py::test_the_policy_must_not_treat_a_payment_as_a_permission",
+)  # fmt: skip
+def _() -> None:
+    document.PAYMENT_ROOT = "nothing."
+
+
+@without(
+    "T110", "what the records contradict waits for a person, who can overrule it",
+    "unit/policy/test_workflows.py::test_i25_no_approval_allows_what_the_records_refute",
+    "integration/test_record_sources.py::test_what_the_records_contradict_is_refused_and_what_they_leave_open_waits",
+)  # fmt: skip
+def _() -> None:
+    _answers_instead(
+        lambda answer: (
+            replace(answer, effect=Decision.REQUIRE_APPROVAL) if answer.effect is Decision.DENY else answer
+        )
+    )
+
+
+@without(
+    "T111", "an authorization is not used up by the refunds made since",
+    "unit/records/test_sources.py::test_an_authorization_is_used_up_by_the_refunds_made_since",
+    "integration/test_record_sources.py::test_an_authorization_is_good_for_its_amount_once",
+    "integration/test_record_sources.py::test_a_refund_that_staff_made_elsewhere_uses_the_authorization_up",
+)  # fmt: skip
+def _() -> None:
+    records.sum = lambda amounts: 0  # type: ignore[attr-defined]
+
+
+@without(
+    "T112", "what a bot or an app has filed counts as the customer's request",
+    "unit/records/test_intercom.py::test_what_a_machine_has_filed_is_no_request",
+)  # fmt: skip
+def _() -> None:
+    intercom._Change.by_machine = property(lambda self: False)
+
+
+@without(
+    "T112", "a ticket that says approved is approved, whoever wrote that",
+    "unit/records/test_intercom.py::test_an_approval_that_the_history_does_not_prove",
+    "unit/records/test_intercom.py::test_an_approval_needs_the_whole_history",
+    "integration/test_record_sources.py::test_what_the_records_contradict_is_refused_and_what_they_leave_open_waits",
+)  # fmt: skip
+def _() -> None:
+    def as_it_says(source: Any, wanted: Any, attributes: Any, history: Any, *rest: Any) -> dict[str, Any]:
+        at = max((change.at for change in history), default=1)
+        return {
+            "approval": "approved" if attributes.get(wanted.attribute) in wanted.approved else "rejected",
+            "approved_amount": intercom.amount(attributes.get(wanted.amount), wanted.decimals),
+            "currency": wanted.currency,
+            "approved_at": at,
+            "valid_from": at,
+            "valid_until": at + wanted.valid_days * intercom.DAY,
+        }
+
+    intercom.IntercomTickets._approval = staticmethod(as_it_says)
+
+
+@without(
+    "T113", "an answer counts however old it is",
+    "integration/test_record_sources.py::test_without_a_reliable_record_nothing_is_refunded",
+    "integration/test_record_sources.py::test_an_answer_with_a_wrong_date_counts_for_nothing",
+)  # fmt: skip
+def _() -> None:
+    ask = lookups.ask
+
+    async def undated(configured: Any, args: Any, connector: Any, secrets: Any, now: Any) -> Any:
+        lookups._made_at = lambda answer: now
+        return await ask(configured, args, connector, secrets, now)
+
+    lookups.ask = undated
+
+
+@without(
+    "T113", "any 404 is the provider's word that there is no such record",
+    "unit/records/test_stripe.py::test_which_404_says_that_there_is_no_such_payment",
+    "integration/test_record_sources.py::test_without_a_reliable_record_nothing_is_refunded",
+)  # fmt: skip
+def _() -> None:
+    stripe.StripePayments.says_absent = intercom.IntercomTickets.says_absent = lambda self, payload: True
+
+
+@without(
+    "T113", "an administrator can name any server as the payment provider",
+    "unit/records/test_sources.py::test_only_the_operator_can_allow_another_host",
+    "integration/test_record_sources.py::test_a_configuration_that_would_not_be_safe_is_refused",
+    "integration/test_record_sources.py::test_a_host_that_the_operator_no_longer_allows_is_not_asked",
+)  # fmt: skip
+def _() -> None:
+    records._check_host = lambda *args: None
+
+
+@without(
+    "T114", "a credential goes wherever the definition of a tool says",
+    "integration/test_integrations.py::test_a_tool_cannot_carry_a_credential_to_another_host",
+    "integration/test_integrations.py::test_a_check_cannot_carry_a_credential_to_a_host_of_ones_choice",
+)  # fmt: skip
+def _() -> None:
+    bound = credentials.secret_resolver
+
+    def unbound(services: Any, tenant_id: Any) -> Any:
+        resolve = bound(services, tenant_id)
+        hosts = select(ConnectorSecret.hosts)
+
+        async def anywhere(name: str, host: str) -> str:
+            async with services.db.tenant_tx(tenant_id) as tx:
+                meant = (await tx.execute(hosts.where(ConnectorSecret.name == name))).scalar_one_or_none()
+            return str(await resolve(name, meant[0] if meant else host))
+
+        return anywhere
+
+    service.secret_resolver = outcomes.secret_resolver = integrations.secret_resolver = unbound
+
+
+@without(
+    "T114", "a key that can do everything is used all the same",
+    "unit/records/test_stripe.py::test_only_a_restricted_key_of_the_right_mode_is_used",
+    "integration/test_record_sources.py::test_a_key_that_can_do_more_than_read_is_never_used",
+    "integration/test_integrations.py::test_a_key_that_can_do_everything_makes_no_refund",
+)  # fmt: skip
+def _() -> None:
+    stripe.StripePayments.secret_problem = lambda self, source, secret: None
+    stripe.StripePayments.acting_problem = lambda self, secret: None
+
+
+@without(
+    "T115", "another company is told what a service of our own is told",
+    "integration/test_record_sources.py::test_another_company_learns_nothing_about_ours",
+)  # fmt: skip
+def _() -> None:
+    send = connectors.ConnectorRegistry._send
+
+    async def with_everything(self: Any, config: Any, *rest: Any) -> Any:
+        return await send(self, {**config, "third_party": False}, *rest)
+
+    connectors.ConnectorRegistry._send = with_everything
+
+
+@without(
+    "RR-42", "an approval stands although the records have changed since",
+    "integration/test_record_sources.py::test_an_approval_is_void_when_a_record_changes",
+)  # fmt: skip
+def _() -> None:
+    lookups.arguments_sha256 = lambda said: "0" * 64
+
+
+@without(
+    "T117", "a replay takes a masked value for what was there",
+    "unit/test_replay.py::test_a_policy_that_looks_at_masked_values_gets_no_answer",
+)  # fmt: skip
+def _() -> None:
+    snapshot.hidden = lambda recorded: frozenset()
+
+
+@without(
+    "T117", "past work is judged by the records of today",
+    "unit/test_replay.py::test_a_refund_of_last_week_is_judged_by_the_records_of_last_week",
+)  # fmt: skip
+def _() -> None:
+    before = replay.record_before
+    replay.record_before = lambda configured, name, payload, at: before(configured, name, payload, 10**11)
 
 
 # --- Running them ---

@@ -251,7 +251,13 @@ segmentation](#network-segmentation)); for your own agent, check that
 
 Protected resources join the `resources` network. The gateway refuses to call private
 addresses unless their host names are listed, so name them:
-`HONEYBEE_CONNECTOR_PRIVATE_HOSTS='["crm", "payments"]'`.
+`HONEYBEE_CONNECTOR_PRIVATE_HOSTS='["crm", "payments"]'`. The Compose file gives the same list to both
+APIs: the admin API needs it to accept a set-up that reads records there. To *check* such a set-up with a
+real case it would also have to reach the system, and in this deployment it does not: it is not on
+`resources`, so that the console cannot get at protected resources. Leave the check out for those systems,
+and try the first refund with a person looking on. Everything else (preview, replay, saving) sends nothing.
+Providers on the internet are reached over `egress`, from both APIs. The demo overlay does put `api-admin`
+on `resources`, because the stand-ins of its providers are there.
 
 Serve them over HTTPS. The gateway verifies their certificates by name, against the public
 roots plus `HONEYBEE_OUTBOUND_CA_FILE` (the demo overlay sets it to `tls_ca.crt`, because the
@@ -283,7 +289,7 @@ exist to publish ports.
 | `admin` | `dashboard`, `api-admin` | The console's only way into the admin API |
 | `data` | `api-gateway`, `api-admin`, `migrate`, `ops`, `postgres`, `valkey` | State |
 | `telemetry` | both APIs, `prometheus`, `grafana`, `jaeger` | Scrapes of `/metrics`; spans to Jaeger |
-| `egress` | `api-gateway`, `api-admin` | LLM providers and webhook receivers; publishes the gateway port |
+| `egress` | `api-gateway`, `api-admin` | LLM providers, webhook receivers, and the payment provider, support desk or CRM that hold your records; publishes the gateway port |
 | `dashboard-edge` | `dashboard` | Publishes the dashboard port |
 | `observability-edge` | `prometheus`, `grafana`, `jaeger` | Publishes their UIs on 127.0.0.1 |
 

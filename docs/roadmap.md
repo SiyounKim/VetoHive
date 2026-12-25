@@ -41,11 +41,10 @@ What matters most now, in this order:
 2. **Reviewers and models that are not assumed.** How often people approve what they should not, how fast they
    answer, and how often a current model follows planted text are assumptions today. A test with volunteers and
    synthetic data needs no customer. A test with real models needs authorisation to spend.
-3. **A better first day for a tenant.** Without records and rules of its own, the policy mostly asks a person: on
-   AgentDojo's tasks, about half of the legitimate ones ended without a person
-   ([evaluation.md](evaluation.md#69-the-default-policy-on-tasks-that-other-people-wrote)). Ready lookups and
-   release rules for common payment, CRM and mail systems would shorten that. So would a mode that shows what
-   a rule would have decided about past calls before it is switched on.
+3. **A first test with the providers themselves.** Refunds can be set up on a company's own payment, ticket and
+   customer records, and tried on past cases before anything is activated
+   ([integrations.md](integrations.md)). The adapters were written from published descriptions. Their test
+   modes come next: that needs accounts there, and somebody's go-ahead (RR-41).
 4. **What a pilot with real data needs first:** a shared memory of used receipts (RR-21), encryption to
    PostgreSQL and Valkey (RR-35), an identity for each agent that is more than a key (RR-30), single sign-on
    (RR-7), and backups that have been restored in a test (RR-33).
@@ -57,7 +56,10 @@ What matters most now, in this order:
 | Priority | Item | Addresses |
 |---|---|---|
 | Then | Mutual TLS or workload identity for agents, in place of API keys alone | RR-30 |
-| Next | Templates for lookups and release rules of common payment, CRM and mail systems | RR-1, [evaluation.md](evaluation.md#69-the-default-policy-on-tasks-that-other-people-wrote) |
+| Next | Try the adapters in the providers' test modes, and settle what their descriptions leave open | RR-41, [integrations.md](integrations.md#what-was-verified) |
+| Then | Adapters for further payment, support and CRM systems, and ready-made workflows for other operations (cancelling an order, changing payout details, mail to a customer) | RR-1, [evaluation.md](evaluation.md#69-the-default-policy-on-tasks-that-other-people-wrote) |
+| Then | Shadow mode: decide with a second policy beside the active one, for what a replay of records cannot show | [ADR-0019](adr/0019-evidence-from-several-systems.md) |
+| Later | Ask an approver again through a second channel before an approval on a ticket counts | RR-39 |
 | Then | A warning at registration when a tool takes an address and is not marked as egress | RR-4 |
 | Then | Let the agent's runtime mark the messages of a prompt that it did not get through the gateway | RR-27 |
 | Then | A policy switch that stops LLM use in restricted mode | RR-20 |

@@ -112,6 +112,9 @@ Shared pieces:
 | Package | What it holds |
 |---|---|
 | `honeybee/auth/` | Agent API keys, dashboard users and sessions, their passwords (`passwords.py`, [ADR-0012](adr/0012-temporary-passwords.md)) and the TOTP second factor (`mfa.py`, [ADR-0010](adr/0010-totp-second-factor.md)), role-based access control |
+| `honeybee/records/` | Records of payments, tickets and customers in one form, whoever keeps them, and an adapter per provider (`stripe.py`, `intercom.py`, `generic.py`). `gateway/lookups.py` asks the systems at the same time ([ADR-0019](adr/0019-evidence-from-several-systems.md)) |
+| `honeybee/integrations/` | The ready-made workflow for customer refunds: what to ask a company, the tool and the policy that come out, and what is wrong or risky with the choices ([integrations.md](integrations.md)). Nothing in it runs when a call is decided |
+| `honeybee/replay.py`, `honeybee/policy/snapshot.py` | Past calls and cases against another policy, as functions of data that is already here; and what the record of a decision keeps for that |
 | `honeybee/security/` | AES-256-GCM encryption, keyed hashes, user-context (delegation) tokens, decision receipts (`receipts.py`, [ADR-0013](adr/0013-receipts-state-the-whole-decision.md)), password strength and hashing, TOTP codes (RFC 6238) |
 | `honeybee/db/` | Models and tenant-scoped transactions under row-level security |
 | `honeybee/audit.py` | The per-tenant HMAC chain |
@@ -492,7 +495,7 @@ arguments or outputs. The details are in [observability.md](observability.md):
 
 - `/metrics` needs a token;
 - incoming trace context is ignored unless trusted;
-- 18 alert rules have `promtool` tests, both firing and silent.
+- 19 alert rules have `promtool` tests, both firing and silent.
 
 ## Technology
 

@@ -27,6 +27,11 @@ Honeybee bounds what an agent can do; it does not make a manipulated agent safe.
   - Everything below that classification rests on the agent's permission and the information-flow rules. Keep no-approval limits low.
 - **Trusted records have to exist.** A tool without a record to ask leaves only a person. The system of record becomes part of the decision: while it cannot be read, these calls are refused.
   - Without records and rules, the default settings mostly ask. On tasks that other people wrote, 10.4% of the attacks succeeded without a person, 84.1% waited for one, and half of the legitimate tasks went through alone ([evaluation.md](evaluation.md#69-the-default-policy-on-tasks-that-other-people-wrote)).
+- **Evidence is as good as the control over who can write it** (RR-39). A refund that rests on a ticket is
+  authorized by whoever can set the approval there in a listed approver's name: with their account, or with a
+  token that may write tickets. No agent may have one (SA-9), and high amounts always need a person here.
+- **A payment provider cannot check a decision** (RR-40). It knows no receipts, so the refund credential must
+  exist nowhere else.
 - **A mail that a release rule lets through is read by nobody** (RR-38).
   - It goes only to the person whom the data is about, and leads them to no link, address, account or telephone number that the policy does not name. It can still tell them something false.
   - Contact points are read from the text as written. A number in words, a number split over two arguments, or "acme dot example" is not seen. Text that looks like a contact but is none (`invoice.pdf`, a long order number) costs a release, and a person decides.
@@ -95,6 +100,18 @@ Honeybee bounds what an agent can do; it does not make a manipulated agent safe.
 - **Per-process caches.**
   - The honeytoken index can lag by up to 30 seconds on other replicas (RR-13).
   - LLM scan deduplication is per process (RR-16).
+
+- **Records of other systems** ([integrations.md](integrations.md#what-it-cannot-do)).
+  - The adapters for Stripe and Intercom have never talked to the providers (RR-41). They were written from
+    published descriptions. The first pilot has to start in a provider's test mode.
+  - There are two adapters and one for any JSON API. Refunds through Stripe can be made; for other payment
+    providers the refund goes through your own service.
+  - A decision takes as long as the slowest system, and refunds stop while one does not answer.
+  - A refund that a provider has accepted can still fail there later. The gateway records that it was accepted.
+  - Between reading the records and making the refund, somebody can refund the same payment (RR-42).
+- **A replay shows the policy, not the whole gateway.** It leaves out rate limits, what detectors would find
+  today, and what an agent would have done after another answer. It knows calls only from C1 on, as far as
+  their record says what counted.
 
 ## Identity and access
 

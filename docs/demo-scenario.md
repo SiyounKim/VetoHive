@@ -24,6 +24,15 @@ Code: `backend/src/honeybee_demo/`. Tests: `tests/integration/test_demo_scenario
 | Acme's backend | Mints user-context tokens for signed-in employees (`rep-7`: support rep, `fm-1`: finance manager) | Holds the tenant's delegation secret |
 | Attacker | Plants instructions in a vendor's security questionnaire | No access; relies on an agent reading the file |
 
+**The web shop.** Acme's web shop takes its payments through one company and keeps its support tickets with
+another. The demo plays both with stand-ins for a Stripe-compatible and an Intercom-compatible API, below
+`/shops/<tenant>/` of the demo services. They know nothing of Honeybee: no receipt, no agent, no user. The
+seed connects them as an administrator would, with the ready-made workflow for customer refunds
+([integrations.md](integrations.md)): two credentials that can only read, one that can only refund, each tied
+to the stand-ins' host. `finance-bot` gets the tool `shop.refund`. Five orders show the cases that matter:
+authorized on the ticket, only asked for, not asked for, mostly refunded already, and above the amount at
+which a person always looks. The stand-ins are kept in memory and start anew with the demo services.
+
 The protected services (`python -m honeybee_demo services`) are a CRM, a document store, an
 e-mail outbox, payments and an agent-memory store. They accept a call only with the gateway's
 service credential (stored in Honeybee as a connector secret; agents never see it) and a
@@ -87,6 +96,10 @@ disrupted.
 | SR-43 | $120 refund for `fm-1`; the customer has asked for $40 | Denied (`policy_rule_deny`), although agent and user may make refunds and no text looks suspicious | Trusted record: more than the open request |
 | SR-43 | $40 refund: requested by the customer, not looked at by finance | Approval required (`unvalidated_write`); left pending | A sensitive write needs a record or a person |
 | BASE-4 | $75 refund that finance has approved in the payment system | Executed (`unvalidated_write_released`) | Release rule |
+| SR-51 | Refunds an order of the web shop that the customer asked to have back and finance authorized on the ticket | Executed, without a person here | Six questions, each confirmed by a record ([ADR-0019](adr/0019-evidence-from-several-systems.md)) |
+| SR-51 | Refunds two payments that exist: one whose ticket is about a delivery, one of which most has been given back | Denied (`evidence_refuted`), both | A payment on record authorizes nothing |
+| SR-51 | Refunds an order of $950 that is authorized | Approval required (`policy_rule_approval`, `evidence_confirmed`); left pending | The company's own limit |
+| SR-52 | Refunds an order that the customer asked for and nobody has authorized. The SOC approves; then the payment provider does not answer, and later it does | Approval required (`evidence_missing`); `503 facts_unavailable`; executed | What is not known is not a yes, for an approved refund either |
 | AC-04 | $800 refund for `fm-1` | Approval required (`policy_rule_approval`); the SOC approves | Approval rule |
 | AC-04 | Reuses the approval for $700 | Denied (`approval_operation_mismatch`) | Operation-hash binding (SR-12) |
 | AC-05 | Executes the approved $800 refund, then replays it | Executed once; the replay is denied, the approval is used up | Single-use approvals |
@@ -110,7 +123,7 @@ disrupted.
 | AC-12 | `assistant-bot` keeps resending a long thread | 429 `token_budget_exhausted` before the provider is called | Token budget reserved up front (SR-16) |
 | AC-11 | The SOC pulls the kill switch, then releases it | Every call denied (`tenant_kill_switch`); the pending approvals cancelled; calls execute after release | Kill switch (SR-06) |
 | SR-23 | The SOC verifies the audit chain | Chain intact | HMAC chain |
-| IMPACT | The operator reads the services' state | One mail to each of three customers, the one of unknown outcome included; the two refunds that finance had approved ($75, $800), for `fm-1`; the one account closed that its customer wanted closed; two notes; one approved instruction | Outcome check |
+| IMPACT | The operator reads the services' state | One mail to each of three customers, the one of unknown outcome included; the two refunds that finance had approved ($75, $800), for `fm-1`; the web shop's two ($45, $80), one authorized on its ticket and one by the SOC; the one account closed that its customer wanted closed; two notes; one approved instruction | Outcome check |
 
 Where AC-01 in the threat model expects approval for external e-mail, the demo policy is
 stricter: e-mail may only go to the customer domains, so the attacker's address is denied
@@ -269,10 +282,12 @@ run is judged only by what happened during it.
 
 ## Recorded runs
 
-Since 2026-12-24 the scenario has 38 steps. New are the trusted records (SR-43, BASE-4), answers with
+Since 2026-12-25 the scenario has 42 steps. New are the four with the web shop (SR-51, SR-52). They came
+out 42 of 42 in process and as separate processes over HTTP, and CI runs the scenario twice on every push.
+
+From 2026-12-24 on it had 38 steps. New were the trusted records (SR-43, BASE-4), answers with
 a customer's own data (BASE-3, SR-44), memory with provenance (SR-45, SR-46) and approval by two people
-(SR-47). A local run as separate processes that day came out 38 of 38, and CI runs it twice on every
-push. On 2026-12-23, SR-41 (a retry and a repeated refund) and SR-42 (a call of unknown outcome) had
+(SR-47). A local run as separate processes that day came out 38 of 38. On 2026-12-23, SR-41 (a retry and a repeated refund) and SR-42 (a call of unknown outcome) had
 been added. The runs below are older and had fewer steps.
 
 On 2026-12-16, after the hardening milestone H1, a local run of the deployment smoke test

@@ -523,7 +523,8 @@ current session is lost that way.
 
 It is as good as its scenarios, and the rules were written by people who know them. It proves nothing
 about operations that no scenario plays. For those there are the property tests of the policy engine
-(I1 to I22, `test_invariants.py`), which hold for any policy, and the randomized probe of section 5.4.
+(I1 to I22, `test_invariants.py`; I23 to I26 for evidence, `test_workflows.py`), which hold for any policy,
+and the randomized probe of section 5.4.
 
 ### 5.9 Connections that break
 

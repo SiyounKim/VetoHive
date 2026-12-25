@@ -18,7 +18,7 @@ How to set up a working copy, run the checks CI runs, and change Honeybee withou
 
 | Path | What it holds |
 |---|---|
-| `backend/src/honeybee/` | The platform. `api/` (HTTP routes), `gateway/`, `policy/`, `detection/`, `response.py`, `llm/`, `deception/`, `auth/`, `security/`, `db/` and the `honeybee` command (`cli.py`) |
+| `backend/src/honeybee/` | The platform. `api/` (HTTP routes), `gateway/`, `policy/`, `records/`, `integrations/`, `detection/`, `response.py`, `llm/`, `deception/`, `auth/`, `security/`, `db/` and the `honeybee` command (`cli.py`) |
 | `backend/src/honeybee_demo/` | The synthetic Acme Retail services, the demo agent and the seeding command |
 | `backend/src/honeybee_eval/` | The evaluation harness |
 | `backend/migrations/` | Alembic migrations, applied by `honeybee migrate` as the schema owner |
@@ -176,6 +176,27 @@ uv run python -m honeybee_eval connections --every 12
 It breaks the connection to the database, Redis or a service at every twelfth request that a call makes, and looks whether the books, the call log and the audit trail still agree. Run it after a change to the pipeline or to anything that touches the database; without `--every` it breaks each request in turn.
 
 Results are committed under `evaluation/results/`, with the commit they ran on. Report only numbers from such runs.
+
+## A provider of records
+
+The adapters in `backend/src/honeybee/records/` are the only code that knows a provider
+([ADR-0019](adr/0019-evidence-from-several-systems.md)). To add one:
+
+1. Get the provider's own machine-readable description. Take the operations and objects you need into
+   `tests/unit/records/official.json` with `extract_official.py`, with commit, version and licence, and
+   write the tests against them. Say in [integrations.md](integrations.md#what-was-verified) what you read
+   there, what you know only from elsewhere, and what nobody says.
+2. Write the adapter: its settings (a Pydantic model; the console builds its form from it), the request,
+   what the answer means as a `payment`, `ticket` or `customer`, which credentials are too powerful, and
+   what an answer says about an earlier moment (`before`, for the replay). What the provider leaves open is
+   missing, never a default.
+3. Register it in `records/__init__.py`. The gateway, the policy language, the set-up and the console need no
+   change.
+4. Give `honeybee_demo/providers.py` a stand-in that fails in the provider's own ways, and run the refunds of
+   `tests/integration/test_record_sources.py` with it.
+
+Never test against a provider's live accounts. A first test in its test mode needs an account, and the owner's
+go-ahead.
 
 ## Documentation
 

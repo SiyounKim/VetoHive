@@ -121,6 +121,23 @@ groups:
             gateway could not read them (unreadable) or inspecting them failed (inspection_failed;
             see HoneybeeDetectorFailing and the API logs) (RR-25). The tool-call log shows which.
 
+      - alert: HoneybeeRecordsUnavailable
+        expr: |
+          sum(increase(honeybee_facts_lookups_total{result="unavailable"}[15m])) > 2.5
+            and
+          sum(increase(honeybee_facts_lookups_total{result="unavailable"}[15m]))
+            > 0.5 * sum(increase(honeybee_facts_lookups_total[15m]))
+        labels:
+          severity: warning
+        annotations:
+          summary: "Most operations that rest on your records are refused: the records cannot be read"
+          description: >-
+            Of the last 15 minutes' lookups, more than half got no usable answer, so those calls were
+            denied with facts_unavailable and nothing was carried out (RR-39). A credential that expired
+            or was changed at the provider is the usual reason, then an outage there.
+            honeybee_record_lookups_total and the console's Integrations page say which system it is,
+            and the API logs say why.
+
       - alert: HoneybeeCallOutcomeUnknown
         expr: sum by (instance) (increase(honeybee_security_events_total{category="outcome_unknown"}[15m])) > 0
         labels:
