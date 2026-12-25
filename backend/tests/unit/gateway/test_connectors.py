@@ -39,7 +39,7 @@ CTX = ExecutionContext(
 )
 
 
-async def _no_secrets(name: str) -> str:
+async def _no_secrets(name: str, host: str) -> str:
     raise AssertionError("no secret expected")
 
 
@@ -205,7 +205,7 @@ async def test_records_are_asked_with_their_own_credential_and_name_no_user() ->
     reg = _registry({"payments.internal": ["93.184.216.34"]}, seen)
     asked: list[str] = []
 
-    async def secrets(name: str) -> str:
+    async def secrets(name: str, host: str) -> str:
         asked.append(name)
         return "read-only"
 
@@ -223,7 +223,7 @@ async def test_records_are_asked_with_their_own_credential_and_name_no_user() ->
 async def test_records_at_a_private_address_or_too_slow_give_no_answer() -> None:
     seen: list[httpx.Request] = []
 
-    async def secret(name: str) -> str:
+    async def secret(name: str, host: str) -> str:
         return "read-only"
 
     reg = _registry({"payments.internal": ["10.0.0.7"]}, seen)
@@ -521,10 +521,10 @@ async def test_a_request_that_never_left_had_none() -> None:
         await _call(port)
     assert (err.value.code, err.value.sent) == ("upstream_unreachable", False)
 
-    async def missing(name: str) -> str:
+    async def missing(name: str, host: str) -> str:
         raise ConnectorError("connector_unavailable", "connector secret is not configured")
 
-    async def broken(name: str) -> str:
+    async def broken(name: str, host: str) -> str:
         raise OSError("the database is gone")
 
     bearer = GET | {"auth": {"type": "bearer", "secret": "s"}}
@@ -597,7 +597,7 @@ async def _sent(config: dict[str, Any], ctx: ExecutionContext, args: dict[str, A
         signed.append((binding, ttl_seconds))
         return "receipt"
 
-    async def secret(name: str) -> str:
+    async def secret(name: str, host: str) -> str:
         return "s3cret"
 
     registry = _registry({"pay.example": ["93.184.216.34"]}, seen)
@@ -748,7 +748,7 @@ async def test_the_question_names_the_call_and_carries_its_own_receipt() -> None
         signed.append(binding)
         return "receipt"
 
-    async def secret(name: str) -> str:
+    async def secret(name: str, host: str) -> str:
         return "s3cret"
 
     ctx = replace(CTX, idempotency_key="k/1", sign_receipt=sign)

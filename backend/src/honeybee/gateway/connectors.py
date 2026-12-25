@@ -64,7 +64,7 @@ import httpx
 
 from honeybee.canonical import CanonicalizationError, parse_json_strict
 from honeybee.egress import EgressError, EgressGuard, Resolver, pinned_http_client
-from honeybee.records import RecordRequest, is_provider_host, value_at
+from honeybee.records import RecordRequest, acting_problem, is_provider_host, value_at
 from honeybee.security.receipts import CLOCK_TOLERANCE_SECONDS, RequestBinding
 
 log = logging.getLogger("honeybee.connectors")
@@ -149,7 +149,9 @@ class _Progress:
     status: int | None = None  # the resource's HTTP status, once it has answered
 
 
-SecretResolver = Callable[[str], Awaitable[str]]
+# The connector secret of this name, for a request to this host. Raises ConnectorError when there is
+# none, or when it is not meant for that host.
+SecretResolver = Callable[[str, str], Awaitable[str]]
 BuiltinHandler = Callable[[dict[str, Any], ExecutionContext], Awaitable[Any]]
 
 
@@ -602,10 +604,16 @@ class ConnectorRegistry:
             if ours.provenance is not None:
                 headers["X-Honeybee-Provenance"] = ours.provenance
         auth = config.get("auth") or {"type": "none"}
-        if auth.get("type") == "bearer":
-            headers["Authorization"] = "Bearer " + await secrets(str(auth["secret"]))
-        elif auth.get("type") == "header":
-            headers[str(auth["header"])] = await secrets(str(auth["secret"]))
+        if auth.get("type") in ("bearer", "header"):
+            host = urlsplit(url).hostname or ""
+            secret = await secrets(str(auth["secret"]), host)
+            problem = acting_problem(host, secret)
+            if problem is not None:  # each time, so that no rotation brings in a key that can do everything
+                raise ConnectorError("credential_refused", problem)
+            if auth["type"] == "bearer":
+                headers["Authorization"] = f"Bearer {secret}"
+            else:
+                headers[str(auth["header"])] = secret
 
         async def trace(event: str, info: dict[str, Any]) -> None:
             if event.endswith(".send_request_headers.started"):  # connected; the request goes out now

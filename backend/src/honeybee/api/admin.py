@@ -12,12 +12,26 @@ from datetime import datetime, timedelta
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from honeybee.agent_control import Actor, cancel_pending_approvals, set_agent_status
+from honeybee.api.definitions import (
+    add_tool,
+    change_tool,
+    check_tool_definition,
+    definition_of,
+    needs_review,
+    parse_policy,
+    policy_view,
+    save_draft,
+    scan_description,
+    tool_view,
+)
+from honeybee.api.definitions import audit as _audit
+from honeybee.api.definitions import iso as _iso
 from honeybee.api.deps import get_services, require
 from honeybee.api.errors import ApiError
 from honeybee.audit import last_prune_entry
@@ -40,7 +54,6 @@ from honeybee.db.models import (
     ToolCall,
     User,
 )
-from honeybee.detection.base import DetectionContext, RiskAssessment, Surface
 from honeybee.domain import (
     AgentStatus,
     DataClassification,
@@ -48,22 +61,13 @@ from honeybee.domain import (
     Severity,
     SideEffect,
 )
-from honeybee.events import EventContext, events_from_findings, make_event, store
-from honeybee.gateway.connectors import ConnectorConfigError, public_connector_view, validate_connector
+from honeybee.events import EventContext, make_event, store
 from honeybee.gateway.links import contact_points
-from honeybee.gateway.provenance import validate_memory
 from honeybee.gateway.service import argument_errors, policy_input
 from honeybee.gateway.state import active_grants
-from honeybee.gateway.toolschema import (
-    ToolDefinitionError,
-    check_identity_arguments,
-    check_input_schema,
-    check_resource_template,
-    definition_hash,
-    render_resource,
-)
-from honeybee.gateway.trusted import arguments_of, validate_facts
-from honeybee.policy.document import Capability, PolicyDocument
+from honeybee.gateway.toolschema import TOOL_NAME, USER_PERMISSION, render_resource
+from honeybee.gateway.trusted import arguments_of
+from honeybee.policy.document import Capability
 from honeybee.policy.engine import CompiledPolicy, evaluate
 from honeybee.policy.facts import (
     RiskFacts,
@@ -78,42 +82,12 @@ from honeybee.services import Services, random_secret
 router = APIRouter(prefix="/v1/admin", tags=["admin"])
 
 SLUG = r"^[a-z0-9][a-z0-9._-]{1,62}$"
-TOOL_NAME = r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$"
-PERMISSION = r"^[A-Za-z0-9_.:/*-]{1,128}$"
 SECRET_NAME = re.compile(r"[a-z0-9][a-z0-9_.-]{0,62}")
+HOST_NAME = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*")
 
 
 class _In(BaseModel):
     model_config = ConfigDict(extra="forbid")
-
-
-async def _audit(
-    services: Services,
-    tx: AsyncSession,
-    p: UserPrincipal,
-    action: str,
-    *,
-    target_type: str | None = None,
-    target_id: str | None = None,
-    details: dict[str, Any] | None = None,
-    outcome: str = "success",
-) -> None:
-    await services.audit.append(
-        tx,
-        tenant_id=p.tenant_id,
-        actor_type="user",
-        actor_id=p.actor_id,
-        action=action,
-        target_type=target_type,
-        target_id=target_id,
-        outcome=outcome,
-        details=details,
-        occurred_at=services.clock.now(),
-    )
-
-
-def _iso(dt: datetime | None) -> str | None:
-    return dt.isoformat() if dt else None
 
 
 # ======================================================================================
@@ -920,37 +894,6 @@ async def revoke_grant(
 # ======================================================================================
 
 
-def _tool_view(t: Tool) -> dict[str, Any]:
-    return {
-        "id": str(t.id),
-        "name": t.name,
-        "description": t.description,
-        "input_schema": t.input_schema,
-        "side_effect": t.side_effect,
-        "data_classification": t.data_classification,
-        "egress": t.egress,
-        "ingests_untrusted": t.ingests_untrusted,
-        "category": t.category,
-        "required_user_permission": t.required_user_permission,
-        "resource_template": t.resource_template,
-        "execution_mode": t.execution_mode,
-        "connector": public_connector_view(t.connector or {}),
-        "egress_allowed_domains": list(t.egress_allowed_domains or []),
-        "requires_idempotency_key": t.requires_idempotency_key,
-        "duplicate_protection": t.duplicate_protection,
-        "identity_arguments": list(t.identity_arguments or []),
-        "facts": t.facts or {},
-        "privileged": t.privileged,
-        "memory": t.memory or {},
-        "enabled": t.enabled,
-        "is_decoy": t.is_decoy,
-        "definition_hash": t.definition_hash,
-        "version": t.version,
-        "description_findings": t.description_findings or {},
-        "updated_at": _iso(t.updated_at),
-    }
-
-
 class ToolBody(_In):
     name: str = Field(max_length=128, pattern=TOOL_NAME)
     description: str = Field(default="", max_length=4000)
@@ -960,7 +903,7 @@ class ToolBody(_In):
     egress: bool = False
     ingests_untrusted: bool = False
     category: str = Field(default="general", max_length=32, pattern=r"^[a-z_]{1,32}$")
-    required_user_permission: str | None = Field(default=None, max_length=128, pattern=PERMISSION)
+    required_user_permission: str | None = Field(default=None, max_length=128, pattern=USER_PERMISSION)
     resource_template: str | None = Field(default=None, max_length=256)
     execution_mode: Literal["execute", "authorize_only"] = "execute"
     connector: dict[str, Any] = Field(default_factory=dict)
@@ -984,7 +927,7 @@ class ToolPatch(_In):
     egress: bool | None = None
     ingests_untrusted: bool | None = None
     category: str | None = Field(default=None, max_length=32, pattern=r"^[a-z_]{1,32}$")
-    required_user_permission: str | None = Field(default=None, max_length=128, pattern=PERMISSION)
+    required_user_permission: str | None = Field(default=None, max_length=128, pattern=USER_PERMISSION)
     resource_template: str | None = Field(default=None, max_length=256)
     execution_mode: Literal["execute", "authorize_only"] | None = None
     connector: dict[str, Any] | None = None
@@ -1004,49 +947,12 @@ _NULLABLE_TOOL_FIELDS = frozenset({"required_user_permission", "resource_templat
 _OBJECT_TOOL_FIELDS = frozenset({"connector", "facts", "memory"})
 
 
-def _check_tool_definition(services: Services, defn: dict[str, Any]) -> None:
-    connector = defn.get("connector") or {}
-    own_hosts = frozenset(services.settings.connector_private_hosts)
-    try:
-        check_input_schema(defn["input_schema"])
-        check_resource_template(defn.get("resource_template"), defn["input_schema"])
-        check_identity_arguments(defn["identity_arguments"], defn["input_schema"])
-        validate_connector(connector, set(defn["input_schema"].get("properties", {})))
-        validate_facts(defn["facts"], defn["input_schema"], own_hosts, connector)
-        validate_memory(
-            defn["memory"],
-            category=defn["category"],
-            execution_mode=defn["execution_mode"],
-            schema=defn["input_schema"],
-        )
-    except (ToolDefinitionError, ConnectorConfigError) as exc:
-        raise ApiError(422, "invalid_tool_definition", str(exc)) from exc
-    for d in defn.get("egress_allowed_domains") or []:
-        if not isinstance(d, str) or not d or len(d) > 253 or " " in d:
-            raise ApiError(422, "invalid_tool_definition", "egress_allowed_domains contains an invalid entry")
-
-
-async def _scan_description(services: Services, defn: dict[str, Any]) -> RiskAssessment:
-    """Tool poisoning check (design review W14): descriptions are shown to models via tools/list."""
-    text = {"description": defn.get("description", ""), "schema": defn.get("input_schema", {})}
-    ctx = DetectionContext(surface=Surface.TOOL_DESCRIPTION)
-    risk = await services.detection.scan_full_async(text, ctx)
-    services.metrics.count_detector_failures(risk.failed_detectors)
-    return risk
-
-
-def _needs_review(risk: RiskAssessment) -> bool:
-    """Possible tool poisoning, or a description that a detector could not look at: the tool stays
-    disabled until a person has read it."""
-    return risk.level >= Severity.MEDIUM or bool(risk.detector_errors)
-
-
 @router.get("/tools")
 async def list_tools(request: Request, p: UserPrincipal = Depends(require("tools:read"))) -> dict[str, Any]:
     services = get_services(request)
     async with services.db.tenant_tx(p.tenant_id) as tx:
         tools = (await tx.execute(select(Tool).order_by(Tool.name))).scalars().all()
-    return {"tools": [_tool_view(t) for t in tools]}
+    return {"tools": [tool_view(t) for t in tools]}
 
 
 @router.get("/tools/{name}")
@@ -1058,15 +964,7 @@ async def get_tool(
         tool = (await tx.execute(select(Tool).where(Tool.name == name))).scalar_one_or_none()
     if tool is None:
         raise ApiError(404, "not_found", "Tool not found")
-    return _tool_view(tool)
-
-
-async def _store_tool_events(
-    services: Services, tx: AsyncSession, p: UserPrincipal, tool_name: str, risk: RiskAssessment
-) -> None:
-    ctx = EventContext(tenant_id=p.tenant_id, occurred_at=services.clock.now(), user_subject=p.email,
-                       extra={"tool": tool_name})  # fmt: skip
-    await store(tx, events_from_findings(ctx, risk.findings, surface="tool_description"))
+    return tool_view(tool)
 
 
 @router.post("/tools", status_code=201)
@@ -1075,29 +973,15 @@ async def create_tool(
 ) -> dict[str, Any]:
     services = get_services(request)
     defn = body.model_dump(mode="json", exclude={"acknowledge_description_findings", "enabled", "is_decoy"})
-    _check_tool_definition(services, defn)
-    risk = await _scan_description(services, defn)
-    enabled = body.enabled and (not _needs_review(risk) or body.acknowledge_description_findings)
-    tool = Tool(
-        id=uuid.uuid4(),
-        tenant_id=p.tenant_id,
-        **defn,
-        enabled=enabled,
-        is_decoy=body.is_decoy,
-        definition_hash=definition_hash(defn),
-        description_findings=risk.summary(),
-    )
+    check_tool_definition(services, defn)
+    risk = await scan_description(services, defn)
+    enabled = body.enabled and (not needs_review(risk) or body.acknowledge_description_findings)
     try:
         async with services.db.tenant_tx(p.tenant_id) as tx:
-            tx.add(tool)
-            await tx.flush()
-            await _store_tool_events(services, tx, p, tool.name, risk)
-            await _audit(services, tx, p, "tool.create", target_type="tool", target_id=tool.name,
-                         details={"definition_hash": tool.definition_hash, "enabled": enabled,
-                                  "description_risk": risk.level.value})  # fmt: skip
+            tool = await add_tool(services, tx, p, defn, risk, enabled=enabled, is_decoy=body.is_decoy)
     except IntegrityError as exc:
         raise ApiError(409, "conflict", "A tool with this name already exists") from exc
-    return _tool_view(tool)
+    return tool_view(tool)
 
 
 @router.patch("/tools/{name}")
@@ -1112,15 +996,6 @@ async def update_tool(
         ).scalar_one_or_none()
         if tool is None:
             raise ApiError(404, "not_found", "Tool not found")
-        current = {
-            k: getattr(tool, k)
-            for k in (
-                "name", "description", "input_schema", "side_effect", "data_classification", "egress",
-                "ingests_untrusted", "category", "required_user_permission", "resource_template",
-                "execution_mode", "connector", "egress_allowed_domains", "requires_idempotency_key",
-                "duplicate_protection", "identity_arguments", "facts", "privileged", "memory",
-            )
-        }  # fmt: skip
         updates = body.model_dump(
             mode="json", exclude_unset=True, exclude={"acknowledge_description_findings"}
         )
@@ -1129,31 +1004,27 @@ async def update_tool(
             if field_name not in _OBJECT_TOOL_FIELDS:
                 raise ApiError(422, "invalid_tool_definition", f"{field_name} cannot be null")
             updates[field_name] = {}
-        defn = current | updates
+        defn = definition_of(tool) | updates
         if updates or enabled:  # not to switch it off: that has to work for every tool, whatever its age
-            _check_tool_definition(services, defn)
-        risk = await _scan_description(services, defn)
-        new_hash = definition_hash(defn)
-        for k, v in updates.items():
-            setattr(tool, k, v)
-        if new_hash != tool.definition_hash:
-            tool.version += 1
-            tool.definition_hash = new_hash  # pending approvals for the old definition no longer match
-        tool.description_findings = risk.summary()
-        tool.updated_at = services.clock.now()
-        if enabled is not None:
-            tool.enabled = enabled
-        if _needs_review(risk) and not body.acknowledge_description_findings:
-            tool.enabled = False
-        await _store_tool_events(services, tx, p, tool.name, risk)
-        await _audit(services, tx, p, "tool.update", target_type="tool", target_id=tool.name,
-                     details={"changed": sorted(updates), "definition_hash": tool.definition_hash,
-                              "enabled": tool.enabled})  # fmt: skip
-    return _tool_view(tool)
+            check_tool_definition(services, defn)
+        risk = await scan_description(services, defn)
+        await change_tool(services, tx, p, tool, updates, risk, enabled=enabled,
+                          acknowledged=body.acknowledge_description_findings)  # fmt: skip
+    return tool_view(tool)
 
 
 class SecretBody(_In):
     value: str = Field(min_length=8, max_length=8192)
+    # Where it may be sent: api.stripe.com. []: any host that a tool names. Left out: as before.
+    hosts: list[str] | None = Field(default=None, max_length=20)
+
+    @field_validator("hosts")
+    @classmethod
+    def _host_names(cls, v: list[str] | None) -> list[str] | None:
+        for host in v or ():
+            if len(host) > 253 or not HOST_NAME.fullmatch(host):
+                raise ValueError("a host is a name such as api.example.com, without a scheme or a port")
+        return None if v is None else sorted(set(v))
 
 
 @router.get("/connector-secrets")
@@ -1166,6 +1037,7 @@ async def list_secrets(request: Request, p: UserPrincipal = Depends(require("too
             {
                 "name": r.name,
                 "fingerprint": r.hint,
+                "hosts": list(r.hosts or []),
                 "created_at": _iso(r.created_at),
                 "rotated_at": _iso(r.rotated_at),
             }
@@ -1178,7 +1050,8 @@ async def list_secrets(request: Request, p: UserPrincipal = Depends(require("too
 async def put_secret(
     name: str, body: SecretBody, request: Request, p: UserPrincipal = Depends(require("tools:write"))
 ) -> dict[str, Any]:
-    """Create or rotate a connector credential. It is never returned by any API."""
+    """Create or rotate a connector credential. It is never returned by any API. Where it may be sent
+    changes only together with its value, so nobody can have a stored one sent to a host of their choice."""
     if not SECRET_NAME.fullmatch(name):
         raise ApiError(422, "invalid_name", "Secret names use a-z, 0-9, '_', '.', '-'")
     services = get_services(request)
@@ -1189,16 +1062,18 @@ async def put_secret(
         row = (
             await tx.execute(select(ConnectorSecret).where(ConnectorSecret.name == name).with_for_update())
         ).scalar_one_or_none()
+        hosts = body.hosts if body.hosts is not None else list(row.hosts) if row is not None else []
         if row is None:
             tx.add(ConnectorSecret(id=uuid.uuid4(), tenant_id=p.tenant_id, name=name, secret_enc=enc,
-                                   hint=fingerprint, created_by=p.actor_id, created_at=now))  # fmt: skip
+                                   hint=fingerprint, hosts=hosts, created_by=p.actor_id,
+                                   created_at=now))  # fmt: skip
             action = "connector_secret.create"
         else:
-            row.secret_enc, row.hint, row.rotated_at = enc, fingerprint, now
+            row.secret_enc, row.hint, row.hosts, row.rotated_at = enc, fingerprint, hosts, now
             action = "connector_secret.rotate"
         await _audit(services, tx, p, action, target_type="connector_secret", target_id=name,
-                     details={"fingerprint": fingerprint})  # fmt: skip
-    return {"name": name, "fingerprint": fingerprint}
+                     details={"fingerprint": fingerprint, "hosts": hosts})  # fmt: skip
+    return {"name": name, "fingerprint": fingerprint, "hosts": hosts}
 
 
 # ======================================================================================
@@ -1206,36 +1081,9 @@ async def put_secret(
 # ======================================================================================
 
 
-def _policy_view(v: PolicyVersion, *, document: bool = False) -> dict[str, Any]:
-    out = {
-        "version": v.version,
-        "status": v.status,
-        "document_hash": v.document_hash,
-        "comment": v.comment,
-        "created_by": v.created_by,
-        "created_at": _iso(v.created_at),
-        "activated_by": v.activated_by,
-        "activated_at": _iso(v.activated_at),
-    }
-    if document:
-        out["document"] = v.document
-    return out
-
-
 class PolicyCreate(_In):
     document: dict[str, Any]
     comment: str = Field(default="", max_length=2000)
-
-
-def _parse_policy(document: dict[str, Any]) -> PolicyDocument:
-    try:
-        return PolicyDocument.model_validate(document)
-    except ValidationError as exc:
-        details = [
-            {"loc": [str(x) for x in e["loc"]][:8], "type": e["type"], "message": str(e.get("msg", ""))[:300]}
-            for e in exc.errors()[:30]
-        ]
-        raise ApiError(422, "invalid_policy", "Policy document is invalid", details=details) from exc
 
 
 @router.get("/policies")
@@ -1247,7 +1095,7 @@ async def list_policies(
         rows = (
             (await tx.execute(select(PolicyVersion).order_by(PolicyVersion.version.desc()))).scalars().all()
         )
-    return {"versions": [_policy_view(v) for v in rows]}
+    return {"versions": [policy_view(v) for v in rows]}
 
 
 @router.get("/policies/{version}")
@@ -1261,7 +1109,7 @@ async def get_policy(
         ).scalar_one_or_none()
     if row is None:
         raise ApiError(404, "not_found", "Policy version not found")
-    return _policy_view(row, document=True)
+    return policy_view(row, document=True)
 
 
 @router.post("/policies", status_code=201)
@@ -1269,26 +1117,10 @@ async def create_policy(
     body: PolicyCreate, request: Request, p: UserPrincipal = Depends(require("policies:write"))
 ) -> dict[str, Any]:
     services = get_services(request)
-    doc = _parse_policy(body.document)
+    doc = parse_policy(body.document)
     async with services.db.tenant_tx(p.tenant_id) as tx:
-        # Two versions saved at the same time get two numbers. Calls of the tenant go on meanwhile.
-        await tx.get(Tenant, p.tenant_id, with_for_update={"key_share": True})
-        latest = (await tx.execute(select(func.coalesce(func.max(PolicyVersion.version), 0)))).scalar_one()
-        row = PolicyVersion(
-            id=uuid.uuid4(),
-            tenant_id=p.tenant_id,
-            version=int(latest) + 1,
-            document=doc.model_dump(mode="json"),
-            document_hash=doc.content_hash(),
-            status="draft",
-            comment=body.comment,
-            created_by=p.actor_id,
-        )
-        tx.add(row)
-        await tx.flush()
-        await _audit(services, tx, p, "policy.create", target_type="policy", target_id=str(row.version),
-                     details={"document_hash": row.document_hash})  # fmt: skip
-    return _policy_view(row)
+        row = await save_draft(services, tx, p, doc, body.comment)
+    return policy_view(row)
 
 
 @router.post("/policies/{version}/activate")
@@ -1302,7 +1134,7 @@ async def activate_policy(
         target = next((r for r in rows if r.version == version), None)
         if target is None:
             raise ApiError(404, "not_found", "Policy version not found")
-        _parse_policy(target.document)  # re-validate before it can govern decisions
+        parse_policy(target.document)  # re-validate before it can govern decisions
         previous = None
         for r in rows:
             if r.status == "active" and r.version != version:
@@ -1314,7 +1146,7 @@ async def activate_policy(
         target.activated_at = now
         await _audit(services, tx, p, "policy.activate", target_type="policy", target_id=str(version),
                      details={"previous": previous, "document_hash": target.document_hash})  # fmt: skip
-    return _policy_view(target)
+    return policy_view(target)
 
 
 class SimulateBody(_In):
@@ -1347,14 +1179,14 @@ async def simulate(
     now = services.clock.now()
     async with services.db.tenant_tx(p.tenant_id) as tx:
         if body.document is not None:
-            policy = CompiledPolicy.compile(_parse_policy(body.document))
+            policy = CompiledPolicy.compile(parse_policy(body.document))
         elif body.version is not None:
             row = (
                 await tx.execute(select(PolicyVersion).where(PolicyVersion.version == body.version))
             ).scalar_one_or_none()
             if row is None:
                 raise ApiError(404, "not_found", "Policy version not found")
-            policy = CompiledPolicy.compile(_parse_policy(row.document), version=row.version)
+            policy = CompiledPolicy.compile(parse_policy(row.document), version=row.version)
         else:
             policy = await services.policies.active(tx, p.tenant_id)
         tenant = await tx.get(Tenant, p.tenant_id)

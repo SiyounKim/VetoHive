@@ -268,6 +268,20 @@ async def admin(services: Services, tenant: TenantInfo) -> AsyncIterator[Session
     await s.client.aclose()
 
 
+@pytest.fixture
+async def stranger(owner_database: Database, services: Services) -> AsyncIterator[Session]:
+    """The administrator of another company on the same installation."""
+    slug = unique_slug("globex")
+    email = f"admin@{slug}.example"
+    await provision_tenant(
+        owner_database, services.audit, slug=slug, name="Globex (synthetic)", admin_email=email,
+        admin_password=ADMIN_PASSWORD, temporary_password_hours=None, clock=services.clock,
+    )  # fmt: skip
+    s = await login(services, slug, email, ADMIN_PASSWORD)
+    yield s
+    await s.client.aclose()
+
+
 # ---------------------------------------------------------------------------------------
 # Scenario builders
 # ---------------------------------------------------------------------------------------

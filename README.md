@@ -87,6 +87,7 @@ Then sign in at <http://127.0.0.1:3000> with organisation `acme`, that e-mail ad
 | [requirements.md](docs/requirements.md) | Security requirements and scope |
 | [api.md](docs/api.md) | Every REST route, with the permission it requires |
 | [policy-language.md](docs/policy-language.md) | The policy document: fields, conditions, defaults and response rules |
+| [integrations.md](docs/integrations.md) | Connecting payment, support and customer records, and what was verified about each provider |
 | [database.md](docs/database.md) | Every table and column, row-level security and roles |
 | [configuration.md](docs/configuration.md) | Every setting, with its default |
 | [deployment.md](docs/deployment.md) | Images, the Compose stack, network segmentation, TLS and secrets |

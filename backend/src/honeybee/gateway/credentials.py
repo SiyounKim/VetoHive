@@ -16,15 +16,23 @@ if TYPE_CHECKING:
 
 
 def secret_resolver(services: Services, tenant_id: uuid.UUID) -> SecretResolver:
-    async def resolve(name: str) -> str:
+    async def resolve(name: str, host: str) -> str:
         async with services.db.tenant_tx(tenant_id) as tx:
-            enc = (
-                await tx.execute(select(ConnectorSecret.secret_enc).where(ConnectorSecret.name == name))
-            ).scalar_one_or_none()
-        if enc is None:
+            found = (
+                await tx.execute(
+                    select(ConnectorSecret.secret_enc, ConnectorSecret.hosts).where(
+                        ConnectorSecret.name == name
+                    )
+                )
+            ).one_or_none()
+        if found is None:
             raise ConnectorError("connector_unavailable", "connector secret is not configured")
+        if found.hosts and host.lower() not in found.hosts:  # whatever the tool's definition says
+            raise ConnectorError("credential_refused", "the credential is not meant for this host")
         try:
-            return services.keyring.decrypt(enc, context=f"tenant:{tenant_id}:connector-secret:{name}")
+            return services.keyring.decrypt(
+                found.secret_enc, context=f"tenant:{tenant_id}:connector-secret:{name}"
+            )
         except DecryptionError as exc:
             raise ConnectorError("connector_unavailable", "connector secret cannot be decrypted") from exc
 

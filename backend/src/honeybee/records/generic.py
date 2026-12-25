@@ -62,24 +62,49 @@ class RefundList(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    path: str
-    amount: str = "amount"
-    created_at: str = "created_at"
-    status: str = "status"
-    void: list[Label] = Field(default_factory=list, max_length=20)  # statuses of refunds without effect
+    path: str = Field(title="Where the list is")
+    amount: str = Field(default="amount", title="Amount of a refund")
+    created_at: str = Field(default="created_at", title="Time of a refund")
+    status: str = Field(default="status", title="Status of a refund")
+    void: list[Label] = Field(default_factory=list, max_length=20, title="Statuses of refunds without effect")
 
     _v_paths = field_validator("path", "amount", "created_at", "status")(_path)
 
 
 class JsonRecord(Source):
     provider: Literal["json"]
-    url: str
-    auth: dict[str, Any] = Field(default_factory=lambda: {"type": "none"})
-    fields: dict[str, str] = Field(min_length=1)
-    values: dict[str, dict[str, list[Label]]] = Field(default_factory=dict)
-    decimals: int = Field(default=0, ge=0, le=3)  # how amounts are written: 2 for 49.50, 0 for 4950
-    as_of: str | None = None
-    refunds: RefundList | None = None
+    url: str = Field(
+        title="Address of a record",
+        description="With {id} once, in its path or query, for the record's name.",
+    )
+    auth: dict[str, Any] = Field(
+        default_factory=lambda: {"type": "none"},
+        title="Sign-in",
+        description='{"type": "bearer", "secret": "crm-read"}, or "header" with the name of one.',
+    )
+    fields: dict[str, str] = Field(
+        min_length=1,
+        title="Where each field is in the answer",
+        description='Such as {"id": "customer.number"}. The id is required.',
+    )
+    values: dict[str, dict[str, list[Label]]] = Field(
+        default_factory=dict,
+        title="What the system's values mean",
+        description='Such as {"status": {"active": ["ok", "vip"], "blocked": ["fraud"]}}.',
+    )
+    decimals: int = Field(
+        default=0, ge=0, le=3, title="Decimals of amounts", description="2 for 49.50, 0 for 4950."
+    )
+    as_of: str | None = Field(
+        default=None,
+        title="Field that says as of when the record is",
+        description="For copies and exports. Without it, the time of the answer counts.",
+    )
+    refunds: RefundList | None = Field(
+        default=None,
+        title="The refunds in a payment's answer",
+        description="Without them nobody can tell what is left of an approval.",
+    )
 
     @field_validator("url")
     @classmethod
@@ -152,6 +177,17 @@ class JsonRecords(Adapter[JsonRecord]):
 
     def id_pattern(self, source: JsonRecord) -> str:
         return r"[A-Za-z0-9][A-Za-z0-9._@+:-]{0,127}"
+
+    def states(self, source: JsonRecord, kind: Kind) -> frozenset[str]:
+        named = set(source.fields)
+        if kind is Kind.PAYMENT:  # these three agree with each other, or none of them is known
+            amounts = {"captured_amount", "refunded_amount", "remaining_amount"}
+            whole = {"captured_amount", "refunded_amount"} <= named
+            named = named | amounts if whole else named - amounts
+        return frozenset({FOUND, *named})
+
+    def lists_refunds(self, source: JsonRecord) -> bool:
+        return source.refunds is not None
 
     def request(self, source: JsonRecord, record_id: str) -> RecordRequest:
         return RecordRequest(url=source.url.replace(PLACE, quote(record_id, safe="")), auth=source.auth)

@@ -137,7 +137,7 @@ def test_what_the_template_makes_of_its_examples(level: str) -> None:
     expected = {name: row[column] for name, row in EXPECTED.items() if row[column] is not None}
     policy = compiled(level)
     found = {
-        e.id: evaluate(refund(e.amount, e.facts), policy).decision
+        e.id: evaluate(refund(e.arguments["amount"], e.facts), policy).decision
         for e in examples(SETTINGS, LEVELS[level], NOW)
     }
     assert found == expected

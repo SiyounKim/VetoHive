@@ -465,8 +465,13 @@ Tenant configuration: agents, keys, grants, tools, connector secrets, policies, 
 | `POST /v1/admin/tools` | `tools:write` | Register a tool: JSON Schema, side effect, data classification, egress, connector. The description is scanned for hidden instructions: at medium risk or above the tool is registered disabled unless the findings are acknowledged (T39) |
 | `GET /v1/admin/tools/{name}` | `tools:read` | One tool, its definition hash and description findings |
 | `PATCH /v1/admin/tools/{name}` | `tools:write` | Change a tool. A changed definition gets a new hash and version, so approvals for the old definition no longer match. A `null` empties `connector`, `facts`, `memory`, `resource_template` and `required_user_permission`, and is refused for every other field. Switching a tool off works even if today's checks would refuse its definition |
-| `GET /v1/admin/connector-secrets` | `tools:read` | Connector secret names and hints (never values) |
-| `PUT /v1/admin/connector-secrets/{name}` | `tools:write` | Store or rotate a connector credential, encrypted with AES-256-GCM (write only) |
+| `GET /v1/admin/connector-secrets` | `tools:read` | Connector secret names, hints and the `hosts` each is meant for (never values) |
+| `PUT /v1/admin/connector-secrets/{name}` | `tools:write` | Store or rotate a connector credential, encrypted with AES-256-GCM (write only): `{"value", "hosts"}`. The gateway sends it to these `hosts` and to no other, whatever a tool's definition says. They change only together with the value. Left out: they stay as they are. `[]`: any host that a tool names, as for credentials stored before H4 |
+| `GET /v1/admin/integrations` | `tools:read` | The tools that are decided on with records of other systems: the sources, the hosts, the credentials (by name), the workflows of the active policy that cover them, and what the sources answered in the last 24 hours |
+| `GET /v1/admin/integrations/templates` | `tools:read` | The ready-made workflows, the providers of their records, and the settings of both as JSON Schema ([Setting up a workflow](#setting-up-a-workflow)) |
+| `POST /v1/admin/integrations/{template}/preview` | `policies:simulate` | What a choice of sources and settings comes to: the tool, the policy, what is wrong or risky, which questions the records answer, and the decision on each example. Nothing is sent, saved or activated |
+| `POST /v1/admin/integrations/{template}/check` | `tools:write` | Read one real record of each system, as the gateway does before a decision, and say what the policy would decide. Only read requests, and each credential only to hosts that it is stored for (`409 credential_unbound`). Audited with the records looked at |
+| `POST /v1/admin/integrations/{template}/apply` | `tools:write` and `policies:write` | Save the tool, switched off, and the policy as a draft, or neither (`409 integration_not_ready`, with the problems). Nothing is activated |
 | `GET /v1/admin/policies` | `policies:read` | Policy versions |
 | `POST /v1/admin/policies` | `policies:write` | Create a draft version ([policy-language.md](policy-language.md)) |
 | `GET /v1/admin/policies/{version}` | `policies:read` | One version and its document |
@@ -485,15 +490,17 @@ The body of `POST /v1/admin/tools`:
 | `egress` | The tool sends data outside the organisation (e-mail, HTTP posts), or opens an address that the agent chooses, such as a web page: the address itself can carry data out. Subject to the information-flow rule |
 | `ingests_untrusted` | The output contains third-party content (documents, web pages, e-mail). Taints the session |
 | `category` | A label (`general` by default) that policy conditions can use. Three values have a meaning of their own: `memory_write`, for tools that store what the agent reads back in later sessions (Honeybee looks for planted instructions in their arguments, and holds them for approval in a session that read untrusted content); `memory_read`, for tools that read it back (without `memory`, all they return is untrusted); and `identity`, for tools that change users or permissions (their writes are privileged) |
-| `facts` | Where the gateway looks up what your own records say about a call, before each decision ([Trusted records](#trusted-records)) |
+| `facts` | Where the gateway looks up what your own records say about a call, before each decision: one address ([Trusted records](#trusted-records)), or several systems ([Records of several systems](#records-of-several-systems)) |
 | `privileged` | `true`: what the tool writes is trusted or followed later (standing instructions, configuration, permissions). Such writes need a person, and are denied after untrusted content ([policy-language.md](policy-language.md#settings)) |
 | `memory` | The memory store behind the tool keeps and returns the gateway's labels ([Memory that carries its provenance](#memory-that-carries-its-provenance)) |
 | `required_user_permission` | A user permission (from `user_roles`) the delegated end user must hold |
 | `resource_template` | How to name the resource from the arguments, for resource patterns, e.g. `customer:{customer_id}` |
 | `execution_mode` | `execute` (the gateway calls the resource) or `authorize_only` (the gateway returns a receipt) |
-| `connector` | `{"type": "http", "method", "url", "query", "body", "auth": {"type": "bearer" \| "header", "secret"}, "headers", "outcome_lookup"}`. Placeholders are allowed only in the URL path and must be declared arguments; credentials only through connector secrets; redirects are not followed. Also `mock` and `builtin` for tests and demos |
-| `connector.body` | `arguments`: the arguments that are not in the URL are sent as a JSON body. `none`: no body, the default for `GET` and `DELETE`. **Every argument needs a place in the path, in `query` or in the body**, so that the resource gets everything that was decided on. A definition that leaves one out is refused, and a call with an argument that would not be sent (or a list or an object for `query`) is denied with `invalid_arguments` before anybody is asked. That also applies to tools registered before this rule, until their definition is corrected (T108) |
-| `connector.outcome_lookup` | How the gateway asks the resource what became of a call without an answer: `url` (same scheme, host and port as the connector's, with `{idempotency_key}` or `{tool_call_id}` in it), `field` (a field of the JSON answer), `executed` and `not_executed` (its values that mean yes and no), and `not_found`: what a 404 means, `unknown` (default) or `not_executed`. Use `not_executed` only for a resource that records every operation when it performs it, and checks the receipt's expiry |
+| `connector` | `{"type": "http", "method", "url", "query", "body", "names", "constants", "auth": {"type": "bearer" \| "header", "secret"}, "headers", "third_party", "outcome_lookup"}`. Placeholders are allowed only in the URL path and must be declared arguments; credentials only through connector secrets, and only to the hosts these are stored for (the call is then `failed` with `credential_refused`); redirects are not followed. Also `mock` and `builtin` for tests and demos |
+| `connector.body` | `arguments`: the arguments that are not in the URL are sent as a JSON body. `form`: as form fields (`application/x-www-form-urlencoded`). `none`: no body, the default for `GET` and `DELETE`. **Every argument needs a place in the path, in `query` or in the body**, so that the resource gets everything that was decided on. A definition that leaves one out is refused, and a call with an argument that would not be sent (or a list or an object for `query`) is denied with `invalid_arguments` before anybody is asked. That also applies to tools registered before this rule, until their definition is corrected (T108) |
+| `connector.names`, `connector.constants` | For `body: form`: what the resource calls the arguments (`{"payment_id": "payment_intent", "ticket_id": "metadata[ticket_id]"}`), and up to 20 fields that go along with every call. A constant can name the call with `{tool_call_id}` |
+| `connector.third_party` | `true`: another company's API. It gets the request that its documentation describes, and nothing of ours: no receipt, and none of the `X-Honeybee-*` headers, which name the tenant, the agent and the user. Such a resource cannot check what was decided; what protects the operation there are its own limits, the idempotency key, and that nobody else has the credential. Required for the hosts of known providers (`api.stripe.com`, `api.intercom.io`, …) |
+| `connector.outcome_lookup` | How the gateway asks the resource what became of a call without an answer: `url` (same scheme, host and port as the connector's, with `{idempotency_key}` or `{tool_call_id}` in it), `field` (a field of the JSON answer), `executed` and `not_executed` (its values that mean yes and no), and `not_found`: what a 404 means, `unknown` (default) or `not_executed`. Use `not_executed` only for a resource that records every operation when it performs it, and checks the receipt's expiry. For a resource that can only list its operations: `list` (the path of the list in the answer), `match` (fields of an entry and what they have to say, at least one of them naming the call, as `{"metadata.honeybee_call": "{tool_call_id}"}`) and `more` (a field that is `true` when there are further pages: then "not in the list" means nothing). The URL may name `{decided_at}`, in seconds since 1970, so that the list starts there |
 | `requires_idempotency_key` | `true`: calls without an idempotency key are refused. For payments and other operations that must not happen twice |
 | `duplicate_protection` | `true` (default): the same operation is not carried out twice by mistake ([The same operation twice](#the-same-operation-twice)). Only for tools that can change something |
 | `identity_arguments` | The arguments that make two calls the same operation; empty (default): all of them. Name them when others only describe it, such as a `reason` |
@@ -535,6 +542,64 @@ changing them voids the approvals given for the old definition.
   into the approval and into the receipt (`fct`), so a field that always changes would void every
   approval.
 - What the rules do with it: [policy-language.md](policy-language.md#trusted-records-and-release-rules).
+
+### Records of several systems
+
+A tool can name a source for each of three kinds of record, `payment`, `ticket` and `customer`
+([ADR-0019](adr/0019-evidence-from-several-systems.md)):
+
+```json
+"facts": {"records": {
+  "payment": {"provider": "stripe", "id": "payment_id", "secret": "stripe-read",
+              "objects": "payment_intent", "mode": "live"},
+  "ticket": {"provider": "intercom", "id": "ticket_id", "secret": "intercom-read",
+             "request": {"attribute": "Request type", "refund": ["Refund"]}, "payment": "Payment ID"}
+}}
+```
+
+- `provider` is `stripe`, `intercom` or `json` (any system that answers with JSON). `id` names the
+  argument that holds the record's identifier: that is all the agent supplies. The settings of each
+  provider: [integrations.md](integrations.md#providers).
+- Whatever the provider, conditions read the same fields, such as `facts.payment.remaining_amount` or
+  `facts.ticket.request` ([policy-language.md](policy-language.md#records-of-several-systems)).
+- The systems are asked at the same time, each with `GET` and nothing about the call. If one does not
+  answer, answers with something else, or answers from a cache that is older than `max_age_seconds`,
+  the records cannot be read: the call is denied with `503 facts_unavailable`.
+- The decision log and the approval say where each answer came from (`sources`: provider, host, record,
+  time, digest), and the approval shows the answer to each question (`evidence`).
+
+### Setting up a workflow
+
+The console's page **Integrations** uses these routes ([integrations.md](integrations.md)). Preview,
+check and apply take the same choices:
+
+```json
+{
+  "sources": {"payment": {"provider": "stripe", "…": "…"}, "ticket": {"provider": "intercom", "…": "…"}},
+  "settings": {"currency": "usd", "person_above": 10000, "refund_days": 90,
+               "execution": {"provider": "stripe", "secret": "stripe-refunds"}},
+  "base_version": 7
+}
+```
+
+`base_version` is the policy version to build on; without it, the active one. `check` also takes the
+`arguments` of a call, and `apply` a `comment` for the policy version. Choices that do not go
+together are `422 invalid_integration`, with the settings at fault in `details`.
+
+The preview answers with:
+
+| Field | Meaning |
+|---|---|
+| `ready` | `true` when `findings` has no `problem`. `apply` refuses otherwise |
+| `findings` | `level` (`problem`, `warning`, `note`), `code` and `text`: a credential that is missing, all-powerful, the same for reading and acting, or not tied to its host; another tool that can write the evidence, or that does the same without the questions; an agent role that is missing |
+| `coverage` | For each question of the workflow, who answers it: the `records`, a `person`, or `nobody` (then every call is refused), and which fields are `missing` |
+| `examples` | The decision on each of the template's examples, with the reasons and the evidence. The first has everything in order; each other differs from it in one respect |
+| `tool` | The `definition`, and whether a tool of this name `exists` or is `unchanged` |
+| `policy` | The `document`, its `base_version` and the workflow's `new_rules`. Everything else in the policy stays as it is |
+
+Two people can share the work: an `agent_manager` registers the previewed tool with
+`POST /v1/admin/tools`, and a `policy_author` saves the previewed policy with `POST /v1/admin/policies`.
+Only an administrator can activate it.
 
 ### Memory that carries its provenance
 

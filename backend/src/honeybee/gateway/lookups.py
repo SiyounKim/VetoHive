@@ -108,8 +108,8 @@ async def ask(
     if not adapter.recognizes(source, record_id):
         return Lookup(configured, record_id, Record.absent(), as_of=now)
 
-    async def checked(name: str) -> str:
-        secret = await secrets(name)
+    async def checked(name: str, host: str) -> str:
+        secret = await secrets(name, host)
         problem = adapter.secret_problem(source, secret)
         if problem is not None:
             raise ConnectorError("credential_refused", problem)

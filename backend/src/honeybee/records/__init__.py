@@ -64,9 +64,11 @@ __all__ = [
     "Source",
     "SourceConfigError",
     "UnusableRecordError",
+    "acting_problem",
     "combine",
     "is_provider_host",
     "parse_sources",
+    "stated",
     "value_at",
 ]
 
@@ -96,6 +98,13 @@ class ConfiguredSource:
 def is_provider_host(host: str | None) -> bool:
     """Whether a host is one that an adapter knows: another company's, which gets nothing of ours."""
     return host is not None and any(host.lower() in a.about.hosts for a in ADAPTERS.values())
+
+
+def acting_problem(host: str | None, secret: str) -> str | None:
+    """What is wrong with a credential for changing something at this host. Only providers that an adapter
+    knows have an opinion."""
+    problems = (a.acting_problem(secret) for a in ADAPTERS.values() if (host or "").lower() in a.about.hosts)
+    return next((problem for problem in problems if problem is not None), None)
 
 
 def parse_sources(config: Any, own_hosts: frozenset[str]) -> dict[Kind, ConfiguredSource]:
@@ -148,6 +157,28 @@ def _check_host(where: str, adapter: Adapter[Any], url: str, own_hosts: frozense
             f"{where}.base_url must be {official}. Another host needs the consent of the gateway's operator "
             "(HONEYBEE_CONNECTOR_PRIVATE_HOSTS)"
         )
+
+
+def stated(sources: Mapping[Kind, ConfiguredSource]) -> dict[Kind, frozenset[str]]:
+    """The fields that the rules can ever see with these sources, what follows from two records included
+    (:func:`combine`). A question that needs any other is always left to a person, or refused."""
+    fields = {kind: found.adapter.states(found.source, kind) for kind, found in sources.items()}
+    ticket, payment = fields.get(Kind.TICKET), sources.get(Kind.PAYMENT)
+    if ticket is None:
+        return fields
+    tied = (
+        payment is not None
+        and {"approval", "payment", "currency"} <= ticket
+        and {"id", "currency"} <= fields[Kind.PAYMENT]
+    )
+    countable = (
+        payment is not None
+        and {"approved_amount", "approved_at"} <= ticket
+        and payment.adapter.lists_refunds(payment.source)
+    )
+    known = tied and ("open_amount" in ticket or countable)
+    fields[Kind.TICKET] = ticket | {"open_amount"} if known else ticket - {"open_amount"}
+    return fields
 
 
 def combine(records: Mapping[Kind, Record]) -> dict[str, dict[str, Any]]:

@@ -25,7 +25,7 @@ from sqlalchemy import text
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from honeybee import __version__
-from honeybee.api import admin, auth, gateway, incidents, llm, mcp, ops, webhooks
+from honeybee.api import admin, auth, gateway, incidents, integrations, llm, mcp, ops, webhooks
 from honeybee.api.errors import INTERNAL_ERROR_MESSAGE, error_body, install_error_handlers, log
 from honeybee.config import Settings, get_settings
 from honeybee.gateway.service import GatewayService
@@ -248,6 +248,7 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
         app.include_router(ops.router)
         app.include_router(incidents.router)
         app.include_router(webhooks.router)
+        app.include_router(integrations.router)
         for module in enabled_modules(settings):
             app.include_router(module.router)
 

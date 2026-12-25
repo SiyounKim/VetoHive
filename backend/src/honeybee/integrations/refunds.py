@@ -28,39 +28,52 @@ refund is never made without a person. Every further source answers more of the 
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from honeybee.records import FOUND, ConfiguredSource, Kind
+from honeybee.gateway.toolschema import TOOL_NAME, USER_PERMISSION
+from honeybee.integrations.base import Example, Sources, StartingPoint, Template
+from honeybee.records import FOUND, Kind, stated
 from honeybee.records.base import MAX_AMOUNT, SecretName
-from honeybee.records.intercom import IntercomTicket
 from honeybee.records.stripe import API_VERSION, StripePayment
 
 TEMPLATE = "customer-refund"
 NOT_YET, HIGH_AMOUNT = f"{TEMPLATE}-not-yet", f"{TEMPLATE}-high-amount"
 DAY = 86_400
 AMOUNT = "amount"
+QUESTIONS = {
+    "payment_exists": "Is there such a payment, and was it collected?",
+    "customer_intent": "Did the customer who paid ask for this refund?",
+    "eligibility": "Is the payment one that you refund?",
+    "financial_authorization": "Has somebody authorized this amount?",
+    "execution_timing": "May it be made now?",
+    "remaining_amount": "Is enough of the payment left?",
+}
 
 
 class StripeRefunds(BaseModel):
     """The gateway makes the refund through Stripe's API, or one like it."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", title="Through Stripe")
 
     provider: Literal["stripe"]
-    # A restricted key with Charges and Refunds: Write. The key that reads the records must be another.
-    secret: SecretName
+    secret: SecretName = Field(
+        title="Name of the credential",
+        description="The connector secret with a restricted key that can write Charges and Refunds, and "
+        "nothing else. The key that reads the payments must be another one.",
+    )
 
 
 class OwnService(BaseModel):
     """The gateway makes the refund through a connector of the company's own."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", title="Through a service of your own")
 
-    connector: dict[str, Any]
+    connector: dict[str, Any] = Field(
+        title="Connector", description="As for any other tool: its address, method and sign-in."
+    )
 
 
 class RefundSettings(BaseModel):
@@ -69,31 +82,55 @@ class RefundSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     tool: str = Field(
-        default="payments.refund", pattern=r"^[a-z][a-z0-9_-]*(\.[a-z0-9_-]+)*$", max_length=128
+        default="payments.refund",
+        pattern=TOOL_NAME,
+        max_length=128,
+        title="Name of the tool",
+        description="By this name agents call it.",
     )
-    currency: str = Field(pattern=r"^[a-z]{3}$")
-    # Above this amount a person looks at the refund in VetoHive, whatever the records say.
-    person_above: int = Field(ge=0, le=MAX_AMOUNT)
-    people_needed: int = Field(default=1, ge=1, le=3)
-    refund_days: int = Field(default=90, ge=1, le=3650)
-    # What happens when no record says that the customer asked.
-    unasked: Literal["require_approval", "deny"] = "require_approval"
-    user_permission: str | None = Field(default=None, min_length=1, max_length=128)  # of the person served
-    # None: the gateway only decides, and the agent's own runtime makes the refund.
-    execution: StripeRefunds | OwnService | None = None
-
-
-Sources = Mapping[Kind, ConfiguredSource]
+    currency: str = Field(
+        pattern=r"^[a-z]{3}$",
+        title="Currency",
+        description="Such as usd. A person looks at refunds in any other.",
+    )
+    person_above: int = Field(
+        ge=0,
+        le=MAX_AMOUNT,
+        title="A person looks at refunds above",
+        description="In the smallest unit of the currency: 10000 for 100.00. Whatever the records say.",
+    )
+    people_needed: int = Field(
+        default=1, ge=1, le=3, title="How many people have to approve those", description="Different ones."
+    )
+    refund_days: int = Field(
+        default=90,
+        ge=1,
+        le=3650,
+        title="Refund period, in days",
+        description="A person looks at refunds of older payments.",
+    )
+    unasked: Literal["require_approval", "deny"] = Field(
+        default="require_approval",
+        title="When no record says that the customer asked",
+        description="require_approval: a person decides. deny: the refund is refused.",
+    )
+    user_permission: str | None = Field(
+        default=None,
+        pattern=USER_PERMISSION,
+        max_length=128,
+        title="Permission that the served user needs",
+        description="Empty: agents may ask for refunds on their own.",
+    )
+    execution: StripeRefunds | OwnService | None = Field(
+        default=None,
+        title="Who makes the refund",
+        description="Empty: VetoHive only decides, and your own runtime makes the refund.",
+    )
 
 
 def approves(sources: Sources) -> bool:
     """Whether the support desk keeps the company's approval."""
-    ticket = sources.get(Kind.TICKET)
-    if ticket is None:
-        return False
-    if isinstance(ticket.source, IntercomTicket):
-        return ticket.source.approval is not None
-    return "approval" in ticket.source.fields
+    return "approval" in stated(sources).get(Kind.TICKET, ())
 
 
 def _is(attr: str, value: Any) -> dict[str, Any]:
@@ -118,7 +155,7 @@ def workflow(settings: RefundSettings, sources: Sources) -> dict[str, Any]:
             _to("facts.customer.id", "eq", "facts.payment.customer"),
             _is("facts.customer.status", "active"),
         ]
-        if "refunds_allowed" in sources[Kind.CUSTOMER].source.fields:
+        if "refunds_allowed" in stated(sources)[Kind.CUSTOMER]:
             customer.append(_is("facts.customer.refunds_allowed", True))
     return {
         "id": TEMPLATE,
@@ -269,26 +306,23 @@ def tool_definition(settings: RefundSettings, sources: Sources, records: Mapping
         "required_user_permission": settings.user_permission,
         "resource_template": f"payment:{{{payment}}}",
         "requires_idempotency_key": True,
+        "duplicate_protection": True,
         # Two refunds of one payment at the same time are one too many, whatever their amounts.
         "identity_arguments": [payment],
         "execution_mode": "authorize_only" if settings.execution is None else "execute",
         "connector": _connector(settings, sources),
+        "egress_allowed_domains": [],
         "facts": {"records": dict(records)},
+        "privileged": False,
+        "memory": {},
     }
 
 
 # ------------------------------------------------------------------------------- examples to try
-@dataclass(frozen=True, slots=True)
-class Example:
-    id: str
-    title: str
-    amount: int
-    facts: dict[str, dict[str, Any]] | None  # None: one of the systems does not answer
-
-
 def examples(settings: RefundSettings, sources: Sources, now: datetime) -> tuple[Example, ...]:
-    """What the records could say, with the sources there are, to see what the policy makes of it. The
-    first one is a refund with everything in order; every other differs from it in one respect."""
+    """What the records could say, with the sources there are and the fields that they state, to see what
+    the policy makes of it. The first one is a refund with everything in order; every other differs from
+    it in one respect."""
     at = int(now.timestamp())
     usual = max(1, min(settings.person_above, 5_000))
     paid = 2 * usual
@@ -313,17 +347,19 @@ def examples(settings: RefundSettings, sources: Sources, now: datetime) -> tuple
         Kind.TICKET: ticket,
         Kind.CUSTOMER: customer,
     }
-    configured = {kind: right[kind] for kind in Kind if kind in sources}
+    configured = {
+        kind: {name: value for name, value in right[kind].items() if name in fields}
+        for kind, fields in stated(sources).items()
+    }
+    named = {sources[kind].source.id: right[kind]["id"] for kind in configured}
 
-    def example(
-        name: str, title: str, kind: Kind | None = None, amount: int = usual, **changes: Any
-    ) -> Example | None:
+    def example(name: str, title: str, kind: Kind | None = None, **changes: Any) -> Example | None:
         if kind is not None and (kind not in configured or not set(changes) <= set(configured[kind])):
             return None  # nothing here would show it
         records = {k.value: v | (changes if k is kind else {}) for k, v in configured.items()}
         if kind is not None and changes.get(FOUND) is False:
             records[kind.value] = {FOUND: False}
-        return Example(name, title, amount, records)
+        return Example(name, title, named | {AMOUNT: usual}, records)
 
     found = [
         example("in-order", "Everything in order: asked for, authorized, within all limits"),
@@ -353,17 +389,87 @@ def examples(settings: RefundSettings, sources: Sources, now: datetime) -> tuple
                 valid_until=at - DAY),
         example("blocked", "The customer is blocked in your CRM", Kind.CUSTOMER, status="blocked"),
         example("wrong-record", "The CRM record is another customer's", Kind.CUSTOMER, id="customer-2"),
-        Example("unavailable", "One of the systems does not answer", usual, None),
+        Example("unavailable", "One of the systems does not answer", named | {AMOUNT: usual}, None),
     ]  # fmt: skip
     high = settings.person_above + 1
     covered = {k.value: dict(v) for k, v in configured.items()}  # the records would allow it
-    covered["payment"] |= {"captured_amount": high, "remaining_amount": high}
+    enough = {"captured_amount", "remaining_amount", "approved_amount", "open_amount"}
+    for record in covered.values():
+        record |= dict.fromkeys(enough & set(record), high)
+    found.insert(1, Example("high-amount", "An amount above your limit", named | {AMOUNT: high}, covered))
     if approves(sources):
-        covered["ticket"] |= {"approved_amount": high, "open_amount": high}
-    found.insert(1, Example("high-amount", "An amount above your limit", high, covered))
-    if approves(sources):
-        asked = (FOUND, "id", "status", "customer", "created_at", "request", "payment")
-        unapproved = {name: ticket[name] for name in asked}
+        asked = {FOUND, "id", "status", "customer", "created_at", "request", "payment"}
+        unapproved = {name: value for name, value in configured[Kind.TICKET].items() if name in asked}
         records = {k.value: unapproved if k is Kind.TICKET else v for k, v in configured.items()}
-        found.insert(1, Example("unapproved", "Asked for, but nobody has approved it", usual, records))
+        found.insert(
+            1,
+            Example("unapproved", "Asked for, but nobody has approved it", named | {AMOUNT: usual}, records),
+        )
     return tuple(e for e in found if e is not None)
+
+
+# ------------------------------------------------------------------------------- to begin with
+_PAYMENT = {"provider": "stripe", "id": "payment_id", "secret": "stripe-read", "objects": "payment_intent",
+            "mode": "test"}  # fmt: skip
+_TICKET = {
+    "provider": "intercom", "id": "ticket_id", "secret": "intercom-read",
+    "request": {"attribute": "Request type", "refund": ["Refund"]}, "payment": "Payment ID",
+}  # fmt: skip
+_APPROVAL = {
+    "attribute": "Refund approval", "approved": ["Approved"], "rejected": ["Rejected"], "approvers": [],
+    "amount": "Refund amount", "currency": "usd", "decimals": 2,
+}  # fmt: skip
+_CUSTOMER = {
+    "provider": "json", "id": "customer_id", "url": "https://crm.example.com/v1/customers/{id}",
+    "auth": {"type": "bearer", "secret": "crm-read"},
+    "fields": {"id": "customer.id", "status": "customer.state"},
+    "values": {"status": {"active": ["active"], "blocked": ["blocked"], "closed": ["closed"]}},
+}  # fmt: skip
+_SETTINGS = {"currency": "usd", "person_above": 10_000, "refund_days": 90,
+             "execution": {"provider": "stripe", "secret": "stripe-refunds"}}  # fmt: skip
+
+REFUNDS = Template(
+    id=TEMPLATE,
+    title="Customer refunds",
+    description="Refunds of customer payments, decided on what your payment provider, your support desk and "
+    "your CRM have on record. A payment record alone never authorizes one.",
+    needs=frozenset({Kind.PAYMENT}),
+    questions=QUESTIONS,
+    settings=RefundSettings,
+    starting_points=(
+        StartingPoint(
+            "payments",
+            "Payment records",
+            "Refuses refunds of payments that do not exist, were never collected or have too little left. A "
+            "person decides on every other.",
+            {"payment": _PAYMENT},
+            _SETTINGS,
+        ),
+        StartingPoint(
+            "requests",
+            "Payment records and support tickets",
+            "Also refuses refunds when the ticket says that the customer wants something else, or paid "
+            "nothing. A person authorizes every other.",
+            {"payment": _PAYMENT, "ticket": _TICKET},
+            _SETTINGS,
+        ),
+        StartingPoint(
+            "approvals",
+            "Payment records, support tickets and your approvals on them",
+            "A refund that one of your approvers has authorized on the ticket is made without asking again, "
+            "up to your limit. A person decides whenever something is open.",
+            {"payment": _PAYMENT, "ticket": _TICKET | {"approval": _APPROVAL}},
+            _SETTINGS,
+        ),
+        StartingPoint(
+            "customers",
+            "All of these, and your customer records",
+            "Also asks a person about refunds for customers who are blocked in your CRM.",
+            {"payment": _PAYMENT, "ticket": _TICKET | {"approval": _APPROVAL}, "customer": _CUSTOMER},
+            _SETTINGS,
+        ),
+    ),
+    tool_definition=tool_definition,
+    in_policy=in_policy,
+    examples=examples,
+)

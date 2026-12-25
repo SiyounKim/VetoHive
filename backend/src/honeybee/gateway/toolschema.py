@@ -18,6 +18,8 @@ from jsonschema.exceptions import SchemaError
 
 from honeybee.canonical import canonical_json, sha256_canonical
 
+TOOL_NAME = r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$"  # as the database wants it, too
+USER_PERMISSION = r"^[A-Za-z0-9_.:/*-]{1,128}$"  # that a tool can require of the person served
 MAX_SCHEMA_BYTES = 32 * 1024
 MAX_ERRORS = 10
 MAX_RESOURCE_CHARS = 512  # as on the call's record

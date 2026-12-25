@@ -1,0 +1,272 @@
+"""Setting up a ready-made workflow: what the preview says about a person's choices (ADR-0019)."""
+
+from __future__ import annotations
+
+import copy
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+
+from honeybee.api.definitions import DEFINITION_FIELDS
+from honeybee.db.models import Agent, Tool
+from honeybee.gateway.toolschema import definition_hash
+from honeybee.integrations import onboarding
+from honeybee.integrations.onboarding import Bench, Credential, Plan
+from honeybee.integrations.refunds import REFUNDS, RefundSettings
+from honeybee.policy.document import PolicyDocument
+from honeybee.records import parse_sources, stated
+
+NOW = datetime(2026, 12, 25, 9, 0, tzinfo=UTC)
+POINTS = {point.id: point for point in REFUNDS.starting_points}
+ROLES = {"agent_roles": {"finance": {"capabilities": [{"tools": ["payments.*"]}]}}}
+READ, WRITE = "rk_test_only-reads", "rk_test_only-refunds"
+
+
+def chosen(point: str = "approvals", **more: Any) -> dict[str, Any]:
+    """A starting point as a person has filled it in."""
+    sources = copy.deepcopy(dict(POINTS[point].sources))
+    if "approval" in sources.get("ticket", {}):
+        sources["ticket"]["approval"]["approvers"] = ["991268011"]
+    for kind, changes in more.items():
+        sources[kind] = {**sources.get(kind, {}), **changes}
+    return sources
+
+
+def planned(
+    sources: dict[str, Any] | None = None, policy: dict[str, Any] | None = None, **settings: Any
+) -> Plan:
+    records = chosen() if sources is None else sources
+    choices = RefundSettings.model_validate(dict(POINTS["approvals"].settings) | settings)
+    base = PolicyDocument.model_validate(ROLES | (policy or {})).model_dump(mode="json")
+    return onboarding.plan(REFUNDS, choices, parse_sources(records, frozenset()), records, base)
+
+
+def stored(**changes: Credential | None) -> dict[str, Credential]:
+    all_right: dict[str, Credential | None] = {
+        "stripe-read": Credential("f1", ("api.stripe.com",), READ),
+        "stripe-refunds": Credential("f2", ("api.stripe.com",), WRITE),
+        "intercom-read": Credential("f3", ("api.intercom.io",), "token"),
+        "crm-read": Credential("f4", ("crm.example.com",), "token"),
+    }
+    named = {name.replace("_", "-"): value for name, value in changes.items()}
+    return {name: value for name, value in (all_right | named).items() if value is not None}
+
+
+def found(
+    plan: Plan, credentials: dict[str, Credential] | None = None, tools: Any = ()
+) -> dict[str, set[str]]:
+    agents = [Agent(slug="a", name="", roles=["finance"])]
+    codes: dict[str, set[str]] = {"problem": set(), "warning": set(), "note": set()}
+    for finding in onboarding.review(plan, stored() if credentials is None else credentials, tools, agents):
+        codes[finding.level].add(finding.code)
+    return codes
+
+
+def test_every_starting_point_becomes_a_tool_and_a_policy_once_it_is_filled_in() -> None:
+    for name in POINTS:
+        plan = planned(chosen(name))
+        assert set(plan.tool) == set(DEFINITION_FIELDS), name
+        PolicyDocument.model_validate(plan.policy)
+        assert found(plan)["problem"] == set(), name
+
+
+def test_a_starting_point_names_no_approver_so_nobody_approves_by_accident() -> None:
+    with pytest.raises(ValueError, match="approvers"):
+        parse_sources(POINTS["approvals"].sources, frozenset())
+
+
+def test_the_catalogue_says_what_to_ask_for_and_what_a_credential_may_do() -> None:
+    (template,) = onboarding.catalogue()
+    assert [q["id"] for q in template["questions"]] == list(planned().workflow["evidence"])
+    required = {r["kind"]: r["required"] for r in template["records"]}
+    assert required == {"payment": True, "ticket": False, "customer": False}
+    for records in template["records"]:
+        for provider in records["providers"]:
+            assert provider["read_permission"]
+            assert provider["refuse_permission"]
+            # A form cannot ask for a setting that has no title.
+            for name, setting in provider["settings"]["properties"].items():
+                assert name == "provider" or setting.get("title"), (provider["provider"], name)
+    for name, setting in template["settings"]["properties"].items():
+        assert setting.get("description"), name
+
+
+@pytest.mark.parametrize(
+    ("point", "by_records", "by_a_person"),
+    [
+        ("payments", {"payment_exists", "eligibility", "remaining_amount"},
+         {"customer_intent", "financial_authorization", "execution_timing"}),
+        ("requests", {"payment_exists", "eligibility", "remaining_amount", "customer_intent"},
+         {"financial_authorization", "execution_timing"}),
+        ("approvals", set(REFUNDS.questions), set()),
+        ("customers", set(REFUNDS.questions), set()),
+    ],
+)  # fmt: skip
+def test_the_preview_says_which_questions_the_records_answer(
+    point: str, by_records: set[str], by_a_person: set[str]
+) -> None:
+    answered = {a["question"]: a["answered_by"] for a in onboarding.coverage(planned(chosen(point)))}
+    assert {q for q, by in answered.items() if by == "records"} == by_records
+    assert {q for q, by in answered.items() if by == "person"} == by_a_person
+    refusing = onboarding.coverage(planned(chosen(point), unasked="deny"))
+    nobody = {a["question"] for a in refusing if a["answered_by"] == "nobody"}
+    assert nobody == ({"customer_intent"} if point == "payments" else set())
+
+
+def test_an_approval_is_of_no_use_when_nobody_can_tell_what_is_left_of_it() -> None:
+    """A payment source of one's own without its refunds: how much of the approval is used up is unknown."""
+    own = {
+        "provider": "json", "id": "payment_id", "url": "https://erp.example.com/payments/{id}",
+        "fields": {"id": "id", "status": "state", "currency": "currency", "customer": "customer",
+                   "captured_amount": "paid", "refunded_amount": "refunded", "created_at": "at",
+                   "disputed": "disputed"},
+        "values": {"status": {"paid": ["settled"]}},
+    }  # fmt: skip
+    settings = {"execution": None}
+    without = planned(chosen() | {"payment": own}, **settings)
+    gap = next(a for a in onboarding.coverage(without) if a["question"] == "financial_authorization")
+    assert (gap["answered_by"], gap["missing"]) == ("person", ["ticket.open_amount"])
+    whole = planned(chosen() | {"payment": own | {"refunds": {"path": "refunds"}}}, **settings)
+    assert all(a["answered_by"] == "records" for a in onboarding.coverage(whole))
+
+
+def test_the_records_state_what_the_sources_name_and_nothing_else() -> None:
+    json = {"provider": "json", "id": "ticket_id", "url": "https://desk.example.com/{id}",
+            "fields": {"id": "id", "status": "state"}, "values": {"status": {"open": ["new"]}}}  # fmt: skip
+    records = {"payment": chosen("payments")["payment"], "ticket": json}
+    fields = stated(parse_sources(records, frozenset()))
+    assert {str(kind): sorted(names) for kind, names in fields.items()}["ticket"] == ["found", "id", "status"]
+    amounts = {"provider": "json", "id": "payment_id", "url": "https://erp.example.com/{id}",
+               "fields": {"id": "id", "remaining_amount": "left"}}  # fmt: skip
+    (payment,) = stated(parse_sources({"payment": amounts}, frozenset())).values()
+    assert payment == {"found", "id"}  # what is left alone does not say what was paid
+
+
+# ------------------------------------------------------------------------------ what is wrong or risky
+@pytest.mark.parametrize(
+    ("credentials", "level", "code"),
+    [
+        (stored(stripe_read=None), "problem", "credential_missing"),
+        (stored(stripe_read=Credential("f1", ("api.stripe.com",), None)), "problem", "credential_unusable"),
+        (stored(stripe_read=Credential("f1", ("api.intercom.io",), READ)), "problem",
+         "credential_other_host"),
+        (stored(stripe_read=Credential("f1", (), READ)), "problem", "credential_unbound"),
+        (stored(stripe_refunds=Credential("f2", (), WRITE)), "problem", "credential_unbound"),
+        (stored(stripe_refunds=Credential("f2", ("api.stripe.com",), "rk_live_x")), "problem",
+         "credential_refused"),
+        (stored(stripe_read=Credential("f1", ("api.stripe.com",), "sk_test_everything")), "problem",
+         "credential_refused"),
+        (stored(stripe_read=Credential("f1", ("api.stripe.com",), "rk_live_x")), "problem",
+         "credential_refused"),
+        (stored(stripe_refunds=Credential("f2", ("api.stripe.com",), "sk_test_everything")), "problem",
+         "credential_refused"),
+        (stored(stripe_refunds=Credential("f1", ("api.stripe.com",), READ)), "problem", "credential_shared"),
+    ],
+)  # fmt: skip
+def test_what_the_review_says_about_credentials(
+    credentials: dict[str, Credential], level: str, code: str
+) -> None:
+    assert found(planned())["problem"] == set()
+    assert found(planned(), credentials)[level] == {code}
+
+
+def test_one_credential_for_two_systems_is_looked_at_for_each() -> None:
+    crm = {"provider": "json", "id": "customer_id", "url": "https://crm.example.com/{id}",
+           "auth": {"type": "bearer", "secret": "intercom-read"}, "fields": {"id": "id"}}  # fmt: skip
+    assert found(planned(chosen() | {"customer": crm}))["problem"] == {"credential_other_host"}
+
+
+def _tool(definition: dict[str, Any], **state: Any) -> Tool:
+    values = {"enabled": True, "is_decoy": False, "definition_hash": definition_hash(definition)} | state
+    return Tool(**definition, **values)
+
+
+def test_what_the_review_says_about_tools_that_exist() -> None:
+    plan = planned()
+    other = plan.tool | {"description": "Refunds of another kind"}
+    assert found(plan, tools=[_tool(plan.tool)])["problem"] == set()  # the same definition: nothing to do
+    assert found(plan, tools=[_tool(other)])["problem"] == {"tool_in_use"}
+    assert "tool_replaced" in found(plan, tools=[_tool(other, enabled=False)])["warning"]
+    assert found(plan, tools=[_tool(other, enabled=False, is_decoy=True)])["problem"] == {"tool_is_decoy"}
+
+
+def test_a_tool_that_can_write_the_evidence_is_pointed_out() -> None:
+    writer = planned().tool | {
+        "name": "support.update_ticket",
+        "connector": {"type": "http", "url": "https://api.intercom.io/tickets/{ticket_id}", "method": "PUT"},
+    }
+    assert "evidence_writable" in found(planned(), tools=[_tool(writer)])["warning"]
+    assert "evidence_writable" not in found(planned(), tools=[_tool(writer, enabled=False)])["warning"]
+    reader = writer | {"side_effect": "read"}
+    assert "evidence_writable" not in found(planned(), tools=[_tool(reader)])["warning"]
+
+
+def test_a_second_way_to_the_same_operation_is_pointed_out() -> None:
+    second = planned().tool | {"name": "payments.pay_out"}
+    assert "way_around" in found(planned(), tools=[_tool(second)])["warning"]
+    also = {"workflows": [planned().workflow | {"id": "pay-outs", "tools": ["payments.pay_out"]}]}
+    assert "way_around" not in found(planned(policy=also), tools=[_tool(second)])["warning"]
+
+
+def test_an_amount_with_decimals_in_a_currency_without_any_is_a_problem() -> None:
+    won = chosen()
+    won["ticket"]["approval"] |= {"currency": "krw", "decimals": 2}
+    assert "decimals" in found(planned(won, currency="krw"))["problem"]
+    won["ticket"]["approval"]["decimals"] = 0
+    assert found(planned(won, currency="krw"))["problem"] == set()
+
+
+def test_who_may_use_the_tool() -> None:
+    nobody = planned(policy={"agent_roles": {}})
+    assert "no_agent_role" in found(nobody)["note"]
+    unmanned = planned(policy={"agent_roles": {"till": {"capabilities": [{"tools": ["payments.refund"]}]}}})
+    assert "no_agent" in found(unmanned)["note"]
+    assert not {"no_agent", "no_agent_role"} & found(planned())["note"]
+    assert "no_user_role" in found(planned(user_permission="refunds:ask"))["warning"]
+    granted = {"user_roles": {"clerk": {"permissions": ["refunds:*"]}}}
+    assert "no_user_role" not in found(planned(policy=granted, user_permission="refunds:ask"))["warning"]
+
+
+# ---------------------------------------------------------------------------- what the policy decides
+def rehearsed(plan: Plan) -> tuple[list[dict[str, Any]], set[str]]:
+    tried = Bench(plan, PolicyDocument.model_validate(plan.policy)).rehearse(NOW)
+    return tried, {f.code for f in onboarding.about_examples(tried, REFUNDS.questions)}
+
+
+def test_the_examples_run_through_the_whole_policy() -> None:
+    tried, findings = rehearsed(planned())
+    assert (tried[0]["id"], tried[0]["decision"], findings) == ("in-order", "allow", set())
+    _, findings = rehearsed(planned(chosen("payments")))
+    assert findings == {"always_a_person"}
+    # Another rule of the company refuses what the template would let through.
+    freeze = {"rules": [{"id": "freeze", "description": "No refunds this week", "effect": "deny",
+                         "match": {"tools": ["payments.*"]}}]}  # fmt: skip
+    tried, findings = rehearsed(planned(policy=freeze))
+    assert (tried[0]["decision"], findings) == ("deny", {"always_refused"})
+
+
+def test_the_rehearsal_gives_nobody_a_role() -> None:
+    """The role that may use the tool is in a copy of the policy only."""
+    plan = planned(policy={"agent_roles": {}})
+    rehearsed(plan)
+    assert plan.policy["agent_roles"] == {}
+    assert onboarding.ROLE not in str(plan.policy)
+
+
+def test_a_second_visit_replaces_the_workflow_and_leaves_the_rest() -> None:
+    mine = {"id": "mine", "effect": "deny", "match": {"tools": ["mail.*"]}}
+    first = planned(policy={"rules": [mine]})
+    again = onboarding.plan(
+        REFUNDS, RefundSettings.model_validate({"currency": "eur", "person_above": 1, "execution": None}),
+        first.sources, chosen(), first.policy,
+    )  # fmt: skip
+    assert [r["id"] for r in again.policy["rules"]].count("mine") == 1
+    assert len(again.policy["rules"]) == len(first.policy["rules"])
+    assert len(again.policy["workflows"]) == 1
+    assert "'eur'" in str(again.policy["workflows"])
+
+
+def test_refunds_need_payment_records() -> None:
+    with pytest.raises(ValueError, match="needs payment records"):
+        planned({"ticket": chosen()["ticket"]})

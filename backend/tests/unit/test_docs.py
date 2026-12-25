@@ -104,7 +104,11 @@ def _checked_permissions(route: APIRoute) -> set[str]:
         call = dep.call
         qualname = getattr(call, "__qualname__", "")
         if qualname.startswith(("require.", "agent_scope.")) and getattr(call, "__closure__", None):
-            found.update(c.cell_contents for c in call.__closure__ if isinstance(c.cell_contents, str))
+            for cell in call.__closure__:  # one scope, or the permissions that are needed together
+                bound = cell.cell_contents
+                found.update(
+                    (bound,) if isinstance(bound, str) else bound if isinstance(bound, tuple) else ()
+                )
         stack.extend(dep.dependencies)
     return found
 

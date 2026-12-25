@@ -52,15 +52,30 @@ VOID = frozenset({"failed", "canceled"})
 
 class StripePayment(Source):
     provider: Literal["stripe"]
-    secret: SecretName
-    objects: Literal["charge", "payment_intent"]  # what the argument names: ch_... and py_..., or pi_...
-    mode: Literal["test", "live"]  # a record of the other one is refused
-    # Who paid, by the same name as on the support ticket.
+    secret: SecretName = Field(
+        title="Name of the credential",
+        description="The connector secret with a restricted key that can only read.",
+    )
+    objects: Literal["charge", "payment_intent"] = Field(
+        title="What the argument names",
+        description="payment_intent: pi_...; charge: ch_... or py_...",
+    )
+    mode: Literal["test", "live"] = Field(
+        title="Mode", description="A record, or a key, of the other mode is refused."
+    )
     customer: str = Field(
         default="customer",
         pattern=r"^(customer|receipt_email|billing_details\.email|metadata\.[A-Za-z0-9_-]{1,40})$",
+        title="Field that says who paid",
+        description="customer, receipt_email, billing_details.email or metadata.<key>. It has to hold the "
+        "same name for a customer as the support ticket does.",
     )
-    base_url: str = f"https://{HOST}"
+    base_url: str = Field(
+        default=f"https://{HOST}",
+        title="Address",
+        description="Stripe's own, or that of a service with the same API which the gateway's operator has "
+        "allowed.",
+    )
 
 
 class StripePayments(Adapter[StripePayment]):
@@ -90,6 +105,9 @@ class StripePayments(Adapter[StripePayment]):
             auth={"type": "bearer", "secret": source.secret},
         )
 
+    def lists_refunds(self, source: StripePayment) -> bool:
+        return True
+
     def says_absent(self, payload: Any) -> bool:
         return bool(value_at(payload, "error.type") == "invalid_request_error")
 
@@ -98,6 +116,11 @@ class StripePayments(Adapter[StripePayment]):
             return "Not a restricted key (rk_...). Create one that can only read"
         if not secret.startswith(f"rk_{source.mode}_"):
             return f"A key for the other mode: this source reads {source.mode} payments"
+        return None
+
+    def acting_problem(self, secret: str) -> str | None:
+        if not secret.startswith("rk_"):
+            return "Not a restricted key (rk_...). Create one that can only do what the tool does"
         return None
 
     def read(self, source: StripePayment, record_id: str, payload: Mapping[str, Any], kind: Kind) -> Record:

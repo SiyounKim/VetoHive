@@ -164,6 +164,7 @@ what they point to and so writes stay cheap: `security_events.tool_call_id`,
 | `0012_unknown_outcomes` | The `unknown` status and the reconciliation and lookup columns of `tool_calls`; `effect_sha256` with the unique index `uq_tool_calls_open_operation`; the three duplicate-protection columns of `tools`; `hb_auth.open_calls`. Calls that failed after they may have been sent become `unknown`, so they turn up for reconciliation. It locks `tool_calls` while it updates those rows |
 | `0013_trusted_context` | `tools.facts`, `tools.privileged` and `tools.memory`; `agent_sessions.resources`; `approvals.facts`, `approvals.facts_sha256` and `approvals.approvers_required`; `approval_decisions` (with its row-level security), filled with the decisions made so far |
 | `0014_webhook_deliveries` | `webhook_deliveries` (with its row-level security), `webhooks.retry_at`, and the two `hb_auth` functions the webhook worker uses. It starts empty: what the old version had in memory is lost when it stops |
+| `0015_credential_hosts` | `connector_secrets.hosts`. Existing credentials keep an empty list, which means any host that a tool names |
 
 Apply them with `honeybee migrate` (the Compose `migrate` service runs it as `honeybee_owner`
 before the API starts). Each migration has a downgrade; downgrading `0002` removes the
@@ -427,6 +428,7 @@ Credentials the gateway uses to call protected resources (credential brokering).
 | `name` | varchar(63) | no |  |
 | `secret_enc` | text | no | AES-256-GCM ciphertext, bound to tenant and secret name |
 | `hint` | varchar(16) | no | First 12 hex characters of the secret's SHA-256: tells secrets apart without revealing them |
+| `hosts` | text[] | no | The hosts the gateway may send it to. Empty: any host that a tool names |
 | `created_by` | varchar(128) | no |  |
 | `created_at` | timestamptz | no |  |
 | `rotated_at` | timestamptz | yes |  |

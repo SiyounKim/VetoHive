@@ -289,7 +289,8 @@ class ConnectorSecret(Base):
     """Credential the gateway uses to call a protected resource (credential brokering, ADR-0002).
 
     Stored AES-256-GCM encrypted with the tenant and secret name bound as associated data.
-    Agents never receive it; the admin API never returns it after creation.
+    Agents never receive it; the admin API never returns it after creation. ``hosts``: where it may be
+    sent. Empty: to any host that a tool's connector or records name.
     """
 
     __tablename__ = "connector_secrets"
@@ -303,6 +304,7 @@ class ConnectorSecret(Base):
     name: Mapped[str] = mapped_column(String(63))
     secret_enc: Mapped[str] = mapped_column(Text)
     hint: Mapped[str] = mapped_column(String(16), default="")
+    hosts: Mapped[list[str]] = mapped_column(default=list)
     created_by: Mapped[str] = mapped_column(String(128))
     created_at: Mapped[datetime] = _created()
     rotated_at: Mapped[datetime | None]

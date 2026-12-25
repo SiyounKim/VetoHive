@@ -171,14 +171,31 @@ MAX_AGE_SECONDS = {Kind.PAYMENT: 300, Kind.TICKET: 900, Kind.CUSTOMER: 7 * 86_40
 
 class Source(BaseModel):
     """Where a tool finds one kind of record. It is part of the tool's definition: a change makes
-    a new version of the tool, and approvals for the old one no longer fit."""
+    a new version of the tool, and approvals for the old one no longer fit.
+
+    The titles and descriptions of the settings are what the console's form and the API's catalogue show."""
 
     model_config = ConfigDict(extra="forbid", str_max_length=2048)
 
     provider: str
-    id: ArgumentName  # the argument that names the record. It is all that the agent supplies
-    max_age_seconds: int = Field(default=120, ge=5, le=max(MAX_AGE_SECONDS.values()))
-    timeout_seconds: float = Field(default=3.0, gt=0, le=10)
+    id: ArgumentName = Field(
+        title="Argument that names the record",
+        description="An argument of the tool, such as payment_id. It is all that the agent supplies.",
+    )
+    max_age_seconds: int = Field(
+        default=120,
+        ge=5,
+        le=max(MAX_AGE_SECONDS.values()),
+        title="Oldest usable answer, in seconds",
+        description="An older answer, from a cache for example, counts as none, and nothing runs on it.",
+    )
+    timeout_seconds: float = Field(
+        default=3.0,
+        gt=0,
+        le=10,
+        title="Time limit, in seconds",
+        description="Without an answer by then the call is refused, and the agent may try again.",
+    )
 
     def secrets(self) -> frozenset[str]:
         """The names of the connector secrets it reads with."""
@@ -211,6 +228,15 @@ class Adapter[S: Source](ABC):
     def read(self, source: S, record_id: str, payload: Mapping[str, Any], kind: Kind) -> Record:
         """The record in a successful answer. Raises :class:`UnusableRecordError`."""
 
+    def states(self, source: S, kind: Kind) -> frozenset[str]:
+        """The fields that a record from this source can have. Any other is never known, whatever the
+        record says: a question that needs one is always left to a person."""
+        return frozenset(FIELDS[kind])
+
+    def lists_refunds(self, source: S) -> bool:
+        """Whether a payment's answer has every refund of it, with its time."""
+        return False
+
     def says_absent(self, payload: Any) -> bool:
         """Whether an answer with HTTP 404 is the provider's word that there is no such record. A proxy, or
         a wrong address, answers with 404 as well: that says nothing about the record."""
@@ -219,6 +245,10 @@ class Adapter[S: Source](ABC):
     def secret_problem(self, source: S, secret: str) -> str | None:
         """What is wrong with the credential, as far as its form tells: one that can do more than read
         is refused each time it would be used, so that no rotation brings one in."""
+        return None
+
+    def acting_problem(self, secret: str) -> str | None:
+        """The same for a credential that a tool changes something with at this provider."""
         return None
 
 

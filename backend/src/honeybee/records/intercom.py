@@ -36,6 +36,7 @@ from urllib.parse import quote
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from honeybee.records.base import (
+    FIELDS,
     FOUND,
     About,
     Adapter,
@@ -58,6 +59,10 @@ from honeybee.records.base import (
 API_VERSION = "2.19"
 HOSTS = ("api.intercom.io", "api.eu.intercom.io", "api.au.intercom.io")
 DAY = 86_400
+# What a ticket says only when the company keeps its approvals there.
+APPROVED = frozenset(
+    {"approval", "approved_amount", "currency", "approved_by", "approved_at", "valid_from", "valid_until"}
+)
 
 
 class RequestAttribute(BaseModel):
@@ -65,8 +70,8 @@ class RequestAttribute(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    attribute: Label
-    refund: Labels
+    attribute: Label = Field(title="Attribute", description="Its name on the ticket, exactly.")
+    refund: Labels = Field(title="Values that mean a refund", description="Any other value is another wish.")
 
 
 class ApprovalAttributes(BaseModel):
@@ -74,16 +79,37 @@ class ApprovalAttributes(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    attribute: Label
-    approved: Labels
-    rejected: list[Label] = Field(default_factory=list, max_length=20)
-    # Ids of the teammates whose approval counts (Intercom's admin ids).
-    approvers: list[str] = Field(min_length=1, max_length=100)
-    amount: Label  # the attribute with the approved amount
-    currency: str = Field(pattern=r"^[a-z]{3}$")
-    decimals: int = Field(ge=0, le=3)  # how the amount is written: 2 for 49.50
-    not_before: Label | None = None  # an attribute with a date, when a refund may have to wait
-    valid_days: int = Field(default=7, ge=1, le=90)
+    attribute: Label = Field(title="Attribute with the decision")
+    approved: Labels = Field(title="Values that mean approved")
+    rejected: list[Label] = Field(default_factory=list, max_length=20, title="Values that mean rejected")
+    approvers: list[str] = Field(
+        min_length=1,
+        max_length=100,
+        title="Teammates whose approval counts",
+        description="Their ids in Intercom, such as 991268011. Nobody else's change of the attribute counts.",
+    )
+    amount: Label = Field(title="Attribute with the approved amount")
+    currency: str = Field(
+        pattern=r"^[a-z]{3}$", title="Currency of the approved amount", description="Such as usd."
+    )
+    decimals: int = Field(
+        ge=0,
+        le=3,
+        title="Decimals of the approved amount",
+        description="As it is written there: 2 for 49.50.",
+    )
+    not_before: Label | None = Field(
+        default=None,
+        title="Attribute with the first day of the refund",
+        description="A date, for refunds that have to wait. Empty on the ticket: at once.",
+    )
+    valid_days: int = Field(
+        default=7,
+        ge=1,
+        le=90,
+        title="How many days an approval holds",
+        description="After that, a person looks.",
+    )
 
     @model_validator(mode="after")
     def _clear(self) -> ApprovalAttributes:
@@ -96,14 +122,33 @@ class ApprovalAttributes(BaseModel):
 
 class IntercomTicket(Source):
     provider: Literal["intercom"]
-    secret: SecretName
-    base_url: str = f"https://{HOSTS[0]}"
-    # Who asks, by the same name as on the payment.
-    customer: Literal["external_id", "email"] = "external_id"
-    request: RequestAttribute
-    payment: Label  # the attribute with the payment's id
-    bots_may_file: bool = False
-    approval: ApprovalAttributes | None = None  # None: nobody approves refunds on tickets
+    secret: SecretName = Field(
+        title="Name of the credential",
+        description="The connector secret with an access token that can only read tickets.",
+    )
+    base_url: str = Field(
+        default=f"https://{HOSTS[0]}",
+        title="Address",
+        description="Intercom's address for your region, or that of a service with the same API which the "
+        "gateway's operator has allowed.",
+    )
+    customer: Literal["external_id", "email"] = Field(
+        default="external_id",
+        title="Field that says who asks",
+        description="It has to hold the same name for a customer as the payment does.",
+    )
+    request: RequestAttribute = Field(title="What the customer wants")
+    payment: Label = Field(title="Attribute with the payment's id")
+    bots_may_file: bool = Field(
+        default=False,
+        title="Requests by bots and apps count",
+        description="Leave this off when an agent can write tickets: it could file the request it acts on.",
+    )
+    approval: ApprovalAttributes | None = Field(
+        default=None,
+        title="Your company's approval on the ticket",
+        description="Without it, a person approves each refund in VetoHive.",
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,6 +189,10 @@ class IntercomTickets(Adapter[IntercomTicket]):
             headers={"Intercom-Version": API_VERSION, "Accept": "application/json"},
             auth={"type": "bearer", "secret": source.secret},
         )
+
+    def states(self, source: IntercomTicket, kind: Kind) -> frozenset[str]:
+        # What is left of an approval follows from the payment (honeybee.records.stated).
+        return frozenset(FIELDS[kind]) - {"open_amount"} - (APPROVED if source.approval is None else set())
 
     def says_absent(self, payload: Any) -> bool:
         return isinstance(payload, Mapping) and payload.get("type") == "error.list"

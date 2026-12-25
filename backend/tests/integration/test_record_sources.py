@@ -14,7 +14,6 @@ import httpx
 import pytest
 
 from honeybee.clock import FixedClock
-from honeybee.db.session import Database
 from honeybee.gateway.outcomes import LOOKUP_DELAYS, SETTLED_AFTER, OpenCalls
 from honeybee.integrations.refunds import HIGH_AMOUNT, NOT_YET
 from honeybee.services import Services
@@ -29,13 +28,11 @@ from honeybee_demo.providers import (
     host_of,
 )
 from tests.integration.conftest import (
-    ADMIN_PASSWORD,
     Session,
     TenantInfo,
     call,
     codes,
     create_agent,
-    login,
     publish_policy,
     role_session,
     tool_def,
@@ -443,26 +440,14 @@ async def test_a_key_that_can_do_more_than_read_is_never_used(desk: Desk, admin:
 
 
 # --------------------------------------------------------------------------- other companies' data
-async def test_each_company_reads_with_its_own_key(
-    desk: Desk, services: Services, owner_database: Database, clock: FixedClock
-) -> None:
-    from honeybee.bootstrap import provision_tenant
-    from tests.conftest import unique_slug
-
-    slug = unique_slug("globex")
-    email = f"admin@{slug}.example"
-    await provision_tenant(
-        owner_database, services.audit, slug=slug, name="Globex (synthetic)", admin_email=email,
-        admin_password=ADMIN_PASSWORD, temporary_password_hours=None, clock=clock,
-    )  # fmt: skip
-    other = await login(services, slug, email, ADMIN_PASSWORD)
+async def test_each_company_reads_with_its_own_key(desk: Desk, stranger: Session, clock: FixedClock) -> None:
     payment, ticket = desk.ordinary()
-    theirs = await open_desk(desk.client, other, desk.providers, clock, secrets={})
+    theirs = await open_desk(desk.client, stranger, desk.providers, clock, secrets={})
     r = await theirs.refund(payment, ticket)
     assert (r.status_code, codes(r)) == (503, ["facts_unavailable"]), "the secrets of another tenant are none"
     assert desk.providers.requests == []
     for name in SECRETS:
-        await other.ok("put", f"/v1/admin/connector-secrets/{name}", {"value": "rk_test_globex-own-key"})
+        await stranger.ok("put", f"/v1/admin/connector-secrets/{name}", {"value": "rk_test_globex-own-key"})
     assert (await theirs.refund(payment, ticket)).status_code == 503
     used = {r.headers["authorization"] for r in desk.providers.requests}
     assert used == {"Bearer rk_test_globex-own-key"}
@@ -471,7 +456,6 @@ async def test_each_company_reads_with_its_own_key(
     assert "Bearer rk_test_globex-own-key" not in {
         r.headers["authorization"] for r in desk.providers.requests
     }
-    await other.client.aclose()
 
 
 # ------------------------------------------------------------------------ when the answer gets lost

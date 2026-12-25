@@ -29,7 +29,7 @@ async def to_loopback(host: str) -> list[str]:
     return ["127.0.0.1"]
 
 
-async def no_secrets(name: str) -> str:
+async def no_secrets(name: str, host: str) -> str:
     raise AssertionError("no secret needed")
 
 
