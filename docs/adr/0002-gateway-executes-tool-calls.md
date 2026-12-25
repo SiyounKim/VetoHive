@@ -15,7 +15,8 @@ Pattern 1 is advisory: the agent holds credentials and can skip the question (W1
 Pattern 2 is the default (`execution_mode = "execute"`). Connectors are configured by
 administrators (fixed base URL, method, path template, credential reference). Agents influence
 only schema-validated arguments. Path parameters are percent-encoded without safe characters;
-redirects are not followed.
+redirects are not followed. Every argument is sent, in the path, the query or the body: a tool whose
+request would leave one out is refused (*added in P6*, T108).
 
 Pattern 1 is offered as `execution_mode = "authorize_only"` for tools that must run inside the
 agent (e.g. local code execution). The gateway returns a decision plus an Ed25519-signed

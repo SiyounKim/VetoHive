@@ -71,6 +71,8 @@ For a tool that can change something, the gateway recognizes the operation: tena
   (`approval_outdated`): whoever approved it before could not know.
 - Decisions about one operation wait for each other (an advisory lock), and a partial unique index
   (`uq_tool_calls_open_operation`) backs that in the database.
+- **The record of an open call is never pruned.** *Until P6 `honeybee prune` deleted it with the
+  other old decisions, and with it the refusal to send the operation again.*
 
 ### What the resource gets
 Every call that can change something carries an `Idempotency-Key` for the resource, derived from the

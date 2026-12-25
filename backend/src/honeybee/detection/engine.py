@@ -2,6 +2,8 @@
 
 A detector that raises does not abort the request and does not reduce risk: the error is
 recorded on the assessment (and surfaced as an event) and the remaining detectors still run.
+
+Every finding passes through here, so this is also where what it quotes is masked (T15).
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ from typing import Any, Protocol
 from honeybee.detection.anomaly import BehaviorAnomalyDetector, BehaviorSnapshot
 from honeybee.detection.base import DetectionContext, Detector, Finding, RiskAssessment
 from honeybee.detection.dlp import SensitiveDataDetector
+from honeybee.detection.excerpts import without_secrets
 from honeybee.detection.injection import PromptInjectionDetector
 from honeybee.detection.memory import MemoryPoisoningDetector
 from honeybee.detection.ml import LogisticModel, MLInjectionDetector
@@ -62,7 +65,7 @@ class DetectionEngine:
         for det in self.detectors:
             start = time.perf_counter()
             try:
-                findings.extend(det.scan(value, ctx))
+                findings.extend([without_secrets(f) for f in det.scan(value, ctx)])
             except Exception as exc:  # detector isolation: one failing detector must not stop the rest
                 log.exception("detector %s failed", det.name)
                 errors.append(f"{det.name}:{type(exc).__name__}")
@@ -78,7 +81,8 @@ class DetectionEngine:
             start = time.perf_counter()
             try:
                 out = await asyncio.wait_for(det.scan_async(value, ctx), timeout=self.async_timeout)
-                return det.name, out, None, (time.perf_counter() - start) * 1000
+                masked = [without_secrets(f) for f in out]
+                return det.name, masked, None, (time.perf_counter() - start) * 1000
             except Exception as exc:  # noqa: BLE001 - fail-safe: no findings, recorded error
                 return (
                     det.name,

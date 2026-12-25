@@ -301,8 +301,8 @@ value wins).
 
 | Field | Default | Meaning |
 |---|---|---|
-| `redact_output` | `[]` | Data types to mask in the tool's output before the agent sees it; `"*"` means all. Types: `anthropic_api_key`, `aws_access_key_id`, `aws_secret_access_key`, `connection_string`, `credit_card`, `email_address`, `github_token`, `google_api_key`, `iban`, `jwt`, `kr_phone`, `kr_rrn`, `openai_api_key`, `password_assignment`, `phone_number`, `private_key`, `slack_token`, `stripe_secret_key`, `us_ssn`. An unknown type is an error |
-| `max_output_items` | none | Truncate lists in the output to this many items (1 to 10,000) |
+| `redact_output` | `[]` | Data types to mask in the tool's output before the agent sees it; `"*"` means all. Types: `anthropic_api_key`, `aws_access_key_id`, `aws_secret_access_key`, `connection_string`, `credit_card`, `email_address`, `github_token`, `google_api_key`, `iban`, `jwt`, `kr_phone`, `kr_rrn`, `openai_api_key`, `password_assignment`, `phone_number`, `private_key`, `slack_token`, `stripe_secret_key`, `us_ssn`. An unknown type is an error. The names of fields are masked like their values. `private_key` is the whole key, from its header to its footer. `password_assignment` is `password=…`, `DB_PASSWORD: …` and the like in a text, and in JSON the value of a field whose name ends in `password`, `passphrase`, `secret`, `secret_key`, `api_key`, `private_key`, `access_token` or similar |
+| `max_output_items` | none | Shorten every list in the output, nested ones too, to this many items (1 to 10,000) |
 | `quarantine_output_at` | none | Withhold the output from the agent when its detected risk reaches this level (lowers the tenant-wide `settings.quarantine_output_at` for these calls) |
 
 ## Trusted records and release rules
@@ -576,8 +576,8 @@ external systems.
 | `description` | `""` | Free text, ≤ 500 characters |
 | `when.min_severity` | `high` | Lowest event severity that triggers the rule |
 | `when.categories` | `[]` (any) | Event categories (the taxonomy in [threat-mappings.md](threat-mappings.md#detection-categories)); an unknown category is an error |
-| `when.event_types` | `[]` (any) | Event types, for example `detection`, `policy_decision`, `authentication` |
-| `when.detectors` | `[]` (any) | Detector names |
+| `when.event_types` | `[]` (any) | Event types, for example `detection`, `policy_decision`, `authentication`. Not checked: a misspelled one never matches |
+| `when.detectors` | `[]` (any) | Detector names. Not checked either |
 | `actions` | required | One or more of the actions below |
 
 All conditions in `when` must hold. Events of type `response_action` never trigger rules, so

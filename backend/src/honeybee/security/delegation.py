@@ -19,6 +19,7 @@ The agent cannot mint tokens for arbitrary users, which closes the confused-depu
 
 from __future__ import annotations
 
+import math
 import re
 import time
 import uuid
@@ -103,8 +104,9 @@ def verify_user_context_token(
 
     current = now if now is not None else time.time()
     for claim in ("exp", "iat", "nbf"):
-        value = claims.get(claim)
-        if claim in claims and (isinstance(value, bool) or not isinstance(value, int | float)):
+        value = claims.get(claim, 0)
+        # JSON libraries read NaN and infinities, and every comparison below is false for a NaN.
+        if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
             raise DelegationError("token_invalid")
     if current > claims["exp"] + LEEWAY_SECONDS:
         raise DelegationError("token_expired")

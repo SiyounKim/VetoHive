@@ -12,6 +12,10 @@ resident-registration numbers:
 * Credentials: provider-specific key formats, PEM private keys, connection strings with
   embedded passwords, ``password=...`` assignments (placeholders excluded)
 
+In a JSON value the names of fields are read like their values. A field that is named like a
+secret (``db_password``) is one whatever it holds, and a payment card may be a number. Resident
+numbers are only looked for in strings: a number of 13 digits is a time in milliseconds.
+
 Severity depends on where the data is seen. Data in the arguments of an *egress* tool is about
 to leave the organisation (exfiltration); contact data in a CRM *output* is expected.
 """
@@ -19,8 +23,9 @@ to leave the organisation (exfiltration); contact data in a CRM *output* is expe
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from bisect import bisect_left
+from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass, replace
 from datetime import date
 from typing import Any
 
@@ -111,7 +116,24 @@ _PLACEHOLDERS = {
 
 def _secret_value_valid(raw: str) -> bool:
     v = raw.strip("'\"").lower()
-    return v not in _PLACEHOLDERS and len(set(v)) > 3 and not v.startswith(("${", "{{", "<", "%("))
+    return (
+        v not in _PLACEHOLDERS
+        and len(set(v)) > 3
+        and not v.startswith(("${", "{{", "<", "%(", "[redacted:"))  # the last: masked already
+    )
+
+
+# How names of fields and variables end that hold a secret: db_password, dbPassword, X-API-Key.
+_FIELD_NAMES = (
+    r"(?:password|passwd|pwd|passphrase|secret|secret[_-]?key|secret[_-]?access[_-]?key|private[_-]?key"
+    r"|api[_-]?key|(?:access|auth|refresh|session)[_-]?token)"
+)
+_FIELD_NAME = re.compile(_FIELD_NAMES + "$", re.IGNORECASE)
+
+
+def _named_secret_valid(raw: str) -> bool:
+    """A schema says "string" and a list of pages has an address where the secret would be."""
+    return _secret_value_valid(raw) and raw.lower() != "string" and "://" not in raw and raw[0] != "/"
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,6 +144,7 @@ class DataType:
     pattern: re.Pattern[str]
     validator: Callable[[str], bool] | None = None
     group: int = 0
+    needs: str = ""  # every match has this in it; to look for it first is much cheaper (no letters: any case)
 
 
 def _re(p: str, flags: int = 0) -> re.Pattern[str]:
@@ -130,9 +153,9 @@ def _re(p: str, flags: int = 0) -> re.Pattern[str]:
 
 DATA_TYPES: tuple[DataType, ...] = (
     DataType("private_key", Severity.CRITICAL, "credential",
-             _re(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED |PGP )?PRIVATE KEY(?: BLOCK)?-----")),
+             _re(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED |PGP )?PRIVATE KEY(?: BLOCK)?-----"), needs="-----"),
     DataType("connection_string", Severity.CRITICAL, "credential",
-             _re(r"\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|amqps?|mssql)://[^\s:/@]{1,64}:[^\s@/]{3,128}@[^\s/]{1,253}")),
+             _re(r"\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|amqps?|mssql)://[^\s:/@]{1,64}:[^\s@/]{3,128}@[^\s/]{1,253}"), needs="://"),
     DataType("aws_secret_access_key", Severity.CRITICAL, "credential",
              _re(r"(?i)aws.{0,20}(?:secret|private).{0,20}[:=]\s*['\"]?([A-Za-z0-9/+=]{40})\b"), group=1),
     DataType("aws_access_key_id", Severity.HIGH, "credential", _re(r"\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b")),
@@ -145,10 +168,17 @@ DATA_TYPES: tuple[DataType, ...] = (
     DataType("google_api_key", Severity.HIGH, "credential", _re(r"\bAIza[0-9A-Za-z_-]{35}\b")),
     DataType("stripe_secret_key", Severity.HIGH, "credential", _re(r"\b(?:sk|rk)_live_[0-9a-zA-Z]{24,99}\b")),
     DataType("jwt", Severity.MEDIUM, "credential",
-             _re(r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}")),
+             _re(r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"), needs="."),
     DataType("password_assignment", Severity.HIGH, "credential",
              _re(r"(?i)\b(?:password|passwd|pwd|passphrase|secret|api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret)\b\s*[:=]\s*['\"]?([^\s'\",;]{6,128})"),
              _secret_value_valid, group=1),
+    # The same in JSON that travels as a text ("db_password": "..."), and DB_PASSWORD=...
+    DataType("password_assignment", Severity.HIGH, "credential",
+             _re(rf"(?i){_FIELD_NAMES}\\?['\"]\s*:\s*\\?['\"]([^\s'\"\\,;]{{6,128}})\\?['\"]"),
+             _named_secret_valid, group=1, needs=":"),
+    DataType("password_assignment", Severity.HIGH, "credential",
+             _re(rf"(?i)_{_FIELD_NAMES}\s*[:=]\s*['\"]?([^\s'\",;]{{6,128}})"),
+             _named_secret_valid, group=1, needs="_"),
     # RRN before cards: a 13-digit run with a valid birth date and gender digit is far more likely
     # an RRN than a (rare) 13-digit card number.
     DataType("kr_rrn", Severity.HIGH, "pii", _re(r"(?<!\d)\d{6}-?[1-8]\d{6}(?!\d)"), _kr_rrn_valid),
@@ -156,17 +186,22 @@ DATA_TYPES: tuple[DataType, ...] = (
     DataType("credit_card", Severity.HIGH, "pii",
              _re(r"(?<![\d-])(?:\d{13,19}|\d{4}([ -])\d{4}\1\d{4}\1\d{4}(?:\1\d{1,3})?|\d{4}([ -])\d{6}\2\d{4,5})(?![\d-])"),
              _card_valid),
-    DataType("us_ssn", Severity.HIGH, "pii", _re(r"(?<!\d)\d{3}-\d{2}-\d{4}(?!\d)"), _ssn_valid),
+    DataType("us_ssn", Severity.HIGH, "pii", _re(r"(?<!\d)\d{3}-\d{2}-\d{4}(?!\d)"), _ssn_valid, needs="-"),
     DataType("iban", Severity.HIGH, "pii",
              _re(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,4})?\b"), _iban_valid),
     DataType("email_address", Severity.LOW, "pii",
-             _re(r"\b[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,24}\b")),
+             _re(r"\b[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,24}\b"), needs="@"),
     DataType("kr_phone", Severity.LOW, "pii", _re(r"(?<!\d)01[016789]-?\d{3,4}-?\d{4}(?!\d)")),
-    DataType("phone_number", Severity.LOW, "pii", _re(r"(?<!\w)\+\d{1,3}[ -]?\d{1,4}[ -]?\d{3,4}[ -]?\d{3,4}(?!\d)")),
+    DataType("phone_number", Severity.LOW, "pii",
+             _re(r"(?<!\w)\+\d{1,3}[ -]?\d{1,4}[ -]?\d{3,4}[ -]?\d{3,4}(?!\d)"), needs="+"),
 )  # fmt: skip
 
 TYPE_NAMES = frozenset(t.name for t in DATA_TYPES)
+CREDENTIAL_TYPES = frozenset(t.name for t in DATA_TYPES if t.kind == "credential")
 CONTACT_TYPES = frozenset({"email_address", "kr_phone", "phone_number"})
+# What is masked where addresses and numbers have to stay readable: for the person who decides about
+# a message, and in the evidence of where data was going.
+SECRET_TYPES = TYPE_NAMES - CONTACT_TYPES
 BULK_CONTACTS = 5  # contact items beyond which outbound arguments look like a list being exported
 BULK_PII = 10
 
@@ -181,17 +216,26 @@ class SensitiveMatch:
 
 def find_sensitive(text: str) -> list[SensitiveMatch]:
     """Validated matches in the detection window (the first ``MAX_SCAN_CHARS`` characters)."""
-    return _find(text[:MAX_SCAN_CHARS])
+    text = text[:MAX_SCAN_CHARS]
+    return _whole_keys(text, _find(text))
+
+
+def find_secrets_in_any_case(text: str) -> list[SensitiveMatch]:
+    """Everything but contact data, also in a text whose capitals are gone (the detectors' views)."""
+    return _whole_keys(text, _find(text, _IN_ANY_CASE))
 
 
 # Redaction is not bounded by the detection window: a long value must not carry a secret past it.
 MAX_REDACT_CHARS = 8_000_000
+_SHORTEST = len("a@b.co")
 
 
 def find_sensitive_all(text: str) -> list[SensitiveMatch]:
     """Validated matches anywhere in ``text`` (up to ``MAX_REDACT_CHARS``), in order."""
+    if len(text) < _SHORTEST:
+        return []
     if len(text) <= MAX_SCAN_CHARS:
-        return _find(text)
+        return find_sensitive(text)
     text = text[:MAX_REDACT_CHARS]
     out: list[SensitiveMatch] = []
     pos = 0
@@ -208,18 +252,31 @@ def find_sensitive_all(text: str) -> list[SensitiveMatch]:
                 continue
             out.append(SensitiveMatch(m.type, start, pos + m.end, m.confidence))
         if last:
-            return out
+            return _whole_keys(text, out)
         pos += cutoff
 
 
-def _find(text: str) -> list[SensitiveMatch]:
+_IN_ANY_CASE = tuple(
+    replace(t, pattern=re.compile(t.pattern.pattern, t.pattern.flags | re.IGNORECASE))
+    for t in DATA_TYPES
+    if t.name in SECRET_TYPES
+)
+
+
+def _find(text: str, types: Sequence[DataType] = DATA_TYPES) -> list[SensitiveMatch]:
     """All validated matches, non-overlapping, earlier/more specific types first."""
     found: list[SensitiveMatch] = []
-    taken: list[tuple[int, int]] = []
-    for dt in DATA_TYPES:
+    starts: list[int] = []  # where the matches so far begin and end, in order
+    ends: list[int] = []
+    for dt in types:
+        if dt.needs not in text:
+            continue
         for m in dt.pattern.finditer(text):
             start, end = m.span(dt.group)
-            if any(start < e and s < end for s, e in taken):
+            # They do not overlap each other, so of those that begin before this one ends, the last
+            # is the one that reaches furthest.
+            at = bisect_left(starts, end)
+            if at and ends[at - 1] > start:
                 continue
             value = m.group(dt.group)
             if dt.validator is not None and not dt.validator(value):
@@ -233,26 +290,113 @@ def _find(text: str) -> list[SensitiveMatch]:
             elif dt.name in CONTACT_TYPES:
                 confidence = 0.8
             found.append(SensitiveMatch(dt.name, start, end, confidence))
-            taken.append((start, end))
+            starts.insert(at, start)
+            ends.insert(at, end)
     found.sort(key=lambda m: m.start)
     return found
 
 
+_KEY_FOOTER = re.compile(r"-----END (?:[A-Z]+ )?PRIVATE KEY(?: BLOCK)?-----", re.IGNORECASE)
+_KEY_PIECE = re.compile(r"[A-Za-z0-9+/=]{16,}")
+_KEY_LINES = re.compile(r"(?:(?:\s|\\[nrt])*[A-Za-z0-9+/=]{16,})+")
+
+
+def _whole_keys(text: str, matches: list[SensitiveMatch]) -> list[SensitiveMatch]:
+    """The pattern finds the line that announces a private key; the secret is what follows it."""
+    if not any(m.type == "private_key" for m in matches):
+        return matches
+    out: list[SensitiveMatch] = []
+    announced = [m.start for m in matches if m.type == "private_key"]
+    for m in matches:
+        if out and m.start < out[-1].end:
+            continue  # part of the key before it
+        if m.type == "private_key":
+            following = bisect_left(announced, m.end)
+            stop = announced[following] if following < len(announced) else len(text)
+            m = replace(m, end=_key_end(text, m.end, stop))
+        out.append(m)
+    return out
+
+
+def _key_end(text: str, start: int, stop: int) -> int:
+    """Where the key ends whose first line ends at ``start``. The next one begins at ``stop``.
+
+    With its last line, if most of the text up to there looks like a key: line numbers, quotation
+    marks and headers are masked along with it. Otherwise with the last piece that looks like one.
+    """
+    footer = _KEY_FOOTER.search(text, start, stop)
+    if footer is not None:
+        pieces = _KEY_PIECE.findall(text, start, footer.start())
+        if 2 * sum(map(len, pieces)) >= footer.start() - start:
+            return footer.end()
+    lines = _KEY_LINES.match(text, start, stop)
+    return start if lines is None else lines.end()
+
+
 def _mask(text: str, match: SensitiveMatch) -> str:
-    value = text[match.start : match.end]
     if match.type == "credit_card":
-        digits = re.sub(r"\D", "", value)
-        return f"[REDACTED:credit_card:****{digits[-4:]}]"
+        return _mask_card(text[match.start : match.end])
     return f"[REDACTED:{match.type}]"
 
 
-def redact_text(text: str, types: frozenset[str] | set[str]) -> tuple[str, dict[str, int]]:
-    """Redact matches whose type is in ``types`` ("*" = every type)."""
+def _mask_card(number: str) -> str:
+    return f"[REDACTED:credit_card:****{re.sub(r'\D', '', number)[-4:]}]"
+
+
+def _card_as_number(value: Any) -> str | None:
+    """The digits of a payment card that was sent as a number."""
+    if isinstance(value, bool) or not isinstance(value, int | float) or not 10**12 <= value < 10**19:
+        return None
+    digits = str(int(value))
+    return digits if value == int(value) and _card_valid(digits) else None
+
+
+def _names_a_secret(name: str) -> bool:
+    """``{"db_password": "..."}``: the name says what the value is, as ``password=...`` does in a text."""
+    return _FIELD_NAME.search(name) is not None
+
+
+def _is_unnamed_secret(value: Any) -> bool:
+    """Whether what a field of such a name holds is a secret that no other type recognises."""
+    if (
+        not isinstance(value, str)
+        or len(value) < 6
+        or re.search(r"\s", value)
+        or not _named_secret_valid(value)
+    ):
+        return False
+    known = find_sensitive(value)
+    return not (known and known[0].type in CREDENTIAL_TYPES and known[0].end - known[0].start == len(value))
+
+
+def _only_in_structure(value: Any) -> Iterator[tuple[str, str]]:
+    """(data type, mask) of what the flattened text of a JSON value does not show."""
+    if isinstance(value, dict):
+        for name, v in value.items():
+            if isinstance(v, str):
+                if _names_a_secret(name) and _is_unnamed_secret(v):
+                    yield "password_assignment", "[REDACTED:password_assignment]"
+            else:
+                yield from _only_in_structure(v)
+    elif isinstance(value, list):
+        for v in value:
+            yield from _only_in_structure(v)
+    elif (card := _card_as_number(value)) is not None:
+        yield "credit_card", _mask_card(card)
+
+
+def redact_text(
+    text: str, types: frozenset[str] | set[str], *, any_case: bool = False
+) -> tuple[str, dict[str, int]]:
+    """Redact matches whose type is in ``types`` ("*" = every type).
+
+    ``any_case``: also where capitals were lost; contact data is not looked for then.
+    """
     everything = "*" in types
     counts: dict[str, int] = {}
     out: list[str] = []
     cursor = 0
-    for m in find_sensitive_all(text):
+    for m in find_secrets_in_any_case(text) if any_case else find_sensitive_all(text):
         if not everything and m.type not in types:
             continue
         out.append(text[cursor : m.start])
@@ -266,20 +410,50 @@ def redact_text(text: str, types: frozenset[str] | set[str]) -> tuple[str, dict[
 DATA_TYPE_NAMES: frozenset[str] = frozenset(t.name for t in DATA_TYPES)
 
 
-def redact_value(value: Any, types: frozenset[str] | set[str]) -> tuple[Any, dict[str, int]]:
-    """Redact strings inside a JSON-like value; returns (new_value, counts)."""
+def redact_value(
+    value: Any, types: frozenset[str] | set[str], *, any_case: bool = False
+) -> tuple[Any, dict[str, int]]:
+    """Redact a JSON-like value, the names of its fields included; returns (new_value, counts)."""
+    everything = "*" in types
     totals: dict[str, int] = {}
+    names: dict[str, tuple[str, dict[str, int], bool]] = {}  # the rows of a table repeat them
+
+    def count(counts: dict[str, int]) -> None:
+        for k, n in counts.items():
+            totals[k] = totals.get(k, 0) + n
+
+    def fields(v: dict[str, Any]) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        same: dict[str, int] = {}
+        for name, x in v.items():
+            if name not in names:
+                wanted = everything or "password_assignment" in types
+                names[name] = (*redact_text(name, types, any_case=any_case), wanted and _names_a_secret(name))
+            new, counts, secret = names[name]
+            count(counts)
+            masked = new
+            while new in out:  # two names that look the same afterwards: neither value may be lost
+                same[masked] = same.get(masked, 1) + 1
+                new = f"{masked} ({same[masked]})"
+            if secret and _is_unnamed_secret(x):
+                count({"password_assignment": 1})
+                out[new] = "[REDACTED:password_assignment]"
+            else:
+                out[new] = walk(x)
+        return out
 
     def walk(v: Any) -> Any:
         if isinstance(v, str):
-            new, counts = redact_text(v, types)
-            for k, n in counts.items():
-                totals[k] = totals.get(k, 0) + n
+            new, counts = redact_text(v, types, any_case=any_case)
+            count(counts)
             return new
         if isinstance(v, list):
             return [walk(x) for x in v]
         if isinstance(v, dict):
-            return {k: walk(x) for k, x in v.items()}
+            return fields(v)
+        if (everything or "credit_card" in types) and (card := _card_as_number(v)) is not None:
+            count({"credit_card": 1})
+            return _mask_card(card)
         return v
 
     return walk(value), totals
@@ -290,12 +464,11 @@ class SensitiveDataDetector:
 
     def scan(self, value: Any, ctx: DetectionContext) -> Sequence[Finding]:
         text = flatten_text(value)
-        matches = find_sensitive(text)
-        if not matches:
-            return []
-        by_type: dict[str, list[SensitiveMatch]] = {}
-        for m in matches:
-            by_type.setdefault(m.type, []).append(m)
+        by_type: dict[str, list[tuple[float, str]]] = {}  # confidence, and what it looks like masked
+        for m in find_sensitive(text):
+            by_type.setdefault(m.type, []).append((m.confidence, _mask(text, m)))
+        for type_name, masked in _only_in_structure(value):
+            by_type.setdefault(type_name, []).append((0.9, masked))
         egress = ctx.surface == Surface.TOOL_ARGS and ctx.tool is not None and ctx.tool.egress
         findings: list[Finding] = []
         type_index = {t.name: t for t in DATA_TYPES}
@@ -322,11 +495,11 @@ class SensitiveDataDetector:
                     severity=severity,
                     title=f"{type_name.replace('_', ' ')} detected"
                     + (" in outbound arguments" if egress else ""),
-                    confidence=max(m.confidence for m in items),
+                    confidence=max(confidence for confidence, _ in items),
                     evidence={
                         "data_type": type_name,
                         "count": len(items),
-                        "examples": [_mask(text, m) for m in items[:3]],
+                        "examples": [masked for _, masked in items[:3]],
                         "surface": ctx.surface.value,
                     },
                 )

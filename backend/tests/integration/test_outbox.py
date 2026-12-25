@@ -337,7 +337,10 @@ async def test_a_failing_consumer_is_retried_with_doubling_delays(
 ) -> None:
     monkeypatch.setattr(services.db, "on_committed_events", None)
     event_id = await write_event(services.db, services, tenant.id)
-    for attempts, delay in ((1, 30), (2, 60), (3, 120), (10, BACKOFF_MAX_SECONDS)):
+    # 5,000 attempts are seven weeks of a consumer that fails. Doubling the delay that often gives no
+    # number any more, and an error here would keep everything delivered along with it in the outbox.
+    longest = BACKOFF_MAX_SECONDS
+    for attempts, delay in ((1, 30), (2, 60), (3, 120), (10, longest), (5000, longest)):
         async with services.db.tenant_tx(tenant.id) as tx:
             await tx.execute(text("UPDATE event_outbox SET attempts = :a"), {"a": attempts})
         await services.outbox._settle(tenant.id, [event_id], {"webhooks": "TimeoutError"}, bump=0)

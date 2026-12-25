@@ -9,6 +9,9 @@ Outbound HTTP safety:
 * Placeholders may only appear in the URL path; values are percent-encoded, and the few that would
   still change the path (nothing at all, ``.`` and ``..``) are refused, so arguments cannot change
   the host or reach another path (:func:`fill_url`).
+* The request carries every argument of the call, in its path, its query or its body. An argument with
+  no place there is refused and never left out: people approve a call by its arguments, and a limit that
+  the resource does not hear of is no limit (:func:`unsendable_arguments`).
 * Redirects are not followed, and responses are size-limited.
 * ``timeout_seconds`` limits the whole call, from resolving the destination and the credential
   to the last byte of the answer. A resource that answers a byte at a time cannot hold a call
@@ -161,6 +164,29 @@ def unusable_in_url(template: str, args: Mapping[str, Any]) -> list[str]:
     return sorted({name for name in _PLACEHOLDER.findall(template) if not usable(args.get(name))})
 
 
+def _arguments_in_url(config: Mapping[str, Any]) -> set[str]:
+    return {*_PLACEHOLDER.findall(str(config.get("url", ""))), *(config.get("query") or [])}
+
+
+def _sends_body(config: Mapping[str, Any]) -> bool:
+    """Whether the arguments that are not in the URL go into a JSON body: by default, except for GET and
+    DELETE."""
+    without = str(config.get("method", "POST")).upper() in ("GET", "DELETE")
+    return bool(config.get("body", "none" if without else "arguments") == "arguments")
+
+
+def unsendable_arguments(config: Mapping[str, Any], args: Mapping[str, Any]) -> dict[str, str]:
+    """The arguments that the request of an HTTP connector would not carry as they are, and why."""
+    if config.get("type") != "http":
+        return {}
+    unusable = unusable_in_url(str(config.get("url", "")), args)
+    unusable += [name for name in config.get("query") or [] if isinstance(args.get(name), dict | list)]
+    left_out = set() if _sends_body(config) else set(args) - _arguments_in_url(config)
+    return dict.fromkeys(left_out, "is not sent by the tool's connector") | dict.fromkeys(
+        unusable, "cannot be used in a URL"
+    )
+
+
 def fill_url(template: str, args: Mapping[str, Any]) -> str:
     """The URL with its placeholders filled in."""
     unusable = unusable_in_url(
@@ -264,6 +290,14 @@ def validate_connector(config: dict[str, Any], schema_properties: set[str]) -> N
     for name in config.get("query", []) or []:
         if name not in schema_properties:
             raise ConnectorConfigError(f"query argument '{name}' is not declared")
+    if config.get("body", "none") not in ("arguments", "none"):
+        raise ConnectorConfigError("body must be arguments or none")
+    left_out = set() if _sends_body(config) else schema_properties - _arguments_in_url(config)
+    if left_out:
+        raise ConnectorConfigError(
+            f"argument '{min(left_out)}' would not be sent: name it in the URL's path or in query, "
+            "or set body to arguments"
+        )
     check_auth(config.get("auth") or None, "auth")
     idempotency_header = config.get("idempotency_header", IDEMPOTENCY_HEADER)
     if not isinstance(idempotency_header, str) or not _HEADER_NAME.fullmatch(idempotency_header):
@@ -366,15 +400,16 @@ class ConnectorRegistry:
         secrets: SecretResolver,
         progress: _Progress,
     ) -> Answer:
+        # Refused before the decision already (service.argument_errors); checked again where it counts.
+        for name, problem in sorted(unsendable_arguments(config, args).items()):
+            raise ConnectorError("invalid_arguments", f"'{name}' {problem}")
         method = str(config.get("method", "POST")).upper()
         url = fill_url(str(config["url"]), args)
-        query_names = list(config.get("query", []) or [])
-        params = {n: args[n] for n in query_names if n in args and not isinstance(args[n], dict | list)}
-        used = {*_PLACEHOLDER.findall(str(config["url"])), *query_names}
-        body_mode = config.get("body", "none" if method in ("GET", "DELETE") else "arguments")
+        params = {n: args[n] for n in config.get("query") or [] if n in args}
         body = None
-        if body_mode == "arguments":
-            body = {k: v for k, v in args.items() if k not in used}
+        if _sends_body(config):
+            in_url = _arguments_in_url(config)
+            body = {k: v for k, v in args.items() if k not in in_url}
         timeout = float(config.get("timeout_seconds", self._timeout))
         return await self._send(config, method, url, params, body, timeout, ctx, secrets, progress)
 

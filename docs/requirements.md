@@ -40,7 +40,7 @@ and names how it is verified. Status values come from actual test runs recorded 
 |---|---|---|---|
 | SR-05 | Deny by default: no tool executes without an explicit capability (role or unexpired grant) | T08 | `test_engine.py`, `test_invariants.py` |
 | SR-06 | Suspended agents, revoked keys, disabled tenants and the tenant kill switch deny all requests immediately, tool listing included (status is not cached) | AC-11, T66 | `test_engine.py`, `test_gateway_flows.py`, `test_mcp.py` |
-| SR-07 | Arguments are validated against strict JSON Schema; duplicate keys, oversize payloads, excessive depth and control/bidi/tag characters are rejected; the canonical form is executed | W13, T03 | `test_canonical.py` |
+| SR-07 | Arguments are validated against strict JSON Schema; duplicate keys, oversize payloads, excessive depth and control/bidi/tag characters are rejected; the canonical form is executed, with every argument in it | W13, T03, T108 | `test_canonical.py`, `test_connectors.py` |
 | SR-08 | Delegated requests require a valid signed user-context token; effective permission = agent ∩ user | W5, T02 | `test_delegation.py` |
 | SR-09 | Policy rules: deny-overrides; indeterminate conditions make deny/approval rules apply | W13, T10 | `test_conditions.py`, `test_invariants.py` |
 | SR-10 | Risk signals can only escalate decisions (monotonicity) | W3, T13 | `test_invariants.py` |
@@ -64,13 +64,13 @@ and names how it is verified. Status values come from actual test runs recorded 
 | ID | Requirement | Traces to | Verification |
 |---|---|---|---|
 | SR-17 | Detect direct/indirect prompt injection in arguments, tool outputs and LLM traffic. Every finding carries severity, confidence, evidence and a recommended action | F5 | `test_injection.py` |
-| SR-18 | Detect secrets and PII (incl. Luhn-valid cards, Korean RRN, IBAN, cloud/API keys, private keys) and redact according to obligations | F4 | `test_dlp.py` |
+| SR-18 | Detect secrets and PII (incl. Luhn-valid cards, Korean RRN, IBAN, cloud/API keys, private keys) and redact according to obligations | F4 | `test_dlp.py`, `test_output.py` |
 | SR-19 | Per-agent behavioural anomaly detection (rate, novelty, breadth, denial bursts) | — | `test_anomaly.py` |
 | SR-20 | Memory-write poisoning detection | — | `test_memory_poisoning.py` |
 | SR-21 | Optional AI classifier: structured output, budgets, timeouts, monotonic influence, fail-safe | W4 | `test_llm_classifier.py` |
 | SR-49 | While a detector is down, no sensitive operation runs without a person, and what could not be inspected counts as untrusted: arguments, tool outputs, prompts, completions and tool descriptions. A policy can let ordinary work go on only while nothing but a trained classifier has failed ([ADR-0004](adr/0004-monotonic-risk-escalation.md)) | RR-26, RR-27, W15, T68, T106 | `test_invariants.py` (I10, I22), `test_detector_failures.py`, `test_llm_classifier.py` |
 | SR-50 | While its database cannot be used, the gateway decides nothing and sends nothing, and says so (`503`). Every wait for the database, Redis or a resource has a limit, and a process that vanishes holds its locks for at most 10 seconds. What a process learnt about a call and could not record is recorded when the database is back. After a broken connection, the call log, the audit trail and the resource's books agree ([ADR-0018](adr/0018-connections-fail-and-outcomes-are-kept.md)) | RR-11, RR-25, T107 | `test_partial_failures.py`, `test_unknown_outcomes.py`, `test_db_session.py`, `test_rate_limit.py`; evaluation (connections that break) |
-| SR-22 | Stored secrets encrypted with AES-256-GCM (versioned key); no secrets or raw prompts in logs; redacted + hashed decision records; per-tenant retention windows with minimums, and an audited pruning job (RR-36) | W18, T27, T34, T82 | `test_crypto.py`, `test_gateway_flows.py`, `test_retention.py` |
+| SR-22 | Stored secrets encrypted with AES-256-GCM (versioned key); no secrets or raw prompts in logs; redacted + hashed decision records; per-tenant retention windows with minimums, and an audited pruning job (RR-36) | W18, T15, T27, T34, T82 | `test_crypto.py`, `test_gateway_flows.py`, `test_stored_secrets.py`, `test_retention.py` |
 
 ### Audit, events and response
 

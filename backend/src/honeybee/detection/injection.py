@@ -21,7 +21,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from honeybee.detection.base import DetectionContext, Finding, Surface, snippet
+from honeybee.detection.base import DetectionContext, Finding, Surface
+from honeybee.detection.excerpts import snippet
 from honeybee.detection.normalize import TextViews, build_views, flatten_text
 from honeybee.domain import Severity
 
@@ -223,11 +224,12 @@ def analyze_text(text: str) -> InjectionAnalysis:
                 if hidden_view:
                     decoded_hits.add(fam.name)
                 if fam.name not in families:  # one evidence excerpt per family
+                    original = views.normalized if view_name == "deleet" else None
                     matches.append(
                         {
                             "family": fam.name,
                             "view": view_name,
-                            "excerpt": snippet(content, m.start(), m.end()),
+                            "excerpt": snippet(content, m.start(), m.end(), original=original),
                         }
                     )
                 families[fam.name] = fam.weight

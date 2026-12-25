@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -143,6 +144,54 @@ async def test_a_call_whose_argument_would_change_the_endpoint_is_not_sent() -> 
     with pytest.raises(ConnectorError) as exc:
         await reg.execute({"type": "http", "url": ACCOUNT}, {"account_id": ".."}, CTX, _no_secrets)
     assert (exc.value.code, seen) == ("invalid_arguments", [])
+
+
+ERASE = {"type": "http", "method": "DELETE", "url": "https://crm.internal/records/{customer_id}"}
+SEARCH = {"type": "http", "method": "GET", "url": "https://crm.internal/records", "query": ["ids", "limit"]}
+
+
+@pytest.mark.parametrize(
+    ("config", "args", "problem"),
+    [
+        (ERASE, {"customer_id": "c-1", "only": "drafts"}, "'only' is not sent by the tool's connector"),
+        (ERASE | {"method": "POST", "body": "none"}, {"customer_id": "c-1", "only": "drafts"}, "'only' is not"),
+        (ERASE | {"method": "DELETE", "url": "https://crm.internal/records", "query": ["ids"]},
+         {"ids": ["r-1", "r-2"]}, "'ids' cannot be used in a URL"),
+        (SEARCH, {"ids": {"from": "r-1"}, "limit": 5}, "'ids' cannot be used in a URL"),
+        (SEARCH, {"limit": 5, "fields": "name"}, "'fields' is not sent"),
+    ],
+)  # fmt: skip
+async def test_a_call_is_not_sent_without_one_of_its_arguments(
+    config: dict[str, Any], args: dict[str, Any], problem: str
+) -> None:
+    """The first used to erase everything about the customer, whoever had approved "only": "drafts"."""
+    seen: list[httpx.Request] = []
+    reg = _registry({"crm.internal": ["93.184.216.34"]}, seen)
+    with pytest.raises(ConnectorError) as exc:
+        await reg.execute(config, args, CTX, _no_secrets)
+    assert (exc.value.code, exc.value.sent, seen) == ("invalid_arguments", False, [])
+    assert problem in exc.value.detail
+
+
+async def test_every_argument_reaches_the_resource_in_its_path_query_or_body() -> None:
+    seen: list[httpx.Request] = []
+    reg = _registry({"crm.internal": ["93.184.216.34"]}, seen)
+    args = {"customer_id": "c-1", "only": "drafts", "ids": ["r-1", "r-2"], "limit": 5}
+    config = ERASE | {"query": ["only", "limit"], "body": "arguments"}
+    await reg.execute(config, args, CTX, _no_secrets)
+    (request,) = seen
+    assert request.url.raw_path == b"/records/c-1?only=drafts&limit=5"
+    assert json.loads(request.content) == {"ids": ["r-1", "r-2"]}
+
+
+def test_a_tool_whose_request_would_leave_an_argument_out_is_refused() -> None:
+    for config in (ERASE, ERASE | {"method": "PUT", "body": "none"}, SEARCH | {"query": ["customer_id"]}):
+        with pytest.raises(ConnectorConfigError, match="argument 'only' would not be sent"):
+            validate_connector(config, {"customer_id", "only"})
+    for more in ({"query": ["only"]}, {"body": "arguments"}, {"method": "POST"}):
+        validate_connector(ERASE | more, {"customer_id", "only"})
+    with pytest.raises(ConnectorConfigError, match="body must be"):
+        validate_connector(POST | {"body": "json"}, {"text"})
 
 
 RECORDS = {

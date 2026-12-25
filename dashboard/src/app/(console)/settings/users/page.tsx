@@ -70,9 +70,29 @@ function TemporaryPassword({ value, onChange }: { value: string; onChange: (pass
   );
 }
 
+/** By this name, or by the address they sign in with, Honeybee recognises the user an agent acts for. */
+function TokenSubject({ value, onChange }: { value: string; onChange: (subject: string) => void }) {
+  return (
+    <Field
+      label="Subject in user tokens (optional)"
+      hint="How your identity system names this person in the tokens that agents present. Leave it empty if that is the address they sign in with. Honeybee uses it to refuse decisions on one's own requests."
+    >
+      <Input
+        maxLength={256}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        autoComplete="off"
+        autoCapitalize="none"
+        spellCheck={false}
+      />
+    </Field>
+  );
+}
+
 function CreateUser({ onCreated }: { onCreated: (u: User, password: string) => void }) {
   const [email, setEmail] = useState("");
   const [name, setName] = useState("");
+  const [subject, setSubject] = useState("");
   const [password, setPassword] = useState("");
   const [roles, setRoles] = useState<string[]>(["viewer"]);
   const [busy, setBusy] = useState(false);
@@ -83,9 +103,16 @@ function CreateUser({ onCreated }: { onCreated: (u: User, password: string) => v
     setBusy(true);
     setError(null);
     try {
-      const user = await api.post<User>("/v1/admin/users", { email, display_name: name, password, roles });
+      const user = await api.post<User>("/v1/admin/users", {
+        email,
+        display_name: name,
+        password,
+        roles,
+        external_subject: subject.trim() || null,
+      });
       setEmail("");
       setName("");
+      setSubject("");
       setPassword("");
       setRoles(["viewer"]);
       onCreated(user, password);
@@ -105,6 +132,7 @@ function CreateUser({ onCreated }: { onCreated: (u: User, password: string) => v
         <Field label="Display name">
           <Input required maxLength={200} value={name} onChange={(e) => setName(e.target.value)} autoComplete="off" />
         </Field>
+        <TokenSubject value={subject} onChange={setSubject} />
         <TemporaryPassword value={password} onChange={setPassword} />
         <RolePicker value={roles} onChange={setRoles} />
         <ErrorBanner error={error} title="Could not add the user" />
@@ -118,6 +146,7 @@ function CreateUser({ onCreated }: { onCreated: (u: User, password: string) => v
 
 type Pending =
   | { kind: "roles"; user: User }
+  | { kind: "subject"; user: User }
   | { kind: "status"; user: User; to: "active" | "disabled" }
   | { kind: "password_reset"; user: User }
   | { kind: "mfa_reset"; user: User };
@@ -137,6 +166,7 @@ export default function UsersPage() {
   const { data, error, loading, reload } = useApi<{ users: User[] }>("/v1/admin/users");
   const [pending, setPending] = useState<Pending | null>(null);
   const [roles, setRoles] = useState<string[]>([]);
+  const [subject, setSubject] = useState("");
   const [password, setPassword] = useState("");
   const [notice, setNotice] = useState<Done | null>(null);
 
@@ -145,6 +175,9 @@ export default function UsersPage() {
     if (pending.kind === "roles") {
       await api.patch(apiPath`/v1/admin/users/${pending.user.id}`, { roles });
       setNotice({ text: `Roles updated for ${pending.user.email}.` });
+    } else if (pending.kind === "subject") {
+      await api.patch(apiPath`/v1/admin/users/${pending.user.id}`, { external_subject: subject.trim() });
+      setNotice({ text: `Subject in user tokens updated for ${pending.user.email}.` });
     } else if (pending.kind === "status") {
       await api.patch(apiPath`/v1/admin/users/${pending.user.id}`, { status: pending.to });
       setNotice({ text: `${pending.user.email} is ${pending.to}.` });
@@ -190,6 +223,7 @@ export default function UsersPage() {
                       <Td>
                         <div className="font-medium">{u.display_name}</div>
                         <div className="text-xs text-ink-2">{u.email}</div>
+                        {u.external_subject && <div className="text-xs text-ink-2">In user tokens: {u.external_subject}</div>}
                       </Td>
                       <Td>
                         <Chips items={u.roles} />
@@ -206,8 +240,8 @@ export default function UsersPage() {
                       </Td>
                       <Td className="whitespace-nowrap text-ink-2">{fmtRelative(u.last_login_at)}</Td>
                       <Td>
-                        {u.id !== me.user_id && (
-                          <span className="flex flex-wrap gap-1 whitespace-nowrap">
+                        <span className="flex flex-wrap gap-1 whitespace-nowrap">
+                          {u.id !== me.user_id && (
                             <Button
                               size="sm"
                               onClick={() => {
@@ -217,29 +251,42 @@ export default function UsersPage() {
                             >
                               Roles…
                             </Button>
-                            <Button
-                              size="sm"
-                              variant={u.status === "active" ? "danger" : "secondary"}
-                              onClick={() => setPending({ kind: "status", user: u, to: u.status === "active" ? "disabled" : "active" })}
-                            >
-                              {u.status === "active" ? "Disable…" : "Enable…"}
-                            </Button>
-                            <Button
-                              size="sm"
-                              onClick={() => {
-                                setPassword(generatePassword());
-                                setPending({ kind: "password_reset", user: u });
-                              }}
-                            >
-                              Reset password…
-                            </Button>
-                            {u.mfa_enabled && (
-                              <Button size="sm" onClick={() => setPending({ kind: "mfa_reset", user: u })}>
-                                Reset two-factor…
+                          )}
+                          <Button
+                            size="sm"
+                            onClick={() => {
+                              setSubject(u.external_subject ?? "");
+                              setPending({ kind: "subject", user: u });
+                            }}
+                          >
+                            Subject…
+                          </Button>
+                          {u.id !== me.user_id && (
+                            <>
+                              <Button
+                                size="sm"
+                                variant={u.status === "active" ? "danger" : "secondary"}
+                                onClick={() => setPending({ kind: "status", user: u, to: u.status === "active" ? "disabled" : "active" })}
+                              >
+                                {u.status === "active" ? "Disable…" : "Enable…"}
                               </Button>
-                            )}
-                          </span>
-                        )}
+                              <Button
+                                size="sm"
+                                onClick={() => {
+                                  setPassword(generatePassword());
+                                  setPending({ kind: "password_reset", user: u });
+                                }}
+                              >
+                                Reset password…
+                              </Button>
+                              {u.mfa_enabled && (
+                                <Button size="sm" onClick={() => setPending({ kind: "mfa_reset", user: u })}>
+                                  Reset two-factor…
+                                </Button>
+                              )}
+                            </>
+                          )}
+                        </span>
                       </Td>
                     </tr>
                   ))}
@@ -260,28 +307,37 @@ export default function UsersPage() {
         title={
           pending?.kind === "roles"
             ? `Roles for ${pending.user.email}`
-            : pending?.kind === "status"
-              ? `${pending.to === "disabled" ? "Disable" : "Enable"} ${pending.user.email}?`
-              : pending?.kind === "password_reset"
-                ? `Reset the password of ${pending.user.email}?`
-                : pending?.kind === "mfa_reset"
-                  ? `Reset two-factor authentication for ${pending.user.email}?`
-                  : ""
+            : pending?.kind === "subject"
+              ? `Subject of ${pending.user.email} in user tokens`
+              : pending?.kind === "status"
+                ? `${pending.to === "disabled" ? "Disable" : "Enable"} ${pending.user.email}?`
+                : pending?.kind === "password_reset"
+                  ? `Reset the password of ${pending.user.email}?`
+                  : pending?.kind === "mfa_reset"
+                    ? `Reset two-factor authentication for ${pending.user.email}?`
+                    : ""
         }
         confirmLabel={
           pending?.kind === "roles"
             ? "Save roles"
-            : pending?.kind === "password_reset" || pending?.kind === "mfa_reset"
-              ? "Reset"
-              : pending?.kind === "status" && pending.to === "disabled"
-                ? "Disable"
-                : "Enable"
+            : pending?.kind === "subject"
+              ? "Save subject"
+              : pending?.kind === "password_reset" || pending?.kind === "mfa_reset"
+                ? "Reset"
+                : pending?.kind === "status" && pending.to === "disabled"
+                  ? "Disable"
+                  : "Enable"
         }
-        variant={pending?.kind === "roles" || (pending?.kind === "status" && pending.to === "active") ? "primary" : "danger"}
+        variant={
+          pending?.kind === "roles" || pending?.kind === "subject" || (pending?.kind === "status" && pending.to === "active")
+            ? "primary"
+            : "danger"
+        }
         onConfirm={perform}
         onClose={() => setPending(null)}
       >
         {pending?.kind === "roles" && <RolePicker value={roles} onChange={setRoles} />}
+        {pending?.kind === "subject" && <TokenSubject value={subject} onChange={setSubject} />}
         {pending?.kind === "status" && pending.to === "disabled" && "The user is signed out and cannot sign in until re-enabled."}
         {pending?.kind === "password_reset" && (
           <div className="flex flex-col gap-3">

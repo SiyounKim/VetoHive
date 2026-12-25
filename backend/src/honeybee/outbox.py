@@ -75,7 +75,7 @@ _RETRY_LATER = text(
     "done = ARRAY(SELECT DISTINCT c FROM unnest(o.done || CAST(:ok AS text[])) AS c ORDER BY c), "
     "attempts = o.attempts + :bump, last_error = :error, "
     "next_attempt_at = now() + make_interval(secs => LEAST("
-    "CAST(:base AS double precision) * power(2, GREATEST(o.attempts + :bump - 1, 0)), "
+    "CAST(:base AS double precision) * power(2, LEAST(GREATEST(o.attempts + :bump - 1, 0), 30)), "
     "CAST(:cap AS double precision))) "
     "WHERE o.event_id = ANY(:ids)"
 )

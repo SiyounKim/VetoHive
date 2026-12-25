@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import random
 import time
 
 import pytest
@@ -10,6 +12,7 @@ from honeybee.detection.base import DetectionContext, RiskAssessment, Surface
 from honeybee.detection.dlp import (
     SensitiveDataDetector,
     find_sensitive,
+    find_sensitive_all,
     kr_rrn_check_digit_valid,
     luhn_valid,
     redact_text,
@@ -148,6 +151,157 @@ def test_redact_value_walks_nested_json() -> None:
     assert counts == {"credit_card": 1}
 
 
+# ---- private keys: the key, not only the line that announces it
+
+
+def pem(kind: str = "PRIVATE KEY", lines: int = 26, *, newline: str = "\n", headers: str = "") -> str:
+    """Looks like a PEM file; the key itself is random letters."""
+    rng = random.Random(lines)
+    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    body = ["".join(rng.choices(alphabet, k=64)) for _ in range(lines)] + ["q8Zk29fjQg=="]
+    return newline.join([f"-----BEGIN {kind}-----", *filter(None, [headers]), *body, f"-----END {kind}-----"])
+
+
+KEYS = {
+    "PKCS 8": pem(),
+    "PKCS 1": pem("RSA PRIVATE KEY"),
+    "OpenSSH": pem("OPENSSH PRIVATE KEY"),
+    "Windows line ends": pem(newline="\r\n"),
+    "in a string within JSON": pem(newline="\\n"),
+    "on one line": pem(newline=" "),
+    "encrypted": pem("RSA PRIVATE KEY", headers="Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-256-CBC,8F2A66\n"),
+    "PGP": pem("PGP PRIVATE KEY BLOCK", headers="Version: GnuPG v2\nComment: backup of the signing key\n"),
+    "quoted in a mail": pem(newline="\n> "),
+    "in source code": pem(newline='\\n" +\n    "'),
+}
+
+
+@pytest.mark.parametrize("key", KEYS.values(), ids=KEYS)
+def test_a_private_key_is_masked_as_a_whole(key: str) -> None:
+    redacted, counts = redact_text(f"The deploy key:\n{key}\nPlease rotate it.", {"*"})
+    assert redacted == "The deploy key:\n[REDACTED:private_key]\nPlease rotate it."
+    assert counts == {"private_key": 1}
+
+
+def test_a_private_key_that_was_cut_off_is_masked_as_far_as_it_goes() -> None:
+    key = pem().split("-----END")[0].rstrip()[:-20]
+    redacted, _ = redact_text(f"{key}\n\nThe rest of the file is missing.", {"*"})
+    assert redacted == "[REDACTED:private_key]\n\nThe rest of the file is missing."
+
+
+def test_every_private_key_in_a_text_is_masked_and_nothing_between_them() -> None:
+    text = f"first\n{pem(lines=12)}\nsecond\n{pem('EC PRIVATE KEY', lines=3)}\nthird"
+    redacted, counts = redact_text(text, {"*"})
+    assert redacted == "first\n[REDACTED:private_key]\nsecond\n[REDACTED:private_key]\nthird"
+    assert counts == {"private_key": 2}
+
+
+@pytest.mark.parametrize("before", [0, 46_500, 47_900, 47_990, 49_990, 95_990])
+def test_a_private_key_is_masked_wherever_it_stands_in_a_long_text(before: int) -> None:
+    """A long text is read in windows; a key may reach from one into the next."""
+    text = "word " * (before // 5) + pem(lines=80) + " the end " + "word " * 12_000
+    redacted, counts = redact_text(text, {"*"})
+    assert redacted == "word " * (before // 5) + "[REDACTED:private_key] the end " + "word " * 12_000
+    assert counts == {"private_key": 1}
+
+
+def test_text_about_private_keys_stays_readable() -> None:
+    """The mask covers what looks like a key, not whatever somebody puts between the two lines."""
+    prose = "a file with this line in it is a secret. Never mail it, never commit it. " * 40
+    text = f"-----BEGIN PRIVATE KEY----- {prose}-----END PRIVATE KEY----- is how it ends."
+    redacted, _ = redact_text(text, {"*"})
+    assert redacted == f"[REDACTED:private_key] {prose}-----END PRIVATE KEY----- is how it ends."
+
+
+# ---- what only the shape of the data gives away
+
+
+SECRET = "S3cr3t-value"
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["password", "db_password", "dbPassword", "DB_PASSWORD", "apiKey", "x-api-key", "client_secret",
+     "SecretAccessKey", "aws_secret_access_key", "sessionToken", "refresh_token", "passphrase"],
+)  # fmt: skip
+def test_a_field_named_like_a_secret_is_masked_and_reported(name: str) -> None:
+    value = {"service": "billing", "settings": [{name: SECRET, "user": "svc-backup"}]}
+    redacted, counts = redact_value(value, {"password_assignment"})
+    assert redacted == {
+        "service": "billing",
+        "settings": [{name: "[REDACTED:password_assignment]", "user": "svc-backup"}],
+    }
+    assert counts == {"password_assignment": 1}
+    risk = scan(value, Surface.TOOL_OUTPUT, CRM_TOOL)
+    assert (risk.level, risk.categories) == (Severity.HIGH, {"credential_exposure"})
+    assert SECRET not in repr(risk.findings)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"user": "svc", "password": "S3cr3t-value"}',
+        "{'password': 'S3cr3t-value'}",
+        "DB_PASSWORD=S3cr3t-value",
+    ],
+)
+def test_the_same_fields_written_as_text(text: str) -> None:
+    assert types(text) == ["password_assignment"]
+    assert SECRET not in redact_text(text, {"*"})[0]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        {"password_hint": "mothers-maiden-name"},
+        {"password_changed_at": "2026-01-01T00:00:00Z"},
+        {"errors": {"password": "must not be empty"}},
+        {"password": "********"},
+        {"api_key": "${API_KEY}"},
+        {"type": "object", "properties": {"password": {"type": "string"}}},
+        {"password": "string"},
+        {"forgot_password": "https://acme.example/reset"},
+        {"secret": True, "client_secret": None, "password": 12345678},
+        {"password": "[REDACTED:password_assignment]"},
+    ],
+    ids=repr,
+)
+def test_fields_that_only_speak_of_a_secret_are_left_alone(value: object) -> None:
+    for form in (value, json.dumps(value)):
+        assert redact_value(form, {"*"}) == (form, {})
+        assert not scan(form, Surface.TOOL_OUTPUT, CRM_TOOL).findings
+
+
+def test_the_names_of_fields_are_masked_like_their_values() -> None:
+    value = {VISA_TEST: {"limit": 500}, "kim@example.com": 1, "lee@example.com": 2, "note": "ok"}
+    redacted, counts = redact_value(value, {"*"})
+    assert redacted == {
+        "[REDACTED:credit_card:****1111]": {"limit": 500},
+        "[REDACTED:email_address]": 1,
+        "[REDACTED:email_address] (2)": 2,  # nothing is lost when two names look the same afterwards
+        "note": "ok",
+    }
+    assert counts == {"credit_card": 1, "email_address": 2}
+
+
+@pytest.mark.parametrize("number", [4111111111111111, 4111111111111111.0, int(AMEX_TEST)])
+def test_a_card_number_sent_as_a_number_is_masked_and_reported(number: float) -> None:
+    value = {"card": number, "expires": 1229}
+    redacted, counts = redact_value(value, {"credit_card"})
+    assert redacted == {"card": f"[REDACTED:credit_card:****{int(number) % 10_000:04}]", "expires": 1229}
+    assert counts == {"credit_card": 1}
+    risk = scan(value, Surface.TOOL_ARGS, EMAIL_TOOL)
+    assert (risk.level, risk.categories) == (Severity.CRITICAL, {"data_exfiltration"})
+    assert str(int(number)) not in repr(risk.findings)
+
+
+@pytest.mark.parametrize("number", [1801011234567, 4111111111111112, 123, -5, 0.1, 1e300, True, None])
+def test_other_numbers_are_left_alone(number: object) -> None:
+    """13 digits are a time in milliseconds here, not a resident number (which would be a string)."""
+    assert redact_value({"n": number}, {"*"}) == ({"n": number}, {})
+    assert not scan({"n": number}, Surface.TOOL_OUTPUT, CRM_TOOL).findings
+
+
 def test_evidence_never_contains_the_raw_value() -> None:
     risk = scan({"note": f"card {VISA_TEST}"}, Surface.TOOL_OUTPUT, CRM_TOOL)
     rendered = repr([f.as_dict() for f in risk.findings])
@@ -193,3 +347,22 @@ def test_worst_case_time_is_bounded(text: str) -> None:
     start = time.perf_counter()
     find_sensitive(text)
     assert time.perf_counter() - start < 1.0
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    "unit",
+    [
+        "a@b.co ",
+        "01012345678 ",
+        "password=S3cr3t-value ",
+        "-----BEGIN PRIVATE KEY----- ",
+        "-----END PRIVATE KEY-----",
+    ],
+)
+def test_a_text_full_of_matches_costs_no_more_than_its_length(unit: str) -> None:
+    """An answer may be a megabyte, and whoever writes the document decides what is in it."""
+    text = unit * (400_000 // len(unit))
+    start = time.process_time()
+    find_sensitive_all(text)
+    assert time.process_time() - start < 3.0

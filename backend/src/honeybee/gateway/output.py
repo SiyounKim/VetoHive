@@ -8,7 +8,7 @@ Order matters:
    instead of the content. Nothing is retained (we store a hash, not the output).
 3. Otherwise redact: credentials always, other data types as the policy's obligations demand.
    Sensitive data is a reason to redact, not to withhold the whole result.
-4. Truncate long result lists (``max_output_items``).
+4. Truncate long lists, wherever they are in the answer (``max_output_items``).
 """
 
 from __future__ import annotations
@@ -18,14 +18,13 @@ from typing import Any
 
 from honeybee.canonical import sha256_canonical
 from honeybee.detection.base import DetectionContext, RiskAssessment
-from honeybee.detection.dlp import DATA_TYPES, redact_value
+from honeybee.detection.dlp import CREDENTIAL_TYPES, redact_value
 from honeybee.detection.engine import DetectionEngine
 from honeybee.jsonutil import jsonable
 from honeybee.policy.engine import ObligationSet
 
-ALWAYS_REDACT = frozenset(t.name for t in DATA_TYPES if t.kind == "credential")
+ALWAYS_REDACT = CREDENTIAL_TYPES
 DATA_CATEGORIES = frozenset({"sensitive_data_exposure", "credential_exposure"})
-_LIST_KEYS = ("items", "results", "data", "records", "rows")
 
 
 @dataclass(slots=True)
@@ -39,14 +38,19 @@ class ProcessedOutput:
 
 
 def _truncate(value: Any, limit: int) -> tuple[Any, bool]:
-    if isinstance(value, list) and len(value) > limit:
-        return value[:limit], True
-    if isinstance(value, dict):
-        for key in _LIST_KEYS:
-            inner = value.get(key)
-            if isinstance(inner, list) and len(inner) > limit:
-                return {**value, key: inner[:limit]}, True
-    return value, False
+    """No list longer than ``limit``. Services call their lists what they like, and nest them."""
+    truncated = False
+
+    def walk(v: Any) -> Any:
+        nonlocal truncated
+        if isinstance(v, list):
+            truncated = truncated or len(v) > limit
+            return [walk(x) for x in v[:limit]]
+        if isinstance(v, dict):
+            return {k: walk(x) for k, x in v.items()}
+        return v
+
+    return walk(value), truncated
 
 
 async def scan_output(
@@ -76,8 +80,8 @@ def process_output(
     if threshold is not None and attack.findings and attack.level >= threshold:
         placeholder = {
             "quarantined": True,
-            "reason": "Tool output withheld by Honeybee: it contains content that looks like an attack "
-            "or highly sensitive data. A security reviewer can investigate this tool call.",
+            "reason": "Tool output withheld by Honeybee: it contains content that looks like an attack. "
+            "A security reviewer can investigate this tool call.",
             "categories": sorted(risk.categories),
         }
         return ProcessedOutput(placeholder, digest, risk, quarantined=True)

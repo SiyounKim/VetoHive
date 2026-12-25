@@ -224,13 +224,20 @@ async def test_cancelled_approval_cannot_be_used(
     assert recorder.calls == []
 
 
+@pytest.mark.parametrize("subject", ["mgr-1", "MGR-1", "Approver@{slug}.Example"])
 async def test_separation_of_duties_blocks_self_approval(
-    client: httpx.AsyncClient, admin: Session, services: Services, tenant: TenantInfo, clock: FixedClock
+    client: httpx.AsyncClient,
+    admin: Session,
+    services: Services,
+    tenant: TenantInfo,
+    clock: FixedClock,
+    subject: str,
 ) -> None:
-    """The person on whose behalf the agent acts cannot approve their own request."""
+    """The person on whose behalf the agent acts cannot approve their own request, however the token
+    writes their name: by the subject on their account or their address, in capitals or not."""
     email = f"approver@{tenant.slug}.example"
     approver = await new_user(admin, services, tenant, email, ["approver"], external_subject="mgr-1")
-    agent, token = await _setup(admin, clock, subject="mgr-1")
+    agent, token = await _setup(admin, clock, subject=subject.format(slug=tenant.slug))
     approval_id = (await _request(client, agent, token)).json()["approval"]["id"]
     try:
         r = await approver.post(f"/v1/admin/approvals/{approval_id}/decision", {"approve": True})

@@ -14,7 +14,8 @@ from collections.abc import Sequence
 from typing import Any
 from urllib.parse import urlsplit
 
-from honeybee.detection.base import DetectionContext, Finding, Surface, snippet
+from honeybee.detection.base import DetectionContext, Finding, Surface
+from honeybee.detection.excerpts import snippet
 from honeybee.detection.normalize import iter_strings
 from honeybee.domain import TAINT_LABELS, Severity, SideEffect
 
@@ -156,12 +157,16 @@ class ToolCallRiskDetector:
                     {"path": path, "excerpt": snippet(text, m.start(), m.end())},
                 )
             privileged_key = tool.category == "identity" or key in _PRIV_KEYS
-            if privileged_key and key in (*_PRIV_KEYS, "value", "name") and _PRIV_VALUES.search(text):
+            if (
+                privileged_key
+                and key in (*_PRIV_KEYS, "value", "name")
+                and (m := _PRIV_VALUES.search(text)) is not None
+            ):
                 add(
                     "privilege_escalation",
                     Severity.HIGH,
                     "Privileged role or scope requested",
-                    {"path": path, "value": text[:64]},
+                    {"path": path, "excerpt": snippet(text, m.start(), m.end())},
                 )
 
         if isinstance(value, dict):

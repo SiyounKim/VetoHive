@@ -145,13 +145,3 @@ class RiskAssessment:
 def bump(severity: Severity, levels: int = 1) -> Severity:
     order = list(Severity)
     return order[max(0, min(len(order) - 1, severity.rank + levels))]
-
-
-def snippet(text: str, start: int, end: int, *, radius: int = 40, mask: bool = False) -> str:
-    """Evidence excerpt around a match. Masked when the match itself is sensitive."""
-    lo, hi = max(0, start - radius), min(len(text), end + radius)
-    middle = text[start:end]
-    if mask:
-        middle = middle[:2] + "…" + middle[-2:] if len(middle) > 6 else "…"
-    excerpt = (text[lo:start] + "⟦" + middle + "⟧" + text[end:hi]).replace("\n", " ")
-    return ("…" if lo > 0 else "") + excerpt + ("…" if hi < len(text) else "")

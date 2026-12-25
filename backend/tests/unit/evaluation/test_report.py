@@ -332,6 +332,12 @@ def _configurations_run() -> dict[str, Any]:
         "duration_seconds": 60.0,
         "results": summary,
         "reviewers": reviewers.study(needs, count=300),
+        "gateway_overhead_ms": {
+            a.key: actions.summarize_overhead(
+                [("executed", 20.0 + i), ("executed", 40.0 + i), ("denied", 9.0)]
+            )
+            for i, a in enumerate(archs)
+        },
     }
 
 
@@ -357,6 +363,10 @@ def test_the_configurations_section_tells_people_from_the_system() -> None:
     assert "| first benchmark (M9) | 13 | 3 |" in text
     assert f"| first benchmark (M9) | {m9} | attack | `refund` | succeeded | held | 3 |" in text
     assert "disagreed in 0" in text and "statuses: none." in text
+    own = next(
+        line for line in text[text.index("### The gateway's own time") :].splitlines() if balanced in line
+    )
+    assert own.split(" | ")[4] == "2" and own.endswith(" | 9.0 | 9.0 | 9.0 | 1 |")  # carried out, refused
 
 
 def test_what_the_policy_decides_is_shown_by_group() -> None:

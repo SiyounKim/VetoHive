@@ -100,10 +100,11 @@ tenant's own context ([`event_outbox`](#event_outbox), [`tool_calls`](#tool_call
 | Honeytoken values | HMAC-SHA256 under `HONEYBEE_HONEYTOKEN_HMAC_KEY`, plus a six-character hint; the value is shown once |
 | Dashboard session, CSRF and sign-in challenge tokens | SHA-256 |
 | User passwords | Argon2id |
-| Tool-call arguments | A redacted copy, with every data type the DLP detectors recognise masked (credentials, card numbers, national ids, e-mail addresses, phone numbers, IBANs), and the SHA-256 of the canonical original. Personal data the detectors do not recognise, such as names, stays readable |
+| Tool-call arguments | A redacted copy, with every data type the DLP detectors recognise masked (credentials, card numbers, national ids, e-mail addresses, phone numbers, IBANs), in the names of fields as well, and the SHA-256 of the canonical original. Personal data the detectors do not recognise, such as names, stays readable |
+| What approvers are shown | A second copy of the arguments, and the agent's justification, with the same types masked except e-mail addresses and phone numbers: whoever decides has to see where a message goes and leads. The trusted record, with all of them masked. They last as long as the approval (`decisions_days`) |
 | Tool outputs | SHA-256 only. The output goes to the agent and is not kept |
 | LLM prompts and completions | SHA-256 only (prompt after redaction, completion before) |
-| Event evidence and audit details | Masked snippets and identifiers |
+| Event evidence and audit details | Snippets with secrets masked, and identifiers. Addresses in the evidence stay readable: they show where data was to go |
 | Audit entries | HMAC chain under `HONEYBEE_AUDIT_HMAC_KEY`, held outside the database (ADR-0005) |
 
 The keys never enter the database. Whoever holds both a database dump and the keys can read the
@@ -180,7 +181,7 @@ runs. Each run handles one tenant at a time, in one transaction per tenant, and 
 
 | Window | Deletes | Default | Min | Max |
 |---|---|---|---|---|
-| `decisions_days` | Tool calls; approvals, never a pending one that has not expired; agent sessions not seen since, if they hold no labels, no classification above `public` and no denials; of the others, the names of whose data they read (`resources`) | 400 | 30 | 3650 |
+| `decisions_days` | Tool calls, except those whose outcome is still open: that record is what keeps the operation from being repeated; approvals, never a pending one that has not expired; agent sessions not seen since, if they hold no labels, no classification above `public` and no denials; of the others, the names of whose data they read (`resources`) | 400 | 30 | 3650 |
 | `events_days` | Security events, except those of an incident that is kept | 400 | 30 | 3650 |
 | `incidents_days` | Resolved and closed incidents, counted from when they were resolved, with their timeline and response actions | 730 | 90 | 3650 |
 | `llm_requests_days` | LLM proxy request records | 90 | 7 | 3650 |
@@ -274,7 +275,7 @@ Dashboard users: the tenant's security team, not the end users agents act for.
 | `password_expires_at` | timestamptz | yes | When a temporary password stops working; null for the user's own, and for the passwords from before migration 0011 |
 | `roles` | text[] | no | Dashboard roles ([api.md](api.md#role-permissions)) |
 | `status` | varchar(16) | no |  |
-| `external_subject` | varchar(256) | yes | The person's subject in delegation tokens, used to refuse self-approval |
+| `external_subject` | varchar(256) | yes | The person's subject in delegation tokens, used to refuse self-approval (capitals do not matter) |
 | `failed_login_count` | integer | no | Consecutive failures; the account locks at `login_max_failures` |
 | `locked_until` | timestamptz | yes | Lockout expiry |
 | `last_login_at` | timestamptz | yes |  |
@@ -549,15 +550,15 @@ Human approvals, bound to one operation hash, single use, with expiry.
 | `session_id` | uuid | yes |  |
 | `operation_hash` | varchar(64) | no | Must match the retried call exactly |
 | `tool_name` | varchar(128) | no |  |
-| `args_redacted` | jsonb | no |  |
+| `args_redacted` | jsonb | no | Arguments as the approvers see them: secrets masked, e-mail addresses and phone numbers readable |
 | `resource` | varchar(512) | yes |  |
 | `user_subject` | varchar(256) | yes |  |
 | `reasons` | jsonb | no | Why approval is required |
 | `risk` | jsonb | no | Risk summary and manipulation signals shown to the approver |
-| `facts` | jsonb | no | What the trusted record said, as shown to the approvers |
+| `facts` | jsonb | no | What the trusted record said, as shown to the approvers: every recognised data type masked |
 | `facts_sha256` | varchar(64) | yes | Digest of that record: the approval is void once the record says something else |
 | `approvers_required` | smallint | no | How many different people have to approve, 1 to 5 |
-| `justification` | text | yes | Written by the agent: untrusted, shown framed as such |
+| `justification` | text | yes | Written by the agent: untrusted, shown framed as such; secrets masked |
 | `status` | varchar(16) | no | `pending`, `approved`, `denied`, `expired`, `consumed`, `cancelled` |
 | `requested_at` | timestamptz | no |  |
 | `expires_at` | timestamptz | no | Unanswered approvals expire |
@@ -646,7 +647,7 @@ Detection findings and security-relevant decisions. Evidence is masked before st
 | `event_uid` | uuid | no | unique; Stable id for export and deduplication |
 | `tenant_id` | uuid | no | → `tenants.id` |
 | `occurred_at` | timestamptz | no |  |
-| `event_type` | varchar(32) | no | `detection`, `policy_decision`, `authentication`, `rate_limit`, `token_budget`, `detector_error`, `connector` or `response_action` |
+| `event_type` | varchar(32) | no | `detection`, `policy_decision`, `authentication`, `rate_limit`, `token_budget`, `detector_error`, `connector`, `memory_provenance` or `response_action` |
 | `category` | varchar(48) | no | Taxonomy category ([threat-mappings.md](threat-mappings.md)) |
 | `severity` | varchar(16) | no |  |
 | `confidence` | float | yes |  |
@@ -657,7 +658,7 @@ Detection findings and security-relevant decisions. Evidence is masked before st
 | `tool_call_id` | uuid | yes |  |
 | `user_subject` | varchar(256) | yes |  |
 | `detector` | varchar(64) | yes |  |
-| `evidence` | jsonb | no | Masked snippets and context; never raw secrets |
+| `evidence` | jsonb | no | Snippets with secrets masked, and context |
 | `recommended_action` | varchar(32) | yes |  |
 | `action_taken` | varchar(32) | yes |  |
 | `atlas_techniques` | text[] | no | MITRE ATLAS 2026.11 technique ids for the category ([threat-mappings.md](threat-mappings.md#detection-categories)) |

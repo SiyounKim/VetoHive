@@ -31,15 +31,18 @@ from honeybee.db.models import (
     UserSession,
 )
 from honeybee.db.session import Database
+from honeybee.gateway.connectors import ConnectorError
 from honeybee.retention import ClockSkewError, prune_tenant, tenant_ids
 from honeybee.services import Services
 from tests.conftest import TEST_DB_URL
 from tests.integration.conftest import (
     ADMIN_PASSWORD,
     AgentInfo,
+    Recorder,
     Session,
     TenantInfo,
     call,
+    codes,
     create_agent,
     delegation_secret,
     login,
@@ -293,6 +296,48 @@ async def test_pruning_deletes_what_is_past_each_window_and_keeps_the_rest(
     again = await prune_tenant(owner_database, services.audit, tenant.id, now=now)
     assert again.total == 0
     assert len((await fresh.ok("get", "/v1/admin/audit?action=retention.pruned"))["entries"]) == 1
+
+
+async def test_a_call_without_a_known_outcome_is_kept_until_somebody_settles_it(
+    client: httpx.AsyncClient,
+    admin: Session,
+    services: Services,
+    owner_database: Database,
+    tenant: TenantInfo,
+    clock: FixedClock,
+    recorder: Recorder,
+) -> None:
+    """Its record is what stops the same payment from being made again, however old it is."""
+    await standard_setup(admin)
+    secret = await delegation_secret(admin)
+
+    async def refund(agent: AgentInfo) -> httpx.Response:
+        user = user_token(secret, agent, clock, ["finance_manager"])
+        args = {"payment_id": "p-1", "amount": 40}
+        return await call(client, agent, "payments.refund", args, user_context=user)
+
+    async def no_answer(ctx: Any) -> None:
+        raise ConnectorError("upstream_timeout", sent=True)
+
+    recorder.probe = no_answer
+    lost = (await refund(await create_agent(admin, ["finance"]))).json()
+    assert lost["status"] == "unknown", lost
+    recorder.probe = None
+
+    fresh = await _present(services, tenant, clock)
+    await fresh.ok("put", "/v1/admin/retention", SHORTEST)
+    report = await prune_tenant(owner_database, services.audit, tenant.id, now=clock.now())
+    assert report.deleted["tool_calls"] == 0
+    successor = await create_agent(fresh, ["finance"])
+    again = await refund(successor)
+    assert (again.status_code, codes(again)) == (409, ["operation_in_doubt"]), again.text
+    assert recorder.calls == []
+
+    finding = {"outcome": "not_executed", "note": "The provider's ledger shows no refund of p-1."}
+    await fresh.ok("post", f"/v1/admin/tool-calls/{lost['tool_call_id']}/reconcile", finding)
+    settled = await prune_tenant(owner_database, services.audit, tenant.id, now=clock.now())
+    assert settled.deleted["tool_calls"] == 1
+    assert (await refund(successor)).json()["status"] == "executed"
 
 
 async def test_a_dry_run_counts_and_deletes_nothing(

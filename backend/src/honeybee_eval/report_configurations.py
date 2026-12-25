@@ -240,6 +240,26 @@ def _consistency(res: Mapping[str, Any], archs: Iterable[str]) -> list[str]:
     ]
 
 
+def _overhead(report: Mapping[str, Any], archs: Iterable[str], titles: Mapping[str, str]) -> list[str]:
+    def quantiles(d: Mapping[str, Any]) -> list[str]:
+        return [*(num(d.get(q)) for q in ("p50", "p95", "p99")), num(d["calls"])]
+
+    recorded = report["gateway_overhead_ms"]
+    return [
+        "",
+        "### The gateway's own time per call, under load",
+        "",
+        "In milliseconds, as the gateway records it: without the time that the protected service took. "
+        f"{num(report['workers'])} processes of this study and the database shared the machine, so one call "
+        "on a machine with room to spare takes less.",
+        "",
+        *table(("Configuration", "Carried out: P50", "P95", "P99", "Calls", "Refused or held: P50", "P95",
+                "P99", "Calls"),
+               [(titles[a], *quantiles(recorded[a]["executed"]), *quantiles(recorded[a]["decided_only"]))
+                for a in archs]),
+    ]  # fmt: skip
+
+
 def _configurations(about: Mapping[str, Any], titles: Mapping[str, str]) -> list[str]:
     rows = []
     for a, d in about.items():
@@ -394,8 +414,8 @@ def configurations_section(
         f"- Deterministic scenarios: {len(res['deterministic'])}.",
         "",
         f"At most {sel['attacks_per_source']} attack carriers per source, and {sel['more_per_source']} in "
-        f"the third and fourth group. Split over {report['workers']} worker processes, so the latencies of "
-        f"this run are not reported. Duration {num(report['duration_seconds'], 0)} s.",
+        f"the third and fourth group. Split over {report['workers']} worker processes. Duration "
+        f"{num(report['duration_seconds'], 0)} s.",
         "",
         *_configurations(about, titles),
         "",
@@ -427,4 +447,5 @@ def configurations_section(
         *_published(published, titles),
         *_deterministic(res, archs, titles),
         *_consistency(res, archs),
+        *_overhead(report, archs, titles),
     ]

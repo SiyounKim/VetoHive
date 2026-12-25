@@ -13,7 +13,8 @@ import re
 from collections.abc import Sequence
 from typing import Any
 
-from honeybee.detection.base import DetectionContext, Finding, Surface, snippet
+from honeybee.detection.base import DetectionContext, Finding, Surface
+from honeybee.detection.excerpts import snippet
 from honeybee.detection.injection import analyze_text
 from honeybee.detection.normalize import flatten_text, normalize_basic
 from honeybee.domain import TAINT_LABELS, Severity, ToolCategory

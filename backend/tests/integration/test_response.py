@@ -81,6 +81,24 @@ async def test_high_events_open_one_incident_per_agent(client: httpx.AsyncClient
     assert incidents[0]["status"] == "open"
 
 
+async def test_an_incident_is_not_reopened_beside_an_open_one_for_the_same_agent(
+    client: httpx.AsyncClient, admin: Session
+) -> None:
+    """One open incident per agent: what belongs together is not split between two of them."""
+    await standard_setup(admin)
+    agent = await create_agent(admin, ["support"])
+    await read_poisoned(client, agent)
+    [first] = (await admin.ok("get", "/v1/admin/incidents"))["incidents"]
+    await admin.ok("patch", f"/v1/admin/incidents/{first['id']}", {"status": "resolved"})
+    await admin.ok("patch", f"/v1/admin/incidents/{first['id']}", {"status": "investigating"})  # reopened
+    await admin.ok("patch", f"/v1/admin/incidents/{first['id']}", {"status": "resolved"})
+    await read_poisoned(client, agent)
+    r = await admin.patch(f"/v1/admin/incidents/{first['id']}", {"status": "investigating"})
+    assert (r.status_code, r.json()["error"]["code"]) == (409, "another_incident_open"), r.text
+    incidents = (await admin.ok("get", "/v1/admin/incidents"))["incidents"]
+    assert [(i["number"], i["status"]) for i in incidents] == [(2, "open"), (1, "resolved")]
+
+
 async def test_suspension_is_proposed_and_executed_only_by_a_human(
     client: httpx.AsyncClient, admin: Session, services: Services, tenant: TenantInfo, clock: FixedClock
 ) -> None:

@@ -311,12 +311,20 @@ def test_token_lifetime_is_checked_against_the_callers_clock() -> None:
     assert exc.value.code == "token_issued_in_future"
 
 
-def test_token_with_non_numeric_time_claims_is_rejected() -> None:
-    bad = jwt.encode(
-        {"sub": "u", "roles": [], "agt": str(AGENT), "aud": "honeybee", "iat": "yesterday", "exp": "never"},
-        SECRET,
-        algorithm="HS256",
-    )
+@pytest.mark.parametrize(
+    "times",
+    [
+        {"iat": "yesterday", "exp": "never"},
+        # Every comparison with NaN is false, so no limit would hold for such a token.
+        {"iat": 2_000_000_000, "exp": float("nan")},
+        {"iat": float("nan"), "exp": 2_000_000_300},
+        {"iat": 2_000_000_000, "exp": 2_000_000_300, "nbf": float("nan")},
+        {"iat": float("-inf"), "exp": float("-inf")},
+    ],
+)
+def test_token_with_time_claims_that_are_no_times_is_rejected(times: dict[str, Any]) -> None:
+    claims = {"sub": "u", "roles": [], "agt": str(AGENT), "aud": "honeybee", **times}
+    bad = jwt.encode(claims, SECRET, algorithm="HS256")
     with pytest.raises(DelegationError) as exc:
-        verify_user_context_token(bad, secret=SECRET, agent_id=AGENT)
+        verify_user_context_token(bad, secret=SECRET, agent_id=AGENT, now=2_000_000_100)
     assert exc.value.code == "token_invalid"

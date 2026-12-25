@@ -249,6 +249,13 @@ async def get_approval(
     return _approval_detail(a, slugs.get(a.agent_id), now, decided.get(a.id, ()), earlier.get(a.id))
 
 
+def _acts_for(subject: str | None, p: UserPrincipal) -> bool:
+    """Whether ``subject``, the user an agent acts for, is ``p``: by the subject on their account or by
+    their address. Capitals do not matter, as identity systems write the same address with and without."""
+    names = {name.strip().casefold() for name in (p.external_subject, p.email) if name}
+    return subject is not None and subject.strip().casefold() in names
+
+
 class DecisionBody(_In):
     approve: bool
     note: str = Field(default="", max_length=2000)
@@ -287,8 +294,7 @@ async def decide_approval(
                 "approval, cancel the request.",
             )
         settings = (await services.policies.active(tx, p.tenant_id)).document.settings
-        self_approval = bool(a.user_subject) and a.user_subject in {p.external_subject, p.email}
-        if self_approval and not settings.allow_self_approval:
+        if _acts_for(a.user_subject, p) and not settings.allow_self_approval:
             # Recorded (and committed) before refusing: attempted self-approval is auditable.
             await _audit(services, tx, p, "approval.self_approval_refused", target_type="approval",
                          target_id=str(a.id), outcome="denied", details={"tool": a.tool_name})  # fmt: skip

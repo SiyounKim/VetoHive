@@ -6,9 +6,13 @@ import json
 
 import httpx
 import pytest
+from sqlalchemy import update
 
+from honeybee.db.models import Tool
+from honeybee.services import Services
 from tests.integration.conftest import (
     Session,
+    TenantInfo,
     tool_def,
 )
 
@@ -32,6 +36,27 @@ async def test_tool_registry_validation(admin: Session) -> None:
     assert (await admin.post("/v1/admin/tools", host_placeholder)).status_code == 422
     await admin.ok("post", "/v1/admin/tools", tool_def("x.ok"))
     assert (await admin.post("/v1/admin/tools", tool_def("x.ok"))).status_code == 409
+
+
+async def test_a_tool_that_newer_rules_would_refuse_can_be_switched_off_and_corrected(
+    admin: Session, services: Services, tenant: TenantInfo
+) -> None:
+    """A tool registered before a rule existed must not have to be corrected before it can be stopped."""
+    connector = {"type": "http", "method": "DELETE", "url": "https://api.partner.example/v1/records"}
+    schema = {"type": "object", "properties": {"id": {"type": "string"}}, "additionalProperties": False}
+    tool = tool_def("x.old", input_schema=schema, side_effect="write",
+                    connector=connector | {"query": ["id"]})  # fmt: skip
+    await admin.ok("post", "/v1/admin/tools", tool)
+    async with services.db.tenant_tx(tenant.id) as tx:  # as an earlier version accepted it
+        await tx.execute(update(Tool).where(Tool.name == "x.old").values(connector=connector))
+
+    view = await admin.ok("patch", "/v1/admin/tools/x.old", {"enabled": False})
+    assert view["enabled"] is False
+    for change in ({"enabled": True}, {"description": "Erase a record."}, {"enabled": False, "egress": True}):
+        r = await admin.patch("/v1/admin/tools/x.old", change)
+        assert (r.status_code, r.json()["error"]["code"]) == (422, "invalid_tool_definition")
+    fixed = {"connector": connector | {"query": ["id"]}, "enabled": True}
+    assert (await admin.ok("patch", "/v1/admin/tools/x.old", fixed))["enabled"] is True
 
 
 async def test_poisoned_tool_description_is_registered_disabled(

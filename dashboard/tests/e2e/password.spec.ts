@@ -16,6 +16,7 @@ test("a new user replaces the password they were given, and an administrator res
   const form = page.locator("form").filter({ has: page.getByRole("button", { name: "Add user" }) });
   await form.getByLabel("Email").fill(email);
   await form.getByLabel("Display name").fill("Password end-to-end test user");
+  await form.getByLabel("Subject in user tokens").fill("emp-4711");
   await form.getByRole("button", { name: "Generate a password" }).click();
   const temporary = await form.getByLabel("Temporary password").inputValue();
   expect(temporary).toMatch(/^([a-z2-9]{5}-){3}[a-z2-9]{5}$/);
@@ -24,7 +25,16 @@ test("a new user replaces the password they were given, and an administrator res
   await expect(form.getByLabel("Temporary password")).toHaveValue("");
   const row = page.getByRole("row", { name: new RegExp(email.replace(/[.+]/g, "\\$&")) });
   await expect(row).toContainText("Temporary password expires in 7 days");
+  await expect(row).toContainText("In user tokens: emp-4711");
   await expectAccessible(page, "users");
+  await row.getByRole("button", { name: "Subject…" }).click();
+  const subject = page.getByRole("dialog", { name: `Subject of ${email} in user tokens` });
+  await subject.getByLabel("Subject in user tokens").fill("emp-4712");
+  await subject.getByRole("button", { name: "Save subject" }).click();
+  await expect(row).toContainText("In user tokens: emp-4712");
+  // Administrators approve things too, so they can enter their own subject, but not disable themselves.
+  const mine = page.getByRole("row", { name: new RegExp(env.email.replace(/[.+]/g, "\\$&")) });
+  await expect(mine.getByRole("button")).toHaveText(["Subject…"]);
   const { users } = (await (await page.request.get("/v1/admin/users")).json()) as { users: { id: string; email: string }[] };
   const id = users.find((u) => u.email === email)!.id;
 

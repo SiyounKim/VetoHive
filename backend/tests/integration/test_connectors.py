@@ -24,6 +24,7 @@ from tests.integration.conftest import (
     ADMIN_PASSWORD,
     Session,
     call,
+    codes,
     create_agent,
     login,
     publish_policy,
@@ -144,6 +145,33 @@ async def test_gateway_injects_credentials_the_agent_never_sees(
     assert "partner-api-token-123" not in json.dumps(tools)
 
 
+async def test_nobody_is_asked_to_approve_a_call_that_would_leave_without_an_argument(
+    http_client: httpx.AsyncClient, http_admin: Session, upstream: list[httpx.Request]
+) -> None:
+    """What a person approves is what the resource gets: the call is refused, not sent without its limit."""
+    records = {"type": "http", "method": "DELETE", "url": "https://api.partner.example/v1/records"}
+    schema = {
+        "type": "object",
+        "properties": {"ids": {"type": ["string", "array"]}},
+        "required": ["ids"],
+        "additionalProperties": False,
+    }
+    erase = tool_def("orders.erase", input_schema=schema, side_effect="irreversible", connector=records)
+    r = await http_admin.post("/v1/admin/tools", erase)
+    assert (r.status_code, r.json()["error"]["code"]) == (422, "invalid_tool_definition")
+    assert "'ids' would not be sent" in r.json()["error"]["message"]
+
+    await http_admin.ok("post", "/v1/admin/tools", erase | {"connector": records | {"query": ["ids"]}})
+    await publish_policy(http_admin, {"agent_roles": {"ops": {"capabilities": [{"tools": ["orders.*"]}]}}})
+    agent = await create_agent(http_admin, ["ops"])
+    r = await call(http_client, agent, "orders.erase", {"ids": ["r-1", "r-2"]})
+    assert (r.status_code, codes(r)) == (403, ["invalid_arguments"]), r.text
+    assert (await http_admin.ok("get", "/v1/admin/approvals"))["approvals"] == []
+    r = await call(http_client, agent, "orders.erase", {"ids": "r-1"})
+    assert r.status_code == 202, r.text  # irreversible: a person decides
+    assert upstream == []
+
+
 async def test_the_receipt_is_signed_for_the_request_exactly_as_sent(
     http_client: httpx.AsyncClient, http_admin: Session, upstream: list[httpx.Request]
 ) -> None:
@@ -236,14 +264,14 @@ async def test_ssrf_destinations_are_refused(
 async def test_oversized_and_failing_upstreams_fail_safely(
     http_client: httpx.AsyncClient, http_admin: Session
 ) -> None:
-    await _setup(http_admin, "https://api.partner.example/big", name="orders.big")
+    await _setup(http_admin, "https://api.partner.example/{order_id}", name="orders.big")
     agent = await create_agent(http_admin, ["ops"])
-    r = await call(http_client, agent, "orders.big", {"order_id": "1"})
+    r = await call(http_client, agent, "orders.big", {"order_id": "big"})
     # The resource answered 200, so the call ran; its oversized answer is withheld, never parsed.
     assert r.status_code == 200, r.text
     assert r.json()["status"] == "executed" and "result" not in r.json()
     assert r.json()["error"]["code"] == "upstream_response_too_large"
-    await _setup(http_admin, "https://api.partner.example/fail", name="orders.fail")
-    r = await call(http_client, agent, "orders.fail", {"order_id": "1"})
+    await _setup(http_admin, "https://api.partner.example/{order_id}", name="orders.fail")
+    r = await call(http_client, agent, "orders.fail", {"order_id": "fail"})
     assert r.status_code == 502
     assert r.json()["error"]["code"] == "upstream_error"

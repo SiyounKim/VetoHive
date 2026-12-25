@@ -90,7 +90,7 @@ As CI runs them, where a missing database is an error:
 HONEYBEE_REQUIRE_DB_TESTS=1 HONEYBEE_BACKGROUND_TASKS_ENABLED=false uv run pytest -q -p no:cacheprovider
 ```
 
-Do the regression tests notice when a safeguard is missing? `tests/without_safeguards.py` removes one at a time, in memory, and expects the tests that belong to it to fail. CI runs it as well. It takes about two minutes:
+Do the regression tests notice when a safeguard is missing? `tests/without_safeguards.py` removes one at a time, in memory, and expects the tests that belong to it to fail. CI runs it as well. It takes two to three minutes:
 
 ```bash
 uv run python -m tests.without_safeguards

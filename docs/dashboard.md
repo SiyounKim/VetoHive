@@ -22,7 +22,7 @@ permission on every request, so a hand-crafted request gets the same answer as a
 | | Audit log | The hash-chained audit trail, with on-demand chain verification | `audit:read` |
 | Analyze | Usage and cost | Tool calls and LLM tokens per UTC day, estimated LLM cost by agent and by model | `metrics:read` |
 | | Detection | Findings by source (detectors and deterministic controls), why tool calls were denied, LLM proxy outcomes, and the share of analyst-labelled findings that were confirmed, with a 95% Wilson interval | `metrics:read` |
-| Administer | Users | Create users with a temporary password, change roles, disable or enable accounts, reset a forgotten password, see who has a second factor and reset a lost one | `users:manage` |
+| Administer | Users | Create users with a temporary password, change roles, enter the name that user tokens have for a person (so that nobody approves their own request), disable or enable accounts, reset a forgotten password, see who has a second factor and reset a lost one | `users:manage` |
 | | Tenant | Organization details, the tenant-wide kill switch, the two-factor requirement, and how long each kind of record is kept (retention windows) | `metrics:read`, `tenant:kill_switch`, `tenant:manage`; `audit:read` to see the retention windows |
 | | Account security | Change the user's own password; turn their second factor on (QR code or key, then the password and a code) or off | any signed-in user |
 

@@ -13,7 +13,9 @@ that it links to the checkpoint, so entries deleted in any other way are still d
 What a run deletes, oldest first and at most ``limit`` rows of each kind:
 
 * ``sign_ins``: dashboard sign-in sessions that expired or were revoked that long ago;
-* ``decisions``: approvals (never a pending one that has not expired), tool calls, and agent
+* ``decisions``: approvals (never a pending one that has not expired), tool calls (never one whose
+  outcome is still open: its record is what stops the operation from being repeated, so it stays
+  until somebody settles it: ``honeybee.gateway.outcomes``), and agent
   sessions not seen since. A session is deleted only if it holds no security state: no
   information-flow labels, classification above public, or denials. Those stay as long as the
   agent does, so a conversation resumed after a long pause keeps its labels (ADR-0006). Only the
@@ -53,6 +55,7 @@ from honeybee.db.models import (
     UserSession,
 )
 from honeybee.db.session import Database
+from honeybee.gateway.duplicates import OPEN
 from honeybee.policy.facts import UNLISTED
 
 CLOSED_INCIDENT_STATUSES = ("resolved", "closed")
@@ -246,8 +249,9 @@ async def prune_tenant(
         report.deleted["approvals"] = await p.rows(
             Approval, and_(Approval.requested_at < cut["decisions"], decided), Approval.requested_at
         )
+        settled = ToolCall.status.not_in(OPEN)
         report.deleted["tool_calls"] = await p.rows(
-            ToolCall, ToolCall.created_at < cut["decisions"], ToolCall.created_at
+            ToolCall, and_(ToolCall.created_at < cut["decisions"], settled), ToolCall.created_at
         )
         stateless = and_(
             func.cardinality(AgentSession.labels) == 0,

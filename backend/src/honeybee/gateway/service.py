@@ -49,7 +49,7 @@ from honeybee.canonical import CanonicalizationError, arguments_sha256, canonica
 from honeybee.db.models import Agent, AgentSession, Approval, Tenant, Tool, ToolCall
 from honeybee.db.session import DatabaseUnavailableError
 from honeybee.detection.base import DetectionContext, RiskAssessment, Surface
-from honeybee.detection.dlp import redact_value
+from honeybee.detection.dlp import SECRET_TYPES, redact_text, redact_value
 from honeybee.detection.memory import manipulation_signals
 from honeybee.detection.taxonomy import DECEPTION_CATEGORIES
 from honeybee.domain import (
@@ -73,7 +73,13 @@ from honeybee.events import (
     store,
 )
 from honeybee.gateway import duplicates, idempotency, provenance, trusted
-from honeybee.gateway.connectors import Answer, ConnectorError, ExecutionContext, unusable_in_url
+from honeybee.gateway.connectors import (
+    Answer,
+    ConnectorError,
+    ExecutionContext,
+    unsendable_arguments,
+    unusable_in_url,
+)
 from honeybee.gateway.credentials import secret_resolver
 from honeybee.gateway.idempotency import BoundCall
 from honeybee.gateway.links import contact_points
@@ -267,13 +273,16 @@ def tool_facts(tool: Tool) -> ToolFacts:
 
 def argument_errors(tool: Tool, args: dict[str, Any]) -> list[str]:
     """What is wrong with a call's arguments, without their values: by the tool's schema, and for the
-    addresses they go into. A call with such arguments is denied, so it uses up no approval."""
+    request they go into, which has to carry all of them. A call with such arguments is denied, so it uses
+    up no approval, and nobody approves a call that would leave without one of its arguments."""
     errors = validate_arguments(tool.input_schema, args)
-    if errors:
-        return errors
-    urls = (str(config.get("url", "")) for config in (tool.connector or {}, tool.facts or {}))
-    unusable = {name for url in urls for name in unusable_in_url(url, args)}
-    return [f"$.{name}: cannot be used in a URL" for name in sorted(unusable)]
+    if not errors:
+        asked = str((tool.facts or {}).get("url", ""))
+        problems = dict.fromkeys(unusable_in_url(asked, args), "cannot be used in a URL")
+        if tool.execution_mode == ExecutionMode.EXECUTE.value:  # otherwise the agent's runtime performs it
+            problems |= unsendable_arguments(tool.connector or {}, args)
+        errors = [f"$.{name}: {problem}" for name, problem in sorted(problems.items())]
+    return [redact_text(error, SECRET_TYPES)[0] for error in errors]  # names can be anything, too
 
 
 def policy_input(
@@ -1107,7 +1116,9 @@ class GatewayService:
         ttl_seconds: int,
         now: datetime,
     ) -> Approval:
-        args_redacted, _ = redact_value(args, {"*"})
+        # Whoever decides has to see where a message goes and leads, so contact data stays readable
+        # here. The call's own record, which more people read, keeps none.
+        args_redacted, _ = redact_value(args, SECRET_TYPES)
         # The justification is written by the (possibly manipulated) agent and shown to a human:
         # flag social-engineering language so the approver sees it, without trusting it.
         justification = scrub(call.justification)[:2000] if call.justification else None
@@ -1125,7 +1136,7 @@ class GatewayService:
             user_subject=user.subject if user else None,
             reasons=bounded(scrub({"reasons": [r.as_dict() for r in result.reasons]})),
             risk=bounded(scrub(risk.summary() | {"justification_signals": justification_signals})),
-            justification=justification,
+            justification=redact_text(justification, SECRET_TYPES)[0] if justification else None,
             status="pending",
             requested_at=now,
             expires_at=now + timedelta(seconds=ttl_seconds),

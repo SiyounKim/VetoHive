@@ -1118,7 +1118,8 @@ async def update_tool(
         )
         enabled = updates.pop("enabled", None)
         defn = current | updates
-        _check_tool_definition(defn)
+        if updates or enabled:  # not to switch it off: that has to work for every tool, whatever its age
+            _check_tool_definition(defn)
         risk = await _scan_description(services, defn)
         new_hash = definition_hash(defn)
         for k, v in updates.items():

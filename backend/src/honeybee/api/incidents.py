@@ -13,6 +13,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from honeybee.agent_control import Actor, set_agent_status
@@ -233,6 +234,14 @@ async def update_incident(
             changes["status"] = [incident.status, body.status]
             incident.status = body.status
             incident.resolved_at = now if body.status in ("resolved", "closed") else None
+            try:  # the database allows one open incident per agent (or category without an agent)
+                await tx.flush()
+            except IntegrityError as exc:
+                raise ApiError(
+                    409,
+                    "another_incident_open",
+                    "Another incident about the same agent or category is open; continue with that one",
+                ) from exc
         if body.assignee_user_id is not None and body.assignee_user_id != incident.assignee_user_id:
             if await tx.get(User, body.assignee_user_id) is None:
                 raise ApiError(422, "unknown_user", "Assignee is not a user of this tenant")

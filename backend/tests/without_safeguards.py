@@ -23,6 +23,10 @@ from typing import Any
 
 import pytest
 
+import honeybee.api.ops as ops
+import honeybee.detection.dlp as dlp
+import honeybee.detection.engine as detection
+import honeybee.detection.excerpts as excerpts
 import honeybee.gateway.connectors as connectors
 import honeybee.gateway.duplicates as duplicates
 import honeybee.gateway.idempotency as idempotency
@@ -32,6 +36,7 @@ import honeybee.gateway.service as service
 import honeybee.outbox as outbox
 import honeybee.policy.engine as engine
 import honeybee.response as response
+import honeybee.retention as retention
 import honeybee.security.receipts as receipts
 import honeybee.webhooks as webhooks
 import honeybee_demo.receipts as demo_receipts
@@ -97,6 +102,15 @@ def _() -> None:
     receipts.RequestBinding.claims = lambda self: dict(receipts._UNBOUND)
 
 
+@without(
+    "RR-23", "a request leaves without the arguments it has no place for",
+    "unit/gateway/test_connectors.py::test_a_call_is_not_sent_without_one_of_its_arguments",
+    "integration/test_connectors.py::test_nobody_is_asked_to_approve_a_call_that_would_leave_without_an_argument",
+)  # fmt: skip
+def _() -> None:
+    connectors.unsendable_arguments = service.unsendable_arguments = lambda config, args: {}
+
+
 # --- RR-24, RR-25: what became of a call, and that nothing runs twice ---
 
 
@@ -150,6 +164,14 @@ def _() -> None:
 )  # fmt: skip
 def _() -> None:
     outcomes.OpenCalls.record_later = lambda self, call_id, record: None
+
+
+@without(
+    "RR-25", "a call without a known outcome is deleted when it is old",
+    "integration/test_retention.py::test_a_call_without_a_known_outcome_is_kept_until_somebody_settles_it",
+)  # fmt: skip
+def _() -> None:
+    retention.OPEN = ("none",)
 
 
 # --- RR-1, RR-3: what an agent may do without a person ---
@@ -218,7 +240,7 @@ def _() -> None:
     service.carried_over = lambda *args, **kwargs: CarriedFacts()
 
 
-# --- RR-9: several people decide ---
+# --- RR-9: who decides, and on what ---
 
 
 @without(
@@ -227,6 +249,23 @@ def _() -> None:
 )  # fmt: skip
 def _() -> None:
     engine.DecisionResult.approvers_required = property(lambda self: 1)
+
+
+@without(
+    "RR-9", "people may approve what an agent asks for in their name",
+    "integration/test_approvals.py::test_separation_of_duties_blocks_self_approval",
+    "integration/test_approvals.py::test_the_person_the_agent_acts_for_does_not_count",
+)  # fmt: skip
+def _() -> None:
+    ops._acts_for = lambda subject, person: False
+
+
+@without(
+    "RR-9", "addresses are masked for the person who decides about a message, too",
+    "integration/test_stored_secrets.py::test_an_approver_sees_where_a_mail_leads",
+)  # fmt: skip
+def _() -> None:
+    service.SECRET_TYPES = frozenset({"*"})
 
 
 # --- RR-11, RR-12: incidents and notifications ---
@@ -286,6 +325,38 @@ def _() -> None:
 )  # fmt: skip
 def _() -> None:
     PolicySettings.only_advice_is_missing = lambda self, failed: True
+
+
+# --- T15, T27: what is kept and handed over ---
+
+
+@without(
+    "T15", "findings quote what they saw as it was",
+    "unit/detection/test_excerpts.py::test_an_attack_is_quoted_without_the_secrets_next_to_it",
+    "unit/detection/test_excerpts.py::test_risky_arguments_are_quoted_without_secrets",
+    "integration/test_stored_secrets.py::test_no_secret_is_stored_or_sent_on",
+)  # fmt: skip
+def _() -> None:
+    detection.without_secrets = lambda finding: finding
+    excerpts.find_secrets_in_any_case = lambda text: []
+
+
+@without(
+    "T27", "only the first line of a private key is masked",
+    "unit/detection/test_dlp.py::test_a_private_key_is_masked_as_a_whole",
+    "integration/test_stored_secrets.py::test_no_secret_is_stored_or_sent_on",
+)  # fmt: skip
+def _() -> None:
+    dlp._whole_keys = lambda text, matches: matches
+
+
+@without(
+    "T27", "nobody looks at the names of fields",
+    "unit/detection/test_dlp.py::test_a_field_named_like_a_secret_is_masked_and_reported",
+    "integration/test_stored_secrets.py::test_no_secret_is_stored_or_sent_on",
+)  # fmt: skip
+def _() -> None:
+    dlp._names_a_secret = lambda name: False
 
 
 # --- Running them ---

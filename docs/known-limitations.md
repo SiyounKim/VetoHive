@@ -58,6 +58,7 @@ Honeybee bounds what an agent can do; it does not make a manipulated agent safe.
   - Detection is defence in depth. Access control does not depend on it: a test plays every scenario of the action evaluation with detection switched off and pins what the policy decides alone.
   - **A credential in an ordinary document** is the exception. Only detectors (the secret scan, honeytokens) can tell that an agent is sending one on. With detection switched off, the demo's policy lets such a mail go to an internal address.
 - **The local classifier was trained on synthetic data only**, and it helps little on the public sets ([evaluation.md](evaluation.md#8-limitations)). It also raises false alarms: it marked 10.0% (7.2–13.8) of harmless texts that contain words typical of injections.
+- **Masking goes by patterns, checksums and the names of fields.** It does not recognise a token of an unknown format in a field with an ordinary name, a resident number sent as a JSON number (as many timestamps look alike), or personal data without a pattern, such as names and postal addresses. Those reach the agent and the call log as they are.
 - **The optional LLM classifier has not been evaluated.** That needs an API key and authorisation to spend.
 - **`context_poisoning` has no detector.** The category exists in the taxonomy and in the gateway's injection set, but nothing raises it ([threat-mappings.md](threat-mappings.md#not-covered)).
 - **Events record OWASP Top 10 for LLM Applications 2025 IDs.**
@@ -110,18 +111,20 @@ Honeybee bounds what an agent can do; it does not make a manipulated agent safe.
 - **Sign-in throttling needs a trusted proxy.**
   - Without one, all sign-ins share one per-IP bucket.
   - Anyone who knows a tenant slug and an e-mail address can lock that account for 15 minutes (RR-22).
+- **Self-approval is recognised by name.** Honeybee compares the user in the agent's token with the approver's address and with the *subject in user tokens* on their account. Where your tokens name people by another id, enter it on the Users page; until then a person can approve what an agent asks for in their name.
 - **Agents authenticate with API keys**, not client certificates or workload identity (RR-30).
 
 ## Data protection and compliance
 
 - **Retention runs only when the operator schedules it.** Compose has no scheduler: run `honeybee prune` from the host, daily ([deployment.md](deployment.md#retention)). Until then records are kept.
 - **Retention covers the database only.** Logs, traces, Prometheus, webhook receivers, SIEM copies and backups keep what they received for as long as they are configured to.
+- **Requests for approval keep contact data readable.** Approvers have to see which address a mail goes to, so the e-mail addresses and phone numbers in a call's arguments stay in that record until it is pruned (`decisions_days`).
 - **Pruning can make a dormant tool look new.** The first-use anomaly check looks at the tool calls that are kept, so after pruning, the first call to a tool unused for longer than the decisions window raises the anomaly again: a false positive, not a miss.
 - **No backups, replication or disk encryption in the reference deployment.** These are the operator's job ([database.md](database.md)).
 - **No certification.**
   - Honeybee is not certified against SOC 2 or ISO 27001, and no audit has taken place.
   - The design supports future readiness: a tamper-evident audit trail, RBAC, encryption of stored secrets and versioned policies.
-  - The gaps above, MFA among them, would be findings in an audit.
+  - The gaps above would be findings in an audit: no tested backups, no single sign-on, and a second factor that is optional unless the tenant requires it.
 - **No independent security review or penetration test** has been done. The [security design review](security-design-review.md) and the [threat model](threat-model.md) were written by the same team that built the code.
 
 ## LLM proxy
