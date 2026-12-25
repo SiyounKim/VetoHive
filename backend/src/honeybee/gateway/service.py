@@ -110,6 +110,7 @@ from honeybee.gateway.state import (
 from honeybee.gateway.toolschema import render_resource, validate_arguments
 from honeybee.jsonutil import bounded, scrub
 from honeybee.metrics import label
+from honeybee.policy import snapshot
 from honeybee.policy.engine import DecisionResult, entitlement, evaluate
 from honeybee.policy.facts import (
     AgentFacts,
@@ -885,8 +886,8 @@ class GatewayService:
                         expires_at=now,
                     )
 
-            snapshot = await behavior_snapshot(tx, agent_id=agent.id, tool_name=call.tool, now=now)
-            full_risk = risk.merged(s.detection.scan_behavior(snapshot, inspected.det_ctx))
+            behavior = await behavior_snapshot(tx, agent_id=agent.id, tool_name=call.tool, now=now)
+            full_risk = risk.merged(s.detection.scan_behavior(behavior, inspected.det_ctx))
             inp = policy_input(
                 tenant,
                 agent,
@@ -970,11 +971,16 @@ class GatewayService:
                 status = "executing"
 
             args_redacted, _ = redact_value(args, {"*"})
+            attributes_redacted = redact_value(dict(user.attributes), {"*"})[0] if user else {}
+            kept = snapshot.take(inp, attributes_redacted)
             detail: dict[str, Any] = {"policy": result.as_dict(), "risk": full_risk.summary()}
             if facts is not None:
                 detail["facts"] = {"values": facts_redacted, "sha256": facts_digest}
             if sources:  # whether or not there were facts in the end
                 detail["sources"] = sources
+            detail = bounded(scrub(detail))
+            if kept is not None:  # beside the limit: it must not push out why the call was decided so
+                detail["inputs"] = scrub(kept)
             row = ToolCall(
                 id=tool_call_id,
                 tenant_id=tid,
@@ -992,7 +998,7 @@ class GatewayService:
                 resource=resource,
                 decision=decision.value,
                 reason_codes=result.reason_codes,
-                decision_detail=bounded(scrub(detail)),
+                decision_detail=detail,
                 policy_version=result.policy_version,
                 risk_score=full_risk.score,
                 risk_level=full_risk.level.value,

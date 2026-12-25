@@ -22,6 +22,7 @@ from honeybee.api.definitions import (
     add_tool,
     change_tool,
     check_tool_definition,
+    chosen_policy,
     definition_of,
     needs_review,
     parse_policy,
@@ -68,7 +69,7 @@ from honeybee.gateway.state import active_grants
 from honeybee.gateway.toolschema import TOOL_NAME, USER_PERMISSION, render_resource
 from honeybee.gateway.trusted import arguments_of
 from honeybee.policy.document import Capability
-from honeybee.policy.engine import CompiledPolicy, evaluate
+from honeybee.policy.engine import evaluate
 from honeybee.policy.facts import (
     RiskFacts,
     SessionFacts,
@@ -1178,17 +1179,7 @@ async def simulate(
     services = get_services(request)
     now = services.clock.now()
     async with services.db.tenant_tx(p.tenant_id) as tx:
-        if body.document is not None:
-            policy = CompiledPolicy.compile(parse_policy(body.document))
-        elif body.version is not None:
-            row = (
-                await tx.execute(select(PolicyVersion).where(PolicyVersion.version == body.version))
-            ).scalar_one_or_none()
-            if row is None:
-                raise ApiError(404, "not_found", "Policy version not found")
-            policy = CompiledPolicy.compile(parse_policy(row.document), version=row.version)
-        else:
-            policy = await services.policies.active(tx, p.tenant_id)
+        policy = await chosen_policy(services, tx, p, document=body.document, version=body.version)
         tenant = await tx.get(Tenant, p.tenant_id)
         agent = await _agent_or_404(tx, body.agent_id)
         tool = (await tx.execute(select(Tool).where(Tool.name == body.tool))).scalar_one_or_none()

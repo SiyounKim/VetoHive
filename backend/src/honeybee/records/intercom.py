@@ -156,7 +156,8 @@ class _Change:
     """An entry of the ticket's history that gave an attribute a value."""
 
     attribute: str
-    values: frozenset[str]
+    value: Any
+    values: frozenset[str]  # its label and its id: which of them the ticket shows is not documented
     at: int
     author_type: str | None
     author_id: str | None
@@ -189,6 +190,36 @@ class IntercomTickets(Adapter[IntercomTicket]):
             headers={"Intercom-Version": API_VERSION, "Accept": "application/json"},
             auth={"type": "bearer", "secret": source.secret},
         )
+
+    def before(self, source: IntercomTicket, payload: Mapping[str, Any], at: int) -> Mapping[str, Any]:
+        listed, attributes = payload.get("ticket_parts"), payload.get("ticket_attributes")
+        parts = listed.get("ticket_parts") if isinstance(listed, Mapping) else None
+        if (
+            not isinstance(listed, Mapping)
+            or not isinstance(parts, list)
+            or not isinstance(attributes, Mapping)
+        ):
+            return payload
+
+        def time_of(part: Any) -> int:  # an entry without a time stays, and the history is not readable
+            return (moment(part.get("created_at")) if isinstance(part, Mapping) else None) or 0
+
+        later = sorted((p for p in parts if time_of(p) >= at), key=time_of)
+        earlier = [p for p in parts if time_of(p) < at]
+        # What an attribute said before the first change on record, nobody can tell.
+        said: dict[str, Any] = dict.fromkeys(change.attribute for change in _changes(later))
+        said |= {c.attribute: c.value for c in _changes(sorted(earlier, key=time_of)) if c.attribute in said}
+        moved = next((p["previous_ticket_state"] for p in later if p.get("previous_ticket_state")), None)
+        total = listed.get("total_count")
+        return {
+            **payload,
+            "ticket_attributes": {**attributes, **said},
+            "ticket_state": payload.get("ticket_state") if moved is None else {"category": moved},
+            "ticket_parts": {
+                "ticket_parts": earlier,
+                "total_count": total - len(later) if type(total) is int else total,
+            },
+        }
 
     def states(self, source: IntercomTicket, kind: Kind) -> frozenset[str]:
         # What is left of an approval follows from the payment (honeybee.records.stated).
@@ -322,6 +353,7 @@ def _changes(parts: list[Any]) -> Iterator[_Change]:
         given = (value.get("label"), value.get("id")) if isinstance(value, Mapping) else ()
         yield _Change(
             attribute=name,
+            value=next((v for v in given if v is not None), None),
             values=frozenset(v for v in map(text, given) if v is not None),
             at=at,
             author_type=text(author.get("type")),

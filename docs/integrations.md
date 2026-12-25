@@ -10,6 +10,7 @@ way: [ADR-0019](adr/0019-evidence-from-several-systems.md). The routes:
 
 - [What it does](#what-it-does)
 - [Setting it up](#setting-it-up)
+- [Trying it on past refunds](#trying-it-on-past-refunds)
 - [Credentials](#credentials)
 - [Providers](#providers)
 - [What was verified](#what-was-verified)
@@ -54,7 +55,9 @@ In the console: **Integrations**. You need an administrator, or an agent manager
 4. **Check with a real case.** Enter the ids of a payment and a ticket. The gateway reads both, as it would
    before a decision, and shows what it understood and what it would decide. Nothing is refunded.
 5. **Save.** The tool is saved switched off, and the policy as a draft.
-6. **Activate the policy** (administrators only), then **switch the tool on**, and give an agent the role
+6. **Try it on past refunds** ([below](#trying-it-on-past-refunds)): what would have run, waited and been
+   refused last month?
+7. **Activate the policy** (administrators only), then **switch the tool on**, and give an agent the role
    that may use it.
 
 To change a set-up that is in use, preview the new choices and take the tool's definition and the policy
@@ -64,6 +67,42 @@ longer count.
 **Limits you decide on:** the amount above which a person looks (`person_above`), how many people
 (`people_needed`), how old a payment may be (`refund_days`), and whether refunds that nobody has asked for
 go to a person or are refused (`unasked`).
+
+## Trying it on past refunds
+
+A replay decides on work that is done, and shows it next to what happened then. **Nothing is sent, refunded
+or activated**, and no provider is asked. It shows what would have run by itself, waited for a person or been
+refused, and it points out what a person should look at first: refunds that would run although somebody
+refused them, and refunds that would be refused although somebody made them.
+
+There are two kinds of past work:
+
+- **Cases from your own books.** For the time before you had a gateway. Per refund: when it was decided on
+  (`at`), the arguments that an agent would have sent, both records as your providers give them today, and
+  what you decided (`outcome`). Up to 200 at a time, as JSON or as one case per line:
+
+  ```json
+  {"id": "case-17", "at": "2026-11-03T14:05:00Z", "outcome": "approved",
+   "arguments": {"payment_id": "pi_…", "ticket_id": "631", "amount": 4900},
+   "records": {"payment": {"id": "pi_…", "object": "payment_intent", "…": "…"},
+               "ticket": {"id": "631", "type": "ticket", "…": "…"}}}
+  ```
+
+  Take the answers of the requests that [Providers](#providers) names, unchanged. Do include the refund
+  itself: the replay takes the records back to the moment of the case. `null` instead of a record says
+  that there was none.
+- **Calls on record.** What your agents asked the gateway for. Connect the systems first and leave the old
+  policy in place, so that every refund still waits for a person. The gateway then looks up the records,
+  and after a week you can replay the new policy on real requests.
+
+**Read it with care.** A case is left out, with the reason, when its record does not say enough. These are
+not refusals, and a replay of which half is left out says little. A replay does not show rate limits, what the
+detectors would find today, whether the same refund was asked for twice, or what an agent would have done
+after another answer. A dispute on a payment is left open, since the provider does not say when it began.
+
+**Your customers' data.** Imported cases are used for this one answer and not stored or logged. The audit log
+keeps who made a replay, of which policy, and the counts. The gateway does not collect past records by itself:
+exporting them is up to you.
 
 ## Credentials
 

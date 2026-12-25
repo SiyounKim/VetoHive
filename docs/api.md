@@ -477,6 +477,7 @@ Tenant configuration: agents, keys, grants, tools, connector secrets, policies, 
 | `GET /v1/admin/policies/{version}` | `policies:read` | One version and its document |
 | `POST /v1/admin/policies/{version}/activate` | `policies:activate` | Make a version active (administrators only, separate from writing, T09) |
 | `POST /v1/admin/policies/simulate` | `policies:simulate` | Evaluate a draft document (or a stored version) for one hypothetical call: agent, tool, arguments, delegated user, risk, the session labels and classification that count, carried over or not, whose data the session has read (`session_resources`, for example `{"customer:c-1": "confidential"}`) and what the trusted records would say (`facts`, by the names the tool gives them) and which detectors are down (`failed_detectors`). Nothing is looked up, executed or activated: without `facts`, a tool that needs them is judged as if the records could not be read |
+| `POST /v1/admin/policies/replay` | `policies:simulate` and `tool_calls:read` | What a draft document, a stored version or the active policy would have decided on past work: calls on record, or cases with the records as the providers give them ([Replaying past work](#replaying-past-work)). Nothing is sent, looked up, stored or activated. Audited with counts only |
 
 ### Tool registration
 
@@ -601,6 +602,47 @@ Two people can share the work: an `agent_manager` registers the previewed tool w
 `POST /v1/admin/tools`, and a `policy_author` saves the previewed policy with `POST /v1/admin/policies`.
 Only an administrator can activate it.
 
+### Replaying past work
+
+`POST /v1/admin/policies/replay` takes a policy as `simulate` does (`document`, or `version`, or neither for
+the active one), and one of two kinds of past work. The body may have 4 MB.
+
+```json
+{"version": 8, "calls": {"since": "2026-12-01T00:00:00Z", "tools": ["payments.refund"], "limit": 200}}
+```
+
+```json
+{
+  "document": {"…": "…"},
+  "cases": {
+    "tool": "payments.refund",
+    "items": [
+      {"id": "case-17", "at": "2026-11-03T14:05:00Z", "outcome": "approved",
+       "arguments": {"payment_id": "pi_…", "ticket_id": "631", "amount": 4900},
+       "records": {"payment": {"id": "pi_…", "…": "…"}, "ticket": null}}
+    ]
+  }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `calls` | `since`, `until`, `tools`, `before_seq` and `limit` (200, at most 1,000): the newest first. `next_before_seq` of the answer continues |
+| `cases.tool` or `cases.definition` | A tool that is registered, or the definition from a preview. Its sources say how the records are read |
+| `cases.agent_id`, `cases.user_roles` | Who calls, for whom. Without them, somebody who may |
+| `cases.items` | 1 to 200. `at`: when it was decided on. `records`: by kind, the provider's answer as it is today, or `null` for "no such record". Instead of them, `facts`: what the rules see. `outcome`: `approved`, `refused`, or left out |
+
+The answer:
+
+| Field | Meaning |
+|---|---|
+| `decisions` | How many would be `allow`, `require_approval` and `deny`, of `replayed` |
+| `compared` | The same for each thing that happened at the time: `ran`, `approved`, `refused`, `open` (held, and nobody decided), `denied` (by the policy of the time), `unknown` |
+| `remarks` | What to look at: `level`, `code`, `count`, `text`. For example `runs_refused`, a warning: these would run by themselves although a person refused them |
+| `left_out` | How many could not be decided on, by reason: `not_on_record`, `same_request` (a held call counts once, not again when it comes back with its approval), `not_reproduced`, `hidden`, `no_records`, `unusable_record`. `explained` has a sentence for each |
+| `entries` | Each call or case: `before`, `decision`, `reasons`, `evidence`, `left_out`, and `notes` on what was missing |
+| `not_shown` | What this replay cannot tell |
+
 ### Memory that carries its provenance
 
 For tools of category `memory_write` and `memory_read`, `memory` says that the store keeps the
@@ -643,7 +685,7 @@ Investigation, approvals and reporting for the dashboard and the SOC.
 | `GET /v1/admin/events/{event_id}` | `events:read` | One event with its masked evidence |
 | `PATCH /v1/admin/events/{event_id}` | `events:write` | Triage status (`new`, `acknowledged`, `resolved`, `false_positive`) and a note |
 | `GET /v1/admin/tool-calls` | `tool_calls:read` | Decision log; filters `agent_id`, `decision`, `status`, `tool` |
-| `GET /v1/admin/tool-calls/{call_id}` | `tool_calls:read` | One decision: reasons, rule ids, risk, redacted arguments, latency; for a call without a known outcome also the key the resource was sent (`resource_idempotency_key`) and the next lookup, and afterwards who settled it and how (`reconciliation`) |
+| `GET /v1/admin/tool-calls/{call_id}` | `tool_calls:read` | One decision: reasons, rule ids, risk, redacted arguments, latency; for a call without a known outcome also the key the resource was sent (`resource_idempotency_key`) and the next lookup, and afterwards who settled it and how (`reconciliation`). `decision_detail.inputs` holds what else the decision rested on, for a [replay](#replaying-past-work): roles, session labels, the earlier call; as masked as the rest |
 | `POST /v1/admin/tool-calls/{call_id}/reconcile` | `tool_calls:reconcile` | Settle a call of status `unknown` with what the resource's own records show: `{"outcome": "executed" \| "not_executed", "note"}`. Nothing is sent. `409 outcome_not_open` for any other call; `409 outcome_not_settled` for `not_executed` in the first 210 seconds, while the request could still arrive |
 | `GET /v1/admin/llm-requests` | `llm_requests:read` | LLM proxy log; filters `agent_id`, `outcome`, `provider` |
 | `GET /v1/admin/agents/{agent_id}/sessions` | `agents:read` | An agent's information-flow sessions and their labels, and `carried_over`: which labels and classifications count in its other sessions now, each with `until`, under the active policy's window (`window_minutes`, `signed_sessions`) |

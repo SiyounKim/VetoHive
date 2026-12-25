@@ -46,7 +46,7 @@ from honeybee.records.base import (
     value_at,
 )
 from honeybee.records.generic import JsonRecord, JsonRecords
-from honeybee.records.intercom import IntercomTickets
+from honeybee.records.intercom import APPROVED, IntercomTickets
 from honeybee.records.stripe import StripePayments
 
 __all__ = [
@@ -68,6 +68,7 @@ __all__ = [
     "combine",
     "is_provider_host",
     "parse_sources",
+    "record_before",
     "stated",
     "value_at",
 ]
@@ -179,6 +180,40 @@ def stated(sources: Mapping[Kind, ConfiguredSource]) -> dict[Kind, frozenset[str
     known = tied and ("open_amount" in ticket or countable)
     fields[Kind.TICKET] = ticket | {"open_amount"} if known else ticket - {"open_amount"}
     return fields
+
+
+def record_before(
+    configured: ConfiguredSource, record_id: str, payload: Mapping[str, Any] | None, at: int
+) -> Record:
+    """What the record said right before ``at``, from an answer of a later time (None: there is no such
+    record). Refunds, approvals and changes made since are taken back. What cannot be known any more is
+    left out, and what is taken as it is now is said in the notes. Raises :class:`UnusableRecordError`."""
+    adapter, source, kind = configured.adapter, configured.source, configured.kind
+    if payload is None or not adapter.recognizes(source, record_id):
+        return Record.absent()
+    record = adapter.read(source, record_id, adapter.before(source, payload, at), kind)
+    values, notes, refunds = dict(record.values), list(record.notes), record.refunds
+    if values.get("created_at") is not None and values["created_at"] >= at:
+        return Record({FOUND: False}, notes=("It did not exist yet",))
+    if record.as_of is not None and record.as_of < at:
+        return record  # it is from before
+    if kind is Kind.PAYMENT and values.get("refunded_amount"):
+        if refunds is None:
+            notes.append("Its refunds are not listed, so their sum is taken as it is now")
+        else:
+            since = sum(r.amount for r in refunds if r.created_at >= at)
+            refunds = tuple(r for r in refunds if r.created_at < at)
+            values["refunded_amount"] = max(0, values["refunded_amount"] - since)
+            if values.get("status") == "paid":
+                left = values["captured_amount"] - values["refunded_amount"]
+                values["remaining_amount"] = min(left, values["remaining_amount"] + since)
+    if values.get("disputed"):
+        del values["disputed"]
+        notes.append("It is disputed now. Whether it was then, it does not say")
+    if (values.get("approved_at") or 0) >= at:
+        values = {name: value for name, value in values.items() if name not in APPROVED}
+        notes.append("Its approval is from later")
+    return Record(values, as_of=record.as_of, refunds=refunds, notes=tuple(notes))
 
 
 def combine(records: Mapping[Kind, Record]) -> dict[str, dict[str, Any]]:

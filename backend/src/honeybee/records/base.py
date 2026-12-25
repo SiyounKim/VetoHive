@@ -228,6 +228,11 @@ class Adapter[S: Source](ABC):
     def read(self, source: S, record_id: str, payload: Mapping[str, Any], kind: Kind) -> Record:
         """The record in a successful answer. Raises :class:`UnusableRecordError`."""
 
+    def before(self, source: S, payload: Mapping[str, Any], at: int) -> Mapping[str, Any]:
+        """The answer as it would have been right before ``at``, as far as it has its own history (see
+        :func:`honeybee.records.record_before`). Without one, it is returned as it is."""
+        return payload
+
     def states(self, source: S, kind: Kind) -> frozenset[str]:
         """The fields that a record from this source can have. Any other is never known, whatever the
         record says: a question that needs one is always left to a person."""

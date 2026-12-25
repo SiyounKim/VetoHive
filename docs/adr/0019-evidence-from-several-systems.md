@@ -83,7 +83,28 @@ what the policy decides on some twenty examples. The check reads one real record
 creates the tool switched off and the policy as a draft; activating stays a step of its own. The gateway
 has no code path for templates.
 
+### Past work, before anybody activates a policy
+`POST /v1/admin/policies/replay` says what a policy would have allowed, held and refused of work that is
+done, next to what became of it at the time. It takes calls on record, or cases from the company's own
+books with the records as the providers give them today.
+
+- **It cannot do anything.** `honeybee/replay.py` holds functions of a policy and of data that is already
+  here. They get no connector, no credential and no database session. The route reads, and writes one
+  audit entry with counts. Imported cases are neither stored nor logged.
+- **It makes the same decision, not a similar one.** Both kinds go through the engine that the gateway
+  uses. The record of a call keeps what its decision rested on (`decision_detail.inputs`), and the policy
+  of that time goes first: if it does not come to its own decision again, something that counted is
+  missing, and the call is left out. So is a call where the new policy looks at something that is masked
+  on record, or at records that nobody looked up. How many were left out, and why, is part of the answer.
+- **Records are taken back to the moment of the case.** Today's record of a payment includes the refund that
+  the case is about. Refunds, changes to a ticket and approvals from then on are taken away again, with the
+  help of the provider's own history. What no history tells (a dispute is there, but since when?) is
+  missing, and a note says so.
+
 ### Alternatives considered
+- **Run the new policy beside the active one and compare** (shadow mode). It would show the detectors and the
+  limits of today, too. It also takes weeks to see what a month of records shows at once, and it needs the
+  integration to be live. The replay comes first; shadow mode can follow.
 - **Let the model read the ticket and say whether the customer asked.** It would work on most tickets, and
   on those that somebody has prepared for it. A classification is no authorization.
 - **Copy the records into Honeybee** (webhooks, nightly import). Decisions would not depend on the
@@ -97,6 +118,8 @@ has no code path for templates.
   person here.
 
 ## Consequences
+- The replay knows calls only from this version on, as far as their record says what counted. For the time
+  before, and for work that no agent did, a company exports cases.
 - With payment records alone, every refund still waits for a person: that is the point. Tickets add the
   customer's intent, approvals on tickets the authorization. What each step brings is measured in
   [evaluation.md](../evaluation.md).

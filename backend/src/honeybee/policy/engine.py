@@ -28,7 +28,7 @@ The model may *recommend*; only this function decides.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from functools import cached_property
@@ -51,6 +51,7 @@ from honeybee.policy.document import (
     Obligations,
     PolicyDocument,
     PolicySettings,
+    Rule,
     RuleMatch,
     Workflow,
 )
@@ -196,10 +197,22 @@ class CompiledPolicy:
     def attributes(self) -> frozenset[str]:
         """What the rules' conditions look at: an attribute that costs something is found out only
         when it is among them."""
-        conditions = [c for rule in self.document.rules for c in rule.conditions]
-        for workflow in self.document.workflows:
-            conditions += [c for _, evidence in workflow.evidence.questions() for c in evidence.conditions]
-        return frozenset(path for c in conditions for path in (c.attr, c.value_from) if path)
+        return looked_at(self.document.rules, self.document.workflows)
+
+    def attributes_for(self, tool: str) -> frozenset[str]:
+        """The same, for the calls of one tool."""
+        return looked_at(
+            (r for r in self.document.rules if any_match(r.match.tools, tool)),
+            (w for w in self.document.workflows if any_match(w.tools, tool)),
+        )
+
+
+def looked_at(rules: Iterable[Rule], workflows: Iterable[Workflow] = ()) -> frozenset[str]:
+    """The attributes that the conditions of these rules and workflows compare."""
+    conditions = [c for rule in rules for c in rule.conditions]
+    for workflow in workflows:
+        conditions += [c for _, evidence in workflow.evidence.questions() for c in evidence.conditions]
+    return frozenset(path for c in conditions for path in (c.attr, c.value_from) if path)
 
 
 # --------------------------------------------------------------------------------------

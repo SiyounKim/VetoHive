@@ -29,6 +29,7 @@ from honeybee.api.definitions import (
     audit,
     change_tool,
     check_tool_definition,
+    chosen_policy,
     definition_of,
     iso,
     parse_policy,
@@ -41,7 +42,7 @@ from honeybee.api.definitions import (
 from honeybee.api.deps import get_services, require
 from honeybee.api.errors import ApiError
 from honeybee.auth.users import UserPrincipal
-from honeybee.db.models import Agent, ConnectorSecret, PolicyVersion, Tool, ToolCall
+from honeybee.db.models import Agent, ConnectorSecret, Tool, ToolCall
 from honeybee.detection.dlp import redact_value
 from honeybee.gateway.credentials import secret_resolver
 from honeybee.gateway.lookups import Lookup, ask_all, trusted_facts
@@ -49,11 +50,12 @@ from honeybee.gateway.toolschema import definition_hash
 from honeybee.gateway.trusted import RECORDS
 from honeybee.integrations import onboarding
 from honeybee.integrations.base import Template
-from honeybee.integrations.onboarding import PROBLEM, TEMPLATES, Bench, Credential, Finding, Plan, Use
+from honeybee.integrations.onboarding import PROBLEM, TEMPLATES, Credential, Finding, Plan, Use
 from honeybee.jsonutil import bounded, scrub
 from honeybee.policy.document import PolicyDocument
 from honeybee.policy.glob import any_match
 from honeybee.records import SourceConfigError, combine, parse_sources
+from honeybee.replay import Bench
 from honeybee.security.crypto import DecryptionError
 from honeybee.services import Services
 
@@ -92,15 +94,8 @@ def _invalid(message: str, details: Any = None) -> ApiError:
 async def _base(services: Services, tx: AsyncSession, p: UserPrincipal, version: int | None) -> tuple[
     PolicyDocument, int | None
 ]:  # fmt: skip
-    if version is None:
-        active = await services.policies.active(tx, p.tenant_id)
-        return active.document, active.version
-    row = (
-        await tx.execute(select(PolicyVersion).where(PolicyVersion.version == version))
-    ).scalar_one_or_none()
-    if row is None:
-        raise ApiError(404, "not_found", "Policy version not found")
-    return parse_policy(row.document), row.version
+    policy = await chosen_policy(services, tx, p, version=version)
+    return policy.document, policy.version
 
 
 def _plan(services: Services, template: Template[Any], body: Choices, base: PolicyDocument) -> Plan:
@@ -143,7 +138,7 @@ async def _review(
     stored = await _credentials(services, tx, p, onboarding.credentials(found))
     tools = (await tx.execute(select(Tool).order_by(Tool.name))).scalars().all()
     agents = (await tx.execute(select(Agent).where(Agent.status == "active"))).scalars().all()
-    tried = Bench(found, document).rehearse(services.clock.now())
+    tried = onboarding.rehearse(found, Bench(found.tool, document), services.clock.now())
     findings = [
         *onboarding.review(found, stored, tools, agents),
         *onboarding.about_examples(tried, found.template.questions),
@@ -302,7 +297,7 @@ async def check(
         found = _plan(services, _template(template), body, base)
         reads = [use for use in onboarding.credentials(found) if use.kind is not None]
         stored = await _credentials(services, tx, p, reads)
-    bench = Bench(found, parse_policy(found.policy))
+    bench = Bench(found.tool, parse_policy(found.policy))
     problems = bench.problems_with(body.arguments)
     if problems:
         raise ApiError(422, "invalid_arguments", "These arguments name no call of the tool", details=problems)

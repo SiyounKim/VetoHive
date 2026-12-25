@@ -12,10 +12,11 @@ from honeybee.api.definitions import DEFINITION_FIELDS
 from honeybee.db.models import Agent, Tool
 from honeybee.gateway.toolschema import definition_hash
 from honeybee.integrations import onboarding
-from honeybee.integrations.onboarding import Bench, Credential, Plan
+from honeybee.integrations.onboarding import Credential, Plan
 from honeybee.integrations.refunds import REFUNDS, RefundSettings
 from honeybee.policy.document import PolicyDocument
 from honeybee.records import parse_sources, stated
+from honeybee.replay import ROLE, Bench
 
 NOW = datetime(2026, 12, 25, 9, 0, tzinfo=UTC)
 POINTS = {point.id: point for point in REFUNDS.starting_points}
@@ -230,7 +231,7 @@ def test_who_may_use_the_tool() -> None:
 
 # ---------------------------------------------------------------------------- what the policy decides
 def rehearsed(plan: Plan) -> tuple[list[dict[str, Any]], set[str]]:
-    tried = Bench(plan, PolicyDocument.model_validate(plan.policy)).rehearse(NOW)
+    tried = onboarding.rehearse(plan, Bench(plan.tool, PolicyDocument.model_validate(plan.policy)), NOW)
     return tried, {f.code for f in onboarding.about_examples(tried, REFUNDS.questions)}
 
 
@@ -251,7 +252,7 @@ def test_the_rehearsal_gives_nobody_a_role() -> None:
     plan = planned(policy={"agent_roles": {}})
     rehearsed(plan)
     assert plan.policy["agent_roles"] == {}
-    assert onboarding.ROLE not in str(plan.policy)
+    assert ROLE not in str(plan.policy)
 
 
 def test_a_second_visit_replaces_the_workflow_and_leaves_the_rest() -> None:

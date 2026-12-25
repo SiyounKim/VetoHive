@@ -3,9 +3,10 @@
 1. A person picks a template, a starting point and the providers (:func:`catalogue`).
 2. :func:`plan` turns the choices into a tool definition and a policy. :func:`review` says what is wrong
    with them, and what a person should know; :func:`coverage` which questions the records answer.
-3. :class:`Bench` decides on the template's examples with that policy. Nothing is asked or sent.
+3. A bench (:class:`honeybee.replay.Bench`) decides on the template's examples with that policy
+   (:func:`rehearse`). Nothing is asked or sent.
 4. :func:`honeybee.gateway.lookups.ask_all` reads one real record of each system, as it does before a
-   decision, and the :class:`Bench` says what the policy makes of them.
+   decision, and the bench says what the policy makes of them.
 5. The API saves the tool, switched off, and the policy as a draft (:mod:`honeybee.api.integrations`).
    A person looks at both, replays past cases (:mod:`honeybee.replay`), activates and switches on.
 
@@ -15,7 +16,6 @@ does not know that they came from a template.
 
 from __future__ import annotations
 
-import uuid
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import datetime
@@ -24,21 +24,17 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel
 
-from honeybee.db.models import Agent, Tenant, Tool
-from honeybee.gateway.links import contact_points
-from honeybee.gateway.service import argument_errors, policy_input
-from honeybee.gateway.toolschema import definition_hash, render_resource
-from honeybee.gateway.trusted import arguments_of
+from honeybee.db.models import Agent, Tool
+from honeybee.gateway.toolschema import definition_hash
 from honeybee.integrations.base import Sources, StartingPoint, Template
 from honeybee.integrations.refunds import REFUNDS
-from honeybee.policy.document import PolicyDocument
-from honeybee.policy.engine import CompiledPolicy, DecisionResult, evaluate
-from honeybee.policy.facts import TrustedFacts, UserFacts
+from honeybee.policy.engine import DecisionResult
+from honeybee.policy.facts import TrustedFacts
 from honeybee.policy.glob import any_match
 from honeybee.records import ADAPTERS, FIELDS, Kind, acting_problem, stated
+from honeybee.replay import Bench
 
 TEMPLATES: dict[str, Template[Any]] = {template.id: template for template in (REFUNDS,)}
-ROLE = "onboarding-example"  # in a copy of the policy only, to see what it says once a role may use the tool
 # Currencies without a smaller unit (ISO 4217). Read with two decimals, an approval of 50 is one of 5000.
 WITHOUT_DECIMALS = frozenset(
     {"bif", "clp", "djf", "gnf", "jpy", "kmf", "krw", "pyg", "rwf", "vnd", "vuv", "xaf", "xof", "xpf"}
@@ -328,54 +324,16 @@ def _about_sources(found: Plan) -> Iterable[Finding]:
 
 
 # ----------------------------------------------------------------------- what the policy decides
-class Bench:
-    """The policy, with an agent and a user in a copy of it who may use the tool: what does it say about a
-    call when nothing else is against it? Nobody is asked, nothing runs, and nothing is stored."""
-
-    def __init__(self, found: Plan, document: PolicyDocument) -> None:
-        name, needed = found.tool["name"], found.tool["required_user_permission"]
-        copy = document.model_dump(mode="json")
-        copy["agent_roles"][ROLE] = {"capabilities": [{"tools": [name]}]}
-        copy["user_roles"][ROLE] = {"permissions": [needed] if needed else []}
-        self.found = found
-        self.policy = CompiledPolicy.compile(PolicyDocument.model_validate(copy))
-        self.tenant = Tenant(id=uuid.uuid4(), slug=ROLE, name="", status="active", kill_switch=False)
-        self.agent = Agent(
-            id=uuid.uuid4(), tenant_id=self.tenant.id, slug=ROLE, name="", status="active", roles=[ROLE],
-            environment="production", restricted_mode=False, requires_user_context=False, labels={},
-        )  # fmt: skip
-        self.tool = Tool(
-            id=uuid.uuid4(), tenant_id=self.tenant.id, **found.tool, enabled=True, is_decoy=False,
-            definition_hash=definition_hash(found.tool),
-        )  # fmt: skip
-
-    def problems_with(self, arguments: dict[str, Any]) -> list[str]:
-        return argument_errors(self.tool, arguments)
-
-    def decide(self, arguments: dict[str, Any], facts: TrustedFacts | None, now: datetime) -> DecisionResult:
-        resource, _ = render_resource(self.tool.resource_template, arguments)
-        call = policy_input(
-            self.tenant, self.agent, self.tool, self.tool.name, arguments, op_hash="onboarding", now=now,
-            resource=resource, errors=(), user=UserFacts(ROLE, frozenset({ROLE})), user_error=None,
-            grants=(), has_idempotency_key=True, facts=facts,
-            contact_points=contact_points(
-                arguments, vouched=arguments_of(self.found.tool["facts"]),
-                record=None if facts is None else facts.values,
-            ),
-        )  # fmt: skip
-        return evaluate(call, self.policy)
-
-    def rehearse(self, now: datetime) -> list[dict[str, Any]]:
-        """The template's examples, and what the policy decides on each."""
-        found, tried = self.found, []
-        for example in found.template.examples(found.settings, found.sources, now):
-            facts = None if example.facts is None else TrustedFacts(example.facts, sha256=example.id)
-            result = self.decide(example.arguments, facts, now)
-            tried.append(
-                {"id": example.id, "title": example.title, "arguments": example.arguments}
-                | verdict_view(result)
-            )
-        return tried
+def rehearse(found: Plan, bench: Bench, now: datetime) -> list[dict[str, Any]]:
+    """The template's examples, and what the bench's policy decides on each."""
+    tried = []
+    for example in found.template.examples(found.settings, found.sources, now):
+        facts = None if example.facts is None else TrustedFacts(example.facts, sha256=example.id)
+        result = bench.decide(example.arguments, facts, now)
+        tried.append(
+            {"id": example.id, "title": example.title, "arguments": example.arguments} | verdict_view(result)
+        )
+    return tried
 
 
 def verdict_view(result: DecisionResult) -> dict[str, Any]:

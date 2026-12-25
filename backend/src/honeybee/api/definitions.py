@@ -33,6 +33,7 @@ from honeybee.gateway.toolschema import (
 )
 from honeybee.gateway.trusted import validate_facts
 from honeybee.policy.document import PolicyDocument
+from honeybee.policy.engine import CompiledPolicy
 from honeybee.services import Services
 
 # What makes up a tool's definition. Not in it: whether it is enabled, and whether it is a decoy.
@@ -243,6 +244,27 @@ def parse_policy(document: Mapping[str, Any]) -> PolicyDocument:
         return PolicyDocument.model_validate(document)
     except ValidationError as exc:
         raise ApiError(422, "invalid_policy", "Policy document is invalid", details=problems_of(exc)) from exc
+
+
+async def chosen_policy(
+    services: Services,
+    tx: AsyncSession,
+    p: UserPrincipal,
+    *,
+    document: Mapping[str, Any] | None = None,
+    version: int | None = None,
+) -> CompiledPolicy:
+    """The policy that a person wants to try: a document, a stored version, or else the active one."""
+    if document is not None:
+        return CompiledPolicy.compile(parse_policy(document))
+    if version is None:
+        return await services.policies.active(tx, p.tenant_id)
+    row = (
+        await tx.execute(select(PolicyVersion).where(PolicyVersion.version == version))
+    ).scalar_one_or_none()
+    if row is None:
+        raise ApiError(404, "not_found", "Policy version not found")
+    return CompiledPolicy.compile(parse_policy(row.document), version=row.version)
 
 
 async def save_draft(

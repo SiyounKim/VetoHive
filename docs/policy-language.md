@@ -31,7 +31,8 @@ decision stricter, never looser ([ADR-0004](adr/0004-monotonic-risk-escalation.m
    "comment": "…"}` (permission `policies:write`). The document is validated on the way in; an
    invalid document is refused with the reason.
 2. They try it: `POST /v1/admin/policies/simulate` evaluates a draft or stored version for a
-   hypothetical call (`policies:simulate`).
+   hypothetical call (`policies:simulate`), and `POST /v1/admin/policies/replay` for calls on record or
+   past cases ([api.md](api.md#replaying-past-work)).
 3. An administrator activates it: `POST /v1/admin/policies/{version}/activate`
    (`policies:activate`). Activation is a separate permission from writing (T09). The previous
    active version is archived; every step is in the audit log.

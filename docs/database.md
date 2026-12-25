@@ -514,7 +514,7 @@ The decision log: one row per gateway request, written before anything executes.
 | `resource` | varchar(512) | yes |  |
 | `decision` | varchar(20) | no | `allow`, `deny`, `require_approval` |
 | `reason_codes` | text[] | no | Why, per policy layer |
-| `decision_detail` | jsonb | no | Reasons, matched rules, obligations |
+| `decision_detail` | jsonb | no | Reasons, matched rules, obligations, and what the decision rested on (`inputs`, for a [replay](api.md#replaying-past-work)). Masked, at most 24 KiB |
 | `policy_version` | integer | yes | The version that decided |
 | `risk_score` | float | no |  |
 | `risk_level` | varchar(16) | no |  |

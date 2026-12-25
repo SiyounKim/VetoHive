@@ -25,7 +25,7 @@ from sqlalchemy import text
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from honeybee import __version__
-from honeybee.api import admin, auth, gateway, incidents, integrations, llm, mcp, ops, webhooks
+from honeybee.api import admin, auth, gateway, incidents, integrations, llm, mcp, ops, replay, webhooks
 from honeybee.api.errors import INTERNAL_ERROR_MESSAGE, error_body, install_error_handlers, log
 from honeybee.config import Settings, get_settings
 from honeybee.gateway.service import GatewayService
@@ -80,7 +80,7 @@ class RequestContextMiddleware:
         self.max_body = max_body_bytes
         self.hsts = hsts
         self.docs_paths = docs_paths
-        # Larger caps for specific endpoints (LLM prompts); every other path gets max_body.
+        # Larger caps for specific endpoints (prompts, past cases); every other path gets max_body.
         self.path_limits = dict(path_limits or {})
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -249,6 +249,7 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
         app.include_router(incidents.router)
         app.include_router(webhooks.router)
         app.include_router(integrations.router)
+        app.include_router(replay.router)
         for module in enabled_modules(settings):
             app.include_router(module.router)
 
@@ -314,7 +315,10 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
         max_body_bytes=settings.max_request_bytes,
         hsts=settings.cookie_secure,
         docs_paths=frozenset({"/docs", "/docs/oauth2-redirect"}),
-        path_limits={"/v1/llm/chat": settings.llm_max_request_bytes},
+        path_limits={
+            "/v1/llm/chat": settings.llm_max_request_bytes,
+            replay.PATH: replay.MAX_BODY_BYTES,
+        },
     )
     # Outermost: its server span and HTTP metrics cover everything below, including the
     # responses RequestContextMiddleware writes itself (413, 500).
