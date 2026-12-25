@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import os
 import uuid
-from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from honeybee.config import Settings
 from honeybee.security.delegation import verify_user_context_token
 from honeybee_eval import perf, perf_configurations
 from honeybee_eval.perf_configurations import Step
@@ -25,15 +25,22 @@ def _header(request: bytes, name: str) -> str:
 
 
 def test_every_refund_is_another_operation_with_a_key_of_its_own() -> None:
-    [prepared], *_ = perf.refund_sequences(8000, AGENTS, SECRET)
-    sent = [perf.numbered(prepared) for _ in range(1200)]
-    assert {len(request) for request in sent} == {len(prepared)}
-    assert len({_header(request, "Idempotency-Key") for request in sent}) == 1200
+    """The same amount of the same payment again within the hour would wait for a person."""
+    [first], [second], *_ = perf.refund_sequences(8000, AGENTS, SECRET)
+    sent = [perf.numbered(request) for _ in range(315) for request in (first, second)]
+    assert {len(request) for request in sent} == {len(first)} == {len(second)}
+    assert len({_header(request, "Idempotency-Key") for request in sent}) == 630
     arguments: list[Any] = [_body(request)["arguments"] for request in sent]
-    assert {a["payment_id"] for a in arguments} == {"p-9000"}
-    amounts = Counter(a["amount"] for a in arguments)
-    assert min(amounts) == 0.01 and max(amounts) == 9.99 and max(amounts.values()) <= 2  # 999 of them
-    assert sum(sorted(amounts)[-90:]) > perf.REFUND_LIMIT > sum(a["amount"] for a in arguments[:80])
+    assert len({(a["payment_id"], a["amount"]) for a in arguments}) == 630
+    for payment in ("p-9000", "p-9001"):
+        amounts = [a["amount"] for a in arguments if a["payment_id"] == payment]
+        assert len(amounts) == 315 and min(amounts) > 0 and sum(amounts) <= perf.REFUND_LIMIT
+
+
+def test_no_agent_reaches_the_limit_of_open_requests_for_approval() -> None:
+    """``strict`` holds every refund. The machine of the published run made 1,907 of them."""
+    allowed = Settings.model_fields["max_pending_approvals_per_agent"].default
+    assert perf_configurations.SERVERS.refund_agents * allowed > 2 * 1907
 
 
 def test_no_two_connections_refund_the_same_payment() -> None:

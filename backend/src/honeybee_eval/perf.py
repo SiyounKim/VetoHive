@@ -71,7 +71,8 @@ TICKET = b"#0000000000"
 AMOUNT = b'"amount":1.25'
 KEY = b"Idempotency-Key: refund-0000000000"
 _tickets = itertools.count(1)
-REFUND_LIMIT = 500.0  # what finance has approved, for each payment
+_refunds: Counter[bytes] = Counter()  # sent so far, by prepared request: one for each payment
+REFUND_LIMIT = 500.0  # what finance has approved, for each payment: enough for 315 refunds
 
 
 @dataclass(frozen=True, slots=True)
@@ -180,9 +181,11 @@ def numbered(request: bytes) -> bytes:
     if TICKET in request:
         return request.replace(TICKET, b"#%010d" % next(_tickets), 1)
     if KEY in request:
-        n = next(_tickets)
-        amount = b'"amount":%d.%02d' % divmod(n % 999 + 1, 100)
-        return request.replace(AMOUNT, amount, 1).replace(KEY, KEY[:-10] + b"%010d" % n, 1)
+        # A cent more than the payment's last refund. The same amount again within the hour would be the
+        # same operation, and wait for a person.
+        _refunds[request] += 1
+        amount = b'"amount":%d.%02d' % divmod(_refunds[request], 100)
+        return request.replace(AMOUNT, amount, 1).replace(KEY, KEY[:-10] + b"%010d" % next(_tickets), 1)
     return request
 
 

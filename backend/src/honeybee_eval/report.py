@@ -60,6 +60,7 @@ FILES = {
     "perf": "perf.json",
     "perf_h2e": "perf-h2e.json",
     "perf_p5": "perf-p5.json",
+    "perf_p6": "perf-p6.json",
     "perf_configurations": "perf-configurations.json",
     "policy_latency": "policy-latency.json",
     "policy_latency_p5": "policy-latency-p5.json",
@@ -912,6 +913,13 @@ PERF_COMPARISONS = {
         "the record of an outcome before its answer is passed on, trusted records, provenance, and a time "
         "limit on every wait. `GET /healthz` runs none of the gateway and is the control.",
     ),
+    "perf_p6": (
+        "P6",
+        "P5",
+        "The studies above ran before the fixes of the final review. Some of them are on the way of every "
+        "call: each argument must have a place in the connector's request, and more is masked in what is "
+        "recorded. This is what they cost. `GET /healthz` is the control.",
+    ),
 }
 
 
@@ -1051,8 +1059,9 @@ def render(results_dir: Path) -> str:
     measured: list[list[str]] = []
     if speed:
         measured.append(performance_section(speed))
-    if comparison := get("perf_p5"):
-        measured.append(perf_compare_section("perf_p5", comparison))
+    for key in ("perf_p5", "perf_p6"):
+        if comparison := get(key):
+            measured.append(perf_compare_section(key, comparison))
     if policy := get("policy_latency"):
         measured.append(policy_section(policy))
     if assumptions and configurations and speed:

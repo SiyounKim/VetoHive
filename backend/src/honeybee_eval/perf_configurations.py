@@ -58,7 +58,9 @@ STEPS: tuple[Step, ...] = (
     Step("refund", 16, 10.0),
     Step("floor", 16, 4.0),
 )
-SERVERS = perf.Plan(refund_agents=64)
+# ``strict`` asks a person about every refund, and an agent may have 20 requests open. So there are enough
+# agents that none gets there.
+SERVERS = perf.Plan(refund_agents=256)
 
 
 def quick() -> tuple[tuple[Step, ...], perf.Plan]:
