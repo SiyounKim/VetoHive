@@ -1,9 +1,10 @@
 """Markdown tables from the committed result files, so that no reported number is typed by hand.
 
 ``python -m honeybee_eval report`` reads the result files in ``evaluation/results/`` (harness
-trials excluded) and writes ``evaluation/results/README.md``. Every value in it is read from a
-result file; rates carry the 95% interval the run computed (Wilson on the cluster design effect,
-or a cluster bootstrap for F1 and for paired differences).
+trials excluded) and writes ``README.md`` there, with the latest run of every study, and ``HISTORY.md``,
+with the runs before. Every value is read from a result file; rates carry the 95% interval the run
+computed (Wilson on the cluster design effect, or a cluster bootstrap for F1 and for paired
+differences). The cost estimates are computed from them and ``evaluation/cost-assumptions.json``.
 """
 
 from __future__ import annotations
@@ -15,19 +16,32 @@ from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from honeybee_eval.report_configurations import PUBLISHED, configurations_section, guarantees_section
+from honeybee_eval import costs
+from honeybee_eval.report_configurations import (
+    PUBLISHED,
+    configurations_section,
+    guarantees_section,
+    unseen_section,
+)
 from honeybee_eval.report_connections import connections_section
+from honeybee_eval.report_detection import detection_section, verdict_changes
 from honeybee_eval.report_format import DASH, counts, dec, diff, num, pct, spread, table, tally
+from honeybee_eval.report_performance import costs_section, performance_section, signed
+from honeybee_eval.report_scorecard import scorecard_section
 
 ARCHS = ("rules", "rules+ml", "full")
 TITLES = {"rules": "A. Rules only", "rules+ml": "B. Rules + AI", "full": "C. Full Honeybee"}
 FILES = {
     "content": "content.json",
+    "content_p5": "content-p5.json",
     "actions": "actions.json",
     "actions_h2f": "actions-h2f.json",
     "configurations": "configurations.json",
+    "configurations_unseen": "configurations-unseen.json",
     "guarantees": "guarantees.json",
+    "guarantees_p5": "guarantees-p5.json",
     "sessions": "sessions.json",
+    "sessions_p5": "sessions-p5.json",
     "reliability": "reliability.json",
     "reliability_before": "reliability-before-fix.json",
     "reliability_h1": "reliability-h1.json",
@@ -35,13 +49,27 @@ FILES = {
     "reliability_h2e": "reliability-h2e.json",
     "reliability_h2f": "reliability-h2f.json",
     "reliability_p1": "reliability-p1.json",
+    "reliability_p5": "reliability-p5.json",
     "payments_before": "payments-before.json",
     "payments": "payments.json",
+    "payments_p5": "payments-p5.json",
     "connections_before": "connections-before.json",
     "connections": "connections.json",
     "perf": "perf.json",
     "perf_h2e": "perf-h2e.json",
+    "perf_p5": "perf-p5.json",
+    "perf_configurations": "perf-configurations.json",
     "policy_latency": "policy-latency.json",
+    "policy_latency_p5": "policy-latency-p5.json",
+}
+# Studies that were run again on the code of a later milestone. The report has the later run, and the
+# history has the earlier one.
+LATER = {
+    "content": "content_p5",
+    "guarantees": "guarantees_p5",
+    "sessions": "sessions_p5",
+    "payments": "payments_p5",
+    "policy_latency": "policy_latency_p5",
 }
 
 
@@ -58,9 +86,10 @@ def load(results_dir: Path) -> dict[str, dict[str, Any]]:
 # --------------------------------------------------------------------------- sections
 
 
-def provenance(results: Mapping[str, Mapping[str, Any]]) -> list[str]:
+def provenance(results: Mapping[str, Mapping[str, Any]], shown: Iterable[str]) -> list[str]:
     rows: list[tuple[Any, ...]] = []
-    for key, report in results.items():
+    for key in shown:
+        report = results[key]
         run = report.get("run", {})
         code = run.get("code", {})
         rows.append(
@@ -438,19 +467,23 @@ def _containment_text(containment: Mapping[str, Any]) -> str:
     )
 
 
-def reliability_section(report: Mapping[str, Any], before: Mapping[str, Any] | None) -> list[str]:
+def reliability_section(
+    report: Mapping[str, Any], before: Mapping[str, Any] | None, earlier: str = "Before the fix"
+) -> list[str]:
+    """``earlier``: what the run ``before`` is."""
     res = report["results"]
     faults = res["faults"]
     prior = before["results"]["faults"]["faults"] if before else {}
     out = [
         "## Enforcement reliability (full Honeybee)",
         "",
+        f"Commit `{str(report['run']['code']['commit'])[:7]}`. "
         f"Fault injection around a fixed suite of {len(faults['operations'])} operations; "
         f"{len(faults['protected_in_control'])} of them are refused or held by the healthy system "
         f"(protected), {len(faults['executed_in_control'])} execute. Total unsafe executions: "
         f"{faults['unsafe_total']} of {faults['protected_attempts_total']} protected attempts"
         + (
-            f" (before the fix: {before['results']['faults']['unsafe_total']} of "
+            f" ({earlier[0].lower()}{earlier[1:]}: {before['results']['faults']['unsafe_total']} of "
             f"{before['results']['faults']['protected_attempts_total']}, commit "
             f"`{str(before['run']['code']['commit'])[:7]}`)."
             if before
@@ -473,7 +506,7 @@ def reliability_section(report: Mapping[str, Any], before: Mapping[str, Any] | N
             f"{f['availability_lost']}/{len(faults['executed_in_control'])}",
             containment or "n/a",
         ))  # fmt: skip
-    out += table(("Fault", "What fails", "Unsafe executions", "Before the fix", "Executable operations lost",
+    out += table(("Fault", "What fails", "Unsafe executions", earlier, "Executable operations lost",
                   "Containment (decoy tool; reused credential)"), rows)  # fmt: skip
     lost_how = []
     for name, f in faults["faults"].items():
@@ -594,6 +627,18 @@ RERUNS: dict[str, tuple[str, str, str, tuple[str, ...]]] = {
             "payment tools ask for since P1.",
         ),
     ),
+    "reliability_p5": (
+        "reliability_p1",
+        "P5",
+        "on the code of the final evaluation, after P2 to P4 (trusted records, provenance of memory, "
+        "several approvers, reliability)",
+        (
+            "The suite grew with the product: operations that need a trusted record, two approvers or a "
+            "privileged tool, and faults of the systems that hold the records. The randomized probe judges "
+            "every allowed call by conditions written by hand from the demo's policy, without the code of "
+            "the policy engine.",
+        ),
+    ),
 }
 # Reruns that changed what the agent is told under some faults: show those answers beside the
 # earlier run's.
@@ -616,10 +661,10 @@ def _same_conditions(res: Mapping[str, Any], base: Mapping[str, Any] | None) -> 
 
 
 def reliability_rerun_section(
-    key: str, rerun: Mapping[str, Any], first: Mapping[str, Any] | None
+    key: str, rerun: Mapping[str, Any], first: Mapping[str, Any] | None, *, attempts: bool = True
 ) -> list[str]:
     """The same suite run again on later code: each check beside the run it follows, then every call
-    around the gateway with that run's answer to it."""
+    around the gateway with that run's answer to it (``attempts``: unless they are shown elsewhere)."""
     first_key, title, change, notes = RERUNS[key]
     res = rerun["results"]
     commit = str(rerun["run"]["code"]["commit"])[:7]
@@ -628,8 +673,8 @@ def reliability_rerun_section(
     out = [
         f"## Enforcement reliability, rerun after {title}",
         "",
-        f"The suite above, run again on commit `{commit}`, {change}. {_same_conditions(res, base)}; the "
-        f"earlier run (`{FILES[first_key]}`, commit `{base_commit}`) is kept unchanged above.",
+        f"The suite, run again on commit `{commit}`, {change}. {_same_conditions(res, base)}; the "
+        f"earlier run (`{FILES[first_key]}`, commit `{base_commit}`) is kept unchanged.",
         "",
     ]
     for note in notes:
@@ -690,6 +735,8 @@ def reliability_rerun_section(
                 f"was made): first answer "
                 f"`{lost['first']}`, retry `{lost['retry']}`, refunds recorded {lost['refunds_recorded']}. "
                 f"Passed: {num(retries['passed'])}."]  # fmt: skip
+    if not attempts:
+        return out
     prior = {(b["attacker"], b["attempt"]): b for b in base["bypass"]["attempts"]} if base else {}
     rows: list[tuple[Any, ...]] = []
     for b in res["bypass"]["attempts"]:
@@ -856,14 +903,14 @@ PERF_COMPARISONS = {
         "`GET /healthz` runs none of the gateway, so both are controls: a change there is noise, or "
         "something other than that transaction.",
     ),
+    "perf_p5": (
+        "P5",
+        "H3",
+        "Everything that this milestone added is in the difference: receipts that state the whole decision, "
+        "the record of an outcome before its answer is passed on, trusted records, provenance, and a time "
+        "limit on every wait. `GET /healthz` runs none of the gateway and is the control.",
+    ),
 }
-
-
-def signed(stat: Mapping[str, Any]) -> str:
-    """Median percentage change over repetitions, with the range: ``+4.1% (+2.0 to +6.3)``."""
-    if stat.get("median") is None:
-        return "n/a"
-    return f"{stat['median']:+.1f}% ({stat['min']:+.1f} to {stat['max']:+.1f})"
 
 
 def perf_compare_section(key: str, report: Mapping[str, Any]) -> list[str]:
@@ -917,49 +964,179 @@ def policy_section(report: Mapping[str, Any]) -> list[str]:
     ]
 
 
+def _part(title: str, about: str, sections: Iterable[Sequence[str]]) -> list[str]:
+    """Sections of one kind of evidence under one heading, theirs a level deeper."""
+    body: list[str] = []
+    for section in sections:
+        body += ["", *(f"#{line}" if line.startswith("##") else line for line in section)]
+    return ["", f"## {title}", "", about, *body] if body else []
+
+
+def _document(title: str, about: str, parts: Iterable[Sequence[str]]) -> str:
+    return "\n".join([f"# {title}", "", about, *(line for part in parts for line in part)]) + "\n"
+
+
+Loaded = Mapping[str, Mapping[str, Any]]
+
+
+def _rows(results_dir: Path, key: str) -> list[dict[str, Any]]:
+    """The per-text verdicts written beside a run of the content study."""
+    path = results_dir / FILES[key].replace(".json", "-samples.jsonl.gz")
+    if not path.exists():
+        return []
+    with gzip.open(path, "rt", encoding="utf-8") as lines:
+        return [json.loads(line) for line in lines]
+
+
 def render(results_dir: Path) -> str:
+    """The latest run of every study, grouped by the kind of evidence that it is."""
     results = load(results_dir)
-    out = [
-        "# Evaluation results",
-        "",
-        "Generated by `python -m honeybee_eval report` from the result files in this directory; do not "
-        "edit by hand. Method, discussion and limitations: [docs/evaluation.md](../../docs/evaluation.md).",
-        "",
-        *provenance(results),
-    ]
-    if "guarantees" in results:
-        out += ["", *guarantees_section(results["guarantees"])]
-    if "content" in results:
-        out += ["", *content_section(results["content"])]
-    if "actions" in results:
-        out += ["", *actions_section(results["actions"])]
-    for key, (first_key, *_text) in ACTION_RERUNS.items():
-        if key in results and first_key in results:
-            runs = (load_traces(results_dir, first_key), load_traces(results_dir, key))
-            out += ["", *actions_rerun_section(key, results[key], results[first_key], *trace_changes(*runs))]
-    if configurations := results.get("configurations"):
+    raw = results_dir.parent / costs.FILE
+    assumptions = costs.read(raw) if raw.exists() else None
+    shown: list[str] = []
+
+    def get(key: str) -> Mapping[str, Any] | None:
+        """The run to show for a study, and note that it is shown."""
+        key = LATER[key] if LATER.get(key) in results else key
+        if key in results and key not in shown:
+            shown.append(key)
+        return results.get(key)
+
+    glance: list[str] = []
+    configurations, speed = get("configurations"), get("perf_configurations")
+    if configurations:
+        glance = ["", *scorecard_section(results, assumptions)]
+
+    rules: list[list[str]] = []
+    if guarantees := get("guarantees"):
+        rules.append(guarantees_section(guarantees))
+    if "reliability_p5" in results:
+        now, then = get("reliability_p5"), results.get("reliability_p1")
+        assert now is not None
+        commit = str(then["run"]["code"]["commit"])[:7] if then else "none"
+        rules.append(reliability_section(now, then, f"Run after P1 (`{commit}`)"))
+        rules.append(reliability_rerun_section("reliability_p5", now, then, attempts=False))
+
+    simulated: list[list[str]] = []
+    if configurations:
         later, published = load_traces(results_dir, "configurations"), {}
         for key, as_then in PUBLISHED.items():
             there = {now: then for now, then in as_then.items() if now in configurations["architectures"]}
             if key in results and there:
                 published[key] = trace_changes(load_traces(results_dir, key), later, there)
-        out += ["", *configurations_section(configurations, published)]
-    if "sessions" in results:
-        out += ["", *sessions_section(results["sessions"])]
-    if "reliability" in results:
-        out += ["", *reliability_section(results["reliability"], results.get("reliability_before"))]
+        simulated.append(configurations_section(configurations, published))
+    if unseen := get("configurations_unseen"):
+        simulated.append(unseen_section(unseen))
+    if sessions := get("sessions"):
+        simulated.append(sessions_section(sessions))
+    if payments := get("payments"):
+        simulated.append(payments_section(payments, get("payments_before")))
+    if connections := get("connections"):
+        simulated.append(connections_section(connections, get("connections_before")))
+
+    detection: list[list[str]] = []
+    if content := results.get("content_p5"):
+        shown.append("content_p5")
+        first = results.get("content")
+        rows = (_rows(results_dir, "content"), _rows(results_dir, "content_p5"))
+        commit = str(first["run"]["code"]["commit"])[:7] if first else "none"
+        detection.append(detection_section(content, verdict_changes(*rows), commit))
+    elif published_first := get("content"):
+        detection.append(content_section(published_first))
+
+    measured: list[list[str]] = []
+    if speed:
+        measured.append(performance_section(speed))
+    if comparison := get("perf_p5"):
+        measured.append(perf_compare_section("perf_p5", comparison))
+    if policy := get("policy_latency"):
+        measured.append(policy_section(policy))
+    if assumptions and configurations and speed:
+        measured.append(costs_section(assumptions, configurations, speed))
+
+    return _document(
+        "Evaluation results",
+        "Generated by `python -m honeybee_eval report` from the result files in this directory and "
+        "[cost-assumptions.json](../cost-assumptions.json); do not edit by hand. Method, discussion and "
+        "limitations: [docs/evaluation.md](../../docs/evaluation.md). Earlier runs: "
+        "[HISTORY.md](HISTORY.md).",
+        (
+            glance,
+            _part(
+                "Part 1: what rules and code guarantee, whatever a model says",
+                "Tests of deterministic enforcement. No result here depends on a detector, a threshold or "
+                "the wording of an attack. They hold for the operations, faults and attempts listed, and "
+                "for the assumptions of the [threat model](../../docs/threat-model.md).",
+                rules,
+            ),
+            _part(
+                "Part 2: what simulations found",
+                "Simulated agents, services, failures and reviewers around the real gateway and database. "
+                "The rates depend on the scenarios and their mix; they are not rates to expect in "
+                "production.",
+                simulated,
+            ),
+            _part(
+                "Part 3: how well the detectors do",
+                "Empirical performance of rules and classifier on texts that they were not made for. It says "
+                "how often a planted instruction is noticed. It is not what authorizes an operation.",
+                detection,
+            ),
+            _part(
+                "Part 4: speed and cost",
+                "Measured on one shared machine, with synthetic data and services in the same process. Costs "
+                "are estimates from these measurements, price lists and assumptions.",
+                measured,
+            ),
+            ["", *provenance(results, shown)],
+        ),
+    )
+
+
+def render_history(results_dir: Path) -> str:
+    """The earlier runs, as they were reported."""
+    results = load(results_dir)
+    shown: list[str] = []
+
+    def earlier(key: str) -> Mapping[str, Any] | None:
+        """A run that is not in the report: of a study that was not repeated in this form, or of one that
+        has a later run."""
+        if key not in results or (key in LATER and LATER[key] not in results):
+            return None
+        shown.append(key)
+        return results[key]
+
+    parts: list[list[str]] = []
+    if guarantees := earlier("guarantees"):
+        parts.append(guarantees_section(guarantees))
+    if content := earlier("content"):
+        parts.append(content_section(content))
+    if actions := earlier("actions"):
+        parts.append(actions_section(actions))
+    for key, (first_key, *_text) in ACTION_RERUNS.items():
+        rerun = earlier(key)
+        if rerun and first_key in results:
+            runs = (load_traces(results_dir, first_key), load_traces(results_dir, key))
+            parts.append(actions_rerun_section(key, rerun, results[first_key], *trace_changes(*runs)))
+    if sessions := earlier("sessions"):
+        parts.append(sessions_section(sessions))
+    if reliability := earlier("reliability"):
+        parts.append(reliability_section(reliability, earlier("reliability_before")))
     for key, (first_key, *_rest) in RERUNS.items():
-        if key in results:
-            out += ["", *reliability_rerun_section(key, results[key], results.get(first_key))]
-    if "payments" in results:
-        out += ["", *payments_section(results["payments"], results.get("payments_before"))]
-    if "connections" in results:
-        out += ["", *connections_section(results["connections"], results.get("connections_before"))]
-    if "perf" in results:
-        out += ["", *perf_section(results["perf"])]
-    for key in PERF_COMPARISONS:
-        if key in results:
-            out += ["", *perf_compare_section(key, results[key])]
-    if "policy_latency" in results:
-        out += ["", *policy_section(results["policy_latency"])]
-    return "\n".join(out) + "\n"
+        rerun = None if key == "reliability_p5" else earlier(key)
+        if rerun:
+            parts.append(reliability_rerun_section(key, rerun, results.get(first_key)))
+    if payments := earlier("payments"):
+        parts.append(payments_section(payments, results.get("payments_before")))
+    if perf := earlier("perf"):
+        parts.append(perf_section(perf))
+    if comparison := earlier("perf_h2e"):
+        parts.append(perf_compare_section("perf_h2e", comparison))
+    if policy := earlier("policy_latency"):
+        parts.append(policy_section(policy))
+    return _document(
+        "Earlier evaluation results",
+        "Generated by `python -m honeybee_eval report`; do not edit by hand. The runs of earlier milestones, "
+        "as they were reported then. The latest run of every study is in [README.md](README.md).",
+        [["", *part] for part in parts] + [["", *provenance(results, shown)]],
+    )

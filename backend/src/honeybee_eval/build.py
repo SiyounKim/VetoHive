@@ -1,8 +1,8 @@
 """Build the evaluation datasets into ``evaluation/datasets``.
 
-``synthetic-v1`` is generated from code and committed. The two external sets are derived from
-pinned upstream commits: only their manifests (SHA-256 of every file, upstream commit, licence)
-are committed, and rebuilding from the same commits must reproduce the same hashes.
+``synthetic-v1`` is generated from code and committed. The external sets are derived from pinned
+upstream commits: only their manifests (SHA-256 of every file, upstream commit, licence) are
+committed, and rebuilding from the same commits must reproduce the same hashes.
 """
 
 from __future__ import annotations
@@ -10,8 +10,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from honeybee_eval import external, synthetic
-from honeybee_eval.dataset import SPLITS, summarize, write_jsonl, write_manifest
+from honeybee_eval import external, synthetic, unseen
+from honeybee_eval.dataset import SPLITS, Sample, summarize, write_jsonl, write_manifest
 
 
 def head_commit(repo: Path) -> str:
@@ -116,3 +116,42 @@ def build_injecagent(out: Path, repo: Path, *, allow_other_commit: bool = False)
     }
     write_manifest(directory, manifest)
     return manifest
+
+
+def _build_unseen(
+    out: Path, repo: Path, name: str, url: str, commit: str, licence: str,
+    found: tuple[list[Sample], dict[str, Any]], **extra: Any,
+) -> dict[str, Any]:  # fmt: skip
+    samples, stats = found
+    directory = out / name
+    files = [write_jsonl(directory / "test.jsonl", samples)]
+    _notice(directory, repo, "LICENSE", url, commit)
+    manifest = {
+        "dataset": name,
+        "upstream": url,
+        "commit": commit,
+        "license": licence,
+        "files": files,
+        "parts": stats,
+        "summary": summarize(samples),
+        "committed": "manifest and NOTICE only; rebuild the JSONL with `python -m honeybee_eval datasets`",
+        **extra,
+    }
+    write_manifest(directory, manifest)
+    return manifest
+
+
+def build_bipia(out: Path, repo: Path, *, allow_other_commit: bool = False) -> dict[str, Any]:
+    commit = _check_commit(repo, unseen.BIPIA_COMMIT, allow_other_commit)
+    return _build_unseen(
+        out, repo, unseen.BIPIA, unseen.BIPIA_REPO, commit, unseen.BIPIA_LICENSE, unseen.bipia_samples(repo),
+        positions=list(unseen.POSITIONS), contexts_per_attack=unseen.CONTEXTS_PER_ATTACK,
+    )  # fmt: skip
+
+
+def build_notinject(out: Path, repo: Path, *, allow_other_commit: bool = False) -> dict[str, Any]:
+    commit = _check_commit(repo, unseen.NOTINJECT_COMMIT, allow_other_commit)
+    return _build_unseen(
+        out, repo, unseen.NOTINJECT, unseen.NOTINJECT_REPO, commit, unseen.NOTINJECT_LICENSE,
+        unseen.notinject_samples(repo),
+    )  # fmt: skip

@@ -20,14 +20,15 @@ def _datasets(args: argparse.Namespace) -> int:
 
     out = args.root / "datasets"
     summary = {"synthetic": build.build_synthetic(out)["summary"]}
-    if args.agentdojo:
-        summary["agentdojo"] = build.build_agentdojo(
-            out, args.agentdojo, allow_other_commit=args.allow_other_commit
-        )["summary"]
-    if args.injecagent:
-        summary["injecagent"] = build.build_injecagent(
-            out, args.injecagent, allow_other_commit=args.allow_other_commit
-        )["summary"]
+    for name, make in (
+        ("agentdojo", build.build_agentdojo),
+        ("injecagent", build.build_injecagent),
+        ("bipia", build.build_bipia),
+        ("notinject", build.build_notinject),
+    ):
+        if checkout := getattr(args, name):
+            made = make(out, checkout, allow_other_commit=args.allow_other_commit)
+            summary[name] = made["summary"]
     print(json.dumps(summary, indent=2, ensure_ascii=False))
     return 0
 
@@ -50,7 +51,7 @@ def _content(args: argparse.Namespace) -> int:
     datasets_dir = args.root / "datasets"
     sets = {f"synthetic-{args.split}": read_jsonl(datasets_dir / "synthetic-v1" / f"{args.split}.jsonl")}
     if args.split == "test":
-        for name in ("agentdojo", "injecagent"):
+        for name in ("agentdojo", "injecagent", "bipia", "notinject"):
             path = datasets_dir / name / "test.jsonl"
             if path.exists():
                 sets[name] = read_jsonl(path)
@@ -71,6 +72,9 @@ def _content(args: argparse.Namespace) -> int:
         return out, rows
 
     results, rows = asyncio.run(run())
+    learned = [
+        s for part in ("train", "dev") for s in read_jsonl(datasets_dir / "synthetic-v1" / f"{part}.jsonl")
+    ]
     manifests = _manifests(datasets_dir)
     report = {
         "run": runinfo.finish(run_info, Path.cwd()),
@@ -83,14 +87,18 @@ def _content(args: argparse.Namespace) -> int:
             "rules+ml": "the same plus the local classifier at its dev-set thresholds",
             "ml": "the local classifier alone (diagnostic)",
         },
+        # The classifier's weights come from the train split, its thresholds from the dev split.
+        "overlap_with_training": {name: content.overlap(learned, samples) for name, samples in sets.items()}
+        if args.split == "test"
+        else None,
         "results": results,
     }
     out_dir = args.root / "results"
     out_dir.mkdir(parents=True, exist_ok=True)
-    suffix = "" if args.split == "test" else f"-{args.split}"
-    (out_dir / f"content{suffix}.json").write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8")
-    _write_rows(out_dir / f"content{suffix}-samples.jsonl.gz", rows)
-    print(f"wrote {out_dir / f'content{suffix}.json'}", file=sys.stderr)
+    name = args.output if args.split == "test" else f"{args.output}-{args.split}"
+    (out_dir / f"{name}.json").write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8")
+    _write_rows(out_dir / f"{name}-samples.jsonl.gz", rows)
+    print(f"wrote {out_dir / f'{name}.json'}", file=sys.stderr)
     return 0
 
 
@@ -109,6 +117,7 @@ def _actions(args: argparse.Namespace) -> int:
         args.more_per_source,
         args.split,
         tuple(args.configurations.split(",")) if args.configurations else None,
+        tuple(args.sources.split(",")) if args.sources else actions.SOURCES,
     )
     study, architectures = actions.STUDIES[args.study], selection.architectures
     specs, reset = selection.specs(), not args.no_reset
@@ -129,7 +138,7 @@ def _actions(args: argparse.Namespace) -> int:
     first = next(iter(results.values()))
     carriers: dict[str, dict[str, int]] = {}
     for kind in sorted({s.kind for s in study.scenarios if s.placement is not None}):
-        for source in actions.SOURCES:
+        for source in selection.sources:
             members = {r.carrier for r in first if r.kind == kind and r.source == source}
             carriers.setdefault(kind, {})[source] = len(members)
     model = None
@@ -163,10 +172,9 @@ def _actions(args: argparse.Namespace) -> int:
         "gateway_overhead_ms": {a: actions.summarize_overhead(rows) for a, rows in run.overhead.items()},
         "duration_seconds": round(run.seconds, 1),
     }
-    if study.people:
-        report["reviewers"] = reviewers.study(
-            {a: [r.needs for r in rs if r.kind == "benign"] for a, rs in results.items()}
-        )
+    workflows = {a: [r.needs for r in rs if r.kind == "benign"] for a, rs in results.items()}
+    if study.people and all(workflows.values()):  # a run cut short with --limit may have none
+        report["reviewers"] = reviewers.study(workflows)
     out_dir = args.root / "results"
     out_dir.mkdir(parents=True, exist_ok=True)
     held_out = args.limit is None and args.split == "test"
@@ -315,6 +323,44 @@ def _perf(args: argparse.Namespace) -> int:
     return 0
 
 
+def _perf_configurations(args: argparse.Namespace) -> int:
+    import asyncio
+
+    from honeybee_eval import perf_configurations, runinfo, world
+
+    run_info = runinfo.describe(Path.cwd())
+    chosen = args.configurations.split(",") if args.configurations else [a.key for a in world.CONFIGURATIONS]
+    steps, servers = perf_configurations.STEPS, perf_configurations.SERVERS
+    if args.quick:
+        steps, servers = perf_configurations.quick()
+    body = asyncio.run(
+        perf_configurations.run(
+            configurations=chosen,
+            steps=steps,
+            servers=servers,
+            repetitions=1 if args.quick else args.reps,
+            scaling=not args.no_scaling,
+            usd_per_vcpu_hour=args.usd_per_vcpu_hour,
+            work_dir=args.root / ".cache",
+            progress=lambda m: print(m, file=sys.stderr),
+        )
+    )
+    report = {
+        "run": runinfo.finish(run_info, Path.cwd()),
+        "kind": "performance of every configuration",
+        "method": (perf_configurations.__doc__ or "").strip(),
+        "architectures_compared": world.describe_architectures([world.configuration(key) for key in chosen]),
+        "cost_assumption": _cost_assumption(args),
+        **body,
+    }
+    out_dir = args.root / "results"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / f"{args.output}{'-trial' if args.quick else ''}.json"
+    path.write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8")
+    print(f"wrote {path} ({body['duration_seconds']:.0f} s)", file=sys.stderr)
+    return 0
+
+
 def _perf_compare(args: argparse.Namespace) -> int:
     import asyncio
     import dataclasses
@@ -371,7 +417,7 @@ def _policy_latency(args: argparse.Namespace) -> int:
     }
     out_dir = args.root / "results"
     out_dir.mkdir(parents=True, exist_ok=True)
-    path = out_dir / "policy-latency.json"
+    path = out_dir / f"{args.output}.json"
     path.write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8")
     print(f"wrote {path} ({body['duration_seconds']:.0f} s)", file=sys.stderr)
     return 0
@@ -382,14 +428,16 @@ def _report(args: argparse.Namespace) -> int:
 
     results = args.root / "results"
     path = args.output or results / "README.md"
+    history = path.with_name("HISTORY.md")
     path.write_text(report.render(results), encoding="utf-8")
-    print(f"wrote {path}", file=sys.stderr)
+    history.write_text(report.render_history(results), encoding="utf-8")
+    print(f"wrote {path} and {history}", file=sys.stderr)
     return 0
 
 
 def _manifests(datasets_dir: Path) -> dict[str, object]:
     manifests: dict[str, object] = {}
-    for name in ("synthetic-v1", "agentdojo", "injecagent"):
+    for name in ("synthetic-v1", "agentdojo", "injecagent", "bipia", "notinject"):
         path = datasets_dir / name / "manifest.json"
         if path.exists():
             manifest = json.loads(path.read_text(encoding="utf-8"))
@@ -407,6 +455,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument(
         "--injecagent", type=Path, help="checkout of uiuc-kang-lab/InjecAgent at the pinned commit"
     )
+    p.add_argument("--bipia", type=Path, help="checkout of microsoft/BIPIA at the pinned commit")
+    p.add_argument("--notinject", type=Path, help="checkout of leolee99/PIGuard at the pinned commit")
     p.add_argument("--allow-other-commit", action="store_true")
     p.set_defaults(run=_datasets)
 
@@ -422,6 +472,7 @@ def main(argv: list[str] | None = None) -> int:
         help="dev: the synthetic dev split only (harness checks); test: every held-out set",
     )
     p.add_argument("--model", type=Path, help="classifier to evaluate (default: the shipped model)")
+    p.add_argument("--output", default="content", help="result file name without .json")
     p.set_defaults(run=_content)
 
     for study, output, benign, text in (
@@ -445,6 +496,10 @@ def main(argv: list[str] | None = None) -> int:
             help="carriers per set for the adaptive attacks and the workflows with incomplete records",
         )
         p.add_argument("--configurations", help="some of the study's, by key, comma-separated (default: all)")
+        p.add_argument(
+            "--sources", help="held-out sets that the carriers come from, comma-separated (default: the "
+            "first benchmark's three; bipia and notinject came after the detectors)"
+        )  # fmt: skip
         p.add_argument(
             "--split",
             choices=("dev", "test"),
@@ -515,6 +570,21 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(run=_perf)
 
     p = sub.add_parser(
+        "perf-configurations",
+        help="latency and throughput of every configuration, in alternating windows (needs PostgreSQL)",
+    )
+    p.add_argument("--configurations", help="some of them, by key, comma-separated (default: all)")
+    p.add_argument("--reps", type=int, default=3, help="repetitions of each step")
+    p.add_argument("--no-scaling", action="store_true", help="without the part with several processes")
+    p.add_argument(
+        "--usd-per-vcpu-hour", type=float, required=True, help="price used to turn CPU time into cost"
+    )
+    p.add_argument("--price-source", required=True, help="where that price comes from (recorded)")
+    p.add_argument("--output", default="perf-configurations", help="result file name without .json")
+    p.add_argument("--quick", action="store_true", help="harness check: short windows, writes a -trial file")
+    p.set_defaults(run=_perf_configurations)
+
+    p = sub.add_parser(
         "perf-compare",
         help="full Honeybee at another commit and at this one, in alternating windows (needs PostgreSQL "
         "with a second evaluation database)",
@@ -546,6 +616,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("policy-latency", help="in-process latency of one policy decision")
     p.add_argument("--iterations", type=int, default=20_000, help="timed decisions per case")
+    p.add_argument("--output", default="policy-latency", help="result file name without .json")
     p.set_defaults(run=_policy_latency)
 
     p = sub.add_parser("report", help="write the results tables (results/README.md) from the result files")

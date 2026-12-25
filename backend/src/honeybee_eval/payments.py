@@ -9,8 +9,9 @@ agents were told, and with what the gateway recorded.
   the answer is lost after the refund was made; the request is lost on the way; the request is held up
   and arrives 5 to 200 seconds later; an error page (500) replaces the answer to a refund that was made;
   an error page (503) comes from a balancer that never delivered the request; the connection cannot be
-  opened; the network delivers the request twice; the gateway cannot record the outcome. Later attempts
-  meet a random one of them in 30% of the cases, and a question about an outcome fails in 20%.
+  opened; the network delivers the request twice; the gateway cannot record the outcome, however often
+  it tries. Later attempts meet a random one of them in 30% of the cases, and a question about an
+  outcome fails in 20%.
 * **Agents.** They repeat a refund after 2, 8, 30, 120, 300 and 900 seconds until they are told that it
   was made, refused or held, and in 30% of the cases they send three copies at once. A *careful* agent
   keeps one idempotency key per refund. A *careless* one makes a new key for every request, and one

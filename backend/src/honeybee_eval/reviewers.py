@@ -107,6 +107,7 @@ def simulate(
     due: list[_Request] = []  # one entry for each decision that somebody has noticed, oldest first
     idle = set(range(staffing.reviewers))
     decisions, busy = 0, 0.0
+    pending = 0.0  # minutes that requests spent waiting for an answer, all together
     while events:
         now, _, what, item = heapq.heappop(events)
         if what == "arrives":
@@ -120,6 +121,7 @@ def simulate(
             if now <= request.deadline:
                 request.decided += 1
                 if request.decided == request.people:
+                    pending += now - request.made
                     ask(request.workflow, request.step + 1, now)
         due = [r for r in due if now < r.deadline]
         for request in tuple(due):
@@ -133,6 +135,7 @@ def simulate(
             decisions, busy = decisions + 1, busy + spent
             later(now + spent, "decided", (free[0], request))
     expired = count - refused - at_once - len(waited)
+    pending += staffing.expiry_minutes * sum(1 for r in requests if r.decided < r.people)
     return {
         "completed_at_once": round(at_once / count, 4),
         "completed_after_approval": round(len(waited) / count, 4),
@@ -144,6 +147,7 @@ def simulate(
         }
         if waited
         else {},
+        "requests_waiting_mean": round(pending / 60 / hours, 2),  # at any time
         "requests_per_1000_workflows": round(1000 * len(requests) / count, 1),
         "decisions_per_1000_workflows": round(1000 * decisions / count, 1),
         "reviewer_hours_per_1000_workflows": round(1000 * busy / 60 / count, 1),

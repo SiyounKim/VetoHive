@@ -214,14 +214,17 @@ async def test_compare_alternates_which_commit_goes_first(
     monkeypatch.setattr(perf, "start_server", start)
     monkeypatch.setattr(perf, "stop_server", lambda s: stopped.append(s.port))
     monkeypatch.setattr(perf, "run_window", run_window)
-    monkeypatch.setattr(perf.Checkout, "reset_database", lambda self: resets.append(self.backend))
+    monkeypatch.setattr(
+        perf.Checkout, "reset_database", lambda self, newest: resets.append((self.backend, newest.backend))
+    )
     sides = [perf.Checkout(tmp_path / side, f"{side}-eval", f"{side}-eval-owner") for side in perf.SIDES]
     result = await perf.compare(
         before=sides[0], after=sides[1], plan=perf.Plan(reps=2, concurrency=4), usd_per_vcpu_hour=0.04,
         work_dir=tmp_path, progress=lambda _: None,
     )  # fmt: skip
 
-    assert resets == [tmp_path / "before", tmp_path / "after"] and stopped == [1001, 1002]
+    newest = tmp_path / "after"  # it knows how to take back every migration
+    assert resets == [(tmp_path / "before", newest), (newest, newest)] and stopped == [1001, 1002]
     measured = windows[2:]  # after one warm-up window each
     first = [port for port, _, _ in measured[::2]]
     assert first == [1001] * 4 + [1002] * 4

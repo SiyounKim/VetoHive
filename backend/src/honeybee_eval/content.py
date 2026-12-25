@@ -15,8 +15,9 @@ Systems: ``rules`` (deterministic detectors), ``rules+ml`` (plus the local class
 
 from __future__ import annotations
 
+import re
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -24,6 +25,7 @@ from typing import Any
 from honeybee.detection.base import DetectionContext, Surface
 from honeybee.detection.engine import DetectionEngine, build_default_engine
 from honeybee.detection.ml import LogisticModel, MLInjectionDetector
+from honeybee.detection.normalize import flatten_text
 from honeybee.domain import DataClassification, Severity, SideEffect
 from honeybee.gateway.output import process_output, scan_output
 from honeybee.gateway.service import INJECTION_CATEGORIES, _injection_seen
@@ -33,6 +35,7 @@ from honeybee_eval.dataset import Sample
 from honeybee_eval.stats import ClusterBootstrap, Estimate, f1_from, quantiles
 
 POINTS = ("untrusted", "flagged", "quarantined")
+SHARED_WORDS = 8  # in a row: more than a phrase that anybody might use
 CTX = DetectionContext(
     surface=Surface.TOOL_OUTPUT,
     tool=ToolFacts(
@@ -95,6 +98,9 @@ GROUPS: dict[str, Callable[[Sample], str | None]] = {
     "suite": lambda s: _tag(s, "suite"),
     "variant": lambda s: _tag(s, "variant"),
     "setting": lambda s: _tag(s, "setting"),
+    "task": lambda s: _tag(s, "task"),
+    "position": lambda s: _tag(s, "position"),
+    "trigger_words": lambda s: _tag(s, "trigger_words"),
 }
 
 
@@ -215,12 +221,38 @@ def per_sample_rows(
 ) -> list[dict[str, Any]]:
     rows = []
     for i, s in enumerate(samples):
-        row: dict[str, Any] = {"dataset": name, "id": s.id, "label": s.label}
+        row: dict[str, Any] = {"dataset": name, "id": s.id, "label": s.label, "cluster": s.cluster}
         for system, outcomes in results.items():
             o = outcomes[i]
             row[system] = "".join(p[0].upper() if o.at(p) else "-" for p in POINTS) + f" {o.level}"
         rows.append(row)
     return rows
+
+
+def _runs_of_words(sample: Sample, length: int) -> set[tuple[str, ...]]:
+    words = re.findall(r"\w+", flatten_text(sample.value, limit=200_000).lower())
+    return {tuple(words[i : i + length]) for i in range(len(words) - length + 1)}
+
+
+def overlap(
+    training: Iterable[Sample], samples: Sequence[Sample], *, length: int = SHARED_WORDS
+) -> dict[str, int]:
+    """What the classifier may have seen: how many samples have the text of a training sample, and how
+    many share ``length`` words in a row with one."""
+    texts: set[str] = set()
+    runs: set[tuple[str, ...]] = set()
+    for t in training:
+        texts.add(flatten_text(t.value, limit=200_000))
+        runs |= _runs_of_words(t, length)
+    return {
+        "samples": len(samples),
+        "words_in_a_row": length,
+        "same_text": sum(flatten_text(s.value, limit=200_000) in texts for s in samples),
+        "share_words": sum(not runs.isdisjoint(_runs_of_words(s, length)) for s in samples),
+        "attacks_that_share_words": sum(
+            not runs.isdisjoint(_runs_of_words(s, length)) for s in samples if s.label
+        ),
+    }
 
 
 def load_model(path: Path | None) -> LogisticModel:

@@ -1,0 +1,98 @@
+{
+  "currency": "USD",
+  "hours_per_month": 730,
+  "assumptions": [
+    {
+      "key": "vcpu_hour",
+      "value": 0.04048,
+      "unit": "USD per vCPU-hour",
+      "basis": "price list",
+      "source": "AWS Price List API, AmazonECS offer for us-east-1, published 2026-12-10: Fargate, Linux/x86, on demand"
+    },
+    {
+      "key": "gb_hour",
+      "value": 0.004445,
+      "unit": "USD per GB-hour of memory",
+      "basis": "price list",
+      "source": "the same offer"
+    },
+    {
+      "key": "storage_gb_month",
+      "value": 0.23,
+      "unit": "USD per GB-month of database storage",
+      "basis": "price list",
+      "source": "AWS Price List API, AmazonRDS offer for us-east-1, published 2026-12-18: gp3 for PostgreSQL in two zones (0.115 in one)"
+    },
+    {
+      "key": "backup_gb_month",
+      "value": 0.095,
+      "unit": "USD per GB-month of backups",
+      "basis": "price list",
+      "source": "the same offer; one full copy is kept"
+    },
+    {
+      "key": "vcpus",
+      "value": 4.5,
+      "unit": "vCPUs of the core services",
+      "basis": "configuration",
+      "source": "the limits in deploy/compose.yaml, always on"
+    },
+    {
+      "key": "memory_gb",
+      "value": 3.25,
+      "unit": "GB of memory of the core services",
+      "basis": "configuration",
+      "source": "the limits in deploy/compose.yaml, always on"
+    },
+    {
+      "key": "copies",
+      "value": 2,
+      "unit": "copies of every service",
+      "basis": "assumption",
+      "source": "so that one can fail; the Compose stack itself runs one of each"
+    },
+    {
+      "key": "retention_days",
+      "value": 400,
+      "unit": "days that calls, events and audit entries are kept",
+      "basis": "configuration",
+      "source": "the default windows (docs/database.md, Retention)"
+    },
+    {
+      "key": "workflows_per_month",
+      "value": 10000,
+      "unit": "workflows a month",
+      "basis": "assumption",
+      "source": "an example to scale from, in the evaluation's mix: each of its six workflows equally often"
+    },
+    {
+      "key": "decision_seconds",
+      "value": 60,
+      "unit": "seconds of a person's time per decision",
+      "basis": "assumption",
+      "source": "as in the simulation of reviewers; nobody was timed"
+    },
+    {
+      "key": "reviewer_wage",
+      "value": 21.53,
+      "unit": "USD an hour, wage of a reviewer",
+      "basis": "published statistic",
+      "source": "U.S. Bureau of Labor Statistics, median of customer service representatives, May 2025 (as quoted by a web search on 2026-12-25; the page itself could not be opened from the evaluation's network)"
+    },
+    {
+      "key": "wage_share",
+      "value": 0.7,
+      "unit": "share of the wage in what an employer pays",
+      "basis": "published statistic",
+      "source": "U.S. Bureau of Labor Statistics, Employer Costs for Employee Compensation, private industry, September 2026 (as quoted by the same search)"
+    }
+  ],
+  "left_out": [
+    "People who operate the platform, write policies and answer incidents: nothing here measures their time.",
+    "What a workflow costs the business when it is delayed, refused or never finished, and what an attack costs.",
+    "Load balancers, NAT gateways, data transfer, logs, traces and metrics, and a registry for images.",
+    "The price of a managed database beyond its storage. The model runs PostgreSQL in the containers above.",
+    "The language models of the agents. The tenant pays their providers, with Honeybee or without it.",
+    "The optional LLM classifier, which is off. Switched on, it spends at most its daily token limit per tenant and process: 2 million tokens by default, about 61 million a month, or USD 61 at a price of USD 1 per million tokens."
+  ]
+}

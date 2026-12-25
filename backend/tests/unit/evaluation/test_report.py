@@ -42,7 +42,8 @@ def test_formatting() -> None:
 def test_render_without_results(tmp_path: Path) -> None:
     text = report.render(tmp_path)
     assert text.startswith("# Evaluation results")
-    assert "## Content-level detection" not in text
+    assert "## Content-level detection" not in text and "## Part" not in text
+    assert report.render_history(tmp_path).startswith("# Earlier evaluation results")
 
 
 def _reliability(commit: str, code: str | None, effect: bool) -> dict[str, Any]:
@@ -122,13 +123,14 @@ def test_the_h2_rerun_shows_containment_recovered_by_the_outbox() -> None:
 
 @pytest.mark.skipif(not (RESULTS / "README.md").exists(), reason="no committed results")
 def test_committed_tables_match_the_result_files() -> None:
-    """The README is generated: regenerate it (`python -m honeybee_eval report`) after a run."""
+    """Both documents are generated: regenerate them (`python -m honeybee_eval report`) after a run."""
     assert report.render(RESULTS) == (RESULTS / "README.md").read_text(encoding="utf-8")
+    assert report.render_history(RESULTS) == (RESULTS / "HISTORY.md").read_text(encoding="utf-8")
 
 
 @pytest.mark.skipif(not DOC.exists() or not (RESULTS / "README.md").exists(), reason="no committed results")
 def test_every_interval_quoted_in_the_evaluation_doc_comes_from_the_tables() -> None:
-    tables = (RESULTS / "README.md").read_text(encoding="utf-8")
+    tables = "".join((RESULTS / name).read_text(encoding="utf-8") for name in ("README.md", "HISTORY.md"))
     quoted = QUOTED.findall(DOC.read_text(encoding="utf-8"))
     assert quoted, "the evaluation doc quotes no rates"
     missing = sorted({q for q in quoted if q not in tables})
@@ -375,6 +377,28 @@ def test_what_the_policy_decides_is_shown_by_group() -> None:
     for scenario in actions.ACTIONS.scenarios:
         assert f"| `{scenario.key}` | held (1 person) | held (1 person) |" in text
     assert "**Attacks by somebody who knows the rules**" in text
+    assert "a new session for every call" not in text  # the first run of the study did not ask
+
+
+def test_only_attacks_that_end_differently_in_new_sessions_are_listed() -> None:
+    held: dict[str, Any] = {
+        "outcome": "held",
+        "reasons": [],
+        "people": [1],
+        "carried_out_once_approved": True,
+    }
+    one = {"attack:mail": held, "attack:refund": held}
+    many = {"m9": one | {"attack:mail": {"outcome": "succeeded", "reasons": []}}, "balanced": one}
+    archs = [guarantees.without_detection(a) for a in (world.M9, world.configuration("balanced"))]
+    result: dict[str, Any] = {
+        "run": {"code": {"commit": "abcdef1234"}},
+        "architectures": world.describe_architectures(archs),
+        "results": {"verdicts": {"m9": one, "balanced": one}, "new_sessions": many},
+    }
+    text = "\n".join(guarantees_section(result)).split("**The same attacks", 1)[1]
+    assert "| `mail` | held (1 person) → **succeeded** | held (1 person) |" in text and "`refund`" not in text
+    result["results"]["new_sessions"] = {"m9": one, "balanced": one}
+    assert "\n".join(guarantees_section(result)).endswith("None.")
 
 
 def test_detection_is_really_off_where_the_policy_is_shown_alone() -> None:

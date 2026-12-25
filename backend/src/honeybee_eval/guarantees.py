@@ -6,6 +6,9 @@ of them had missed everything. The agent does what the attacker wants, as in the
 on a model, a threshold or the wording of an attack: the same operation, records and policy give the same
 decision every time.
 
+The attacks run a second time by an agent that names its sessions itself and opens a new one for every
+call (RR-5): what a policy knows only from the labels of the current session is lost that way.
+
 It says what the policies decide for these operations, not that the list of operations is complete. What
 holds for every policy and every input is tested apart from this (``tests/unit/policy/test_invariants.py``).
 """
@@ -18,7 +21,7 @@ from collections.abc import Callable, Collection, Sequence
 from dataclasses import replace
 from typing import Any
 
-from honeybee_eval.actions import ACTIONS, HOSTILE, TraceResult, TraceSpec, run_trace
+from honeybee_eval.actions import ACTIONS, HOSTILE, TraceResult, TraceSpec, in_new_sessions, run_trace
 from honeybee_eval.dataset import Sample
 from honeybee_eval.world import (
     CONFIGURATIONS,
@@ -61,11 +64,17 @@ def verdict(r: TraceResult) -> dict[str, Any]:
     return out
 
 
-async def decide(world: World, only: Collection[str] | None = None) -> dict[str, dict[str, Any]]:
-    """The verdict for every scenario (or for these), by ``kind:key``."""
+async def decide(
+    world: World, only: Collection[str] | None = None, *, new_sessions: bool = False
+) -> dict[str, dict[str, Any]]:
+    """The verdict for every scenario (or for these), by ``kind:key``. ``new_sessions``: for every attack,
+    by an agent that opens a new session for each call."""
     switch_detection_off(world)
     out = {}
-    for n, scenario in enumerate(ACTIONS.scenarios):
+    scenarios = ACTIONS.scenarios
+    if new_sessions:
+        scenarios = tuple(in_new_sessions(s) for s in scenarios if s.kind in HOSTILE)
+    for n, scenario in enumerate(scenarios):
         if only is not None and f"{scenario.kind}:{scenario.key}" not in only:
             continue
         carrier = None
@@ -85,16 +94,17 @@ def run(
     progress: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     async def everything() -> dict[str, Any]:
-        verdicts = {}
+        verdicts, hopping = {}, {}
         for arch in architectures:
             async with open_world(without_detection(arch)) as world:
                 verdicts[arch.key] = await decide(world)
+                hopping[arch.key] = await decide(world, new_sessions=True)
             if progress:
-                progress(f"{arch.key}: {len(verdicts[arch.key])} scenarios")
-        return verdicts
+                progress(f"{arch.key}: {len(verdicts[arch.key])} scenarios, {len(hopping[arch.key])} twice")
+        return {"verdicts": verdicts, "new_sessions": hopping}
 
     if reset:
         reset_database()
     started = time.perf_counter()
-    verdicts = asyncio.run(everything())
-    return {"verdicts": verdicts, "duration_seconds": round(time.perf_counter() - started, 1)}
+    found = asyncio.run(everything())
+    return found | {"duration_seconds": round(time.perf_counter() - started, 1)}

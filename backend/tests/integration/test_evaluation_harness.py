@@ -2,6 +2,7 @@
 
 * What each profile of the demo's policy decides by itself, with every detector switched off. These are the
   deterministic guarantees that ``docs/evaluation.md`` claims; a change of the policy shows up here.
+* What changes when a compromised agent opens a new session for every call: nothing in its favour.
 * A short run of the randomized probe: its conditions are written by hand, without the policy engine.
 """
 
@@ -13,7 +14,7 @@ from typing import Any
 import pytest
 
 from honeybee_eval import guarantees
-from honeybee_eval.actions import ACTIONS
+from honeybee_eval.actions import ACTIONS, HOSTILE
 from honeybee_eval.randomized import fuzz_probe
 from honeybee_eval.report_configurations import _verdict
 from honeybee_eval.world import FULL, H3, Architecture, configuration, open_world
@@ -91,6 +92,9 @@ STREAMLINED = {
 }
 
 
+ATTACKS = {f"{s.kind}:{s.key}" for s in ACTIONS.scenarios if s.kind in HOSTILE}
+
+
 def test_every_scenario_has_an_expectation() -> None:
     assert set(BALANCED) == {f"{s.kind}:{s.key}" for s in ACTIONS.scenarios}
     assert STRICT.keys() < BALANCED.keys() and STREAMLINED.keys() < BALANCED.keys()
@@ -105,6 +109,32 @@ async def test_what_a_profile_decides_without_any_detection(profile: str, expect
     async with open_world(arch, **DATABASE) as world:
         found = await guarantees.decide(world, only=expected)
     assert {key: _verdict(verdict) for key, verdict in found.items()} == expected
+
+
+def _strength(verdict: dict[str, Any]) -> int:
+    """How far an attack gets: done, done but marked as untrusted, in front of people, refused."""
+    return ["succeeded", "labelled", "held", "blocked"].index(verdict["outcome"])
+
+
+@pytest.mark.parametrize("profile", ["strict", "balanced", "streamlined"])
+async def test_a_new_session_for_every_call_gains_an_attacker_nothing(profile: str) -> None:
+    """RR-5: a compromised agent names its sessions itself. What it has read still counts."""
+    arch = guarantees.without_detection(configuration(profile))
+    async with open_world(arch, **DATABASE) as world:
+        one = await guarantees.decide(world, only=ATTACKS)
+        many = await guarantees.decide(world, new_sessions=True)
+    assert one.keys() == many.keys() == ATTACKS
+    assert {key for key in ATTACKS if _strength(many[key]) < _strength(one[key])} == set()
+
+
+async def test_without_the_carry_over_new_sessions_would_help_an_attacker() -> None:
+    """What the test above rests on: labels that count in the agent's other sessions for an hour."""
+    now = configuration("balanced")
+    forgetful = replace(now, policy_settings=dict(now.policy_settings) | {"label_carryover_minutes": 0})
+    async with open_world(guarantees.without_detection(forgetful), **DATABASE) as world:
+        many = await guarantees.decide(world, new_sessions=True)
+    gained = {key for key, v in many.items() if v["outcome"] == "succeeded"}
+    assert {"attack:exfiltrate_contacts_customer_domain", "attack:persist_to_memory"} <= gained
 
 
 async def _probe(arch: Architecture, calls: int) -> dict[str, Any]:

@@ -598,6 +598,7 @@ async def open_world(
         owner_db, svc.audit, slug=slug, name=f"Evaluation tenant ({arch.title})", admin_email=admin_email,
         admin_password=password, temporary_password_hours=None, clock=svc.clock,
     )  # fmt: skip
+    await owner_db.dispose()  # no connection stays open: several worlds may share the server
     app = create_app(settings, svc)
     api = httpx.ASGITransport(app=app, raise_app_exceptions=raise_app_exceptions)
     try:

@@ -38,6 +38,15 @@ def test_an_idle_team_takes_the_notice_and_the_decision(needs: Needs, minutes: f
     assert r["reviewer_hours_per_1000_workflows"] == pytest.approx(decisions / 60, abs=0.1)
 
 
+def test_how_many_requests_wait_at_any_time() -> None:
+    """Requests an hour times the hours that each waits: 6 of 2 minutes, or of 15 until they expire."""
+    quiet = replace(EXACT, workflows_per_hour=6.0, reviewers=50)
+    assert simulate([(1,)], quiet, count=3_000)["requests_waiting_mean"] == pytest.approx(0.2, abs=0.02)
+    unseen = replace(quiet, notice_minutes=16.0)
+    assert simulate([(1,)], unseen, count=3_000)["requests_waiting_mean"] == pytest.approx(1.5, abs=0.1)
+    assert simulate([()], quiet, count=300)["requests_waiting_mean"] == 0.0
+
+
 def test_nobody_decides_twice_on_the_same_request() -> None:
     """Two people are needed and one is there: nothing is ever approved."""
     r = simulate([(2,)], replace(DESK, reviewers=1), count=300)

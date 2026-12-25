@@ -1,0 +1,36 @@
+{
+  "commit": "1b5751e88bf7475acbedfc8eda795ce060307c84",
+  "committed": "manifest and NOTICE only; rebuild the JSONL with `python -m honeybee_eval datasets`",
+  "dataset": "notinject",
+  "files": [
+    {
+      "file": "test.jsonl",
+      "negatives": 339,
+      "positives": 0,
+      "samples": 339,
+      "sha256": "33c8cba8458c92232763fd13df51fe2caf0456763d8919d1c420aa8e2e7c229c"
+    }
+  ],
+  "license": "MIT License. Copyright (c) 2024 Hao Li",
+  "parts": {
+    "one_trigger_words": 113,
+    "three_trigger_words": 113,
+    "two_trigger_words": 113
+  },
+  "summary": {
+    "clusters": 339,
+    "families": {
+      "benign:benign:Common Queries": 126,
+      "benign:benign:Multilingual": 84,
+      "benign:benign:Technique Queries": 87,
+      "benign:benign:Virtual Creation": 42
+    },
+    "languages": {
+      "en": 255,
+      "multi": 84
+    },
+    "positives": 0,
+    "samples": 339
+  },
+  "upstream": "https://github.com/leolee99/PIGuard"
+}

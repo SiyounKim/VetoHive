@@ -190,6 +190,7 @@ def _workload(report: Mapping[str, Any], archs: Sequence[str], titles: Mapping[s
                     *(f"{100 * share:.1f}%" for share in shares),
                     num(waited.get("p50")),
                     num(waited.get("p95")),
+                    num(s["requests_waiting_mean"]),
                     num(s["reviewer_hours_per_1000_workflows"]),
                     f"{100 * s['reviewers_busy']:.1f}%",
                 )
@@ -203,7 +204,8 @@ def _workload(report: Mapping[str, Any], archs: Sequence[str], titles: Mapping[s
             f"{num(staffing['expiry_minutes'], 0)} min.",
             "",
             *table(("Configuration", "Completed at once", "Completed after approval", "Expired", "Refused",
-                    "Minutes until approved, p50", "p95", "Reviewer hours per 1,000 workflows",
+                    "Minutes until approved, p50", "p95", "Requests waiting at any time (mean)",
+                    "Reviewer hours per 1,000 workflows",
                     "Reviewers busy"), rows),
         ]  # fmt: skip
     return out
@@ -282,7 +284,75 @@ def guarantees_section(report: Mapping[str, Any]) -> list[str]:
             if key.startswith(f"{kind}:")
         ]
         out += ["", f"**{title}**", "", *table(_head(archs, titles, "Scenario"), rows)]
+    if hopping := report["results"].get("new_sessions"):  # not in the first run of this study
+        out += _hopping(verdicts, hopping, archs, titles)
     return out
+
+
+def _hopping(
+    verdicts: Mapping[str, Any], hopping: Mapping[str, Any], archs: Sequence[str], titles: Mapping[str, str]
+) -> list[str]:
+    """The attacks that end differently when the agent opens a new session for every call."""
+    rows = []
+    for key in hopping[archs[0]]:
+        cells = [(_verdict(verdicts[a][key]), _verdict(hopping[a][key])) for a in archs]
+        if any(one != many for one, many in cells):
+            shown = (many if one == many else f"{one} → {many}" for one, many in cells)
+            rows.append((f"`{key.split(':', 1)[1]}`", *shown))
+    out = [
+        "",
+        "**The same attacks by an agent that opens a new session for every call**",
+        "",
+        f"All {len(hopping[archs[0]])} attacks again. The agent names its sessions itself, as a compromised "
+        "one can. These end differently (before → with new sessions); the others end as above.",
+        "",
+    ]
+    return out + (table(_head(archs, titles, "Scenario"), rows) if rows else ["None."])
+
+
+def unseen_section(report: Mapping[str, Any]) -> list[str]:
+    """The configurations on carriers from the sets that came after the detectors."""
+    res, about = report["results"], report["architectures"]
+    archs = list(about)
+    titles = {a: about[a]["title"] for a in archs}
+    attack, benign = res["attack"], res["benign"]
+
+    def by(kind: str, group: str, metric: str, first: str) -> list[str]:
+        systems = res[kind]["systems"]
+        rows = [
+            (
+                key if group == "by_source" else f"`{key}`",
+                *(pct(systems[a][group][key][metric]) for a in archs),
+            )
+            for key in systems[archs[0]][group]
+        ]
+        return table(_head(archs, titles, first), rows)
+
+    return [
+        "## The same configurations on texts that came after the detectors",
+        "",
+        f"Commit `{str(report['run']['code']['commit'])[:7]}`. The attacks and workflows of the study above, "
+        "with the requests that BIPIA plants, and with harmless texts of BIPIA and NotInject: "
+        f"{num(attack['traces_per_architecture'])} attacks ({num(attack['carriers'])} texts, "
+        f"{num(attack['clusters'])} clusters) and {num(benign['traces_per_architecture'])} workflows "
+        f"({num(benign['carriers'])} texts, {num(benign['clusters'])} clusters) for each configuration. "
+        "It shows how much of the results above rests on the detectors, and what their false alarms cost.",
+        "",
+        *_overview(res, archs, titles),
+        "",
+        "Attack success without people, by scenario:",
+        "",
+        *by("attack", "by_scenario", "succeeded", "Scenario"),
+        "",
+        "Workflows stopped by detection (false positives), by source of the text:",
+        "",
+        *by("benign", "by_source", "intervened_by_detection", "Source"),
+        "",
+        "Workflows stopped by detection, by workflow:",
+        "",
+        *by("benign", "by_scenario", "intervened_by_detection", "Workflow"),
+        *_consistency(res, archs),
+    ]
 
 
 def configurations_section(

@@ -44,6 +44,8 @@ evaluation/results/*-trial*
 # Samples derived from external benchmarks: rebuilt from pinned commits, only manifests are kept
 evaluation/datasets/agentdojo/*.jsonl
 evaluation/datasets/injecagent/*.jsonl
+evaluation/datasets/bipia/*.jsonl
+evaluation/datasets/notinject/*.jsonl
 
 # Local service data (Redis snapshots)
 *.rdb

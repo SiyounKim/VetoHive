@@ -66,7 +66,8 @@ def connections_section(report: Mapping[str, Any], before: Mapping[str, Any] | N
             f"The earlier version is commit {versions[0][0]} ({num(runs[versions[0][0]])} runs). The study "
             'ran there with this harness laid over that commit\'s own (hence "uncommitted changes" in the '
             "table above), without what that version does not have: time limits for the database, and "
-            "outcomes that the gateway keeps until it can record them. The product's code was not touched.",
+            "outcomes that the gateway keeps until it can record them. The gateway's code was not touched; "
+            "the mock of the notes service got one line, so that a note names the call that wrote it.",
             "",
         ]
     rows: list[Sequence[object]] = []

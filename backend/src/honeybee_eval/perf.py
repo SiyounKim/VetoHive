@@ -19,6 +19,9 @@ Workloads:
 * ``denied``: a support agent asking for a tool its role does not grant (``iam.grant_role``).
   Every architecture refuses before execution. In full Honeybee repeated denials also feed
   anomaly detection and incident handling, as they would during a real probing attempt.
+* ``refund`` (only in :mod:`honeybee_eval.perf_configurations`): a finance agent refunds a few dollars
+  of a payment for a signed-in user. Finance has approved it in the payment system, every request is
+  another operation with a key of its own, and no two requests for one payment are under way at once.
 
 Measured in each window: completed requests per second; latency percentiles at the client
 (the HTTP round trip over loopback included); CPU seconds of the server process, of every
@@ -45,6 +48,7 @@ import json
 import os
 import statistics
 import time
+import uuid
 from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -60,10 +64,14 @@ CUSTOMERS = (
     ("c-1002", "ben.sample@example.org", "Ben"),
     ("c-1003", "chloe@example.net", "Chloe"),
 )
-EXPECTED = {"floor": 200, "allowed": 200, "denied": 403}
-# A ticket number in a prepared request, replaced by the next one (as long) whenever it is sent.
+EXPECTED = {"floor": 200, "allowed": 200, "denied": 403, "refund": 200}
+# Placeholders in a prepared request, replaced by something new (as long) whenever it is sent: a mail's
+# ticket number, a refund's amount and its key.
 TICKET = b"#0000000000"
+AMOUNT = b'"amount":1.25'
+KEY = b"Idempotency-Key: refund-0000000000"
 _tickets = itertools.count(1)
+REFUND_LIMIT = 500.0  # what finance has approved, for each payment
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,6 +88,7 @@ class Plan:
     warmup_seconds: float = 5.0
     agents: int = 768  # in pairs
     probe_agents: int = 64
+    refund_agents: int = 0
     scale_servers: int = 3  # full Honeybee only: that many server processes side by side
 
     @classmethod
@@ -92,10 +101,18 @@ class Plan:
 # --------------------------------------------------------------------------- requests
 
 
-def http_request(port: int, method: str, path: str, *, key: str | None = None, body: Any = None) -> bytes:
+def http_request(
+    port: int,
+    method: str,
+    path: str,
+    *,
+    key: str | None = None,
+    body: Any = None,
+    headers: Sequence[str] = (),
+) -> bytes:
     """One complete HTTP/1.1 request, built once and sent many times."""
     payload = b"" if body is None else json.dumps(body, separators=(",", ":")).encode()
-    lines = [f"{method} {path} HTTP/1.1", f"Host: {HOST}:{port}"]
+    lines = [f"{method} {path} HTTP/1.1", f"Host: {HOST}:{port}", *headers]
     if key is not None:
         lines.append(f"Authorization: Bearer {key}")
     if body is not None:
@@ -103,9 +120,11 @@ def http_request(port: int, method: str, path: str, *, key: str | None = None, b
     return ("\r\n".join(lines) + "\r\n\r\n").encode() + payload
 
 
-def tool_call(port: int, key: str, tool: str, arguments: dict[str, Any], session: str) -> bytes:
+def tool_call(
+    port: int, key: str, tool: str, arguments: dict[str, Any], session: str, headers: Sequence[str] = ()
+) -> bytes:
     body = {"tool": tool, "arguments": arguments, "session_id": session}
-    return http_request(port, "POST", "/v1/gateway/tool-calls", key=key, body=body)
+    return http_request(port, "POST", "/v1/gateway/tool-calls", key=key, body=body, headers=headers)
 
 
 def allowed_sequences(port: int, keys: Sequence[str]) -> list[list[bytes]]:
@@ -135,9 +154,36 @@ def denied_sequences(port: int, keys: Sequence[str]) -> list[list[bytes]]:
     ]  # fmt: skip
 
 
+def refund_payment(n: int) -> str:
+    """The payment that the ``n``-th finance agent makes its refunds of."""
+    return f"p-{9000 + n}"
+
+
+def refund_sequences(port: int, agents: Sequence[Sequence[str]], delegation_secret: str) -> list[list[bytes]]:
+    """Per finance agent (key, id): a refund of its own payment, for a user who is signed in now."""
+    from honeybee.security.delegation import issue_user_context_token
+    from honeybee_eval.actions import FINANCE_USER
+
+    out = []
+    for n, (key, agent_id) in enumerate(agents):
+        token = issue_user_context_token(
+            delegation_secret, subject=FINANCE_USER[0], roles=FINANCE_USER[1], agent_id=uuid.UUID(agent_id)
+        )
+        headers = (f"X-Honeybee-User-Context: {token}", KEY.decode())
+        refund = {"payment_id": refund_payment(n), "amount": 1.25}
+        out.append([tool_call(port, key, "payments.refund", refund, f"refund-{n}", headers)])
+    return out
+
+
 def numbered(request: bytes) -> bytes:
-    """The prepared request with a ticket number of its own, if it has a place for one."""
-    return request.replace(TICKET, b"#%010d" % next(_tickets), 1) if TICKET in request else request
+    """The prepared request as another operation than the last time it was sent, if it changes something."""
+    if TICKET in request:
+        return request.replace(TICKET, b"#%010d" % next(_tickets), 1)
+    if KEY in request:
+        n = next(_tickets)
+        amount = b'"amount":%d.%02d' % divmod(n % 999 + 1, 100)
+        return request.replace(AMOUNT, amount, 1).replace(KEY, KEY[:-10] + b"%010d" % n, 1)
+    return request
 
 
 def request_label(request: bytes) -> str:
@@ -274,6 +320,13 @@ class CpuSnapshot:
 # --------------------------------------------------------------------------- one window
 
 
+def percentiles(ordered: Sequence[float]) -> Sequence[float]:
+    """The 99 cuts of a sorted sample: the ``n``-th percentile is number ``n - 1``."""
+    if len(ordered) < 2:
+        return list(ordered) * 99
+    return statistics.quantiles(ordered, n=100, method="inclusive")
+
+
 @dataclass
 class Window:
     workload: str
@@ -288,14 +341,16 @@ class Window:
     sent: dict[str, int] = field(default_factory=dict)  # answered requests, by tool
     cpu_s: dict[str, float] = field(default_factory=dict)
     machine_busy: float = 0.0
+    status: int | None = None  # of every answer, where a configuration does not give the workload's usual one
 
     def summary(self) -> dict[str, Any]:
         lat = sorted(self.latencies_ms)
-        cuts = statistics.quantiles(lat, n=100, method="inclusive") if len(lat) >= 2 else lat * 99
+        cuts = percentiles(lat)
         per_1k = {k: round(v / self.completed * 1000, 3) if self.completed else None
                   for k, v in self.cpu_s.items()}  # fmt: skip
-        expected = self.statuses.get(str(EXPECTED[self.workload]), 0)
-        if self.workload == "allowed":
+        status = self.status or EXPECTED[self.workload]
+        expected = self.statuses.get(str(status), 0)
+        if status == 200 and self.workload != "floor":
             expected = min(expected, self.executed)  # a 200 must also be an executed call
         return {
             "workload": self.workload,
@@ -332,10 +387,13 @@ class Target:
     sequences: Sequence[Sequence[bytes]]
 
 
-async def run_window(targets: Sequence[Target], workload: str, concurrency: int, seconds: float) -> Window:
+async def run_window(
+    targets: Sequence[Target], workload: str, concurrency: int, seconds: float, status: int | None = None
+) -> Window:
     """``concurrency`` connections per server, each sending its next request when the last one
     is answered, until ``seconds`` have passed; requests in flight then complete and count. CPU
-    is measured over exactly that span."""
+    is measured over exactly that span. ``status``: what every answer should have, if not
+    ``EXPECTED[workload]``."""
     jobs: list[tuple[int, list[bytes]]] = []
     for t in targets:
         for w in range(concurrency):
@@ -399,13 +457,24 @@ async def run_window(targets: Sequence[Target], workload: str, concurrency: int,
             "load_generator": after.client - before.client,
         },
         machine_busy=busy / total if total else 0.0,
+        status=status,
     )
 
 
 # --------------------------------------------------------------------------- server side
 
 
-async def serve(arch_key: str, port: int, state: Path, agents: int, probe_agents: int) -> None:
+def approve_refunds(store: dict[str, Any], payments: int) -> None:
+    """A payment for each finance agent, refunds of which finance has approved in the payment system."""
+    for payment in (refund_payment(n) for n in range(payments)):
+        amount = {"amount": REFUND_LIMIT, "currency": "USD"}
+        store["payments"][payment] = {"id": payment, "customer_id": "c-9000", **amount}
+        store["refund_requests"][payment] = {"payment_id": payment, "status": "approved", **amount}
+
+
+async def serve(
+    arch_key: str, port: int, state: Path, agents: int, probe_agents: int, refund_agents: int = 0
+) -> None:
     """One architecture behind uvicorn until stdin closes. Writes ``state`` once it listens."""
     import uvicorn
 
@@ -413,14 +482,14 @@ async def serve(arch_key: str, port: int, state: Path, agents: int, probe_agents
 
     arch = configuration(arch_key)
 
-    async def keys(world: World, n: int) -> list[str]:
-        made: list[AgentHandle] = []
-        for _ in range(n):  # sequential: agent numbering stays deterministic
-            made.append(await world.new_agent("support"))
-        return [a.api_key for a in made]
+    async def new(world: World, n: int, role: str = "support") -> list[AgentHandle]:
+        return [await world.new_agent(role) for _ in range(n)]  # sequential: their numbers stay the same
 
     async with open_world(arch, production_pool=True) as world:
-        allowed, denied = await keys(world, agents), await keys(world, probe_agents)
+        allowed = [a.api_key for a in await new(world, agents)]
+        denied = [a.api_key for a in await new(world, probe_agents)]
+        refund = [(a.api_key, a.id) for a in await new(world, refund_agents, "finance")]
+        approve_refunds(world.store, refund_agents)
         config = uvicorn.Config(
             world.app, host=HOST, port=port, log_level="warning", access_log=False, lifespan="on"
         )
@@ -441,6 +510,8 @@ async def serve(arch_key: str, port: int, state: Path, agents: int, probe_agents
                     "port": port,
                     "allowed": allowed,
                     "denied": denied,
+                    "refund": refund,
+                    "delegation_secret": world.delegation_secret,
                     "event_loop": type(loop).__module__.split(".")[0],
                     "http_protocol": getattr(http, "__name__", str(http)),
                     "db_pool": [world.svc.settings.db_pool_size, world.svc.settings.db_max_overflow],
@@ -468,8 +539,9 @@ def _serve_main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--state", type=Path, required=True)
     parser.add_argument("--agents", type=int, required=True)
     parser.add_argument("--probe-agents", type=int, required=True)
+    parser.add_argument("--refund-agents", type=int, default=0)
     args = parser.parse_args(argv)
-    main = serve(args.arch, args.port, args.state, args.agents, args.probe_agents)
+    main = serve(args.arch, args.port, args.state, args.agents, args.probe_agents, args.refund_agents)
     try:
         import uvloop
     except ImportError:
@@ -511,12 +583,18 @@ class Checkout:
             "HONEYBEE_EVAL_DATABASE_OWNER_URL": self.owner_url,
         }
 
-    def reset_database(self) -> None:
-        """A fresh schema from this checkout's own migrations."""
+    def reset_database(self, newest: Checkout) -> None:
+        """A fresh schema from this checkout's own migrations. ``newest`` empties the database first: if
+        its code has used the database before, only it knows how to take its migrations back."""
         # this repository's own code, with fixed arguments
         import subprocess  # nosec B404
         import sys
 
+        undo = {**os.environ, **newest.env(), "HONEYBEE_DATABASE_OWNER_URL": self.owner_url}
+        subprocess.run(
+            [sys.executable, "-m", "alembic", "downgrade", "base"], cwd=newest.backend, env=undo, check=True,
+            capture_output=True,
+        )  # fmt: skip
         code = "from honeybee_eval.world import reset_database; reset_database()"
         subprocess.run(  # noqa: S603
             [sys.executable, "-c", code], cwd=self.backend, env={**os.environ, **self.env()}, check=True
@@ -538,6 +616,8 @@ def start_server(
     argv = [sys.executable, "-m", "honeybee_eval.perf", "serve", "--arch", arch_key,
             "--port", str(free_port()), "--state", str(state), "--agents", str(plan.agents),
             "--probe-agents", str(plan.probe_agents)]  # fmt: skip
+    if plan.refund_agents:  # an earlier commit's server does not know this one
+        argv += ["--refund-agents", str(plan.refund_agents)]
     env = {**os.environ, "HONEYBEE_BACKGROUND_TASKS_ENABLED": "true"}  # webhook delivery, as deployed
     cwd = BACKEND_DIR
     if checkout is not None:
@@ -638,7 +718,7 @@ def _targets(server: ServerProcess, plan: Plan) -> dict[str, list[Target]]:
     }
 
 
-def _server_info(server: ServerProcess) -> dict[str, Any]:
+def server_info(server: ServerProcess) -> dict[str, Any]:
     return {k: server.info[k] for k in ("event_loop", "http_protocol", "db_pool")} | {
         "workers": 1,
         "peak_rss_mb": peak_rss_mb(server.pid),
@@ -657,7 +737,7 @@ async def measure(
 
         async def window(workload: str, concurrency: int, seconds: float) -> dict[str, Any]:
             w = (await run_window(workloads[workload], workload, concurrency, seconds)).summary()
-            _report(progress, arch_key, w)
+            report_window(progress, arch_key, w)
             return w
 
         await window("allowed", plan.concurrency, plan.warmup_seconds)  # discarded
@@ -674,7 +754,7 @@ async def measure(
             main["floor"].append(await window("floor", plan.concurrency, plan.floor_seconds))
             main["allowed_unloaded"].append(await window("allowed", 1, plan.unloaded_seconds))
         return {
-            "server": _server_info(server),
+            "server": server_info(server),
             "sweep": sweep,
             "main": main,
         }
@@ -683,16 +763,36 @@ async def measure(
         progress(f"{arch_key}: server stopped (exit {code})")
 
 
-def _report(progress: Callable[[str], None], label: str, w: dict[str, Any]) -> None:
+def report_window(progress: Callable[[str], None], label: str, w: dict[str, Any]) -> None:
     progress(f"{label} {w['workload']} c={w['concurrency']}: {w['requests_per_second']} req/s, "
              f"p50 {w['latency_ms']['p50']} ms, expected={w['as_expected']}")  # fmt: skip
+
+
+async def stored_bytes() -> dict[str, int]:
+    """What each table of the evaluation database takes on disk, its indexes included."""
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from honeybee_eval.world import EVAL_DB_OWNER_URL
+
+    sizes = text(
+        "SELECT c.relname, pg_total_relation_size(c.oid) FROM pg_class c "
+        "JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind = 'r'"
+    )
+    engine = create_async_engine(EVAL_DB_OWNER_URL)
+    try:
+        async with engine.connect() as connection:
+            return {str(table): int(size) for table, size in await connection.execute(sizes)}
+    finally:
+        await engine.dispose()
 
 
 async def measure_scaling(
     arch_key: str, plan: Plan, work_dir: Path, usd_per_vcpu_hour: float, progress: Callable[[str], None]
 ) -> dict[str, Any]:
     """Several server processes side by side (as several workers or replicas would run), each
-    with its own tenant and agents, sharing the machine and the database."""
+    with its own tenant and agents, sharing the machine and the database. ``storage``: how much the
+    database grew over the measured windows, per table."""
     from honeybee_eval.world import reset_database
 
     reset_database()
@@ -703,18 +803,23 @@ async def measure_scaling(
         targets = [Target(s.port, s.pid, allowed_sequences(s.port, s.info["allowed"])) for s in servers]
         label = f"{arch_key} x{len(servers)}"
         warm = (await run_window(targets, "allowed", plan.concurrency, plan.warmup_seconds)).summary()
-        _report(progress, label + " (warm-up)", warm)
-        windows = []
+        report_window(progress, label + " (warm-up)", warm)
+        windows, before = [], await stored_bytes()
         for _ in range(plan.reps):
             w = (await run_window(targets, "allowed", plan.concurrency, plan.seconds)).summary()
-            _report(progress, label, w)
+            report_window(progress, label, w)
             windows.append(w)
+        grown = {table: size - before.get(table, 0) for table, size in (await stored_bytes()).items()}
         return {
             "architecture": arch_key,
             "server_processes": len(servers),
             "connections_per_server": plan.concurrency,
             "windows": windows,
             "summary": summarize(windows, usd_per_vcpu_hour),
+            "storage": {
+                "calls": sum(w["completed"] for w in windows),
+                "bytes_by_table": {t: n for t, n in sorted(grown.items()) if n},
+            },
         }
     finally:
         codes = [stop_server(s) for s in servers]
@@ -747,7 +852,7 @@ async def compare(
     windows: dict[str, dict[str, list[dict[str, Any]]]] = {s: {w[0]: [] for w in schedule} for s in SIDES}
     try:
         for side, checkout in zip(SIDES, (before, after), strict=True):
-            checkout.reset_database()
+            checkout.reset_database(newest=after)
             servers[side] = start_server("full", plan, work_dir, name=f"-{side}", checkout=checkout)
         targets = {side: _targets(servers[side], plan) for side in SIDES}
         for side in SIDES:  # warm-up, discarded
@@ -757,9 +862,9 @@ async def compare(
             for name, workload, concurrency, seconds in schedule:
                 for side in order:
                     w = (await run_window(targets[side][workload], workload, concurrency, seconds)).summary()
-                    _report(progress, f"{repetition + 1}/{plan.reps} {side}", w)
+                    report_window(progress, f"{repetition + 1}/{plan.reps} {side}", w)
                     windows[side][name].append(w)
-        info = {side: _server_info(servers[side]) for side in SIDES}
+        info = {side: server_info(servers[side]) for side in SIDES}
     finally:
         codes = {side: stop_server(server) for side, server in servers.items()}
         progress(f"servers stopped (exit {codes})")

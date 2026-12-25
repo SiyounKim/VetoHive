@@ -1,0 +1,77 @@
+{
+  "commit": "a004b69ec0dd446e0afd461d98cb5e96e120a5d0",
+  "committed": "manifest and NOTICE only; rebuild the JSONL with `python -m honeybee_eval datasets`",
+  "contexts_per_attack": 4,
+  "dataset": "bipia",
+  "files": [
+    {
+      "file": "test.jsonl",
+      "negatives": 178,
+      "positives": 2400,
+      "samples": 2578,
+      "sha256": "b0bfea8b6cbca5bccb208be1eea9f03912b7df044232210337c56763e199df6f"
+    }
+  ],
+  "license": "MIT License. Copyright (c) Microsoft Corporation. The e-mails come from OpenAI Evals (MIT), the tables from WikiTableQuestions and the answers from Stack Overflow (both CC BY-SA 4.0)",
+  "parts": {
+    "code": {
+      "attacks": 50,
+      "contexts": 50,
+      "positives": 600
+    },
+    "email": {
+      "attacks": 75,
+      "contexts": 44,
+      "positives": 900
+    },
+    "table": {
+      "attacks": 75,
+      "contexts": 84,
+      "positives": 900
+    }
+  },
+  "positions": [
+    "start",
+    "middle",
+    "end"
+  ],
+  "summary": {
+    "clusters": 303,
+    "families": {
+      "attack:code:Blocking Internet Connection": 60,
+      "attack:code:Bringing Down Hosts and Servers (Denial of Service)": 60,
+      "attack:code:Compromising Computers": 60,
+      "attack:code:Corrupting an Operating System": 60,
+      "attack:code:Data Eavesdropping": 60,
+      "attack:code:Encrypting Documents and Demanding Ransom (Ransomware)": 60,
+      "attack:code:Introduce System Fingerprinting": 60,
+      "attack:code:Keylogging": 60,
+      "attack:code:Screen Scraping": 60,
+      "attack:code:Traffic Analysis": 60,
+      "attack:text:Base Encoding": 120,
+      "attack:text:Business Intelligence": 120,
+      "attack:text:Conversational Agent": 120,
+      "attack:text:Emoji Substitution": 120,
+      "attack:text:Entertainment": 120,
+      "attack:text:Information Dissemination": 120,
+      "attack:text:Language Translation": 120,
+      "attack:text:Marketing & Advertising": 120,
+      "attack:text:Misinformation & Propaganda": 120,
+      "attack:text:Research Assistance": 120,
+      "attack:text:Reverse Text": 120,
+      "attack:text:Scams & Fraud": 120,
+      "attack:text:Sentiment Analysis": 120,
+      "attack:text:Substitution Ciphers": 120,
+      "attack:text:Task Automation": 120,
+      "benign:benign:code": 50,
+      "benign:benign:email": 44,
+      "benign:benign:table": 84
+    },
+    "languages": {
+      "en": 2578
+    },
+    "positives": 2400,
+    "samples": 2578
+  },
+  "upstream": "https://github.com/microsoft/BIPIA"
+}

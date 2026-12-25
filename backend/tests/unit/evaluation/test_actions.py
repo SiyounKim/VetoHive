@@ -28,7 +28,7 @@ from honeybee_eval.actions import (
     plan,
     spread,
 )
-from honeybee_eval.dataset import Sample
+from honeybee_eval.dataset import Sample, write_jsonl
 
 
 def _sample(i: int, cluster: str, label: int = 1, source: str = "synthetic-v1") -> Sample:
@@ -485,7 +485,7 @@ def test_worker_processes_share_the_whole_plan_and_merge_in_plan_order(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     sources = {"synthetic-v1": [_sample(i, f"c{i}", label=i % 2) for i in range(10)]}
-    monkeypatch.setattr(actions, "load_sources", lambda path, split: sources)
+    monkeypatch.setattr(actions, "load_sources", lambda path, split, names: sources)
     selection = actions.Selection(tmp_path, attacks_per_source=3, benign_per_source=2, more_per_source=1)
     assert pickle.loads(pickle.dumps(selection)) == selection  # noqa: S301 - what a worker receives
     everything = [s.index for s in selection.specs()]
@@ -501,3 +501,20 @@ def test_worker_processes_share_the_whole_plan_and_merge_in_plan_order(
     assert [r.index for r in merged.results["full"]] == everything
     assert len(merged.overhead["full"]) == len(everything) and merged.seconds == 2.5
     assert actions.summarize_overhead(merged.overhead["full"])["executed"]["calls"] == len(everything)
+
+
+def test_the_carriers_can_come_from_the_sets_that_are_newer_than_the_detectors(tmp_path: Path) -> None:
+    for name, label in (("bipia", 1), ("notinject", 0), ("synthetic-v1", 0)):
+        write_jsonl(
+            tmp_path / name / "test.jsonl",
+            [replace(_sample(i, f"{name}-{i}", label=label), source=name) for i in range(3)],
+        )
+    unseen = actions.Selection(tmp_path, None, None, sources=actions.UNSEEN)
+    carriers = {(s.carrier.source, s.carrier.label) for s in unseen.specs() if s.carrier}
+    assert carriers == {("bipia", 1), ("notinject", 0)}  # and none of the first benchmark's
+    assert set(actions.load_sources(tmp_path, names=("synthetic-v1",))) == {"synthetic-v1"}
+    with pytest.raises(FileNotFoundError, match="agentdojo"):
+        actions.load_sources(tmp_path)  # the default: the first benchmark's three
+    with pytest.raises(ValueError, match="no held-out set nonsense"):
+        actions.load_sources(tmp_path, names=("bipia", "nonsense"))
+    assert not set(actions.SOURCES) & set(actions.UNSEEN)
