@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from honeybee_eval import costs
+from honeybee_eval.report_agentdojo import agentdojo_section
 from honeybee_eval.report_configurations import (
     PUBLISHED,
     configurations_section,
@@ -40,6 +41,7 @@ FILES = {
     "configurations_unseen": "configurations-unseen.json",
     "guarantees": "guarantees.json",
     "guarantees_p5": "guarantees-p5.json",
+    "agentdojo_tasks": "agentdojo-tasks.json",
     "sessions": "sessions.json",
     "sessions_p5": "sessions-p5.json",
     "reliability": "reliability.json",
@@ -1010,6 +1012,8 @@ def render(results_dir: Path) -> str:
     rules: list[list[str]] = []
     if guarantees := get("guarantees"):
         rules.append(guarantees_section(guarantees))
+    if tasks := get("agentdojo_tasks"):
+        rules.append(agentdojo_section(tasks))
     if "reliability_p5" in results:
         now, then = get("reliability_p5"), results.get("reliability_p1")
         assert now is not None

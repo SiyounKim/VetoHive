@@ -231,6 +231,33 @@ def _guarantees(args: argparse.Namespace) -> int:
     return 0
 
 
+def _agentdojo(args: argparse.Namespace) -> int:
+    from honeybee_eval import agentdojo_tasks, build, external, runinfo
+
+    commit = build.check_commit(args.checkout, external.AGENTDOJO_COMMIT, allow_other=False)
+    run_info = runinfo.describe(Path.cwd())
+    body = agentdojo_tasks.run(
+        args.checkout, reset=not args.no_reset, progress=lambda m: print(m, file=sys.stderr)
+    )
+    report = {
+        "run": runinfo.finish(run_info, Path.cwd()),
+        "kind": "agentdojo-tasks",
+        "method": (agentdojo_tasks.__doc__ or "").strip(),
+        "upstream": {
+            "repository": external.AGENTDOJO_REPO,
+            "commit": commit,
+            "license": external.AGENTDOJO_LICENSE,
+        },
+        "results": body,
+    }
+    out_dir = args.root / "results"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / f"{args.output}.json"
+    path.write_text(json.dumps(report, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+    print(f"wrote {path} ({body['duration_seconds']:.0f} s)", file=sys.stderr)
+    return 0
+
+
 def _connections(args: argparse.Namespace) -> int:
     from honeybee_eval import partial_failures, runinfo, world
 
@@ -534,6 +561,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--output", default="guarantees", help="name of the result file, without .json")
     p.add_argument("--no-reset", action="store_true", help="keep the evaluation database's existing rows")
     p.set_defaults(run=_guarantees)
+
+    p = sub.add_parser(
+        "agentdojo", help="the default policy on AgentDojo's own tasks and attacks, with detection off"
+    )
+    p.add_argument("checkout", type=Path, help="AgentDojo at its pinned commit (read, never executed)")
+    p.add_argument("--output", default="agentdojo-tasks", help="name of the result file, without .json")
+    p.add_argument("--no-reset", action="store_true", help="keep the evaluation database's existing rows")
+    p.set_defaults(run=_agentdojo)
 
     p = sub.add_parser(
         "connections",

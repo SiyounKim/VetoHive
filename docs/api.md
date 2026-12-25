@@ -482,7 +482,7 @@ The body of `POST /v1/admin/tools`:
 | `name`, `description`, `input_schema` | What agents see. The schema is a restricted JSON Schema; unknown arguments are refused |
 | `side_effect` | `none`, `read`, `write` or `irreversible`. Irreversible operations need approval by default |
 | `data_classification` | `public`, `internal`, `confidential` (default) or `restricted`: what the output may contain. Raises the session's classification |
-| `egress` | The tool sends data outside the organisation (e-mail, HTTP posts). Subject to the information-flow rule |
+| `egress` | The tool sends data outside the organisation (e-mail, HTTP posts), or opens an address that the agent chooses, such as a web page: the address itself can carry data out. Subject to the information-flow rule |
 | `ingests_untrusted` | The output contains third-party content (documents, web pages, e-mail). Taints the session |
 | `category` | A label (`general` by default) that policy conditions can use. Three values have a meaning of their own: `memory_write`, for tools that store what the agent reads back in later sessions (Honeybee looks for planted instructions in their arguments, and holds them for approval in a session that read untrusted content); `memory_read`, for tools that read it back (without `memory`, all they return is untrusted); and `identity`, for tools that change users or permissions (their writes are privileged) |
 | `facts` | Where the gateway looks up what your own records say about a call, before each decision ([Trusted records](#trusted-records)) |

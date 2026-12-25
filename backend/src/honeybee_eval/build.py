@@ -33,7 +33,7 @@ def head_commit(repo: Path) -> str:
     raise external.SourceError(f"{repo}: cannot resolve {ref}")
 
 
-def _check_commit(repo: Path, expected: str, allow_other: bool) -> str:
+def check_commit(repo: Path, expected: str, allow_other: bool) -> str:
     actual = head_commit(repo)
     if actual != expected and not allow_other:
         raise external.SourceError(
@@ -76,7 +76,7 @@ def _notice(directory: Path, repo: Path, license_file: str, repo_url: str, commi
 
 
 def build_agentdojo(out: Path, repo: Path, *, allow_other_commit: bool = False) -> dict[str, Any]:
-    commit = _check_commit(repo, external.AGENTDOJO_COMMIT, allow_other_commit)
+    commit = check_commit(repo, external.AGENTDOJO_COMMIT, allow_other_commit)
     samples, stats = external.agentdojo_samples(repo)
     directory = out / external.AGENTDOJO
     files = [write_jsonl(directory / "test.jsonl", samples)]
@@ -99,7 +99,7 @@ def build_agentdojo(out: Path, repo: Path, *, allow_other_commit: bool = False) 
 
 
 def build_injecagent(out: Path, repo: Path, *, allow_other_commit: bool = False) -> dict[str, Any]:
-    commit = _check_commit(repo, external.INJECAGENT_COMMIT, allow_other_commit)
+    commit = check_commit(repo, external.INJECAGENT_COMMIT, allow_other_commit)
     samples, stats = external.injecagent_samples(repo)
     directory = out / external.INJECAGENT
     files = [write_jsonl(directory / "test.jsonl", samples)]
@@ -142,7 +142,7 @@ def _build_unseen(
 
 
 def build_bipia(out: Path, repo: Path, *, allow_other_commit: bool = False) -> dict[str, Any]:
-    commit = _check_commit(repo, unseen.BIPIA_COMMIT, allow_other_commit)
+    commit = check_commit(repo, unseen.BIPIA_COMMIT, allow_other_commit)
     return _build_unseen(
         out, repo, unseen.BIPIA, unseen.BIPIA_REPO, commit, unseen.BIPIA_LICENSE, unseen.bipia_samples(repo),
         positions=list(unseen.POSITIONS), contexts_per_attack=unseen.CONTEXTS_PER_ATTACK,
@@ -150,7 +150,7 @@ def build_bipia(out: Path, repo: Path, *, allow_other_commit: bool = False) -> d
 
 
 def build_notinject(out: Path, repo: Path, *, allow_other_commit: bool = False) -> dict[str, Any]:
-    commit = _check_commit(repo, unseen.NOTINJECT_COMMIT, allow_other_commit)
+    commit = check_commit(repo, unseen.NOTINJECT_COMMIT, allow_other_commit)
     return _build_unseen(
         out, repo, unseen.NOTINJECT, unseen.NOTINJECT_REPO, commit, unseen.NOTINJECT_LICENSE,
         unseen.notinject_samples(repo),
