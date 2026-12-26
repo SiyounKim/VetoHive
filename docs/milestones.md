@@ -2,7 +2,7 @@
 
 Every number here comes from running the full backend suite (`uv run pytest -q`, unit tests
 plus integration tests against PostgreSQL 16 and Redis) at the named commit. Counts for M1–M3
-were re-run on 2026-12-15 in clean worktrees of those commits; M4 to M11, H1 to H3 and P1 to P6 were
+were re-run on 2026-12-15 in clean worktrees of those commits; M4 to M11, H1 to H3, P1 to P6 and C1 were
 run when the milestone was completed. From M8 on, the dashboard's own checks are listed in each
 milestone's contents. Nothing here is a benchmark: latency and detection-quality numbers
 belong to the evaluation ([evaluation.md](evaluation.md)) and are reported only from real
@@ -31,10 +31,93 @@ runs.
 | P4 | `ea6c61c` | Reliability: notifications that survive a restart, ordinary work while a classifier is down, and connections broken at every request of a call | 1,787 passed |
 | P5 | `13b75a2` | Evaluation: every configuration on the same held-out traces, prevention by policy apart from prevention by people, more held-out sets, tasks that other people wrote, speed and cost | 1,841 passed |
 | P6 | `0cc8730` | Evidence: every safeguard removed once to see its tests fail, and a last review of the code with the defects that it found fixed | 1,956 passed |
+| C1 | `7d77396` | Commercial integration: refunds decided on payment, ticket and customer records of other companies' systems, a guided set-up, and a replay of past work | 2,342 passed |
 
 P1 to P6 are the priorities of the milestone "security hardening and benchmark improvement". The entries of
 P1 to P5 have eight parts each: changes, test results, measurements before and after, remaining risks,
 trade-offs, threat model, evaluation report and what comes next.
+
+C1 to C5 are the phases of the milestone "commercial integration and pilot readiness", which starts from
+`04efb80`: integrations (C1), what they are worth (C2), hardening for a pilot (C3), dependencies and
+vulnerabilities (C4), and the product's identity (C5).
+
+## C1 contents
+
+**A refund that rests on records which other companies keep: the payment provider's, the support desk's and
+the CRM's. A payment record alone authorizes none.** In six commits: `21f9add`, `995f938`, `96ed23f`,
+`980297f`, `a4945c1` and `7d77396`. **No adapter has talked to a real provider yet:** they were written from
+published descriptions and tested against local stand-ins with synthetic records.
+
+### What changed
+
+| Asked for | What there is | Shown by (`backend/tests/`) |
+|---|---|---|
+| Records of other systems, whoever keeps them | A tool names one record in each of several systems. An adapter knows one provider; the policy sees the same fields for all ([ADR-0019](adr/0019-evidence-from-several-systems.md)) | `unit/records/`, `integration/test_record_sources.py` |
+| Adapters | Stripe-compatible payments, Intercom-compatible tickets, and any JSON service for a system of the company's own | `unit/records/test_stripe.py` and `test_intercom.py`, against excerpts of the published descriptions; `test_sources.py` |
+| Six separate questions | Does the payment exist, did the customer ask, is it eligible, who authorized it, may it be made now, is enough left. Each is confirmed, refuted or left open, and the policy says what follows | `unit/policy/test_workflows.py` (I23 to I26) |
+| Least privilege, isolation, provenance, freshness, fail closed | One credential that can only read and another that can only refund, each stored for its hosts and for one tenant. A record has its source and its age. Without a usable answer nothing runs | `integration/test_record_sources.py`, `integration/test_integrations.py` |
+| Templates and onboarding | The console page "Integrations": choose a starting point, see problems, coverage and example decisions, try one real case, save. The tool is saved switched off and the policy as a draft ([integrations.md](integrations.md)) | `integration/test_integrations.py`, `unit/integrations/`, `dashboard/tests/e2e/integrations.spec.ts` |
+| Replay of past work | What a policy would have run, held or refused of calls on record, or of cases from the company's own books. The replay has no connector, no credential and no database session | `unit/test_replay.py`, `integration/test_replay.py` |
+| One complete workflow in the demo | A web shop whose refunds rest on two stand-in providers | 42 steps of the demo's scenario |
+
+What was there before still decides: the policy engine, receipts, approvals, the guard against repetitions
+and the reconciliation of unknown outcomes. The questions add reasons to hold or refuse a call. They spare
+a person's look in one case only: a sensitive write that is held because no record confirms it, once all six
+are confirmed.
+
+### Test results
+
+- **Backend:** 2,342 passed at `7d77396`, none skipped (P6: 1,956). `ruff`, `mypy --strict` and `bandit -ll`
+  clean.
+- **Safeguards:** 42 are removed one at a time (P6: 27), and 73 tests belong to them. Each of those tests
+  failed without its safeguard.
+- **Dashboard:** 159 unit tests (P6: 127) and 33 browser tests (28).
+- **Demo:** all 42 checks of the scenario passed twice in a deployment that CI builds from the images.
+- **In CI** all six jobs passed at `a4945c1`. At `980297f` one browser test failed, because it expected the
+  address of a local run.
+
+### Defects found on the way
+
+| Defect | What it meant | Now |
+|---|---|---|
+| **Older than this milestone:** a session from before revision 0013 has no list of whose data it read. The next named record of the same classification seemed to explain what it held | A mail to that customer left without a person, although the session might hold another customer's data. The property test for I5 found it in one of its random runs. Nothing is deployed, so nobody was affected | Reading keeps what nobody can name, and a second property says that a session never forgets whose data it has |
+| Setting up a second refund tool replaced the first one's workflow (`995f938`) | The first tool would have fallen back to asking a person for every refund | One workflow for each tool |
+| An invariant read the consequence of a refuted question from the engine's own report (`21f9add`) | The test could not have noticed a wrong consequence. Removing the safeguard showed it | The test works out in plain Python what the records say |
+
+### Remaining risks
+
+- **Evidence is as good as the control over who can write it** (RR-39). Whoever takes over an approver's
+  account at the support desk can approve refunds up to the limit.
+- **A payment provider cannot check a decision** (RR-40). The refund credential must exist nowhere else.
+- **What the providers do beyond their descriptions is unknown** (RR-41): how soon a refund can be read
+  again, whether a sum counts refunds under way, their rate limits.
+- **A colleague's refund in the moment between reading and refunding is not seen** (RR-42). The provider's own
+  limit holds in any case.
+- **More systems, more reasons to stop.** If one of them does not answer, no refund is made. An alert says so.
+
+### What is missing for a commercial product
+
+- **A first test with the providers themselves,** in their test modes. That needs accounts there.
+- **One workflow and two named providers.** Everything else goes through the adapter for JSON services, which
+  somebody has to configure.
+- **Keys are typed in.** There is no "connect with" sign-in at the providers, and no reminder to rotate a key.
+- **A set-up is changed by doing it again.** The console shows an integration but does not edit it in place.
+- **Nobody outside this team has set one up,** so nobody knows how long that takes.
+- **What a pilot with real data needs** comes in C3: single sign-on, stronger identities for agents, encrypted
+  connections to the databases, a shared memory of used receipts, and backups that have been restored.
+
+### How to repeat it
+
+The tests need PostgreSQL and Redis ([development.md](development.md)); the scenario needs Docker
+([deployment.md](deployment.md)). From `backend/` at `7d77396`:
+
+```bash
+uv run pytest -q
+```
+
+```bash
+uv run python -m tests.without_safeguards
+```
 
 ## P6 contents
 
