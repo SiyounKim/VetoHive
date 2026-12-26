@@ -140,7 +140,10 @@ systems. It does not know about credentials that exist elsewhere.
 ## Providers
 
 Every source takes `id` (the argument of the tool that names the record), `max_age_seconds` (120 by
-default; an older answer from a cache counts as none) and `timeout_seconds` (3 by default, at most 10).
+default) and `timeout_seconds` (3 by default, at most 10). The gateway keeps no copy of a record and tells
+caches on the way not to answer from theirs without asking (`Cache-Control: no-cache`). One that does so
+anyway is found out by the date of its answer: older than `max_age_seconds`, it counts as none. A younger
+copy is believed.
 The settings, with their descriptions, are also in the console and at
 `GET /v1/admin/integrations/templates`.
 

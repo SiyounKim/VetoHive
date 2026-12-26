@@ -127,6 +127,6 @@ test("an approval says what the records confirm and where they came from", async
   await expect(card).toContainText("Did the customer who paid ask for this refund?");
   await expect(card).toContainText(`Intercom, ${new URL((await addresses(page)).ticket).hostname}`);
   await expect(card).toContainText("remaining_amount950.00 USD (95000)");
-  await expect(card).toContainText("A person looks at every refund above this amount");
+  await expect(card).toContainText("A person looks when more than this goes back on one payment");
   await expectAccessible(page, "an approval with evidence");
 });

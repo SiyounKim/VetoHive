@@ -32,6 +32,7 @@ from honeybee.gateway.connectors import (
     validate_connector,
 )
 from honeybee.gateway.outcomes import OVERDUE_AFTER, SEND_WITHIN, SETTLED_AFTER
+from honeybee.records import RecordRequest
 from honeybee.security.receipts import CLOCK_TOLERANCE_SECONDS, RECEIPT_TTL_SECONDS, RequestBinding
 
 CTX = ExecutionContext(
@@ -218,6 +219,28 @@ async def test_records_are_asked_with_their_own_credential_and_name_no_user() ->
     )  # fmt: skip
     assert (request.headers["authorization"], asked) == ("Bearer read-only", ["reader"])
     assert "x-honeybee-user" not in request.headers
+
+
+async def test_a_question_about_what_is_true_now_goes_past_the_caches_on_the_way() -> None:
+    """The date of an answer says how old it is. This asks for one that is not old to begin with."""
+
+    async def secret(name: str, host: str) -> str:
+        return "read-only"
+
+    seen: list[httpx.Request] = []
+    reg = _registry({"payments.internal": ["93.184.216.34"], "pay.example": ["93.184.216.34"]}, seen)
+    # Whatever a source or a tool says about caches in its own headers.
+    stale = {"cache-control": "max-stale=3600"}
+    await reg.ask(RECORDS, {"payment_id": "p-1"}, CTX, secret, 3.0)
+    await reg.read(
+        RecordRequest("https://pay.example/v1/p-1", auth=RECORDS["auth"], headers=stale), secret, 3.0
+    )
+    await reg.look_up(POST | {"headers": stale, "outcome_lookup": LOOKUP}, CTX, secret)
+    for request in seen:
+        assert "no-cache" in request.headers.get_list("cache-control", split_commas=True)
+    assert len(seen) == 3
+    await reg.execute(POST, {}, CTX, secret)
+    assert "cache-control" not in seen[-1].headers  # an operation is no question
 
 
 async def test_records_at_a_private_address_or_too_slow_give_no_answer() -> None:

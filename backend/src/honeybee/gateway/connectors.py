@@ -512,7 +512,7 @@ class ConnectorRegistry:
         try:
             async with asyncio.timeout(LOOKUP_TIMEOUT_SECONDS):
                 answer = await self._send(
-                    config, "GET", url, {}, {}, LOOKUP_TIMEOUT_SECONDS, ctx, secrets, progress
+                    config, "GET", url, {}, {}, LOOKUP_TIMEOUT_SECONDS, ctx, secrets, progress, fresh=True
                 )
         except TimeoutError as exc:
             raise ConnectorError("upstream_timeout") from exc
@@ -555,7 +555,9 @@ class ConnectorRegistry:
         question = {"auth": config.get("auth"), "forward_user": False}
         try:
             async with asyncio.timeout(seconds):
-                return await self._send(question, "GET", url, {}, {}, seconds, ctx, secrets, _Progress())
+                return await self._send(
+                    question, "GET", url, {}, {}, seconds, ctx, secrets, _Progress(), fresh=True
+                )
         except TimeoutError as exc:
             raise ConnectorError("upstream_timeout") from exc
 
@@ -566,7 +568,16 @@ class ConnectorRegistry:
         try:
             async with asyncio.timeout(seconds):
                 return await self._send(
-                    config, "GET", request.url, request.params, {}, seconds, None, secrets, _Progress()
+                    config,
+                    "GET",
+                    request.url,
+                    request.params,
+                    {},
+                    seconds,
+                    None,
+                    secrets,
+                    _Progress(),
+                    fresh=True,
                 )
         except TimeoutError as exc:
             raise ConnectorError("upstream_timeout") from exc
@@ -582,6 +593,8 @@ class ConnectorRegistry:
         ctx: ExecutionContext | None,  # None: there is no call that the receiver should know of
         secrets: SecretResolver,
         progress: _Progress,
+        *,
+        fresh: bool = False,  # a question about what is true now
     ) -> Answer:
         try:
             target = await self._egress.pin(url)
@@ -591,6 +604,8 @@ class ConnectorRegistry:
         # Checked when the tool is registered; checked again for tools registered before that rule.
         headers |= {str(k): str(v) for k, v in (config.get("headers") or {}).items() if not _reserved(k)}
         headers.update(target.headers())
+        if fresh:  # a cache on the way has to ask the system itself before it answers
+            headers["Cache-Control"] = "no-cache"
         idempotency_key = ctx.idempotency_key if ctx is not None else None
         if idempotency_key is not None:
             headers[str(config.get("idempotency_header", IDEMPOTENCY_HEADER))] = idempotency_key
