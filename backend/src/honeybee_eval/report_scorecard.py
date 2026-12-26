@@ -85,11 +85,11 @@ def _speed(report: Mapping[str, Any], archs: list[str]) -> list[tuple[str, ...]]
     ]
 
 
-def scorecard_section(results: Results, assumptions: Mapping[str, Any] | None) -> list[str]:
+def scorecard_rows(
+    results: Results, assumptions: Mapping[str, Any] | None, archs: list[str]
+) -> list[tuple[str, ...]]:
+    """One line per measure, for some of the configurations."""
     report = results["configurations"]
-    about = report["architectures"]
-    archs = list(about)
-    res = report["results"]
     rows = _actions(report, archs)
     speed = results.get("perf_configurations")
     if speed:
@@ -108,7 +108,15 @@ def scorecard_section(results: Results, assumptions: Mapping[str, Any] | None) -
                     *(num(money[k].people, 0) if k in money else "n/a" for k in archs),
                 ),
             ]
-    head = ("", *(about[a]["title"] for a in archs))
+    return rows
+
+
+def scorecard_section(results: Results, assumptions: Mapping[str, Any] | None) -> list[str]:
+    """``results``: the runs to show, as ``configurations``, ``perf_configurations`` and ``detection``."""
+    report = results["configurations"]
+    about, res = report["architectures"], report["results"]
+    rows = scorecard_rows(results, assumptions, list(about))
+    head = ("", *(about[a]["title"] for a in about))
     out = [
         "## Every configuration at a glance",
         "",
@@ -123,7 +131,7 @@ def scorecard_section(results: Results, assumptions: Mapping[str, Any] | None) -
         "",
         *table(head, rows),
     ]
-    if content := results.get("content_p5"):
+    if content := results.get("detection"):
         cells: list[tuple[str, ...]] = []
         for name, s in content["results"].items():
             row = [SETS.get(name, name)]

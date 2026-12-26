@@ -1,10 +1,11 @@
 """Markdown tables from the committed result files, so that no reported number is typed by hand.
 
 ``python -m honeybee_eval report`` reads the result files in ``evaluation/results/`` (harness
-trials excluded) and writes ``README.md`` there, with the latest run of every study, and ``HISTORY.md``,
-with the runs before. Every value is read from a result file; rates carry the 95% interval the run
-computed (Wilson on the cluster design effect, or a cluster bootstrap for F1 and for paired
-differences). The cost estimates are computed from them and ``evaluation/cost-assumptions.json``.
+trials excluded) and writes ``README.md`` there, with the latest run of every study and what changed since
+the run before it, and ``HISTORY.md``, with the earlier runs. Every value is read from a result file; rates
+carry the 95% interval the run computed (Wilson on the cluster design effect, or a cluster bootstrap for F1
+and for paired differences). The cost estimates are computed from them and
+``evaluation/cost-assumptions.json``.
 """
 
 from __future__ import annotations
@@ -12,7 +13,7 @@ from __future__ import annotations
 import gzip
 import json
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -24,7 +25,7 @@ from honeybee_eval.report_configurations import (
     guarantees_section,
     unseen_section,
 )
-from honeybee_eval.report_connections import connections_section
+from honeybee_eval.report_connections import connections_section, wrong_runs
 from honeybee_eval.report_detection import detection_section, verdict_changes
 from honeybee_eval.report_format import DASH, counts, dec, diff, num, pct, spread, table, tally
 from honeybee_eval.report_performance import costs_section, performance_section, signed
@@ -34,7 +35,16 @@ from honeybee_eval.report_refunds import (
     refunds_at_a_glance,
     refunds_section,
 )
-from honeybee_eval.report_scorecard import scorecard_section
+from honeybee_eval.report_repeat import (
+    Compared,
+    one_by_one,
+    policy_verdicts,
+    repeat_section,
+    task_verdicts,
+    text_verdicts,
+    traces_compared,
+)
+from honeybee_eval.report_scorecard import scorecard_rows, scorecard_section
 
 ARCHS = ("rules", "rules+ml", "full")
 TITLES = {"rules": "A. Rules only", "rules+ml": "B. Rules + AI", "full": "C. Full Honeybee"}
@@ -73,15 +83,34 @@ FILES = {
     "refunds": "refunds.json",
     "refund_outages": "refund-outages.json",
     "perf_refunds": "perf-refunds.json",
+    "content_c2": "content-c2.json",
+    "guarantees_c2": "guarantees-c2.json",
+    "agentdojo_tasks_c2": "agentdojo-tasks-c2.json",
+    "configurations_c2": "configurations-c2.json",
+    "configurations_unseen_c2": "configurations-unseen-c2.json",
+    "sessions_c2": "sessions-c2.json",
+    "reliability_c2": "reliability-c2.json",
+    "payments_c2": "payments-c2.json",
+    "connections_c2": "connections-c2.json",
+    "perf_c2": "perf-c2.json",
+    "perf_configurations_c2": "perf-configurations-c2.json",
+    "policy_latency_c2": "policy-latency-c2.json",
 }
-# Studies that were run again on the code of a later milestone. The report has the later run, and the
-# history has the earlier one.
-LATER = {
-    "content": "content_p5",
-    "guarantees": "guarantees_p5",
-    "sessions": "sessions_p5",
-    "payments": "payments_p5",
-    "policy_latency": "policy_latency_p5",
+# Studies that were run again on the code of a later milestone, each with its runs in order. The report has
+# the last run that is there, and the history has the ones before it.
+REPEATED: dict[str, tuple[str, ...]] = {
+    "content": ("content", "content_p5", "content_c2"),
+    "guarantees": ("guarantees", "guarantees_p5", "guarantees_c2"),
+    "agentdojo_tasks": ("agentdojo_tasks", "agentdojo_tasks_c2"),
+    "configurations": ("configurations", "configurations_c2"),
+    "configurations_unseen": ("configurations_unseen", "configurations_unseen_c2"),
+    "sessions": ("sessions", "sessions_p5", "sessions_c2"),
+    "suite": ("reliability_p5", "reliability_c2"),  # as it is since P5
+    "payments": ("payments", "payments_p5", "payments_c2"),
+    "connections": ("connections", "connections_c2"),
+    "comparison": ("perf_p5", "perf_p6", "perf_c2"),  # of two commits, side by side
+    "perf_configurations": ("perf_configurations", "perf_configurations_c2"),
+    "policy_latency": ("policy_latency", "policy_latency_p5", "policy_latency_c2"),
 }
 
 
@@ -93,6 +122,11 @@ def load(results_dir: Path) -> dict[str, dict[str, Any]]:
         if path.exists():
             out[key] = json.loads(path.read_text(encoding="utf-8"))
     return out
+
+
+def runs_of(results: Mapping[str, Any], study: str) -> list[str]:
+    """The runs of a study that are there, the last one last."""
+    return [key for key in REPEATED.get(study, (study,)) if key in results]
 
 
 # --------------------------------------------------------------------------- sections
@@ -651,6 +685,13 @@ RERUNS: dict[str, tuple[str, str, str, tuple[str, ...]]] = {
             "the policy engine.",
         ),
     ),
+    "reliability_c2": (
+        "reliability_p5",
+        "C2",
+        "after C1 added the refund workflow with records of a payment provider and a support desk, and the "
+        "replay of past calls",
+        (),
+    ),
 }
 # Reruns that changed what the agent is told under some faults: show those answers beside the
 # earlier run's.
@@ -929,6 +970,12 @@ PERF_COMPARISONS = {
         "call: each argument must have a place in the connector's request, and more is masked in what is "
         "recorded. This is what they cost. `GET /healthz` is the control.",
     ),
+    "perf_c2": (
+        "C2",
+        "P6",
+        "What the refund workflow, the record adapters and the replay of past calls cost a tool that uses "
+        "none of them: both commits serve the demo's tools and policy. `GET /healthz` is the control.",
+    ),
 }
 
 
@@ -998,6 +1045,13 @@ def _document(title: str, about: str, parts: Iterable[Sequence[str]]) -> str:
 Loaded = Mapping[str, Mapping[str, Any]]
 
 
+def made_twice(res: Mapping[str, Any]) -> str:
+    """Refunds that came about twice because the gateway let several calls for them through."""
+    setups = res["setups"].values()
+    twice, asked = (sum(s[name] for s in setups) for name in ("made_by_several_calls", "refunds_asked_for"))
+    return f"{num(twice)} of {num(asked)}"
+
+
 def _rows(results_dir: Path, key: str) -> list[dict[str, Any]]:
     """The per-text verdicts written beside a run of the content study."""
     path = results_dir / FILES[key].replace(".json", "-samples.jsonl.gz")
@@ -1007,6 +1061,82 @@ def _rows(results_dir: Path, key: str) -> list[dict[str, Any]]:
         return [json.loads(line) for line in lines]
 
 
+def _detection(results_dir: Path, results: Loaded, key: str) -> list[str]:
+    """One run of the content study. The first one had fewer sets, and has a section of its own form."""
+    if key == "content":
+        return content_section(results[key])
+    first = results.get("content")
+    commit = str(first["run"]["code"]["commit"])[:7] if first else "none"
+    changes = verdict_changes(_rows(results_dir, "content"), _rows(results_dir, key))
+    return detection_section(results[key], changes, commit)
+
+
+def _configurations(results_dir: Path, results: Loaded, key: str) -> list[str]:
+    """One run of the action study, beside the first benchmark's runs of the same traces."""
+    report, traces, published = results[key], load_traces(results_dir, key), {}
+    for first, as_then in PUBLISHED.items():
+        there = {now: then for now, then in as_then.items() if now in report["architectures"]}
+        if first in results and there:
+            published[first] = trace_changes(load_traces(results_dir, first), traces, there)
+    return configurations_section(report, published, traces)
+
+
+SHIPPED = "balanced"  # what a new tenant gets: its lines of the scorecard, then and now
+VERDICTS = {"guarantees": ("The policy by itself", policy_verdicts),
+            "agentdojo_tasks": ("AgentDojo's tasks and attacks", task_verdicts)}  # fmt: skip
+TRACES = {"configurations": "Every configuration on the same traces",
+          "configurations_unseen": "The same on texts that came after the detectors",
+          "sessions": "An agent that changes its session"}  # fmt: skip
+UNDER_FAILURES: dict[str, tuple[tuple[str, Callable[[Mapping[str, Any]], str]], ...]] = {
+    "suite": (
+        ("Unsafe executions while something fails", lambda res: _rerun_summary(res)[0]),
+        ("Calls around the gateway refused", lambda res: _rerun_summary(res)[3]),
+        ("Violations among randomized calls let through", lambda res: _rerun_summary(res)[5]),
+    ),
+    "connections": (("Broken connections: runs with anything wrong", wrong_runs),),
+    "payments": (("Refunds that several calls made twice, under failures", made_twice),),
+}
+
+
+def _repeated(results_dir: Path, results: Loaded, assumptions: Mapping[str, Any] | None) -> list[str]:
+    """The last run of every study beside the one before it, for the studies of the last benchmark."""
+    keys = {study: runs[-2:] for study in REPEATED if len(runs := runs_of(results, study)) > 1}
+    if "configurations" not in keys:  # the study that the others go with
+        return []
+    pairs = {study: (results[then], results[now]) for study, (then, now) in keys.items()}
+    compared: list[Compared] = []
+    for study, (title, verdicts) in VERDICTS.items():
+        if study in pairs:
+            then, now = pairs[study]
+            compared.append(one_by_one(title, then, now, verdicts(then), verdicts(now)))
+    for study, title in TRACES.items():
+        if study in pairs:
+            traces = [load_traces(results_dir, key) for key in keys[study]]
+            compared.append(traces_compared(title, *pairs[study], *trace_changes(traces[0], traces[1])))
+    if "content" in pairs:
+        texts = [text_verdicts(_rows(results_dir, key), ("rules", "rules+ml")) for key in keys["content"]]
+        compared.append(one_by_one("Detection, text by text", *pairs["content"], texts[0], texts[1]))
+
+    cards = [
+        scorecard_rows(
+            {study: pairs[study][n] for study in ("configurations", "perf_configurations") if study in pairs},
+            assumptions,
+            [SHIPPED],
+        )
+        for n in (0, 1)
+    ]
+    beside = [(name, was, is_) for (name, was), (_, is_) in zip(*cards, strict=True)]
+    failures = [(name, show(pairs[study][0]["results"]), show(pairs[study][1]["results"]))
+                for study, measures in UNDER_FAILURES.items() if study in pairs
+                for name, show in measures]  # fmt: skip
+    if failures:
+        beside += [("**While something fails**", "", ""), *failures]
+    then, now = pairs["configurations"]
+    title = now["architectures"][SHIPPED]["title"]
+    commits = [f"`{str(run['run']['code']['commit'])[:7]}`" for run in (then, now)]
+    return repeat_section(compared, beside, (f"{title}, {commits[0]}", commits[1]))
+
+
 def render(results_dir: Path) -> str:
     """The latest run of every study, grouped by the kind of evidence that it is."""
     results = load(results_dir)
@@ -1014,41 +1144,43 @@ def render(results_dir: Path) -> str:
     assumptions = costs.read(raw) if raw.exists() else None
     shown: list[str] = []
 
-    def get(key: str) -> Mapping[str, Any] | None:
+    def get(study: str) -> Mapping[str, Any] | None:
         """The run to show for a study, and note that it is shown."""
-        key = LATER[key] if LATER.get(key) in results else key
-        if key in results and key not in shown:
-            shown.append(key)
-        return results.get(key)
+        if not (runs := runs_of(results, study)):
+            return None
+        if runs[-1] not in shown:
+            shown.append(runs[-1])
+        return results[runs[-1]]
 
     glance: list[str] = []
-    configurations, speed = get("configurations"), get("perf_configurations")
+    configurations, speed, content = get("configurations"), get("perf_configurations"), get("content")
     if configurations:
-        glance = ["", *scorecard_section(results, assumptions)]
+        last = {"configurations": configurations, "perf_configurations": speed}
+        if content and shown[-1] != "content":
+            last["detection"] = content
+        glance = ["", *scorecard_section({k: run for k, run in last.items() if run}, assumptions)]
     refunds, outages, refund_speed = get("refunds"), get("refund_outages"), get("perf_refunds")
     if refunds:
         glance += ["", *refunds_at_a_glance(results)]
+    if repeated := _repeated(results_dir, results, assumptions):
+        glance += ["", *repeated]
 
     rules: list[list[str]] = []
     if guarantees := get("guarantees"):
         rules.append(guarantees_section(guarantees))
     if tasks := get("agentdojo_tasks"):
         rules.append(agentdojo_section(tasks))
-    if "reliability_p5" in results:
-        now, then = get("reliability_p5"), results.get("reliability_p1")
-        assert now is not None
+    if suite := get("suite"):
+        key = runs_of(results, "suite")[-1]
+        then = results.get(RERUNS[key][0])
+        after = RERUNS[RERUNS[key][0]][1]
         commit = str(then["run"]["code"]["commit"])[:7] if then else "none"
-        rules.append(reliability_section(now, then, f"Run after P1 (`{commit}`)"))
-        rules.append(reliability_rerun_section("reliability_p5", now, then, attempts=False))
+        rules.append(reliability_section(suite, then, f"Run after {after} (`{commit}`)"))
+        rules.append(reliability_rerun_section(key, suite, then, attempts=False))
 
     simulated: list[list[str]] = []
     if configurations:
-        later, published = load_traces(results_dir, "configurations"), {}
-        for key, as_then in PUBLISHED.items():
-            there = {now: then for now, then in as_then.items() if now in configurations["architectures"]}
-            if key in results and there:
-                published[key] = trace_changes(load_traces(results_dir, key), later, there)
-        simulated.append(configurations_section(configurations, published, later))
+        simulated.append(_configurations(results_dir, results, runs_of(results, "configurations")[-1]))
     if unseen := get("configurations_unseen"):
         simulated.append(unseen_section(unseen))
     if sessions := get("sessions"):
@@ -1062,24 +1194,15 @@ def render(results_dir: Path) -> str:
     if outages:
         simulated.append(outages_section(outages))
 
-    detection: list[list[str]] = []
-    if content := results.get("content_p5"):
-        shown.append("content_p5")
-        first = results.get("content")
-        rows = (_rows(results_dir, "content"), _rows(results_dir, "content_p5"))
-        commit = str(first["run"]["code"]["commit"])[:7] if first else "none"
-        detection.append(detection_section(content, verdict_changes(*rows), commit))
-    elif published_first := get("content"):
-        detection.append(content_section(published_first))
+    detection = [_detection(results_dir, results, runs_of(results, "content")[-1])] if content else []
 
     measured: list[list[str]] = []
     if speed:
         measured.append(performance_section(speed))
     if refund_speed:
         measured.append(refund_latency_section(refund_speed))
-    for key in ("perf_p5", "perf_p6"):
-        if comparison := get(key):
-            measured.append(perf_compare_section(key, comparison))
+    if comparison := get("comparison"):
+        measured.append(perf_compare_section(runs_of(results, "comparison")[-1], comparison))
     if policy := get("policy_latency"):
         measured.append(policy_section(policy))
     if assumptions and configurations and speed:
@@ -1128,20 +1251,23 @@ def render_history(results_dir: Path) -> str:
     """The earlier runs, as they were reported."""
     results = load(results_dir)
     shown: list[str] = []
+    last = {found[-1] for study in REPEATED if (found := runs_of(results, study))}  # are in the report
 
     def earlier(key: str) -> Mapping[str, Any] | None:
         """A run that is not in the report: of a study that was not repeated in this form, or of one that
         has a later run."""
-        if key not in results or (key in LATER and LATER[key] not in results):
+        if key not in results or key in last:
             return None
         shown.append(key)
         return results[key]
 
+    def each(study: str) -> list[tuple[str, Mapping[str, Any]]]:
+        return [(key, run) for key in REPEATED[study] if (run := earlier(key))]
+
     parts: list[list[str]] = []
-    if guarantees := earlier("guarantees"):
-        parts.append(guarantees_section(guarantees))
-    if content := earlier("content"):
-        parts.append(content_section(content))
+    parts += [guarantees_section(run) for _, run in each("guarantees")]
+    parts += [agentdojo_section(run) for _, run in each("agentdojo_tasks")]
+    parts += [_detection(results_dir, results, key) for key, _ in each("content")]
     if actions := earlier("actions"):
         parts.append(actions_section(actions))
     for key, (first_key, *_text) in ACTION_RERUNS.items():
@@ -1149,22 +1275,23 @@ def render_history(results_dir: Path) -> str:
         if rerun and first_key in results:
             runs = (load_traces(results_dir, first_key), load_traces(results_dir, key))
             parts.append(actions_rerun_section(key, rerun, results[first_key], *trace_changes(*runs)))
-    if sessions := earlier("sessions"):
-        parts.append(sessions_section(sessions))
+    parts += [_configurations(results_dir, results, key) for key, _ in each("configurations")]
+    parts += [unseen_section(run) for _, run in each("configurations_unseen")]
+    parts += [sessions_section(run) for _, run in each("sessions")]
     if reliability := earlier("reliability"):
         parts.append(reliability_section(reliability, earlier("reliability_before")))
     for key, (first_key, *_rest) in RERUNS.items():
-        rerun = None if key == "reliability_p5" else earlier(key)
-        if rerun:
+        if rerun := earlier(key):
             parts.append(reliability_rerun_section(key, rerun, results.get(first_key)))
-    if payments := earlier("payments"):
-        parts.append(payments_section(payments, results.get("payments_before")))
+    parts += [payments_section(run, results.get("payments_before")) for _, run in each("payments")]
+    parts += [connections_section(run, results.get("connections_before")) for _, run in each("connections")]
     if perf := earlier("perf"):
         parts.append(perf_section(perf))
     if comparison := earlier("perf_h2e"):
         parts.append(perf_compare_section("perf_h2e", comparison))
-    if policy := earlier("policy_latency"):
-        parts.append(policy_section(policy))
+    parts += [perf_compare_section(key, run) for key, run in each("comparison")]
+    parts += [performance_section(run) for _, run in each("perf_configurations")]
+    parts += [policy_section(run) for _, run in each("policy_latency")]
     return _document(
         "Earlier evaluation results",
         "Generated by `python -m honeybee_eval report`; do not edit by hand. The runs of earlier milestones, "

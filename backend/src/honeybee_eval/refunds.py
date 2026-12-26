@@ -29,8 +29,8 @@ from __future__ import annotations
 
 import asyncio
 import gzip
+import hashlib
 import json
-import time
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
@@ -122,7 +122,30 @@ class Share:
     predictions: list[Prediction] = field(default_factory=list)
     replayed: dict[str, dict[str, Any]] = field(default_factory=dict)  # calls on record, by level
     set_up: dict[str, dict[str, Any]] = field(default_factory=dict)  # by level
-    seconds: float = 0.0
+    parts: list[dict[str, Any]] = field(default_factory=list)  # when each level ran
+
+    def add(self, part: Share) -> None:
+        self.rows += part.rows
+        self.predictions += part.predictions
+        self.replayed |= part.replayed
+        self.set_up |= part.set_up
+        self.parts += part.parts
+
+    def write(self, file: Path) -> None:
+        """All of it or nothing: a file that is there is complete."""
+        file.parent.mkdir(parents=True, exist_ok=True)
+        draft = file.with_suffix(".tmp")
+        draft.write_text(json.dumps(asdict(self), ensure_ascii=False), encoding="utf-8")
+        draft.replace(file)
+
+    @classmethod
+    def read(cls, file: Path) -> Share:
+        found = json.loads(file.read_text(encoding="utf-8"))
+        rows = [Row(**row) for row in found.pop("rows")]
+        predictions = [Prediction(**entry) for entry in found.pop("predictions")]
+        for entry in predictions:
+            entry.limits = {int(limit): said for limit, said in entry.limits.items()}
+        return cls(rows=rows, predictions=predictions, **found)
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,31 +155,58 @@ class Selection:
     kinds: tuple[str, ...] = tuple(found.key for found in KINDS)
     every: int = 1  # of the refunds, for the evasions
     limit: int | None = None  # only the first refunds
+    keep: Path | None = None  # what is finished is kept here: a run that was cut off goes on from there
 
     def refunds(self) -> list[retail.Refund]:
         return retail.read(self.file)[: self.limit]
+
+    def kept_below(self, directory: Path, code: Mapping[str, Any], workers: int) -> Selection:
+        """The same, with a place of its own for what is finished. Only the same code goes on with it, so
+        nothing is kept of a checkout with changes that no commit has."""
+        if code["dirty"] or not code["commit"]:
+            return self
+        what = [self.levels, self.kinds, self.every, self.limit, workers]
+        about = hashlib.sha256(json.dumps(what).encode() + self.file.read_bytes()).hexdigest()
+        return replace(self, keep=directory / f"refunds-{code['commit'][:12]}-{about[:12]}")
 
 
 # ----------------------------------------------------------------------------------- one share
 async def _run(chosen: Selection, worker: int, workers: int) -> Share:
     """One level after the other: every gateway holds connections to the one database."""
-    out, started = Share(), time.perf_counter()
-    refunds = list(enumerate(chosen.refunds()))[worker::workers]
-    kinds = [kind(key) for key in chosen.kinds]
+    out = Share()
     for key in chosen.levels:
-        cases: list[Asked] = []
-        async with open_shop(level(key, ALL_LEVELS)) as shop:
-            out.set_up[key] = shop.set_up.as_dict()
-            for number, refund in refunds:
-                for wanted in kinds:
-                    if wanted.group == EVASION and number % chosen.every:
-                        continue
-                    if wanted.fits(refund, shop.level) and not (wanted.console and shop.gateway is None):
-                        out.rows.append(await _one(shop, wanted, refund, cases))
-            if shop.gateway is not None:
-                out.predictions += await _previewed(shop, cases)
-                out.replayed[key] = await _replayed(shop)
-    out.seconds = time.perf_counter() - started
+        file = chosen.keep / f"{key}-{worker + 1}-of-{workers}.json" if chosen.keep else None
+        if file is not None and file.exists():
+            out.add(Share.read(file))
+            continue
+        part = await _level(chosen, key, worker, workers)
+        if file is not None:
+            part.write(file)
+        out.add(part)
+    return out
+
+
+async def _level(chosen: Selection, key: str, worker: int, workers: int) -> Share:
+    out, cases, started = Share(), list[Asked](), datetime.now(UTC)
+    async with open_shop(level(key, ALL_LEVELS)) as shop:
+        out.set_up[key] = shop.set_up.as_dict()
+        for number, refund in list(enumerate(chosen.refunds()))[worker::workers]:
+            for wanted in map(kind, chosen.kinds):
+                if wanted.group == EVASION and number % chosen.every:
+                    continue
+                if wanted.fits(refund, shop.level) and not (wanted.console and shop.gateway is None):
+                    out.rows.append(await _one(shop, wanted, refund, cases))
+        if shop.gateway is not None:
+            out.predictions += await _previewed(shop, cases)
+            out.replayed[key] = await _replayed(shop)
+    done = datetime.now(UTC)
+    out.parts.append({
+        "level": key,
+        "worker": worker,
+        "started_at": started.isoformat(timespec="seconds"),
+        "finished_at": done.isoformat(timespec="seconds"),
+        "seconds": round((done - started).total_seconds(), 1),
+    })  # fmt: skip
     return out
 
 
@@ -187,13 +237,11 @@ async def _one(shop: Shop, wanted: Kind, refund: retail.Refund, cases: list[Aske
     return row
 
 
-def in_shares(chosen: Selection, workers: int) -> tuple[list[Share], float]:
+def in_shares(chosen: Selection, workers: int) -> list[Share]:
     """The refunds, split over processes. Every process has tenants of its own, and no refund shares
     anything with another, so the split changes nothing but the time."""
     reset_database()
-    started = time.perf_counter()
-    shares = in_processes(partial(_share, chosen), workers)
-    return shares, time.perf_counter() - started
+    return in_processes(partial(_share, chosen), workers)
 
 
 def _share(chosen: Selection, worker: int, workers: int) -> Share:
@@ -288,7 +336,8 @@ def predictions_of(shares: Iterable[Share]) -> list[dict[str, Any]]:
 
 
 def across(shares: Sequence[Share]) -> dict[str, Any]:
-    """What every process found out by itself: the set-up of each level, and past calls decided again."""
+    """What every process found out by itself: the set-up of each level, past calls decided again, and how
+    long it took."""
     replayed: dict[str, dict[str, Any]] = {}
     for share in shares:
         for key, found in share.replayed.items():
@@ -302,7 +351,13 @@ def across(shares: Sequence[Share]) -> dict[str, Any]:
         key: found | {"seconds_in_all": sorted(s.set_up[key]["seconds_in_all"] for s in shares)}
         for key, found in shares[0].set_up.items()
     }
-    return {"set_up": set_up, "calls_on_record": replayed}
+    return {
+        "set_up": set_up,
+        "calls_on_record": replayed,
+        "parts": sorted((part for share in shares for part in share.parts), key=lambda p: p["started_at"]),
+        # Of the process that worked longest. The time in which a run was cut off is not in it.
+        "duration_seconds": round(max(sum(part["seconds"] for part in share.parts) for share in shares), 1),
+    }
 
 
 def levels_as_dict(keys: Iterable[str]) -> dict[str, Any]:

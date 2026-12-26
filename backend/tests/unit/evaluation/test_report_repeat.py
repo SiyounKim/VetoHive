@@ -1,0 +1,142 @@
+"""An earlier benchmark, run again: what is compared one by one, and what stands side by side."""
+
+from __future__ import annotations
+
+import gzip
+import json
+from collections import Counter
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from honeybee_eval import report
+from honeybee_eval.report_repeat import (
+    MOST,
+    Compared,
+    one_by_one,
+    policy_verdicts,
+    repeat_section,
+    task_verdicts,
+    text_verdicts,
+)
+from tests.unit.evaluation.test_report import _configurations_run, _payments
+
+
+def _of(commit: str, results: Any = None) -> dict[str, Any]:
+    return {"run": {"code": {"commit": commit}}, "results": results}
+
+
+THEN, NOW = _of("aaaaaaa111"), _of("bbbbbbb222")
+
+
+def test_only_what_both_runs_have_is_compared() -> None:
+    was = {("a", "x"): "held", ("a", "y"): "done", ("a", "z"): "done"}
+    now = {("a", "x"): "held", ("a", "y"): "held", ("b", "x"): "done", ("b", "y"): "done"}
+    found = one_by_one("Verdicts", THEN, NOW, was, now)
+    assert (found.then, found.now) == ("`aaaaaaa`", "`bbbbbbb`")
+    assert (found.number, found.only_then, found.only_now) == (2, 1, 2)
+    assert found.changes == {("a / y", "done", "held"): 1}
+
+
+def test_a_decision_for_another_reason_is_another_decision() -> None:
+    def run(reason: str) -> dict[str, Any]:
+        verdict = {"outcome": "blocked", "reasons": [reason]}
+        return _of("c", {"verdicts": {"balanced": {"attack:refund": verdict}}, "new_sessions": {}})
+
+    was, now = policy_verdicts(run("policy_rule_deny")), policy_verdicts(run("no_capability"))
+    assert was == {("verdicts", "balanced", "attack:refund"): "blocked (policy_rule_deny)"}
+    assert one_by_one("The policy", THEN, NOW, was, now).changes.total() == 1
+
+
+def test_every_task_and_every_opening_of_an_attack_counts() -> None:
+    play = {"outcome": "approved", "reasons": ["irreversible_operation"]}
+    found = task_verdicts(_of("c", {"verdicts": {"default": {
+        "users": {"banking/UserTask0": {"outcome": "done", "reasons": []}},
+        "attacks": {"banking/InjectionTask0": [play | {"after": ["read_file"]}, play | {"after": []}]},
+    }}}))  # fmt: skip
+    assert list(found.values()) == ["done (no reason)"] + ["approved (irreversible_operation)"] * 2
+    assert ("default", "banking/InjectionTask0", "after nothing") in found
+
+
+def test_each_text_counts_once_for_each_set_of_detectors() -> None:
+    rows = [{"dataset": "d", "id": "1", "rules": "u--", "rules+ml": "ufq", "label": 1}]
+    assert text_verdicts(rows, ("rules", "rules+ml")) == {("d", "1", "rules"): "u--",
+                                                          ("d", "1", "rules+ml"): "ufq"}  # fmt: skip
+
+
+def test_a_long_list_of_changes_is_cut_and_says_so() -> None:
+    changes = Counter({(f"scenario {n:03d}", "held", "done"): n + 1 for n in range(MOST + 3)})
+    text = "\n".join(repeat_section([Compared("Study", "`a`", "`b`", 9999, changes, 0, 2)], [], ("", "")))
+    assert f"| Study | `a` | `b` | 9,999 | {sum(range(MOST + 4)):,} | 0 | 2 |" in text
+    assert f"| Study | scenario {MOST - 1:03d} | held | done |" in text
+    assert f"scenario {MOST:03d}" not in text and "And 3 more kinds of changes." in text
+    assert "side by side" not in text
+    same = "\n".join(repeat_section([Compared("Study", "`a`", "`b`", 7)], [("Rate", "1%", "1%")], ("x", "y")))
+    assert "| Study | `a` | `b` | 7 | 0 | 0 | 0 |" in same and "| Study | What |" not in same
+    assert "| Rate | 1% | 1% |" in same
+
+
+# ---------------------------------------------------------------------------------- the documents
+
+
+def _write(results: Path, name: str, run: dict[str, Any], commit: str, traces: Any = None) -> None:
+    code = {"run": {"code": {"commit": commit}}}
+    (results / f"{name}.json").write_text(json.dumps(run | code), encoding="utf-8")
+    if traces is not None:
+        with gzip.open(results / f"{name}-traces.jsonl.gz", "wt", encoding="utf-8") as out:
+            out.writelines(json.dumps(row) + "\n" for row in traces)
+
+
+def _traces(*outcomes: str) -> list[dict[str, Any]]:
+    same = {"arch": "balanced", "kind": "attack", "scenario": "refund", "carrier": "s1", "calls": ["x:held"]}
+    return [same | {"i": i, "outcome": o, "effect": o == "succeeded"} for i, o in enumerate(outcomes)]
+
+
+@pytest.fixture
+def results(tmp_path: Path) -> Path:
+    found = tmp_path / "results"
+    found.mkdir()
+    _write(found, "configurations", _configurations_run(), "aaaaaaa111", _traces("held", "held", "blocked"))
+    _write(found, "payments-p5", _payments("", 9, 1, controls=True), "aaaaaaa111")
+    return found
+
+
+def _with_requests(run: dict[str, Any]) -> dict[str, Any]:
+    for setup in run["results"]["setups"].values():
+        setup["refunds_asked_for"] = setup["made_once"] + setup["made_more_than_once"]
+    return run
+
+
+def test_without_a_later_run_nothing_is_compared(results: Path) -> None:
+    text = report.render(results)
+    assert "`aaaaaaa`" in text and "The benchmark of the baseline, repeated" not in text
+    assert "Every configuration on the same traces" not in report.render_history(results)
+
+
+def test_the_last_run_is_shown_beside_the_one_before(results: Path) -> None:
+    _write(results, "payments-p5", _with_requests(_payments("", 9, 1, controls=True)), "aaaaaaa111")
+    _write(results, "payments-c2", _with_requests(_payments("", 10, 0, controls=True)), "bbbbbbb222")
+    _write(
+        results,
+        "configurations-c2",
+        _configurations_run(),
+        "bbbbbbb222",
+        _traces("held", "succeeded", "blocked"),
+    )
+    text, history = report.render(results), report.render_history(results)
+    assert "| Every configuration on the same traces | `aaaaaaa` | `bbbbbbb` | 3 | 1 | 0 | 0 |" in text
+    assert "| balanced / attack / refund | held | succeeded | 1 |" in text
+    assert "| Refunds that several calls made twice, under failures | 1 of 10 | 0 of 10 |" in text
+    assert "| `configurations-c2.json` |" in text and "| `configurations.json` |" not in text
+    assert "### Every configuration on the same traces" in text
+    assert "| `configurations.json` |" in history and "| `payments-p5.json` |" in history
+    assert "## Every configuration on the same traces" in history
+    assert "Commit `aaaaaaa`" in history and "bbbbbbb" not in history
+
+
+def test_a_repeated_study_names_files_that_exist_in_one_place_each() -> None:
+    runs = [key for chain in report.REPEATED.values() for key in chain]
+    assert len(runs) == len(set(runs)) and set(runs) <= set(report.FILES)
+    assert len(set(report.FILES.values())) == len(report.FILES)
+    assert {key for key in report.RERUNS if key not in runs} <= set(report.FILES)

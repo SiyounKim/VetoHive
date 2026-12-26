@@ -225,7 +225,7 @@ async def test_the_comparison_at_a_glance() -> None:
     results = {
         "configurations": _configurations_run(),
         "perf_configurations": _performance(),
-        "content_p5": run,
+        "detection": run,
     }
     text = _without_intervals("\n".join(scorecard_section(results, RAW)))
     assert "| Succeeded without people | 0.0% | 0.0% |" in text

@@ -1116,46 +1116,6 @@ D2. Honeybee now, balanced, 3 server processes with 16 connections each, allowed
 
 Duration 1,931 s.
 
-### Performance: P5 against H3
-
-Full Honeybee at two commits. Every repetition runs each workload on both servers back to back, and the one that goes first changes with every repetition. The change is computed within each repetition, then summarized over them. File: `perf-p5.json`, on Intel(R) Xeon(R) Processor @ 2.10GHz, 4 CPUs. Everything that this milestone added is in the difference: receipts that state the whole decision, the record of an outcome before its answer is passed on, trusted records, provenance, and a time limit on every wait. `GET /healthz` runs none of the gateway and is the control.
-
-One uvicorn worker per commit; 16 keep-alive connections for the loaded workloads, 8 interleaved repetitions of 12 s (floor 6 s, one connection 6 s). Values are medians over the repetitions, with the range. Cost uses 0.04048 USD per vCPU-hour (AWS Price List API, AmazonECS offer for us-east-1 published 2026-12-10: USE1-Fargate-vCPU-Hours:perCPU (AWS Fargate, Linux/x86, on demand), effective 2026-11-01); an input of this report, not a measurement: substitute your own rate.
-
-#### Allowed calls
-
-| Commit | Requests/s | p50 ms | p95 ms | p99 ms | Server CPU s/1k | PostgreSQL CPU s/1k | Total CPU s/1k | USD/1k | All as expected |
-|---|---|---|---|---|---|---|---|---|---|
-| H3 (`33d2f88`) | 35.9 (31.1–36.6) | 402.0 (374.6–464.0) | 847.2 (781.4–967.8) | 1,071.5 (949.7–1,290.2) | 27.83 (27.26–32.10) | 9.32 (8.65–10.05) | 37.30 (35.91–41.78) | 0.000419 (0.000404–0.000470) | yes |
-| P5 (`13b75a2`) | 31.9 (30.0–33.5) | 444.2 (416.4–473.6) | 912.1 (851.5–1,010.1) | 1,162.0 (1,063.9–1,321.8) | 31.23 (29.83–33.20) | 10.46 (9.30–11.50) | 41.95 (39.73–43.96) | 0.000472 (0.000447–0.000494) | yes |
-| Change within a repetition | -10.7% (-16.2 to +7.7) | +11.7% (-8.2 to +18.4) | +7.2% (-4.5 to +25.8) | +8.3% (-8.0 to +32.7) | +12.1% (-7.1 to +19.0) | +9.2% (+0.5 to +32.9) | +12.6% (-4.3 to +18.4) | +12.6% (-4.3 to +18.4) |  |
-
-#### Denied calls
-
-| Commit | Requests/s | p50 ms | p95 ms | p99 ms | Server CPU s/1k | PostgreSQL CPU s/1k | Total CPU s/1k | USD/1k | All as expected |
-|---|---|---|---|---|---|---|---|---|---|
-| H3 (`33d2f88`) | 41.3 (38.3–43.9) | 377.8 (356.7–398.1) | 464.7 (407.7–512.3) | 589.8 (547.9–869.7) | 24.15 (22.71–26.00) | 8.11 (6.60–9.23) | 32.31 (29.31–35.23) | 0.000363 (0.000330–0.000396) | yes |
-| P5 (`13b75a2`) | 37.6 (29.1–39.4) | 418.3 (398.9–571.7) | 510.0 (470.8–669.1) | 645.8 (598.2–854.5) | 26.56 (25.34–34.25) | 8.70 (7.82–10.59) | 35.26 (33.16–44.85) | 0.000396 (0.000373–0.000504) | yes |
-| Change within a repetition | -9.4% (-27.2 to -5.5) | +10.6% (+8.9 to +46.9) | +16.5% (-8.1 to +37.4) | +10.7% (-1.8 to +19.2) | +10.4% (+5.9 to +37.5) | +6.0% (+0.7 to +35.3) | +9.4% (+4.7 to +35.7) | +9.4% (+4.7 to +35.7) |  |
-
-#### Allowed calls, one connection
-
-| Commit | Requests/s | p50 ms | p95 ms | p99 ms | Server CPU s/1k | PostgreSQL CPU s/1k | Total CPU s/1k | USD/1k | All as expected |
-|---|---|---|---|---|---|---|---|---|---|
-| H3 (`33d2f88`) | 22.8 (19.9–26.3) | 41.0 (35.6–48.1) | 55.8 (48.1–65.8) | 61.2 (50.0–73.7) | 33.08 (29.24–36.92) | 8.21 (6.83–9.08) | 41.35 (36.08–46.00) | 0.000465 (0.000406–0.000517) | yes |
-| P5 (`13b75a2`) | 21.4 (19.0–24.4) | 45.7 (40.6–51.2) | 60.4 (50.0–66.2) | 64.9 (56.9–69.2) | 35.39 (31.57–38.52) | 9.61 (8.21–11.27) | 45.98 (40.64–48.44) | 0.000517 (0.000457–0.000545) | yes |
-| Change within a repetition | -10.5% (-15.6 to +11.6) | +15.3% (-7.8 to +23.5) | +8.6% (-15.6 to +20.5) | +5.8% (-9.8 to +19.0) | +10.7% (-6.0 to +16.6) | +20.2% (+11.5 to +43.3) | +12.1% (-0.1 to +16.8) | +12.1% (-0.1 to +16.8) |  |
-
-#### HTTP floor (`GET /healthz`)
-
-| Commit | Requests/s | p50 ms | p95 ms | p99 ms | Server CPU s/1k | PostgreSQL CPU s/1k | Total CPU s/1k | USD/1k | All as expected |
-|---|---|---|---|---|---|---|---|---|---|
-| H3 (`33d2f88`) | 4,227.9 (4,005.7–4,428.6) | 3.4 (3.4–3.5) | 6.6 (6.5–6.8) | 7.4 (7.1–9.3) | 0.23 (0.23–0.25) | 0.00 (0.00–0.02) | 0.24 (0.23–0.27) | 0.000003 | yes |
-| P5 (`13b75a2`) | 4,241.0 (4,019.7–4,446.7) | 3.5 (3.4–3.5) | 6.6 (6.4–6.9) | 7.5 (7.0–8.2) | 0.24 (0.23–0.25) | 0.00 (0.00–0.01) | 0.24 (0.23–0.26) | 0.000003 | yes |
-| Change within a repetition | +0.8% (-1.3 to +4.2) | +0.0% (-1.4 to +2.9) | +0.1% (-1.5 to +1.6) | -0.4% (-16.1 to +6.7) | -0.7% (-3.6 to +1.3) | n/a | -1.1% (-9.3 to +4.0) | -1.1% (-9.3 to +4.0) |  |
-
-Duration 631 s.
-
 ### Performance: P6 against P5
 
 Full Honeybee at two commits. Every repetition runs each workload on both servers back to back, and the one that goes first changes with every repetition. The change is computed within each repetition, then summarized over them. File: `perf-p6.json`, on Intel(R) Xeon(R) Processor @ 2.10GHz, 4 CPUs. The studies above ran before the fixes of the final review. Some of them are on the way of every call: each argument must have a place in the connector's request, and more is masked in what is recorded. This is what they cost. `GET /healthz` is the control.
@@ -1276,6 +1236,7 @@ So an hour of a reviewer costs USD 30.76, and the servers USD 287.05 a month, wh
 |---|---|---|---|---|---|---|
 | `configurations.json` | actions | `13b75a2` | no | no | 2026-12-25T02:36:05+00:00 | 2026-12-25T04:10:50+00:00 |
 | `perf-configurations.json` | performance of every configuration | `13b75a2` | no | no | 2026-12-25T04:54:58+00:00 | 2026-12-25T05:27:09+00:00 |
+| `content-p5.json` | content | `5719471` | no | no | 2026-12-25T00:46:11+00:00 | 2026-12-25T00:47:40+00:00 |
 | `guarantees-p5.json` | guarantees | `5719471` | no | no | 2026-12-25T00:47:43+00:00 | 2026-12-25T00:48:58+00:00 |
 | `agentdojo-tasks.json` | agentdojo-tasks | `8b9646a` | no | no | 2026-12-25T01:20:16+00:00 | 2026-12-25T01:23:03+00:00 |
 | `reliability-p5.json` | reliability | `13b75a2` | no | no | 2026-12-25T04:47:55+00:00 | 2026-12-25T04:50:57+00:00 |
@@ -1285,7 +1246,5 @@ So an hour of a reviewer costs USD 30.76, and the servers USD 287.05 a month, wh
 | `payments-before.json` | payments under failures | `33d2f88` | yes | no | 2026-12-23T21:28:18+00:00 | 2026-12-23T21:29:42+00:00 |
 | `connections.json` | connections that break | `ea6c61c` | no | no | 2026-12-24T20:22:07+00:00 | 2026-12-24T20:28:50+00:00 |
 | `connections-before.json` | connections that break | `5cd6c53` | yes | no | 2026-12-24T20:28:54+00:00 | 2026-12-24T20:45:12+00:00 |
-| `content-p5.json` | content | `5719471` | no | no | 2026-12-25T00:46:11+00:00 | 2026-12-25T00:47:40+00:00 |
-| `perf-p5.json` | performance comparison | `13b75a2` | no | no | 2026-12-25T05:27:10+00:00 | 2026-12-25T05:37:41+00:00 |
 | `perf-p6.json` | performance comparison | `f4f2743` | no | no | 2026-12-25T05:43:45+00:00 | 2026-12-25T05:54:13+00:00 |
 | `policy-latency-p5.json` | policy_latency | `13b75a2` | no | no | 2026-12-25T05:37:42+00:00 | 2026-12-25T05:37:55+00:00 |

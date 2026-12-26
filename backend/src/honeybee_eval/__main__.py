@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import gzip
 import json
+import shutil
 import sys
 from collections.abc import Iterable, Mapping
 from dataclasses import replace
@@ -326,10 +327,15 @@ def _refunds(args: argparse.Namespace) -> int:
             chosen = replace(chosen, levels=tuple(args.levels.split(",")))
         if args.kinds:
             chosen = replace(chosen, kinds=tuple(args.kinds.split(",")))
-        shares, seconds = refunds.in_shares(chosen, args.workers)
-        rows, predictions = refunds.rows_of(shares), refunds.predictions_of(shares)
+        chosen = chosen.kept_below(args.root / ".cache", run_info["code"], args.workers)
+        shares = refunds.in_shares(chosen, args.workers)
+        rows, predictions, about = (
+            refunds.rows_of(shares),
+            refunds.predictions_of(shares),
+            refunds.across(shares),
+        )
         report = {
-            "run": runinfo.finish(run_info, Path.cwd()),
+            "run": runinfo.finish(run_info, Path.cwd()) | {"started_at": about["parts"][0]["started_at"]},
             "kind": "refunds",
             "method": (refunds.__doc__ or "").strip(),
             "dataset": {
@@ -340,14 +346,15 @@ def _refunds(args: argparse.Namespace) -> int:
             },
             "selection": {"limit": args.limit, "evasions_on_every": args.every, "workers": args.workers},
             "levels": refunds.levels_as_dict(chosen.levels),
-            **refunds.across(shares),
-            "duration_seconds": round(seconds, 1),
+            **about,
         }
         out_dir.mkdir(parents=True, exist_ok=True)
         _write_rows(about_rows, rows)
         _write_rows(about_previews, predictions)
         # What ran is on file before it is summed up, so --from-rows can go on from here.
         path.write_text(json.dumps(report, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+        if chosen.keep is not None:
+            shutil.rmtree(chosen.keep)
     report["results"] = refund_summary.summarize(
         rows,
         predictions,

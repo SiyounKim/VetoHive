@@ -5,12 +5,13 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Callable, Iterable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from honeybee_eval import costs
+from honeybee_eval import costs, refunds
 from honeybee_eval.refund_cases import EVASION, IMPOSSIBLE, KINDS, LEGITIMATE, UNAUTHORIZED, Kind, play
 from honeybee_eval.refund_rules import RULES, UNSEEN, Made, judge
 from honeybee_eval.refund_shop import DAY, HOUR, NO_GATEWAY, PERSON_ABOVE, Company, open_shop
@@ -158,6 +159,51 @@ def test_the_kinds_have_names_of_their_own() -> None:
 
 
 # ----------------------------------------------------------------------------------- the arithmetic
+def test_a_run_that_was_cut_off_goes_on_where_it_stopped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every refund is played once, whether or not the machine was restarted meanwhile."""
+    played: list[str] = []
+
+    async def one_level(chosen: refunds.Selection, key: str, worker: int, workers: int) -> refunds.Share:
+        if key == "payments" and len(played) == 1:
+            played.append("cut off")
+            raise KeyboardInterrupt
+        played.append(key)
+        done = refunds.Row(key, "in_order", "r1", "ann", 500, "alone", ["executed"], 0, [], 1, [])
+        said = refunds.Prediction(key, "in_order", "r1", 0, "allow", "allow", ["allowed"], {10_000: "allow"})
+        return refunds.Share(
+            [done], [said], {key: {"calls": 1, "same": 1, "different": 0, "left_out": {"hidden": len(played)}}},
+            {key: {"seconds_in_all": 0.5}},
+            [{"level": key, "worker": worker, "started_at": f"2026-01-01T00:00:0{len(played)}", "seconds": 1.5}],
+        )  # fmt: skip
+
+    monkeypatch.setattr(refunds, "_level", one_level)
+    source = tmp_path / "test.jsonl"
+    source.write_text("{}\n", encoding="utf-8")
+    clean, changed = {"commit": "a" * 40, "dirty": False}, {"commit": "a" * 40, "dirty": True}
+    chosen = refunds.Selection(file=source, levels=("none", "payments", "complete"))
+    assert chosen.kept_below(tmp_path, changed, 4).keep is None  # what ran is not what the commit says
+    chosen = chosen.kept_below(tmp_path, clean, 4)
+    others = (replace(chosen, every=2), replace(chosen, kinds=("in_order",)))
+    places = {other.kept_below(tmp_path, clean, 4).keep for other in others}
+    places |= {
+        chosen.kept_below(tmp_path, clean, 3).keep,
+        chosen.kept_below(tmp_path, {**clean, "commit": "b" * 40}, 4).keep,
+    }
+    assert len(places) == 4 and chosen.keep not in places
+
+    with pytest.raises(KeyboardInterrupt):
+        asyncio.run(refunds._run(chosen, 0, 4))
+    again = asyncio.run(refunds._run(chosen, 0, 4))
+    assert played == ["none", "cut off", "payments", "complete"]
+    assert [entry["level"] for entry in refunds.rows_of([again])] == ["none", "payments", "complete"]
+    assert again.predictions[0].limits == {10_000: "allow"}
+    whole = refunds.across([again])
+    assert whole["duration_seconds"] == 4.5 and len(whole["parts"]) == 3
+    assert whole["calls_on_record"]["none"]["left_out"] == {"hidden": 1}
+
+
 def row(
     level: str, kind: str, outcome: str, name: str = "r1", customer: str = "ann", **more: Any
 ) -> dict[str, Any]:

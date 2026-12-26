@@ -23,6 +23,11 @@ def _of_operation(found: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def wrong_runs(res: Mapping[str, Any]) -> str:
+    found = [_of_operation(o) for o in res["operations"].values()]
+    return f"{num(sum(o['wrong'] for o in found))} of {num(sum(o['runs'] for o in found))}"
+
+
 def _by_break(res: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
     out: dict[str, dict[str, Any]] = {}
     for key in res["breaks"]:
