@@ -12,6 +12,7 @@ This is an engineering inventory, not legal advice. Have it reviewed before you 
 - [Dashboard image (npm)](#dashboard-image-npm)
 - [Development and CI tools](#development-and-ci-tools)
 - [Evaluation data](#evaluation-data)
+- [Test data](#test-data)
 - [Keeping this list current](#keeping-this-list-current)
 
 ## Summary

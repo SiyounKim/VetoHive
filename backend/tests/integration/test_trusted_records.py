@@ -14,14 +14,17 @@ from typing import Any
 
 import httpx
 import pytest
+from sqlalchemy import update
 
 from honeybee.canonical import arguments_sha256
 from honeybee.clock import FixedClock
+from honeybee.db.models import AgentSession
 from honeybee.services import Services
 from tests.integration.conftest import (
     STANDARD_TOOLS,
     AgentInfo,
     Session,
+    TenantInfo,
     call,
     codes,
     create_agent,
@@ -486,6 +489,18 @@ async def test_what_the_agent_read_elsewhere_counts_unless_the_session_is_signed
     # In a session that the agent opened itself, nobody can say whose data it has.
     await support.reads(None, "c-1")
     assert await support.mails(None, "ada@home.example", HELLO) == HELD
+
+
+async def test_data_that_nobody_can_name_an_owner_of_stays_that_way(
+    support: Support, services: Services, tenant: TenantInfo
+) -> None:
+    """A session from before the gateway listed whose data it reads (revision 0013) has a highest
+    classification and an empty list. That it reads Ada's record next explains nothing of what it had."""
+    await support.reads("case-1", "c-2")
+    async with services.db.tenant_tx(tenant.id) as tx:
+        await tx.execute(update(AgentSession).values(resources={}))
+    await support.reads("case-1", "c-1", letter=False)
+    assert await support.mails("case-1", "ada@home.example", HELLO) == HELD
 
 
 async def test_a_mail_is_not_sent_while_nobody_knows_whose_address_it_is(

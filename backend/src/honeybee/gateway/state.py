@@ -23,11 +23,10 @@ from honeybee.db.models import (
 )
 from honeybee.detection.anomaly import BehaviorSnapshot
 from honeybee.domain import ApprovalStatus, DataClassification, SessionLabel
-from honeybee.policy.facts import UNLISTED, ApprovalFacts, CarriedFacts, GrantFacts, SessionFacts
+from honeybee.policy.facts import ApprovalFacts, CarriedFacts, GrantFacts, SessionFacts
 from honeybee.policy.flow import Exposure
 
 DEFAULT_SESSION = "__default__"
-MAX_SESSION_RESOURCES = 64
 
 # Transactions that need several of these locks take them in one order, so that concurrent requests
 # never wait for each other in a circle: the idempotency key, the operation (both advisory), the
@@ -147,9 +146,9 @@ async def take_in(
     if not labels <= current:
         session.labels = sorted(current | labels)
     if classification is not None and classification > DataClassification.PUBLIC:
-        if classification > DataClassification(session.max_classification):
-            session.max_classification = classification.value
-        session.resources = _with_resource(session.resources or {}, resource, classification)
+        after = session_facts(session, CarriedFacts()).having_read(resource, classification)
+        session.max_classification = after.max_classification.value
+        session.resources = {name: level.value for name, level in after.resources.items()}
 
     seen = [(_LABEL_TIMES[name], known.labels.get(name)) for name in sorted(labels)]
     if classification in _READ_TIMES:
@@ -167,15 +166,6 @@ async def take_in(
             set_={column.key: func.greatest(column, getattr(stmt.excluded, column.key)) for column in due},
         )
     )
-
-
-def _with_resource(listed: dict[str, Any], resource: str | None, level: DataClassification) -> dict[str, Any]:
-    name = resource or UNLISTED
-    if name not in listed and len(listed) >= MAX_SESSION_RESOURCES:
-        name = UNLISTED
-    if name in listed and DataClassification(listed[name]) >= level:
-        return listed
-    return listed | {name: level.value}
 
 
 async def active_grants(tx: AsyncSession, agent_id: uuid.UUID, now: datetime) -> tuple[GrantFacts, ...]:

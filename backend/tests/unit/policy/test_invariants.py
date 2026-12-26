@@ -60,6 +60,7 @@ from honeybee.policy import (
     UserFacts,
     evaluate,
 )
+from honeybee.policy.facts import MAX_SESSION_RESOURCES
 from tests.unit.policy.factories import NOW, TOOLS
 
 TOOL_NAMES = [*TOOLS, "unknown.tool"]
@@ -319,13 +320,43 @@ def test_i5_session_taint_monotonicity(p: CompiledPolicy, x: PolicyInput) -> Non
     base = rank(evaluate(x, p).decision)
     more_labels = replace(x, session=replace(x.session, labels=x.session.labels | {"untrusted_content"}))
     higher = replace(x, session=replace(x.session, max_classification=DataClassification.RESTRICTED))
-    # One more customer's data in the session. Its classification rises with what it has read.
-    read = {**x.session.resources, "customer:c-9": DataClassification.CONFIDENTIAL}
-    exposure = max(x.session.max_classification, DataClassification.CONFIDENTIAL)
-    more_data = replace(x, session=replace(x.session, max_classification=exposure, resources=read))
+    # One more customer's data in the session, or data of nobody knows whom.
+    read = x.session.having_read("customer:c-9", DataClassification.CONFIDENTIAL)
+    unnamed = x.session.having_read(None, DataClassification.CONFIDENTIAL)
     assert rank(evaluate(more_labels, p).decision) >= base
     assert rank(evaluate(higher, p).decision) >= base
-    assert rank(evaluate(more_data, p).decision) >= base
+    assert rank(evaluate(replace(x, session=read), p).decision) >= base
+    assert rank(evaluate(replace(x, session=unnamed), p).decision) >= base
+
+
+@CFG
+@given(
+    st.sampled_from(CLASSES),
+    st.dictionaries(st.sampled_from(["customer:c-1", "customer:c-2", "*"]), st.sampled_from(CLASSES)),
+    st.lists(st.tuples(st.sampled_from([None, "customer:c-1", "customer:c-9"]), st.sampled_from(CLASSES))),
+)
+def test_a_session_never_forgets_whose_data_it_has(
+    highest: DataClassification,
+    listed: dict[str, DataClassification],
+    reads: list[tuple[str | None, DataClassification]],
+) -> None:
+    """Whatever state it is in, those from before there was a list included."""
+    session = SessionFacts(max_classification=highest, resources=listed)
+    for resource, level in reads:
+        after = session.having_read(resource, level)
+        for minimum in CLASSES:
+            assert session.sensitive_resources(minimum) <= after.sensitive_resources(minimum)
+        assert (resource or "*") in after.sensitive_resources(level)
+        assert after.max_classification == max(session.max_classification, level)
+        session = after
+
+
+def test_a_session_lists_so_many_owners_and_no_more() -> None:
+    session = SessionFacts()
+    for n in range(MAX_SESSION_RESOURCES + 10):
+        session = session.having_read(f"customer:c-{n}", DataClassification.CONFIDENTIAL)
+    named = session.sensitive_resources(DataClassification.CONFIDENTIAL)
+    assert len(named) == MAX_SESSION_RESOURCES + 1 and "*" in named and "customer:c-70" not in named
 
 
 @CFG

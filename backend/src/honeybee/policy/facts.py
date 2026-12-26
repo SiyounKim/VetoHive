@@ -8,7 +8,7 @@ decisions reproducible and property-testable.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any
 
@@ -92,6 +92,7 @@ class EarlierCallFacts:
 # it in a prompt, or read from more resources than a session lists. No trusted record names it, so
 # no egress is released for a session that has it.
 UNLISTED = "*"
+MAX_SESSION_RESOURCES = 64
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,6 +135,21 @@ class SessionFacts:
         if unexplained or self.carried.max_classification >= minimum:
             names.add(UNLISTED)
         return frozenset(names)
+
+    def having_read(self, resource: str | None, level: DataClassification) -> SessionFacts:
+        """The session with data of ``resource`` in it as well, None if nobody can say whose it is.
+
+        What it had stays, data that no entry explained included: a session from before there was a list
+        has such data. It gets an entry first, or else the next resource of the same classification would
+        seem to explain it."""
+        listed = dict(self.resources)
+        if self.max_classification > max(listed.values(), default=DataClassification.PUBLIC):
+            listed[UNLISTED] = self.max_classification
+        name = resource or UNLISTED
+        if name not in listed and len(listed) >= MAX_SESSION_RESOURCES:
+            name = UNLISTED
+        listed[name] = max(level, listed.get(name, level))
+        return replace(self, max_classification=max(self.max_classification, level), resources=listed)
 
 
 @dataclass(frozen=True, slots=True)
