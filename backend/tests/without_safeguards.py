@@ -43,6 +43,7 @@ import honeybee.policy.document as document
 import honeybee.policy.engine as engine
 import honeybee.policy.snapshot as snapshot
 import honeybee.records as records
+import honeybee.records.generic as generic
 import honeybee.records.intercom as intercom
 import honeybee.records.stripe as stripe
 import honeybee.replay as replay
@@ -427,6 +428,15 @@ def _() -> None:
 )  # fmt: skip
 def _() -> None:
     records.sum = lambda amounts: 0  # type: ignore[attr-defined]
+
+
+@without(
+    "T111", "the refunds that a provider lists are all there are, although its own sum is larger",
+    "unit/records/test_stripe.py::test_an_incomplete_list_of_refunds_is_unknown",
+    "unit/records/test_sources.py::test_a_payment_of_an_erp",
+)  # fmt: skip
+def _() -> None:
+    stripe.accounted_for = generic.accounted_for = lambda refunded, refunds: refunds
 
 
 @without(

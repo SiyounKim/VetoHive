@@ -35,6 +35,7 @@ from honeybee.records.base import (
     Refund,
     Source,
     UnusableRecordError,
+    accounted_for,
     amount,
     currency,
     flag,
@@ -217,7 +218,10 @@ class JsonRecords(Adapter[JsonRecord]):
             captured, refunded = values.pop("captured_amount", None), values.pop("refunded_amount", None)
             remaining = values.pop("remaining_amount", None)
             values |= settled_amounts(values.get("status"), captured, refunded, remaining, refunds)
-        return Record({FOUND: True, **known(values)}, as_of=as_of, refunds=refunds)
+            refunds = accounted_for(refunded, refunds)
+        unlisted = source.refunds is not None and refunds is None
+        notes = ("The answer does not list all refunds of the payment",) if unlisted else ()
+        return Record({FOUND: True, **known(values)}, as_of=as_of, refunds=refunds, notes=notes)
 
 
 def _read(wanted: FieldType, value: Any, decimals: int) -> Any:

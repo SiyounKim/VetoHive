@@ -142,6 +142,10 @@ def test_who_paid_can_be_named_in_another_field(path: str, changes: dict[str, An
         {"object": "list", "data": ["re_1"], "has_more": False},
         {"object": "list", "data": [refund(currency="eur")], "has_more": False},
         {"object": "list", "data": [refund(created=None)], "has_more": False},
+        # Less than Stripe's own sum: the list lags behind, or a refund that has failed is still in the sum.
+        {"object": "list", "data": [], "has_more": False},
+        {"object": "list", "data": [refund(30)], "has_more": False},
+        {"object": "list", "data": [refund(status="failed")], "has_more": False},
     ],
 )
 def test_an_incomplete_list_of_refunds_is_unknown(listed: Any) -> None:

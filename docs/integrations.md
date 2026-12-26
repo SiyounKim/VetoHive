@@ -165,8 +165,8 @@ found again.
 - Paid means: the charge succeeded and was captured. An authorization that was never captured is not paid.
 - Refunds that are under way count as made. Where Stripe's sum and the single refunds differ, the larger
   counts.
-- Stripe's answer lists at most a first page of refunds. If there are more, what is left of an approval is
-  unknown, and a person decides.
+- Stripe's answer lists at most a first page of refunds. If there are more, or if the listed ones add up to
+  less than Stripe's sum, what is left of an approval is unknown, and a person decides.
 - **An accepted refund is not a completed one.** Stripe can take it as `pending` and fail it later, for
   example when your balance is too low. The gateway records that Stripe has accepted it.
 
@@ -209,8 +209,8 @@ the URL with `{id}` in it, and for each field where in the answer it is.
 - `values` says what your system's words mean. A word that is not listed means nothing.
 - A 404 means "there is no such record". So the address must be that of the system itself.
 - An approval in such an answer is taken as it is said. Your service has to make sure who may give it.
-- `refunds` of a payment source says where the list of refunds is. Without it, what is left of an approval
-  is unknown.
+- `refunds` of a payment source says where the list of refunds is. Without it, or when the list adds up to
+  less than `refunded_amount`, what is left of an approval is unknown.
 
 ### A provider that is not listed
 
@@ -242,7 +242,8 @@ The providers' documentation sites could not be opened from the environment this
 - whether Intercom returns the label or the internal id of a list attribute (the adapter takes a list of
   accepted values, so both can be given);
 - whether Stripe's `amount_refunded` counts refunds that are under way, and what a failed refund does to it
-  (the adapter counts the larger of two sums);
+  (the adapter counts the larger of two sums, and a person decides when the listed refunds fall short of
+  Stripe's sum);
 - how soon a refund shows up when the payment is read again, and the rate limits of either API;
 - currencies for which Stripe's smallest unit is not the usual one.
 

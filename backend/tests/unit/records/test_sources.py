@@ -208,8 +208,13 @@ def test_a_payment_of_an_erp() -> None:
         "created_at": 1_796_943_600,
     }
     assert (record.refunds, record.as_of) == ((Refund(2_550, PAID_AT),), APPROVED_AT)
-    assert read("payment", ERP, "p-1", ENTRY | {"refunds": None}).refunds is None
-    assert read("payment", ERP, "p-1", ENTRY | {"refunds": [{"amount": 1}]}).refunds is None
+    # Not a list, an entry without a time, nothing listed although 25.50 has gone back, only a part of it.
+    for listed in (None, [{"amount": 1}], [], [{"amount": 25.49, "at": PAID_AT, "status": "done"}]):
+        short = read("payment", ERP, "p-1", ENTRY | {"back": "25.50", "refunds": listed})
+        assert (short.refunds, short.values["remaining_amount"]) == (None, 7_450)
+        assert short.notes == ("The answer does not list all refunds of the payment",)
+    without_sum = ERP | {"fields": {k: v for k, v in ERP["fields"].items() if k != "refunded_amount"}}  # type: ignore[attr-defined]
+    assert read("payment", without_sum, "p-1", ENTRY).refunds == record.refunds, "the list is all there is"
     assert read("payment", ERP, "p-1", ENTRY | {"state": "open"}).values["remaining_amount"] == 0
     with pytest.raises(UnusableRecordError, match="undated"):
         read("payment", ERP, "p-1", ENTRY | {"exported": None})

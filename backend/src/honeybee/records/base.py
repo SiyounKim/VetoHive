@@ -280,6 +280,14 @@ def settled_amounts(
     return {"captured_amount": captured, "refunded_amount": refunded, "remaining_amount": left}
 
 
+def accounted_for(refunded: int | None, refunds: tuple[Refund, ...] | None) -> tuple[Refund, ...] | None:
+    """The refunds of a payment, None when the provider's own sum is larger than theirs: then the list lags
+    behind or leaves some out, and what is left of an authorization cannot be told from it."""
+    if refunds is None or (refunded is not None and sum(r.amount for r in refunds) < refunded):
+        return None
+    return refunds
+
+
 # ---------------------------------------------------------------------- reading single values
 def value_at(payload: Any, path: str) -> Any:
     """What is at a path such as ``customer.state``, None when there is nothing."""

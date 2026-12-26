@@ -10,8 +10,8 @@ What it takes care of:
 * Money has been collected only for a charge that succeeded *and* was captured (``paid``).
 * The description does not say whether ``amount_refunded`` counts refunds that are still under way. So
   the refunds are added up as well, and the larger sum counts.
-* When the list of refunds has more pages, or is not in the answer, ``refunds`` is unknown, and so is
-  what is left of an authorization.
+* When the list of refunds has more pages, is not in the answer, or adds up to less than Stripe's sum,
+  ``refunds`` is unknown, and so is what is left of an authorization.
 """
 
 from __future__ import annotations
@@ -33,6 +33,7 @@ from honeybee.records.base import (
     SecretName,
     Source,
     UnusableRecordError,
+    accounted_for,
     amount,
     currency,
     flag,
@@ -150,6 +151,7 @@ class StripePayments(Adapter[StripePayment]):
         amounts = settled_amounts(status, captured, refunded, None, refunds)
         if not amounts:
             raise UnusableRecordError("inconsistent", "the payment has no amounts")
+        refunds = accounted_for(refunded, refunds)
         values = {
             FOUND: True,
             "id": record_id,

@@ -148,6 +148,9 @@ def test_what_a_machine_has_filed_is_no_request(attribute: str, field: str, by: 
     assert field in read(ticket(filed), source(bots_may_file=True)).values
     corrected = change(attribute, ATTRIBUTES[attribute], APPROVED_AT - 40, author=COLLEAGUE)
     assert field in read(ticket(filed, corrected)).values, "a person has taken it over since"
+    at_once = change(attribute, ATTRIBUTES[attribute], APPROVED_AT - 50, author=COLLEAGUE)
+    for history in ((filed, at_once), (at_once, filed)):
+        assert field not in read(ticket(*history)).values, "in the same second: nobody can say who was last"
 
 
 NOT_PROVEN = {

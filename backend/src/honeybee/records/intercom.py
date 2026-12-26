@@ -243,8 +243,7 @@ class IntercomTickets(Adapter[IntercomTicket]):
         notes: list[str] = []
 
         def set_by_people(name: str) -> Any:
-            last = max((c for c in history if c.attribute == name), key=lambda c: c.at, default=None)
-            if last is not None and last.by_machine and not source.bots_may_file:
+            if any(c.by_machine for c in _last(history, name)) and not source.bots_may_file:
                 notes.append(f"'{name}' was set by a bot or an app, so it does not count")
                 return None
             return attributes.get(name)
@@ -292,9 +291,8 @@ class IntercomTickets(Adapter[IntercomTicket]):
         if not complete:
             notes.append("The ticket's history is not complete, so it does not prove the approval")
             return {}
-        changes = [c for c in history if c.attribute == wanted.attribute]
-        at = max((c.at for c in changes), default=0)
-        latest = [c for c in changes if c.at == at]
+        latest = _last(history, wanted.attribute)
+        at = latest[0].at if latest else 0
 
         def by_approver(change: _Change) -> bool:
             return (
@@ -325,6 +323,13 @@ class IntercomTickets(Adapter[IntercomTicket]):
             "valid_from": start,
             "valid_until": None if start is None else start + wanted.valid_days * DAY,
         }
+
+
+def _last(history: list[_Change], attribute: str) -> list[_Change]:
+    """The last change of an attribute. Of several in the same second, nobody can say which one it was."""
+    changes = [c for c in history if c.attribute == attribute]
+    at = max((c.at for c in changes), default=0)
+    return [c for c in changes if c.at == at]
 
 
 def _history(payload: Mapping[str, Any]) -> tuple[list[_Change], bool]:
