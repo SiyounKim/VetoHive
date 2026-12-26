@@ -73,7 +73,7 @@ are confirmed.
   failed without its safeguard.
 - **Dashboard:** 159 unit tests (P6: 127) and 33 browser tests (28).
 - **Demo:** all 42 checks of the scenario passed twice in a deployment that CI builds from the images.
-- **In CI** all six jobs passed at `a4945c1`. At `980297f` one browser test failed, because it expected the
+- **In CI** all six jobs passed at `a4945c1` and at `7d77396`. At `980297f` one browser test failed, because it expected the
   address of a local run.
 
 ### Defects found on the way
