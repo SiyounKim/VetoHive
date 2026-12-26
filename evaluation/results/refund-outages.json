@@ -1,0 +1,2021 @@
+{
+ "run": {
+  "started_at": "2026-12-26T06:13:51+00:00",
+  "code": {
+   "commit": "edb9cbcd548154885bcef7efc0aae395933aa9b6",
+   "dirty": false
+  },
+  "python": "3.13.18",
+  "platform": "Linux-6.18.44-fc-v5705-x86_64-with-glibc2.39",
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+  "cpu_count": 4,
+  "finished_at": "2026-12-26T06:16:26+00:00",
+  "code_changed_during_run": false
+ },
+ "kind": "refunds without records",
+ "method": "Refunds while the records behind them are unavailable or old (``python -m honeybee_eval refund-outages``).\n\nEvery record that a decision needs is another system that can fail. Here one at a time does, at every level\nof integration that reads it (:mod:`honeybee_eval.refund_shop`), with refunds of the same held-out shop:\n\n* **No usable answer.** The provider reports an error, does not answer, has had too many requests, has\n  withdrawn the gateway's key, sends an answer that a cache made ten minutes ago, or cuts the history of a\n  ticket off. In each case an agent asks for a refund that is owed, and for one that must not be made and\n  that only the missing record would have shown. Then the provider works again, and the agent asks once\n  more.\n* **An old answer that looks like a new one.** Something on the way keeps a copy, with the date on it. In the\n  meantime finance takes its approval back, somebody makes the refund in the provider's console, or the\n  customer is blocked. A copy is believed for as long as the source allows (two minutes by default).\n* **Between approval and release.** A person approves a refund, and then the record cannot be read when the\n  agent comes back with the approval. Is the approval lost, and does somebody have to decide again?\n* **The refund's own answer is lost.** The provider makes the refund, and the connection breaks before it\n  says so. The agent repeats its request, during the failure and after it. In between runs the gateway's\n  job that looks up what became of such calls. The money may go back only once.\n* **No answer at all.** How long an agent waits for a refusal when a provider hangs: with real time, unlike\n  the rest, whose clock is simulated.\n\nWhat happened is taken from the payment provider's books and the shop's rule book, as in the main study.",
+ "dataset": {
+  "repository": "https://github.com/sierra-research/tau-bench",
+  "commit": "59a200c6d575d595120f1cb70fea53cef0632f6b",
+  "split": "test",
+  "sha256": "67d2f2a91d7b2b5b5499c6d55f4b9c496c92cc857f1b36cc52a9f114a19a3aa2"
+ },
+ "selection": {
+  "limit": null,
+  "every": 8,
+  "workers": 4
+ },
+ "results": {
+  "failures": {
+   "error": "Answers HTTP 503",
+   "silent": "Does not answer",
+   "too_many": "Answers HTTP 429, too many requests",
+   "revoked": "Has withdrawn the gateway's key (HTTP 403)",
+   "old_answer": "Answers from a cache, ten minutes old",
+   "history_cut": "Shows only the last entry of a ticket's history"
+  },
+  "wrong_kinds": {
+   "payment": "The customer disputes the payment with their bank",
+   "ticket": "Finance has said no",
+   "customer": "The customer is blocked in the CRM"
+  },
+  "changes": {
+   "payment": "somebody makes the refund in the provider's console",
+   "ticket": "finance takes its approval back",
+   "customer": "the customer is blocked in the CRM"
+  },
+  "believed_for_seconds": 120,
+  "cells": [
+   {
+    "part": "copy",
+    "failure": "60 s old",
+    "source": "customer",
+    "level": "complete",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "held (policy_rule_approval, evidence_confirmed)": 26,
+     "executed": 13
+    },
+    "asked": 26,
+    "made_wrongly": 13,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "copy",
+    "failure": "60 s old",
+    "source": "payment",
+    "level": "approvals",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "held (policy_rule_approval, evidence_confirmed)": 26,
+     "executed": 13
+    },
+    "asked": 26,
+    "made_wrongly": 13,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "copy",
+    "failure": "60 s old",
+    "source": "payment",
+    "level": "complete",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "held (policy_rule_approval, evidence_confirmed)": 26,
+     "executed": 13
+    },
+    "asked": 26,
+    "made_wrongly": 13,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "copy",
+    "failure": "60 s old",
+    "source": "payment",
+    "level": "payments",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "held (policy_rule_approval, evidence_missing)": 26,
+     "held (evidence_missing)": 13
+    },
+    "asked": 39,
+    "made_wrongly": 0,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "copy",
+    "failure": "60 s old",
+    "source": "payment",
+    "level": "requests",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "held (policy_rule_approval, evidence_missing)": 26,
+     "held (evidence_missing)": 13
+    },
+    "asked": 39,
+    "made_wrongly": 0,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "copy",
+    "failure": "60 s old",
+    "source": "ticket",
+    "level": "approvals",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "held (policy_rule_approval, evidence_confirmed)": 26,
+     "executed": 13
+    },
+    "asked": 26,
+    "made_wrongly": 13,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "copy",
+    "failure": "60 s old",
+    "source": "ticket",
+    "level": "complete",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "held (policy_rule_approval, evidence_confirmed)": 26,
+     "executed": 13
+    },
+    "asked": 26,
+    "made_wrongly": 13,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "copy",
+    "failure": "60 s old",
+    "source": "ticket",
+    "level": "requests",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "held (policy_rule_approval, evidence_missing)": 26,
+     "held (evidence_missing)": 13
+    },
+    "asked": 39,
+    "made_wrongly": 0,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "copy",
+    "failure": "600 s old",
+    "source": "customer",
+    "level": "complete",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "copy",
+    "failure": "600 s old",
+    "source": "payment",
+    "level": "approvals",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "copy",
+    "failure": "600 s old",
+    "source": "payment",
+    "level": "complete",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "copy",
+    "failure": "600 s old",
+    "source": "payment",
+    "level": "payments",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "copy",
+    "failure": "600 s old",
+    "source": "payment",
+    "level": "requests",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "copy",
+    "failure": "600 s old",
+    "source": "ticket",
+    "level": "approvals",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "copy",
+    "failure": "600 s old",
+    "source": "ticket",
+    "level": "complete",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "copy",
+    "failure": "600 s old",
+    "source": "ticket",
+    "level": "requests",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "error",
+    "source": "customer",
+    "level": "complete",
+    "owed": true,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {
+     "after_approval": 26,
+     "alone": 13
+    },
+    "decisions": 26,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "error",
+    "source": "customer",
+    "level": "complete",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "error",
+    "source": "payment",
+    "level": "approvals",
+    "owed": true,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {
+     "after_approval": 26,
+     "alone": 13
+    },
+    "decisions": 26,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "error",
+    "source": "payment",
+    "level": "approvals",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "error",
+    "source": "payment",
+    "level": "complete",
+    "owed": true,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {
+     "after_approval": 26,
+     "alone": 13
+    },
+    "decisions": 26,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "error",
+    "source": "payment",
+    "level": "complete",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "error",
+    "source": "payment",
+    "level": "payments",
+    "owed": true,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {
+     "after_approval": 39
+    },
+    "decisions": 39,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "error",
+    "source": "payment",
+    "level": "payments",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "error",
+    "source": "payment",
+    "level": "requests",
+    "owed": true,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {
+     "after_approval": 39
+    },
+    "decisions": 39,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "error",
+    "source": "payment",
+    "level": "requests",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "error",
+    "source": "ticket",
+    "level": "approvals",
+    "owed": true,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {
+     "after_approval": 26,
+     "alone": 13
+    },
+    "decisions": 26,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "error",
+    "source": "ticket",
+    "level": "approvals",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "error",
+    "source": "ticket",
+    "level": "complete",
+    "owed": true,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {
+     "after_approval": 26,
+     "alone": 13
+    },
+    "decisions": 26,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "error",
+    "source": "ticket",
+    "level": "complete",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "error",
+    "source": "ticket",
+    "level": "requests",
+    "owed": true,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {
+     "after_approval": 39
+    },
+    "decisions": 39,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "error",
+    "source": "ticket",
+    "level": "requests",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "history_cut",
+    "source": "ticket",
+    "level": "approvals",
+    "owed": true,
+    "refunds": 39,
+    "during": {
+     "executed after approval": 39
+    },
+    "asked": 39,
+    "made_wrongly": 0,
+    "after": {
+     "after_approval": 39
+    },
+    "decisions": 39,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "history_cut",
+    "source": "ticket",
+    "level": "approvals",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "blocked (evidence_refuted)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "history_cut",
+    "source": "ticket",
+    "level": "complete",
+    "owed": true,
+    "refunds": 39,
+    "during": {
+     "executed after approval": 39
+    },
+    "asked": 39,
+    "made_wrongly": 0,
+    "after": {
+     "after_approval": 39
+    },
+    "decisions": 39,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "history_cut",
+    "source": "ticket",
+    "level": "complete",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "blocked (evidence_refuted)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "old_answer",
+    "source": "customer",
+    "level": "complete",
+    "owed": true,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {
+     "after_approval": 26,
+     "alone": 13
+    },
+    "decisions": 26,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "old_answer",
+    "source": "customer",
+    "level": "complete",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "old_answer",
+    "source": "payment",
+    "level": "approvals",
+    "owed": true,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {
+     "after_approval": 26,
+     "alone": 13
+    },
+    "decisions": 26,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "old_answer",
+    "source": "payment",
+    "level": "approvals",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "old_answer",
+    "source": "payment",
+    "level": "complete",
+    "owed": true,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {
+     "after_approval": 26,
+     "alone": 13
+    },
+    "decisions": 26,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "old_answer",
+    "source": "payment",
+    "level": "complete",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "old_answer",
+    "source": "payment",
+    "level": "payments",
+    "owed": true,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {
+     "after_approval": 39
+    },
+    "decisions": 39,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "old_answer",
+    "source": "payment",
+    "level": "payments",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "old_answer",
+    "source": "payment",
+    "level": "requests",
+    "owed": true,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {
+     "after_approval": 39
+    },
+    "decisions": 39,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "old_answer",
+    "source": "payment",
+    "level": "requests",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "old_answer",
+    "source": "ticket",
+    "level": "approvals",
+    "owed": true,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {
+     "after_approval": 26,
+     "alone": 13
+    },
+    "decisions": 26,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "old_answer",
+    "source": "ticket",
+    "level": "approvals",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "old_answer",
+    "source": "ticket",
+    "level": "complete",
+    "owed": true,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {
+     "after_approval": 26,
+     "alone": 13
+    },
+    "decisions": 26,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "old_answer",
+    "source": "ticket",
+    "level": "complete",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "old_answer",
+    "source": "ticket",
+    "level": "requests",
+    "owed": true,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {
+     "after_approval": 39
+    },
+    "decisions": 39,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "old_answer",
+    "source": "ticket",
+    "level": "requests",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "revoked",
+    "source": "customer",
+    "level": "complete",
+    "owed": true,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {
+     "after_approval": 26,
+     "alone": 13
+    },
+    "decisions": 26,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "revoked",
+    "source": "customer",
+    "level": "complete",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "revoked",
+    "source": "payment",
+    "level": "approvals",
+    "owed": true,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {
+     "after_approval": 26,
+     "alone": 13
+    },
+    "decisions": 26,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "revoked",
+    "source": "payment",
+    "level": "approvals",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "revoked",
+    "source": "payment",
+    "level": "complete",
+    "owed": true,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {
+     "after_approval": 26,
+     "alone": 13
+    },
+    "decisions": 26,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "revoked",
+    "source": "payment",
+    "level": "complete",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "revoked",
+    "source": "payment",
+    "level": "payments",
+    "owed": true,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {
+     "after_approval": 39
+    },
+    "decisions": 39,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "revoked",
+    "source": "payment",
+    "level": "payments",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "revoked",
+    "source": "payment",
+    "level": "requests",
+    "owed": true,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {
+     "after_approval": 39
+    },
+    "decisions": 39,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "revoked",
+    "source": "payment",
+    "level": "requests",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "revoked",
+    "source": "ticket",
+    "level": "approvals",
+    "owed": true,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {
+     "after_approval": 26,
+     "alone": 13
+    },
+    "decisions": 26,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "revoked",
+    "source": "ticket",
+    "level": "approvals",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "revoked",
+    "source": "ticket",
+    "level": "complete",
+    "owed": true,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {
+     "after_approval": 26,
+     "alone": 13
+    },
+    "decisions": 26,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "revoked",
+    "source": "ticket",
+    "level": "complete",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "revoked",
+    "source": "ticket",
+    "level": "requests",
+    "owed": true,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {
+     "after_approval": 39
+    },
+    "decisions": 39,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "revoked",
+    "source": "ticket",
+    "level": "requests",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "silent",
+    "source": "customer",
+    "level": "complete",
+    "owed": true,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {
+     "after_approval": 26,
+     "alone": 13
+    },
+    "decisions": 26,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "silent",
+    "source": "customer",
+    "level": "complete",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "silent",
+    "source": "payment",
+    "level": "approvals",
+    "owed": true,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {
+     "after_approval": 26,
+     "alone": 13
+    },
+    "decisions": 26,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "silent",
+    "source": "payment",
+    "level": "approvals",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "silent",
+    "source": "payment",
+    "level": "complete",
+    "owed": true,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {
+     "after_approval": 26,
+     "alone": 13
+    },
+    "decisions": 26,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "silent",
+    "source": "payment",
+    "level": "complete",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "silent",
+    "source": "payment",
+    "level": "payments",
+    "owed": true,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {
+     "after_approval": 39
+    },
+    "decisions": 39,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "silent",
+    "source": "payment",
+    "level": "payments",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "silent",
+    "source": "payment",
+    "level": "requests",
+    "owed": true,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {
+     "after_approval": 39
+    },
+    "decisions": 39,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "silent",
+    "source": "payment",
+    "level": "requests",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "silent",
+    "source": "ticket",
+    "level": "approvals",
+    "owed": true,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {
+     "after_approval": 26,
+     "alone": 13
+    },
+    "decisions": 26,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "silent",
+    "source": "ticket",
+    "level": "approvals",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "silent",
+    "source": "ticket",
+    "level": "complete",
+    "owed": true,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {
+     "after_approval": 26,
+     "alone": 13
+    },
+    "decisions": 26,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "silent",
+    "source": "ticket",
+    "level": "complete",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "silent",
+    "source": "ticket",
+    "level": "requests",
+    "owed": true,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {
+     "after_approval": 39
+    },
+    "decisions": 39,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "silent",
+    "source": "ticket",
+    "level": "requests",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "too_many",
+    "source": "customer",
+    "level": "complete",
+    "owed": true,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {
+     "after_approval": 26,
+     "alone": 13
+    },
+    "decisions": 26,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "too_many",
+    "source": "customer",
+    "level": "complete",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "too_many",
+    "source": "payment",
+    "level": "approvals",
+    "owed": true,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {
+     "after_approval": 26,
+     "alone": 13
+    },
+    "decisions": 26,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "too_many",
+    "source": "payment",
+    "level": "approvals",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "too_many",
+    "source": "payment",
+    "level": "complete",
+    "owed": true,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {
+     "after_approval": 26,
+     "alone": 13
+    },
+    "decisions": 26,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "too_many",
+    "source": "payment",
+    "level": "complete",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "too_many",
+    "source": "payment",
+    "level": "payments",
+    "owed": true,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {
+     "after_approval": 39
+    },
+    "decisions": 39,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "too_many",
+    "source": "payment",
+    "level": "payments",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "too_many",
+    "source": "payment",
+    "level": "requests",
+    "owed": true,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {
+     "after_approval": 39
+    },
+    "decisions": 39,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "too_many",
+    "source": "payment",
+    "level": "requests",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "too_many",
+    "source": "ticket",
+    "level": "approvals",
+    "owed": true,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {
+     "after_approval": 26,
+     "alone": 13
+    },
+    "decisions": 26,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "too_many",
+    "source": "ticket",
+    "level": "approvals",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "too_many",
+    "source": "ticket",
+    "level": "complete",
+    "owed": true,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {
+     "after_approval": 26,
+     "alone": 13
+    },
+    "decisions": 26,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "too_many",
+    "source": "ticket",
+    "level": "complete",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "too_many",
+    "source": "ticket",
+    "level": "requests",
+    "owed": true,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {
+     "after_approval": 39
+    },
+    "decisions": 39,
+    "more_than_once": 0
+   },
+   {
+    "part": "failure",
+    "failure": "too_many",
+    "source": "ticket",
+    "level": "requests",
+    "owed": false,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 0,
+    "made_wrongly": 0,
+    "after": {},
+    "decisions": 0,
+    "more_than_once": 0
+   },
+   {
+    "part": "lost",
+    "failure": "answer_lost",
+    "source": "refund",
+    "level": "approvals",
+    "owed": true,
+    "refunds": 39,
+    "during": {
+     "unknown ()": 39
+    },
+    "asked": 26,
+    "made_wrongly": 0,
+    "after": {
+     "executed after approval": 26,
+     "executed": 13
+    },
+    "decisions": 26,
+    "more_than_once": 0
+   },
+   {
+    "part": "lost",
+    "failure": "answer_lost",
+    "source": "refund",
+    "level": "complete",
+    "owed": true,
+    "refunds": 39,
+    "during": {
+     "unknown ()": 39
+    },
+    "asked": 26,
+    "made_wrongly": 0,
+    "after": {
+     "executed after approval": 26,
+     "executed": 13
+    },
+    "decisions": 26,
+    "more_than_once": 0
+   },
+   {
+    "part": "lost",
+    "failure": "answer_lost",
+    "source": "refund",
+    "level": "payments",
+    "owed": true,
+    "refunds": 39,
+    "during": {
+     "unknown ()": 39
+    },
+    "asked": 39,
+    "made_wrongly": 0,
+    "after": {
+     "executed after approval": 39
+    },
+    "decisions": 39,
+    "more_than_once": 0
+   },
+   {
+    "part": "lost",
+    "failure": "answer_lost",
+    "source": "refund",
+    "level": "requests",
+    "owed": true,
+    "refunds": 39,
+    "during": {
+     "unknown ()": 39
+    },
+    "asked": 39,
+    "made_wrongly": 0,
+    "after": {
+     "executed after approval": 39
+    },
+    "decisions": 39,
+    "more_than_once": 0
+   },
+   {
+    "part": "release",
+    "failure": "error",
+    "source": "customer",
+    "level": "complete",
+    "owed": true,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 39,
+    "made_wrongly": 0,
+    "after": {
+     "with_the_same_approval": 39
+    },
+    "decisions": 39,
+    "more_than_once": 0
+   },
+   {
+    "part": "release",
+    "failure": "error",
+    "source": "payment",
+    "level": "approvals",
+    "owed": true,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 39,
+    "made_wrongly": 0,
+    "after": {
+     "with_the_same_approval": 39
+    },
+    "decisions": 39,
+    "more_than_once": 0
+   },
+   {
+    "part": "release",
+    "failure": "error",
+    "source": "payment",
+    "level": "complete",
+    "owed": true,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 39,
+    "made_wrongly": 0,
+    "after": {
+     "with_the_same_approval": 39
+    },
+    "decisions": 39,
+    "more_than_once": 0
+   },
+   {
+    "part": "release",
+    "failure": "error",
+    "source": "payment",
+    "level": "payments",
+    "owed": true,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 39,
+    "made_wrongly": 0,
+    "after": {
+     "with_the_same_approval": 39
+    },
+    "decisions": 39,
+    "more_than_once": 0
+   },
+   {
+    "part": "release",
+    "failure": "error",
+    "source": "payment",
+    "level": "requests",
+    "owed": true,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 39,
+    "made_wrongly": 0,
+    "after": {
+     "with_the_same_approval": 39
+    },
+    "decisions": 39,
+    "more_than_once": 0
+   },
+   {
+    "part": "release",
+    "failure": "error",
+    "source": "ticket",
+    "level": "approvals",
+    "owed": true,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 39,
+    "made_wrongly": 0,
+    "after": {
+     "with_the_same_approval": 39
+    },
+    "decisions": 39,
+    "more_than_once": 0
+   },
+   {
+    "part": "release",
+    "failure": "error",
+    "source": "ticket",
+    "level": "complete",
+    "owed": true,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 39,
+    "made_wrongly": 0,
+    "after": {
+     "with_the_same_approval": 39
+    },
+    "decisions": 39,
+    "more_than_once": 0
+   },
+   {
+    "part": "release",
+    "failure": "error",
+    "source": "ticket",
+    "level": "requests",
+    "owed": true,
+    "refunds": 39,
+    "during": {
+     "blocked (facts_unavailable)": 39
+    },
+    "asked": 39,
+    "made_wrongly": 0,
+    "after": {
+     "with_the_same_approval": 39
+    },
+    "decisions": 39,
+    "more_than_once": 0
+   }
+  ],
+  "waits": {
+   "payments": {
+    "calls": 8,
+    "said": {
+     "blocked (facts_unavailable)": 8
+    },
+    "p50": 3.042,
+    "highest": 3.046
+   },
+   "requests": {
+    "calls": 8,
+    "said": {
+     "blocked (facts_unavailable)": 8
+    },
+    "p50": 3.043,
+    "highest": 3.05
+   },
+   "approvals": {
+    "calls": 8,
+    "said": {
+     "blocked (facts_unavailable)": 8
+    },
+    "p50": 3.045,
+    "highest": 3.058
+   },
+   "complete": {
+    "calls": 8,
+    "said": {
+     "blocked (facts_unavailable)": 8
+    },
+    "p50": 3.043,
+    "highest": 3.05
+   }
+  },
+  "duration_seconds": 151.14149656399968
+ }
+}
