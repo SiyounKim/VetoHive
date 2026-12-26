@@ -10,6 +10,9 @@ certificate would go unchecked. The first test caught exactly that, and checks i
 
 from __future__ import annotations
 
+import base64
+import logging
+import secrets
 import ssl
 import uuid
 from pathlib import Path
@@ -17,11 +20,11 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from honeybee.config import Settings
+from honeybee.config import Settings, StoreSettings
 from honeybee.gateway.connectors import ConnectorError, ConnectorRegistry, ExecutionContext
 from honeybee.security.receipts import RequestBinding
 from honeybee.services import Services
-from honeybee.tls import certificate_expiry, outbound_ssl_context
+from honeybee.tls import certificate_expiry, database_ssl, outbound_ssl_context, redis_ssl
 from tests.tls_helpers import CA_NAME, https_server, make_pki
 
 
@@ -108,6 +111,79 @@ def test_tls_settings_fail_closed(tmp_path: Path) -> None:
         Settings(outbound_ca_file=tmp_path / "missing-ca.crt")
     settings = Settings(tls_cert_file=pki.cert_file, tls_key_file=pki.key_file, outbound_ca_file=pki.ca_file)
     assert (settings.tls_cert_file, settings.outbound_ca_file) == (pki.cert_file, pki.ca_file)
+
+
+def test_production_verifies_its_stores_unless_it_is_told_otherwise(tmp_path: Path) -> None:
+    ca_file = make_pki(tmp_path, "postgres").ca_file
+    assert Settings(env="test").database_tls == "off"
+    assert StoreSettings(env="production").database_tls == "verify-full"  # all that `migrate` is given
+    settings = StoreSettings(env="production", database_ca_file=ca_file)
+    context = database_ssl(settings, "postgresql+asyncpg://app:pw@db.example:5432/honeybee")
+    assert context is not None and context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname
+    assert context.minimum_version == ssl.TLSVersion.TLSv1_2
+    assert [dict(field[0] for field in ca["subject"])["commonName"] for ca in context.get_ca_certs()] == [
+        CA_NAME
+    ]
+    # Without a file of its own: the public CAs, for a managed database that has a certificate from one.
+    public = database_ssl(StoreSettings(env="production"), "postgresql+asyncpg://app:pw@db.example/honeybee")
+    assert public is not None and len(public.get_ca_certs()) == len(outbound_ssl_context().get_ca_certs())
+    with pytest.raises(ValidationError, match="database_ca_file: no such file"):
+        StoreSettings(database_ca_file=tmp_path / "missing.crt")
+
+
+@pytest.mark.parametrize(
+    ("url", "named"),
+    [
+        ("postgresql+asyncpg://app:pw@db.example/honeybee?ssl=require", "ssl"),
+        ("postgresql+asyncpg://app:pw@db.example/honeybee?sslmode=verify-full&sslrootcert=/x", "sslmode"),
+        ("postgresql+asyncpg://app:pw@db.example/honeybee?direct_tls=true", "direct_tls"),
+    ],
+)
+def test_the_database_url_does_not_say_how_the_server_is_verified(url: str, named: str) -> None:
+    """``ssl=require`` is encryption with whoever answers, and it looks like enough."""
+    for wrong in ({"database_url": url}, {"database_owner_url": url}):
+        with pytest.raises(ValidationError, match=f"must not set {named}"):
+            Settings(env="test", **wrong)
+    with pytest.raises(ValueError, match="HONEYBEE_DATABASE_TLS"):
+        database_ssl(StoreSettings(env="production"), url)
+
+
+def test_the_valkey_url_and_the_setting_agree(caplog: pytest.LogCaptureFixture) -> None:
+    def redis(**values: object) -> Settings:
+        return Settings(**{"env": "test", **values})  # type: ignore[arg-type]
+
+    assert redis(redis_url="redis://localhost/0").redis_tls == "off"
+    # An encrypted connection is a verified one, in every environment.
+    encrypted = redis(redis_url="rediss://localhost/0")
+    assert encrypted.redis_tls == "verify-full"
+    context = redis_ssl(encrypted, "rediss://localhost/0")
+    assert context is not None and context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname
+    with pytest.raises(ValidationError, match="has to start with rediss://"):
+        redis(redis_url="redis://localhost/0", redis_tls="verify-full")
+    with pytest.raises(ValidationError, match="has to start with redis://"):
+        redis(redis_url="rediss://localhost/0", redis_tls="off")
+    with pytest.raises(ValidationError, match="must not set ssl_cert_reqs"):
+        redis(redis_url="rediss://localhost/0?ssl_cert_reqs=none")
+
+
+def test_a_production_process_without_tls_to_its_stores_was_told_so(caplog: pytest.LogCaptureFixture) -> None:
+    keys = {"env": "production", "cookie_secure": True, "receipt_signing_key": None}
+    keys |= {
+        k: secrets.token_urlsafe(48) for k in ("api_key_pepper", "audit_hmac_key", "honeytoken_hmac_key")
+    }
+    keys |= {"encryption_keys": "1:" + base64.b64encode(secrets.token_bytes(32)).decode()}
+    keys |= {"database_url": "postgresql+asyncpg://honeybee_app:unit-test-only@db.invalid:5432/honeybee"}
+    with pytest.raises(ValidationError, match="has to start with rediss://"):
+        Settings(**keys, redis_url="redis://:pw@valkey.invalid:6379/0")  # type: ignore[arg-type]
+    settings = Settings(  # type: ignore[arg-type]
+        **keys, redis_url="redis://:pw@valkey.invalid:6379/0", redis_tls="off", database_tls="off"
+    )
+    with caplog.at_level(logging.WARNING, logger="honeybee.tls"):
+        assert database_ssl(settings, settings.database_url.get_secret_value()) is None
+        assert settings.redis_url and redis_ssl(settings, settings.redis_url.get_secret_value()) is None
+    assert [r.getMessage().split(":")[0] for r in caplog.records] == [
+        "HONEYBEE_DATABASE_TLS=off", "HONEYBEE_REDIS_TLS=off",
+    ]  # fmt: skip
 
 
 async def test_the_served_certificates_expiry_is_exported_only_when_serving_https(tmp_path: Path) -> None:

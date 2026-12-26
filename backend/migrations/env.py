@@ -8,7 +8,10 @@ import os
 from alembic import context
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from honeybee.config import StoreSettings
 from honeybee.db.models import Base
+from honeybee.db.session import connection_security
+from honeybee.tls import database_ssl
 
 config = context.config
 target_metadata = Base.metadata
@@ -34,7 +37,8 @@ def _do_run(connection) -> None:  # type: ignore[no-untyped-def]
 
 
 async def run_migrations_online() -> None:
-    engine = create_async_engine(_owner_url())
+    url = _owner_url()
+    engine = create_async_engine(url, connect_args=connection_security(database_ssl(StoreSettings(), url)))
     async with engine.connect() as connection:
         await connection.run_sync(_do_run)
     await engine.dispose()

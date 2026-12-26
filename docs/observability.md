@@ -98,6 +98,7 @@ reveals nothing about a single tenant.
 | `honeybee_db_pool_connections` | `state` (`in_use`, `idle`) | Database connections held, read at scrape time |
 | `honeybee_db_pool_max_connections` | | Pool size plus allowed overflow |
 | `honeybee_tls_certificate_expiry_timestamp_seconds` | `surface` | When the served TLS certificate expires (Unix time). Exported only by a process that serves HTTPS, so no alert can fire for one that does not |
+| `honeybee_store_certificate_expiry_timestamp_seconds` | `store` (`database`, `redis`) | When the certificate expires that PostgreSQL or Valkey showed at this process's last new connection (Unix time). Exported once the process has verified one |
 | `process_*`, `python_*` | | CPU, memory, file descriptors, garbage collection |
 
 **Series that start at zero.** prometheus-client creates a labelled series at its first
@@ -131,7 +132,7 @@ they fail.
 
 ## Alerts
 
-`deploy/observability/prometheus/rules/honeybee.yml` holds 19 rules. Severity `critical`
+`deploy/observability/prometheus/rules/honeybee.yml` holds 20 rules. Severity `critical`
 means act now; `warning` means a control is degraded or a limit is close. The RR references
 point to the residual risks in the [threat model](threat-model.md) that an alert watches.
 
@@ -142,6 +143,7 @@ point to the residual risks in the [threat model](threat-model.md) that an alert
 | `HoneybeeGatewayOverheadHigh` | warning | p95 gateway overhead is above 250 ms, for 15 minutes | Latency |
 | `HoneybeeDatabasePoolSaturated` | warning | More than 90% of an API's database connections are in use, for 5 minutes | Capacity |
 | `HoneybeeTLSCertificateExpiresSoon` | warning | The gateway's TLS certificate expires within 30 days | Availability (T81) |
+| `HoneybeeStoreCertificateExpiresSoon` | warning | The certificate that PostgreSQL or Valkey showed last expires within 30 days | Availability (T81) |
 | `HoneybeeDetectorFailing` | warning | Any detector failed in the last 10 minutes | RR-26 |
 | `HoneybeeRateLimiterFallback` | warning | Valkey was unreachable in the last 5 minutes | Rate limits |
 | `HoneybeeEventConsumerFailing` | critical | Any event consumer failed in the last 10 minutes; the outbox delivers the events again | RR-11 |
@@ -163,8 +165,8 @@ The Compose stack has no Alertmanager. Firing alerts show in Prometheus and in G
 "Firing alerts" tile, which counts the firing `Honeybee*` alerts. To send notifications, add Alertmanager and an `alerting` section to
 `prometheus.yml`.
 
-**Rule tests.** `deploy/observability/prometheus/tests/honeybee.test.yml` holds 23 `promtool`
-test groups that cover all 19 alerts. Each alert is tested both firing and staying silent.
+**Rule tests.** `deploy/observability/prometheus/tests/honeybee.test.yml` holds 24 `promtool`
+test groups that cover all 20 alerts. Each alert is tested both firing and staying silent.
 One group shows the zero-start problem: a counter first scraped at 1 raises no alert. Run the
 tests from `deploy/`, with the observability overlay in `COMPOSE_FILE`:
 

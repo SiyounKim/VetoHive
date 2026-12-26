@@ -30,11 +30,11 @@ from honeybee.gateway.connectors import ConnectorRegistry
 from honeybee.llm.registry import ProviderRegistry, build_registry
 from honeybee.metrics import Metrics
 from honeybee.policy.store import PolicyStore
-from honeybee.ratelimit import REDIS_TIMEOUT_SECONDS, MemoryRateLimiter, RateLimiter, RedisRateLimiter
+from honeybee.ratelimit import MemoryRateLimiter, RateLimiter, RedisRateLimiter, redis_client
 from honeybee.security.crypto import KeyRing
 from honeybee.security.receipts import ReceiptSigner
 from honeybee.telemetry import build_tracer
-from honeybee.tls import certificate_expiry, outbound_ssl_context
+from honeybee.tls import certificate_expiry, database_ssl, outbound_ssl_context, redis_ssl
 
 log = logging.getLogger("honeybee")
 
@@ -101,30 +101,31 @@ class Services:
         classifier = _llm_classifier(settings, llm)
         if classifier is not None:
             detectors.append(classifier)
-        redis_client = None
+        metrics = Metrics()
+        expiry = metrics.store_certificate_expiry
+        redis = None
         limiter: RateLimiter
         if settings.redis_url is not None:
-            import redis.asyncio as aioredis
-
-            redis_client = aioredis.from_url(
-                settings.redis_url.get_secret_value(),
-                socket_connect_timeout=REDIS_TIMEOUT_SECONDS,  # the client's own default is 5 s
-                socket_timeout=REDIS_TIMEOUT_SECONDS,
-            )
-            limiter = RedisRateLimiter(redis_client)
+            url = settings.redis_url.get_secret_value()
+            redis = redis_client(url, redis_ssl(settings, url, lambda at: expiry.labels("redis").set(at)))
+            limiter = RedisRateLimiter(redis)
         else:
             limiter = MemoryRateLimiter()
+        database_url = settings.database_url.get_secret_value()
         audit_key = settings.audit_hmac_key.get_secret_value().encode()
         tracer, tracer_shutdown = build_tracer(settings)
         services = cls(
             settings=settings,
             db=db
             or Database(
-                settings.database_url.get_secret_value(),
+                database_url,
                 pool_size=settings.db_pool_size,
                 max_overflow=settings.db_max_overflow,
                 connect_timeout=settings.db_connect_timeout_seconds,
                 statement_timeout=settings.db_statement_timeout_seconds,
+                ssl_context=database_ssl(
+                    settings, database_url, lambda at: expiry.labels("database").set(at)
+                ),
             ),
             keyring=KeyRing(parse_key_ring(settings.encryption_keys.get_secret_value())),
             audit=AuditLogger({1: audit_key}),
@@ -146,7 +147,8 @@ class Services:
             ),
             receipts=receipts,
             clock=clock or SystemClock(),
-            redis=redis_client,
+            metrics=metrics,
+            redis=redis,
             llm=llm,
             tracer=tracer,
             tracer_shutdown=tracer_shutdown,

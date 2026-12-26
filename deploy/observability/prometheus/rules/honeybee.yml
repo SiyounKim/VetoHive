@@ -62,6 +62,16 @@ groups:
           description: >-
             Once it expires, agents, protected resources and Prometheus refuse to connect. In the
             Compose deployment, rerun deploy/gen-secrets.sh, then recreate the containers.
+      - alert: HoneybeeStoreCertificateExpiresSoon
+        expr: min by (store) (honeybee_store_certificate_expiry_timestamp_seconds) - time() < 30 * 86400
+        labels:
+          severity: warning
+        annotations:
+          summary: "The TLS certificate of the {{ $labels.store }} server expires within 30 days"
+          description: >-
+            Once it expires, the APIs refuse to connect: without the database no call is allowed, and
+            without Valkey each process keeps limits of its own. In the Compose deployment, rerun
+            deploy/gen-secrets.sh, then recreate the containers.
 
   - name: honeybee-degraded-controls
     rules:

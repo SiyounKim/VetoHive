@@ -6,7 +6,9 @@
 #   * every service starts and passes its health check, the APIs in production mode;
 #   * the published gateway answers over HTTPS only, with a certificate that verifies against
 #     secrets/tls_ca.crt; it is ready, hides its API docs and serves metrics only with the token;
-#   * Prometheus scrapes both API surfaces with that token (the gateway over HTTPS).
+#   * Prometheus scrapes both API surfaces with that token (the gateway over HTTPS);
+#   * the APIs hold verified TLS connections to PostgreSQL and Valkey, both refuse everybody who comes
+#     without TLS, and Honeybee refuses a database that its CA does not vouch for.
 # Demo (the same plus compose.demo.yaml, which runs the APIs in development mode for the mock
 # LLM provider):
 #   * a tenant can be created, the demo seeded over the admin API, and the enterprise demo
@@ -143,11 +145,15 @@ def gateway_production():
         and codes == {"/docs": 404, "/openapi.json": 404, "/metrics": 401}
         and 'honeybee_build_info{surface="gateway"' in metrics
         and 'honeybee_tls_certificate_expiry_timestamp_seconds{surface="gateway"}' in metrics
+        # Present once it has connected to each of them and verified who that is.
+        and 'honeybee_store_certificate_expiry_timestamp_seconds{store="database"}' in metrics
+        and 'honeybee_store_certificate_expiry_timestamp_seconds{store="redis"}' in metrics
         and not plain
     )
     return ok, (
         f"readyz {ready.get('status')} over HTTPS; plain HTTP {'answered' if plain else 'refused'}; "
-        f"without a token {codes}; metrics with the token"
+        f"without a token {codes}; metrics with the token; stores verified: "
+        f"{metrics.count('honeybee_store_certificate_expiry_timestamp_seconds{')}"
     )
 
 
@@ -309,6 +315,31 @@ start
 step "Production: the gateway and its metrics"
 retry 30 check gateway-production
 retry 90 check prometheus-targets
+
+step "Production: the database and Valkey take encrypted connections only"
+# expect TEXT COMMAND...: COMMAND says TEXT (whether it succeeds or not), or the test ends here.
+expect() {
+  local text=$1 said
+  shift
+  said=$("$@" 2>&1 || true)
+  case "$said" in
+    *"$text"*) echo "  ok   $text" ;;
+    *) printf '  expected "%s", got:\n%s\n' "$text" "$said" >&2; return 1 ;;
+  esac
+}
+in_postgres() { docker compose exec -T postgres psql "$@"; }
+expect "no encryption" in_postgres "host=postgres user=honeybee_app dbname=honeybee sslmode=disable" -c "SELECT 1"
+expect 'pg_hba.conf rejects connection' in_postgres "host=postgres user=postgres dbname=honeybee sslmode=require" -c "SELECT 1"
+connections=$(in_postgres -U postgres -d honeybee -At -F ' ' -c "SELECT count(*), count(*) FILTER (WHERE ssl AND
+  version >= 'TLSv1.2') FROM pg_stat_ssl JOIN pg_stat_activity USING (pid) WHERE client_addr IS NOT NULL")
+echo "  connections over the network, and how many of them have TLS: $connections"
+[ "${connections% *}" -gt 0 ] && [ "${connections% *}" = "${connections#* }" ]
+valkey_says=$(docker compose exec -T valkey valkey-cli -h valkey ping 2>&1 || true)
+case "$valkey_says" in *PONG*) echo "  Valkey answers without TLS" >&2; exit 1 ;; esac
+echo "  ok   Valkey without TLS: ${valkey_says%%$'\n'*}"
+# Without the deployment's CA file only public CAs count, and none of those has signed the certificate.
+expect "CERTIFICATE_VERIFY_FAILED" docker compose run --rm -T -e HONEYBEE_DATABASE_CA_FILE= ops \
+  verify-audit --tenant-id 00000000-0000-0000-0000-000000000000
 docker compose down --remove-orphans
 
 step "Demo: start the stack with the demo overlay"

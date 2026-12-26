@@ -611,10 +611,12 @@ async def open_world(
     redis_url = None
     if network is not None:
         proxied = make_url(db_url).set(host=LOOPBACK, port=network.database.port)
-        # Without TLS on this machine's loopback: the proxy has to recognise a COMMIT.
-        db_url = proxied.update_query_dict({"ssl": "disable"}).render_as_string(hide_password=False)
+        db_url = proxied.render_as_string(hide_password=False)
         redis_url = f"redis://{LOOPBACK}:{network.redis.port}/0"
     settings = _settings(arch, receipt_key, db_url, owner_url, redis_url)
+    if network is not None:
+        # Without TLS on this machine's loopback: the proxy has to recognise a COMMIT. No setting asks for it.
+        db_url = f"{db_url}?ssl=disable"
     pool = (settings.db_pool_size, settings.db_max_overflow) if production_pool else (5, 5)
     quick = network is not None and quick_limits
     limits: dict[str, Any] = QUICK_DATABASE_LIMITS if quick else {}

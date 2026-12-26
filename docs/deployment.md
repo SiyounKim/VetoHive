@@ -331,35 +331,46 @@ expectations. This is the deployment half of SA-1 and threats T19 and T75 in the
 
 ## TLS
 
-Two paths carry TLS: agents to the gateway, and the gateway to protected resources. Both
-carry credentials (agent API keys, the resources' credentials) and decision receipts.
+Everything that carries credentials between containers, or customers' data out of one, goes over TLS, and the
+client verifies the server each time: agents to the gateway, the gateway to protected resources, and both
+APIs to PostgreSQL and Valkey. The admin API behind the dashboard and the telemetry links stay plain TCP on
+internal networks (RR-35).
 
 - **The gateway serves HTTPS only**, with `HONEYBEE_TLS_CERT_FILE` and
   `HONEYBEE_TLS_KEY_FILE` (PEM; both or neither). It accepts TLS 1.3, and TLS 1.2 with
   forward-secret AEAD suites only (`ECDHE+AESGCM:ECDHE+CHACHA20`). Its health check, the
-  smoke test and Prometheus all verify its certificate. The admin API, the database, Valkey
-  and the telemetry links stay plain TCP on internal networks (RR-35).
+  smoke test and Prometheus all verify its certificate.
 - **Outbound, the gateway verifies every certificate by name**: connectors and webhooks trust
   the public roots plus `HONEYBEE_OUTBOUND_CA_FILE`, if set. A request is pinned to the address
   that passed the egress check, and its name still drives SNI and verification. Pinned
   requests never reuse a connection: a pool keyed by address would carry a request for one
   name on a connection verified for another name at the same address (T80, found in H1).
   Each call therefore pays for a TCP and TLS handshake to the resource.
-- **The certificates.** `gen-secrets.sh` creates a private CA and two ECDSA P-256 server
-  certificates, valid for 397 days: `gateway_tls.crt` for `api-gateway` and
-  `demo_services_tls.crt` for `demo-services`, each also valid for `localhost` and
-  `127.0.0.1`. The CA's name constraints limit it to those names, so even a leaked CA could
-  not vouch for anyone else's, and its key is deleted once the certificates are issued.
+- **PostgreSQL and Valkey take encrypted connections only**, and Honeybee connects only to a server
+  that shows a valid certificate for its name
+  ([ADR-0021](adr/0021-stores-are-verified-or-not-used.md)). `deploy/postgres/pg_hba.conf` refuses
+  everybody who comes over the network without TLS, and the superuser altogether; Valkey has no port
+  without TLS. To look into the database by hand, use the socket inside its container:
+  `docker compose exec postgres psql -U postgres honeybee`.
+- **The certificates.** `gen-secrets.sh` creates two private CAs, each with two ECDSA P-256 server
+  certificates, valid for 397 days and also good for `localhost` and `127.0.0.1`. Agents, resources and
+  Prometheus trust `tls_ca.crt`. Only Honeybee's own processes trust `data_ca.crt`, which vouches for the
+  database and Valkey. Each CA's name constraints limit it to its servers' names, so even a leaked CA
+  could not vouch for anyone else's, and its key is deleted once the certificates are issued.
 
 | File | Used by | Holds |
 |---|---|---|
 | `tls_ca.crt` | everything that connects to the gateway or the demo services | The deployment's CA certificate (public) |
 | `gateway_tls.crt`, `gateway_tls.key` | `api-gateway` | Its certificate and key |
 | `demo_services_tls.crt`, `demo_services_tls.key` | `demo-services` | Its certificate and key |
+| `data_ca.crt` | both APIs, `migrate`, `ops`, `valkey` (its health check) | The CA certificate for the two stores (public) |
+| `postgres_tls.crt`, `postgres_tls.key` | `postgres` | Its certificate and key |
+| `valkey_tls.crt`, `valkey_tls.key` | `valkey` | Its certificate and key |
 
-**Renewal.** `gen-secrets.sh` reissues the CA and both certificates once they are within 30
-days of expiry, and the API exports the expiry date, so the `HoneybeeTLSCertificateExpiresSoon`
-alert fires 30 days ahead ([observability.md](observability.md#alerts)). Then run:
+**Renewal.** `gen-secrets.sh` reissues a CA together with its certificates once they are within 30
+days of expiry. The APIs export the expiry dates, so the alerts `HoneybeeTLSCertificateExpiresSoon` and
+`HoneybeeStoreCertificateExpiresSoon` fire 30 days ahead ([observability.md](observability.md#alerts)).
+Then run:
 
 ```bash
 ./gen-secrets.sh
@@ -376,6 +387,14 @@ Agents and resources outside the stack need the new `tls_ca.crt` before the swit
 certificates from your PKI or ACME, and give clients your CA. With a certificate from a public
 CA, clients need no CA file at all.
 
+**Your own database or Valkey**, at a cloud provider for example. Put its host name, as in its
+certificate, into `HONEYBEE_DATABASE_URL` and `HONEYBEE_DATABASE_OWNER_URL`, without `ssl` options, and
+the provider's CA bundle into `HONEYBEE_DATABASE_CA_FILE`. If its certificate comes from a public CA, leave
+that out. For Valkey the URL starts with `rediss://`, and the file is `HONEYBEE_REDIS_CA_FILE`. The process
+tells you on its first connection if a name or a CA does not fit; it then uses neither store.
+`HONEYBEE_DATABASE_TLS=off` is for a database that is reached through a socket file, or through a proxy on
+the same machine that verifies the server itself.
+
 ## Secrets
 
 `gen-secrets.sh` writes one random value per file into `deploy/secrets/`, which git ignores.
@@ -391,7 +410,7 @@ are close to expiry. To start over, delete `deploy/secrets/` together with the d
 | `database_owner_url` | `migrate`, `ops` | Schema owner's connection URL |
 | `database_url` | both APIs, `ops` | Runtime role's connection URL |
 | `valkey_users.acl` | `valkey` | Valkey users, with only the password's SHA-256 |
-| `redis_url` | both APIs, `ops` | Valkey URL with that password |
+| `redis_url` | both APIs, `ops` | Valkey URL with that password (`rediss://`: with TLS) |
 | `valkey_password` | nothing (kept for the operator) | The plaintext Valkey password |
 | `api_key_pepper`, `audit_hmac_key`, `honeytoken_hmac_key`, `encryption_keys` | both APIs, `ops` | Application keys |
 | `receipt_signing_key` | `api-gateway` only | Ed25519 key that signs decision receipts |
@@ -399,7 +418,7 @@ are close to expiry. To start over, delete `deploy/secrets/` together with the d
 | `tenant_admin_password` | `ops`, `demo-seed` | First tenant administrator's password |
 | `grafana_admin_password` | `grafana` | Grafana `admin` password |
 | `demo_service_token`, `demo_operator_token` | the demo only | The demo services' credential, which only the gateway holds, and the demo operator's token |
-| `tls_ca.crt`, `*_tls.crt`, `*_tls.key` | see [TLS](#tls) | The deployment's CA and server certificates |
+| `tls_ca.crt`, `data_ca.crt`, `*_tls.crt`, `*_tls.key` | see [TLS](#tls) | The deployment's CAs and server certificates |
 
 How they are handled:
 
@@ -606,6 +625,14 @@ Changes of the milestone "security hardening and benchmark improvement"
 - **Notifications wait in the database** (migration `0014`), so a webhook gets the ones it missed, up to
   three days of them, when it is back. It is asked every few seconds to minutes until then.
 
+Changes of the milestone "pilot hardening" (C3):
+
+- **In production, PostgreSQL and Valkey are used only over verified TLS** ([TLS](#tls)). In this Compose
+  deployment, run `gen-secrets.sh` first: it creates the servers' certificates, with a CA of their own, and
+  changes `redis_url` to `rediss://`. The CA that your agents know stays as it is. Then recreate the
+  containers, all at once. Elsewhere, give the processes the CA file of your database and of Valkey, and
+  remove `ssl` options from the URLs. Until then nothing is allowed, because the database is not used.
+
 ## Image updates
 
 Every third-party image is written as `name:tag@sha256:<digest>`, in the Dockerfiles' `FROM`
@@ -727,11 +754,10 @@ the Jaeger checks against Jaeger itself, have run only in CI.
 - **One host.** No replication, failover or rolling upgrade. PostgreSQL is a single instance
   on a local volume, and backups are up to you (`pg_dump` from a container on the `data`
   network).
-- **TLS on two paths only.** Agents to the gateway and the gateway to resources use TLS. The
-  admin API, the database, Valkey and telemetry are plain TCP on internal networks that no
-  agent or resource joins (RR-35). The dashboard is published over plain HTTP on 127.0.0.1;
-  put a TLS-terminating proxy in front to reach it from elsewhere.
-- **A private CA, renewed by hand.** Renewal replaces the CA, so clients outside the stack
+- **Two links without TLS.** The dashboard reaches the admin API, and the telemetry services reach the
+  APIs, over plain TCP on internal networks that no agent or resource joins (RR-35). The dashboard is
+  published over plain HTTP on 127.0.0.1; put a TLS-terminating proxy in front to reach it from elsewhere.
+- **Private CAs, renewed by hand.** Renewal replaces the CA, so clients outside the stack
   need the new `tls_ca.crt` (RR-34). Agents authenticate with API keys, not client
   certificates.
 - **No keep-alive to resources.** Each tool call opens its own TCP and TLS connection to the

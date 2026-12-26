@@ -69,6 +69,13 @@ class Metrics:
             ["surface"],
             registry=self.registry,
         )
+        # As the server showed it when this process last connected. No series without verified TLS.
+        self.store_certificate_expiry = Gauge(
+            "honeybee_store_certificate_expiry_timestamp_seconds",
+            "When the certificate that the store showed last expires (Unix time)",
+            ["store"],
+            registry=self.registry,
+        )
 
         # --- HTTP (all surfaces) ------------------------------------------------------
         self.http_requests = Counter(

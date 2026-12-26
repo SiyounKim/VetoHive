@@ -12,6 +12,7 @@ import os
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
+from urllib.parse import parse_qsl, urlsplit
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -46,7 +47,13 @@ def load_file_secrets() -> None:
             os.environ[env_name] = Path(path).read_text(encoding="utf-8").strip()
 
 
-class Settings(BaseSettings):
+StoreTlsMode = Literal["verify-full", "off"]
+
+
+class StoreSettings(BaseSettings):
+    """How a process connects to PostgreSQL and Valkey (:mod:`honeybee.tls`, ADR-0021). Apart from the
+    other settings because ``honeybee migrate`` needs these, and is given no keys."""
+
     # An empty variable counts as unset, so Compose-style ``HONEYBEE_X=${X:-}`` keeps the default.
     # List values in the environment are JSON, e.g. HONEYBEE_CONNECTOR_PRIVATE_HOSTS='["crm"]'.
     model_config = SettingsConfigDict(
@@ -54,6 +61,26 @@ class Settings(BaseSettings):
     )
 
     env: Literal["development", "test", "production"] = "development"
+    # "verify-full": the connection is encrypted, and the server has shown a certificate for the name in the
+    # URL. "off": neither is asked for. Unset: verify-full in production, else off.
+    database_tls: StoreTlsMode | None = None
+    redis_tls: StoreTlsMode | None = None  # unset: also verify-full wherever the URL is rediss://
+    # PEM files with the only CA certificates that count for these servers. Unset: the public roots.
+    database_ca_file: Path | None = None
+    redis_ca_file: Path | None = None
+
+    @model_validator(mode="after")
+    def _store_defaults(self) -> StoreSettings:
+        if self.database_tls is None:
+            self.database_tls = "verify-full" if self.env == "production" else "off"
+        for name in ("database_ca_file", "redis_ca_file"):
+            path = getattr(self, name)
+            if path is not None and not path.is_file():
+                raise ValueError(f"{name}: no such file: {path}")
+        return self
+
+
+class Settings(StoreSettings):
     # Which API surface this process serves. Running "gateway" and "admin" as separate
     # processes on separate networks keeps agents away from administrative endpoints.
     api_surface: Literal["all", "gateway", "admin"] = "all"
@@ -202,6 +229,25 @@ class Settings(BaseSettings):
         return self
 
     @model_validator(mode="after")
+    def _stores(self) -> Settings:
+        """A URL and the settings that contradict each other are found at the start, not at the first
+        connection, and in no case resolved in favour of the weaker one."""
+        for url in (self.database_url, self.database_owner_url):
+            if url is not None:
+                check_database_url(url.get_secret_value())
+        if self.redis_url is not None:
+            encrypted = check_redis_url(self.redis_url.get_secret_value())
+            if self.redis_tls is None:
+                self.redis_tls = "verify-full" if encrypted or self.env == "production" else "off"
+            if encrypted != (self.redis_tls == "verify-full"):
+                wanted = "rediss://" if self.redis_tls == "verify-full" else "redis://"
+                raise ValueError(
+                    f"redis_url has to start with {wanted} while redis_tls is {self.redis_tls} "
+                    "(redis_tls=off says that nobody else is on the way to the server)"
+                )
+        return self
+
+    @model_validator(mode="after")
     def _production_guard(self) -> Settings:
         if self.verbose_agent_errors is None:
             self.verbose_agent_errors = self.env != "production"
@@ -232,6 +278,32 @@ class Settings(BaseSettings):
     def _active_key_b64(self) -> str:
         entries = parse_key_ring(self.encryption_keys.get_secret_value())
         return base64.b64encode(entries[max(entries)]).decode()
+
+
+def check_database_url(url: str) -> bool:
+    """Whether the URL names a server, and not a socket file. Refuses what the driver would take from the
+    URL otherwise: ``ssl=require`` encrypts for whoever answers."""
+    parts = urlsplit(url)
+    query = parse_qsl(parts.query)
+    names = sorted(name for name, _ in query if name.startswith(("ssl", "direct_tls")))
+    if names:
+        raise ValueError(
+            f"the database URL must not set {', '.join(names)}: "
+            "HONEYBEE_DATABASE_TLS and HONEYBEE_DATABASE_CA_FILE do"
+        )
+    hosts = [value for name, value in query if name == "host"] or [parts.hostname or ""]
+    return all(host and "/" not in host for host in hosts)
+
+
+def check_redis_url(url: str) -> bool:
+    """Whether the URL asks for an encrypted connection. How it is verified is not up to the URL."""
+    parts = urlsplit(url)
+    names = sorted(n for n, _ in parse_qsl(parts.query) if n.startswith("ssl"))
+    if names:
+        raise ValueError(
+            f"redis_url must not set {', '.join(names)}: HONEYBEE_REDIS_TLS and HONEYBEE_REDIS_CA_FILE do"
+        )
+    return parts.scheme == "rediss"
 
 
 def parse_key_ring(raw: str) -> dict[int, bytes]:

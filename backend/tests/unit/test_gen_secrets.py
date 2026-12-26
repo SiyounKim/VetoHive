@@ -1,0 +1,99 @@
+"""deploy/gen-secrets.sh: the certificates of the Compose deployment do what the gateway asks of them."""
+
+from __future__ import annotations
+
+import shutil
+import ssl
+import subprocess
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+
+from honeybee.config import check_redis_url
+from honeybee.tls import outbound_ssl_context, store_ssl_context
+
+SCRIPT = Path(__file__).resolve().parents[3] / "deploy" / "gen-secrets.sh"
+SERVERS = {  # certificate -> (its CA, the name that clients connect to)
+    "gateway_tls": ("tls_ca.crt", "api-gateway"),
+    "demo_services_tls": ("tls_ca.crt", "demo-services"),
+    "postgres_tls": ("data_ca.crt", "postgres"),
+    "valkey_tls": ("data_ca.crt", "valkey"),
+}
+
+pytestmark = pytest.mark.skipif(shutil.which("openssl") is None, reason="the script needs openssl")
+
+
+@pytest.fixture
+def generate(tmp_path: Path) -> Callable[[], tuple[Path, str]]:
+    """Runs a copy of the script in a directory of its own."""
+    shutil.copy(SCRIPT, tmp_path)
+
+    def run() -> tuple[Path, str]:
+        argv = ["/bin/sh", str(tmp_path / SCRIPT.name)]
+        done = subprocess.run(argv, capture_output=True, text=True, timeout=60, check=True)  # noqa: S603
+        return tmp_path / "secrets", done.stderr
+
+    return run
+
+
+def handshake(client: ssl.SSLContext, secrets: Path, certificate: str, name: str) -> None:
+    """Raises unless ``client``, on its way to the server ``name``, accepts this certificate."""
+    server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server.load_cert_chain(secrets / f"{certificate}.crt", secrets / f"{certificate}.key")
+    to_server, to_client = ssl.MemoryBIO(), ssl.MemoryBIO()
+    ends = [
+        client.wrap_bio(to_client, to_server, server_hostname=name),
+        server.wrap_bio(to_server, to_client, server_side=True),
+    ]
+    for _ in range(4):
+        for end in list(ends):
+            try:
+                end.do_handshake()
+            except ssl.SSLWantReadError:
+                continue
+            ends.remove(end)
+    assert not ends
+
+
+def test_every_server_shows_a_certificate_that_its_clients_accept(
+    generate: Callable[[], tuple[Path, str]],
+) -> None:
+    secrets, _ = generate()
+    for certificate, (ca, name) in SERVERS.items():
+        own = store_ssl_context(secrets / ca)
+        for host in (name, "localhost", "127.0.0.1"):  # the latter two for health checks
+            handshake(own, secrets, certificate, host)
+        other = next(host for _, host in SERVERS.values() if host != name)
+        with pytest.raises(ssl.SSLCertVerificationError, match="not valid for"):
+            handshake(own, secrets, certificate, other)
+        # Agents and resources have tls_ca.crt. It vouches for no store, and data_ca.crt for nothing else.
+        wrong_ca = "data_ca.crt" if ca == "tls_ca.crt" else "tls_ca.crt"
+        for stranger in (store_ssl_context(secrets / wrong_ca), outbound_ssl_context()):
+            with pytest.raises(ssl.SSLCertVerificationError):
+                handshake(stranger, secrets, certificate, name)
+    assert not list(secrets.glob("*ca*.key"))  # nobody can issue another one
+
+
+def test_what_exists_is_kept_and_what_is_missing_comes_with_its_own_ca(
+    generate: Callable[[], tuple[Path, str]],
+) -> None:
+    """A deployment from before the stores had certificates gets them, and its agents keep the CA they trust."""
+    secrets, _ = generate()
+    first = {path.name: path.read_bytes() for path in secrets.iterdir()}
+    assert generate()[1] == "" and {path.name: path.read_bytes() for path in secrets.iterdir()} == first
+
+    for name in ("data_ca.crt", "postgres_tls.crt", "postgres_tls.key", "valkey_tls.crt", "valkey_tls.key"):
+        (secrets / name).unlink()
+    before = (secrets / "redis_url").read_text().replace("rediss://", "redis://")
+    (secrets / "redis_url").write_text(before)
+    _, said = generate()
+    assert said.splitlines() == [
+        "changed secrets/redis_url to rediss://",
+        "created secrets/data_ca.crt and the certificates it signed, valid for 397 days",
+    ]
+    second = {path.name: path.read_bytes() for path in secrets.iterdir()}
+    assert {name for name in first if first[name] != second[name]} == {
+        "data_ca.crt", "postgres_tls.crt", "postgres_tls.key", "valkey_tls.crt", "valkey_tls.key",
+    }  # fmt: skip
+    assert check_redis_url((secrets / "redis_url").read_text().strip())

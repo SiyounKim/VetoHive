@@ -45,9 +45,8 @@ What matters most now, in this order:
    customer records, and tried on past cases before anything is activated
    ([integrations.md](integrations.md)). The adapters were written from published descriptions. Their test
    modes come next: that needs accounts there, and somebody's go-ahead (RR-41).
-4. **What a pilot with real data needs first:** encryption to PostgreSQL and Valkey (RR-35), an identity for
-   each agent that is more than a key (RR-30), single sign-on (RR-7), and backups that have been restored in
-   a test (RR-33).
+4. **What a pilot with real data needs first:** an identity for each agent that is more than a key (RR-30),
+   single sign-on (RR-7), and backups that have been restored in a test (RR-33).
 5. **Python from upstream in the API image** (RR-29), instead of Debian's 3.13.5, so its security fixes arrive
    when Python releases them.
 
@@ -124,7 +123,7 @@ None of this is certification. Honeybee makes no compliance claim until an accre
 | Priority | Item | Addresses |
 |---|---|---|
 | Then | Kubernetes manifests with NetworkPolicies that rebuild the Compose segmentation | RR-33, [deployment.md](deployment.md#limitations) |
-| Then | TLS to PostgreSQL and Valkey, and between hosts | RR-35 |
+| Then | TLS for the admin API behind the dashboard and for the telemetry links, for deployments on several hosts | RR-35 |
 | Then | Replicated PostgreSQL and persistent trace storage | RR-33 |
 | Then | Certificates from the organisation's PKI or ACME, with automatic renewal | RR-34 |
 | Later | Sign-in for Prometheus and Jaeger, or no published ports | RR-32 |

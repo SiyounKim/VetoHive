@@ -157,8 +157,8 @@ Honeybee bounds what an agent can do; it does not make a manipulated agent safe.
 The reference deployment is one Docker Compose host. [deployment.md](deployment.md#limitations) lists its limits in full. The main ones:
 
 - **One host.** There is no database replication or failover. Rate-limit windows restart with Valkey, and traces are lost when Jaeger restarts (RR-33).
-- **Plain TCP inside the stack.** The admin API, PostgreSQL, Valkey and telemetry run on internal networks that no agent or resource joins (RR-35).
-- **A private CA, renewed by hand.** Renewal replaces the CA (RR-34).
+- **Two links without TLS inside the stack.** The admin API behind the dashboard and the telemetry services run on internal networks that no agent or resource joins (RR-35).
+- **Private CAs, renewed by hand.** Renewal replaces the CA (RR-34).
 - **Agents share one network with the gateway.** A container run without the agent template can still spoof ARP (RR-30).
 - **Image scans find known vulnerabilities only.** Severe ones without a fix are listed and do not fail the run, so someone has to read them. A pinned image keeps its vulnerabilities until its pin is updated, and the scans run on GitHub, not in a deployment (RR-29).
 - **Python fixes reach the API image late.** It uses Debian's Python 3.13.5, and Debian ships some of Python's security fixes late or not at all. The scan lists such findings without failing (RR-29).

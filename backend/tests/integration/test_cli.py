@@ -39,7 +39,9 @@ def _cli(args: list[str], env: dict[str, str]) -> subprocess.CompletedProcess[st
 def test_migrate_runs_in_production_with_only_the_owner_url(tmp_path: Path) -> None:
     secret = tmp_path / "database_owner_url"
     secret.write_text(TEST_DB_OWNER_URL + "\n", encoding="utf-8")
-    result = _cli(["migrate"], {"HONEYBEE_DATABASE_OWNER_URL_FILE": str(secret)})
+    # The test database shows no certificate that anybody vouches for (test_store_tls has one that does).
+    env = {"HONEYBEE_DATABASE_OWNER_URL_FILE": str(secret), "HONEYBEE_DATABASE_TLS": "off"}
+    result = _cli(["migrate"], env)
     assert result.returncode == 0, result.stderr
     assert "migrations applied" in result.stdout
 

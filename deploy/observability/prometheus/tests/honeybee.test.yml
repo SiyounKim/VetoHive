@@ -135,6 +135,30 @@ tests:
         summary: The TLS certificate of api-gateway:8000 expires within 30 days
         description: Once it expires, agents, protected resources and Prometheus refuse to connect. In the Compose
           deployment, rerun deploy/gen-secrets.sh, then recreate the containers.
+- interval: 10m
+  input_series:
+  # 30 days and one hour away for one of the two APIs, which has connected again since the renewal failed.
+  - series: honeybee_store_certificate_expiry_timestamp_seconds{job="honeybee", instance="api-gateway:8000", store="database"}
+    values: 2595600x12
+  - series: honeybee_store_certificate_expiry_timestamp_seconds{job="honeybee", instance="api-admin:8000", store="database"}
+    values: 31536000x12
+  - series: honeybee_store_certificate_expiry_timestamp_seconds{job="honeybee", instance="api-gateway:8000", store="redis"}
+    values: 31536000x12
+  alert_rule_test:
+  - eval_time: 30m
+    alertname: HoneybeeStoreCertificateExpiresSoon
+    exp_alerts: []
+  - eval_time: 2h
+    alertname: HoneybeeStoreCertificateExpiresSoon
+    exp_alerts:
+    - exp_labels:
+        store: database
+        severity: warning
+      exp_annotations:
+        summary: The TLS certificate of the database server expires within 30 days
+        description: 'Once it expires, the APIs refuse to connect: without the database no call is allowed, and
+          without Valkey each process keeps limits of its own. In the Compose deployment, rerun
+          deploy/gen-secrets.sh, then recreate the containers.'
 - interval: 1m
   input_series:
   - series: honeybee_db_pool_connections{job="honeybee", instance="api-gateway:8000", state="in_use"}

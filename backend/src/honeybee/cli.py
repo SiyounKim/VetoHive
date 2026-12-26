@@ -20,8 +20,12 @@ import os
 import secrets
 import sys
 import uuid
+from typing import TYPE_CHECKING, Any
 
 from honeybee.config import get_settings
+
+if TYPE_CHECKING:
+    from honeybee.db.session import Database
 
 
 def _owner_url() -> str:
@@ -29,6 +33,15 @@ def _owner_url() -> str:
     if settings.database_owner_url is None:
         sys.exit("HONEYBEE_DATABASE_OWNER_URL is required for this command")
     return settings.database_owner_url.get_secret_value()
+
+
+def _database(url: str, **options: Any) -> Database:
+    """One connection, made as the API makes its own (ADR-0021)."""
+    from honeybee.db.session import Database
+    from honeybee.tls import database_ssl
+
+    context = database_ssl(get_settings(), url)
+    return Database(url, pool_size=1, max_overflow=0, ssl_context=context, **options)
 
 
 def cmd_serve(args: argparse.Namespace) -> None:
@@ -90,10 +103,9 @@ def _new_password(path: str | None, *, prompt: str, option: str) -> str:
 async def _create_tenant(args: argparse.Namespace, password: str) -> None:
     from honeybee.audit import AuditLogger
     from honeybee.bootstrap import provision_tenant
-    from honeybee.db.session import Database
 
     settings = get_settings()
-    db = Database(_owner_url(), pool_size=1, max_overflow=0)
+    db = _database(_owner_url())
     try:
         result = await provision_tenant(
             db,
@@ -133,11 +145,9 @@ def cmd_create_tenant(args: argparse.Namespace) -> None:
 
 async def _verify(tenant_id: uuid.UUID) -> bool:
     from honeybee.audit import AuditLogger
-    from honeybee.db.session import Database
 
     settings = get_settings()
-    url = settings.database_url.get_secret_value()
-    db = Database(url, pool_size=1, max_overflow=0, statement_timeout=None)
+    db = _database(settings.database_url.get_secret_value(), statement_timeout=None)
     try:
         async with db.tenant_tx(tenant_id, snapshot=True) as tx:
             result = await AuditLogger({1: settings.audit_hmac_key.get_secret_value().encode()}).verify(
@@ -158,13 +168,12 @@ async def _prune(args: argparse.Namespace) -> int:
     from datetime import UTC, datetime
 
     from honeybee.audit import AuditLogger
-    from honeybee.db.session import Database
     from honeybee.retention import ClockSkewError, prune_tenant, tenant_ids
 
     settings = get_settings()
     # As the schema owner: the application role cannot delete audit entries (ADR-0005). Without a limit
     # on a statement: the first run may have years to delete.
-    db = Database(_owner_url(), pool_size=1, max_overflow=0, statement_timeout=None)
+    db = _database(_owner_url(), statement_timeout=None)
     audit = AuditLogger({1: settings.audit_hmac_key.get_secret_value().encode()})
     skipped = 0
     try:
@@ -198,12 +207,11 @@ async def _reset_password(tenant_id: uuid.UUID, email: str, password: str) -> di
     from honeybee.audit import AuditLogger
     from honeybee.auth.passwords import set_temporary_password
     from honeybee.db.models import User
-    from honeybee.db.session import Database
     from honeybee.security.passwords import hash_password
 
     settings = get_settings()
     # The application role is enough: row-level security confines the change to this tenant.
-    db = Database(settings.database_url.get_secret_value(), pool_size=1, max_overflow=0)
+    db = _database(settings.database_url.get_secret_value())
     audit = AuditLogger({1: settings.audit_hmac_key.get_secret_value().encode()})
     now = datetime.now(UTC)
     try:
@@ -261,11 +269,10 @@ async def _reset_mfa(tenant_id: uuid.UUID, email: str) -> dict[str, object] | No
     from honeybee.auth.credentials import revoke_sessions, weakened_event
     from honeybee.auth.mfa import clear_factor
     from honeybee.db.models import User
-    from honeybee.db.session import Database
 
     settings = get_settings()
     # The application role is enough: row-level security confines the change to this tenant.
-    db = Database(settings.database_url.get_secret_value(), pool_size=1, max_overflow=0)
+    db = _database(settings.database_url.get_secret_value())
     audit = AuditLogger({1: settings.audit_hmac_key.get_secret_value().encode()})
     now = datetime.now(UTC)
     try:

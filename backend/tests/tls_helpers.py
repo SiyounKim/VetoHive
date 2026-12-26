@@ -1,8 +1,11 @@
-"""Test PKI and a loopback HTTPS server, for the TLS tests (H1).
+"""Test PKI, a loopback HTTPS server (H1), and TLS in front of the stores (C3).
 
 ``make_pki`` issues certificates shaped like deploy/gen-secrets.sh's: a private CA with a
 subject key identifier, and an ECDSA P-256 server certificate with SANs, an authority key
 identifier and serverAuth, which Python's strict X.509 verification requires.
+
+``tls_front`` is what a client meets instead of PostgreSQL or Valkey: it has the certificate that a test
+gives it, passes everything on to the real server, and remembers what clients sent before they were sure.
 """
 
 from __future__ import annotations
@@ -12,10 +15,12 @@ import contextlib
 import datetime as dt
 import json
 import socket
+import ssl
+import struct
 from collections.abc import AsyncIterator, Awaitable, Callable, MutableMapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import uvicorn
 from cryptography import x509
@@ -52,9 +57,12 @@ def _usage(*, cert_sign: bool) -> x509.KeyUsage:
     )  # fmt: skip
 
 
-def make_pki(directory: Path, *hosts: str) -> Pki:
-    """A private CA and one server certificate for ``hosts`` (DNS names), as PEM files."""
+def make_pki(directory: Path, *hosts: str, days: int = 1) -> Pki:
+    """A private CA and one server certificate for ``hosts`` (DNS names), as PEM files. The certificate is
+    valid for so many days, or has expired so many days ago."""
+    directory.mkdir(exist_ok=True)
     now = dt.datetime.now(dt.UTC).replace(microsecond=0)
+    start = now - (dt.timedelta(minutes=5) if days > 0 else dt.timedelta(days=30))
     ca_key = ec.generate_private_key(ec.SECP256R1())
     ca = (
         x509.CertificateBuilder()
@@ -62,22 +70,22 @@ def make_pki(directory: Path, *hosts: str) -> Pki:
         .issuer_name(_name(CA_NAME))
         .public_key(ca_key.public_key())
         .serial_number(x509.random_serial_number())
-        .not_valid_before(now - dt.timedelta(minutes=5))
-        .not_valid_after(now + dt.timedelta(days=2))
+        .not_valid_before(start)
+        .not_valid_after(now + dt.timedelta(days=max(days, 1) + 1))
         .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
         .add_extension(_usage(cert_sign=True), critical=True)
         .add_extension(x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key()), critical=False)
         .sign(ca_key, hashes.SHA256())
     )
     key = ec.generate_private_key(ec.SECP256R1())
-    not_after = now + dt.timedelta(days=1)
+    not_after = now + dt.timedelta(days=days)
     leaf = (
         x509.CertificateBuilder()
         .subject_name(_name(hosts[0]))
         .issuer_name(ca.subject)
         .public_key(key.public_key())
         .serial_number(x509.random_serial_number())
-        .not_valid_before(now - dt.timedelta(minutes=5))
+        .not_valid_before(start)
         .not_valid_after(not_after)
         .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
         .add_extension(_usage(cert_sign=False), critical=True)
@@ -138,3 +146,61 @@ async def https_server(pki: Pki) -> AsyncIterator[int]:
     finally:
         server.should_exit = True
         await task
+
+
+SSL_REQUEST = struct.pack("!ii", 8, 80877103)  # PostgreSQL: "may this connection be encrypted?"
+
+
+@dataclass
+class Front:
+    port: int = 0
+    in_the_clear: bytearray = field(default_factory=bytearray)  # what clients sent without TLS
+    encrypted: bytearray = field(default_factory=bytearray)  # ... and what they sent after a handshake
+    versions: set[str] = field(default_factory=set)  # of TLS, one entry per handshake that was completed
+
+
+@contextlib.asynccontextmanager
+async def tls_front(
+    speaks: Literal["postgresql", "redis"], target: tuple[str, int], pki: Pki | None, *, answer: bytes = b"S"
+) -> AsyncIterator[Front]:
+    """In front of the server at ``target``. ``answer`` is what a PostgreSQL client hears when it asks for
+    TLS: ``S`` for yes. Without ``pki`` there is no TLS, and nothing is passed on."""
+    front = Front()
+    context = None
+    if pki is not None:
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(pki.cert_file, pki.key_file)
+
+    async def copy(source: asyncio.StreamReader, to: asyncio.StreamWriter, seen: bytearray | None) -> None:
+        with contextlib.suppress(OSError):
+            while data := await source.read(65536):
+                if seen is not None:
+                    seen += data
+                to.write(data)
+                await to.drain()
+        to.close()
+
+    async def client(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            if speaks == "postgresql":
+                front.in_the_clear += await reader.readexactly(len(SSL_REQUEST))
+                writer.write(answer)
+                if context is not None and answer == b"S":
+                    await writer.start_tls(context)  # raises if the client turns away
+            if context is None or (speaks == "postgresql" and answer != b"S"):
+                front.in_the_clear += await reader.read(65536)
+                return
+            front.versions.add(writer.get_extra_info("ssl_object").version())
+            back, forth = await asyncio.open_connection(*target)
+            await asyncio.gather(copy(reader, forth, front.encrypted), copy(back, writer, None))
+        except (OSError, asyncio.IncompleteReadError):
+            pass
+        finally:
+            writer.close()
+
+    server = await asyncio.start_server(client, "127.0.0.1", 0, ssl=context if speaks == "redis" else None)
+    front.port = server.sockets[0].getsockname()[1]
+    try:
+        yield front
+    finally:
+        server.close()

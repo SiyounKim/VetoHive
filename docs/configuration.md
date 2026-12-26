@@ -43,11 +43,15 @@ production secrets; `deploy/gen-secrets.sh` writes them as files for Compose.
 | `HONEYBEE_API_SURFACE` | `all` | Which routes this process serves: `gateway`, `admin` or `all` ([api.md](api.md#surfaces)) |
 | `HONEYBEE_DATABASE_URL` | development URL | **Secret.** `postgresql+asyncpg://` URL for the application role (`honeybee_app`) |
 | `HONEYBEE_DATABASE_OWNER_URL` | none | **Secret.** URL for the schema owner (`honeybee_owner`), used only by `honeybee migrate` and `create-tenant` |
+| `HONEYBEE_DATABASE_TLS` | `verify-full` in production, else `off` | `verify-full`: connect to PostgreSQL only if the connection is encrypted and the server shows a valid certificate for the name in the URL ([ADR-0021](adr/0021-stores-are-verified-or-not-used.md)). `off`: neither is asked for; the driver takes encryption if it is offered, without knowing by whom. The URL itself must not contain `ssl` options |
+| `HONEYBEE_DATABASE_CA_FILE` | none | PEM file with the only CA certificates that count for the database, for example the bundle of your cloud provider. Without it, the public CAs do |
 | `HONEYBEE_DB_POOL_SIZE` | `10` | Connections kept per process |
 | `HONEYBEE_DB_MAX_OVERFLOW` | `10` | Extra connections under load |
 | `HONEYBEE_DB_CONNECT_TIMEOUT_SECONDS` | `5.0` | Longest wait for a new connection to PostgreSQL (at most 60) |
 | `HONEYBEE_DB_STATEMENT_TIMEOUT_SECONDS` | `15.0` | Longest time for one statement, a wait for a lock included, and longest wait for a free connection of the pool (1 to 600). A request that reaches it gets a `503` ([api.md](api.md#errors)). Keep it above 10: that is when PostgreSQL ends the transaction of a process that has vanished, and calls that wait for its locks should get them ([ADR-0018](adr/0018-connections-fail-and-outcomes-are-kept.md)) |
 | `HONEYBEE_REDIS_URL` | none | **Secret.** Valkey or Redis URL for shared rate limits. Without it, limits are per process. Also while it does not answer: it gets half a second, and is then left alone for 5 seconds |
+| `HONEYBEE_REDIS_TLS` | `verify-full` in production and for `rediss://`, else `off` | The same for Valkey. The URL has to fit: `rediss://` with `verify-full`, `redis://` with `off`. Otherwise the process does not start |
+| `HONEYBEE_REDIS_CA_FILE` | none | The same as for the database, for Valkey |
 
 ## Keys
 

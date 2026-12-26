@@ -59,7 +59,14 @@ secret database_url printf 'postgresql+asyncpg://honeybee_app:%s@postgres:5432/h
 # Valkey (rate limiting).
 valkey_pw="$(secret valkey_password hex 24)"
 secret valkey_users.acl valkey_acl "$valkey_pw" >/dev/null
-secret redis_url printf 'redis://honeybee:%s@valkey:6379/0' "$valkey_pw" >/dev/null
+secret redis_url printf 'rediss://honeybee:%s@valkey:6379/0' "$valkey_pw" >/dev/null
+# A file from before Valkey took encrypted connections only: the same address, now with TLS.
+case "$(cat "$dir/redis_url")" in
+  redis://*@valkey:6379/0)
+    sed 's|^redis://|rediss://|' "$dir/redis_url" > "$dir/redis_url.tmp"
+    mv "$dir/redis_url.tmp" "$dir/redis_url"
+    echo "changed $dir/redis_url to rediss://" >&2 ;;
+esac
 
 # Application keys (honeybee gen-secrets prints the same kinds of values).
 secret api_key_pepper hex 32 >/dev/null
@@ -79,23 +86,37 @@ secret grafana_admin_password hex 16 >/dev/null
 secret demo_service_token hex 24 >/dev/null
 secret demo_operator_token hex 24 >/dev/null
 
-# TLS for the agents and resources paths (docs/deployment.md, "TLS"). A private CA signs one
-# certificate per server and is then thrown away: its key exists only in a temporary directory
-# while this script runs, so nothing can issue further certificates under it, and its name
-# constraints limit what it vouches for to these Compose service names and loopback. Everything
-# is issued again, together, when a file is missing or a certificate expires within 30 days:
-# rerun this script, then recreate the containers (docker compose up -d --force-recreate).
-TLS_FILES="tls_ca.crt gateway_tls.crt gateway_tls.key demo_services_tls.crt demo_services_tls.key"
+# TLS (docs/deployment.md, "TLS"). Two private CAs, each for its own networks: agents and resources trust
+# tls_ca.crt, and only Honeybee's own processes trust data_ca.crt, which vouches for the database and
+# Valkey. A CA signs one certificate per server and is then thrown away: its key exists only in a
+# temporary directory while this script runs, so nothing can issue further certificates under it, and its
+# name constraints limit what it vouches for to these Compose service names and loopback. What belongs to
+# one CA is issued again, together, when a file is missing or a certificate expires within 30 days: rerun
+# this script, then recreate the containers (docker compose up -d --force-recreate).
 TLS_DAYS=397
 
+# tls_group CA NAME LEAF=HOST...: CA.crt, and LEAF.crt and LEAF.key for each server HOST.
+tls_group() {
+  ca=$1 ca_name=$2
+  shift 2
+  files="$ca.crt"
+  for server in "$@"; do files="$files ${server%%=*}.crt ${server%%=*}.key"; done
+  if ! command -v openssl >/dev/null 2>&1; then
+    tls_present || { echo "openssl is needed to create the TLS certificates" >&2; exit 1; }
+    echo "openssl not found: not checking when the certificates of $ca expire" >&2
+  elif ! tls_current; then
+    tls_issue "$@"
+  fi
+}
+
 tls_present() {
-  for f in $TLS_FILES; do [ -s "$dir/$f" ] || return 1; done
+  for f in $files; do [ -s "$dir/$f" ] || return 1; done
 }
 
 tls_current() {
   tls_present || return 1
-  for f in tls_ca.crt gateway_tls.crt demo_services_tls.crt; do
-    openssl x509 -checkend 2592000 -noout -in "$dir/$f" >/dev/null 2>&1 || return 1
+  for f in $files; do
+    case "$f" in *.crt) openssl x509 -checkend 2592000 -noout -in "$dir/$f" >/dev/null 2>&1 || return 1 ;; esac
   done
 }
 
@@ -117,43 +138,40 @@ authorityKeyIdentifier = keyid
 EOF
   openssl ecparam -name prime256v1 -genkey -noout -out "$tmp/$1.key"
   openssl req -new -sha256 -key "$tmp/$1.key" -config "$tmp/$1.cnf" -out "$tmp/$1.csr"
-  openssl x509 -req -sha256 -days "$TLS_DAYS" -in "$tmp/$1.csr" -CA "$tmp/tls_ca.crt" -CAkey "$tmp/ca.key" \
+  openssl x509 -req -sha256 -days "$TLS_DAYS" -in "$tmp/$1.csr" -CA "$tmp/$ca.crt" -CAkey "$tmp/ca.key" \
     -set_serial "0x$(hex 16)" -extfile "$tmp/$1.cnf" -extensions ext -out "$tmp/$1.crt" 2>/dev/null
 }
 
 tls_issue() {
   tmp="$(mktemp -d)"
   trap 'rm -rf "$tmp"' EXIT
-  cat > "$tmp/ca.cnf" <<'EOF'
+  permitted="permitted;DNS:localhost, permitted;IP:127.0.0.1/255.255.255.255"
+  for server in "$@"; do permitted="permitted;DNS:${server#*=}, $permitted"; done
+  cat > "$tmp/ca.cnf" <<EOF
 [req]
 distinguished_name = dn
 prompt = no
 [dn]
-CN = Honeybee Compose deployment CA
+CN = $ca_name
 [ext]
 basicConstraints = critical, CA:TRUE, pathlen:0
 keyUsage = critical, keyCertSign, cRLSign
 subjectKeyIdentifier = hash
-nameConstraints = critical, permitted;DNS:api-gateway, permitted;DNS:demo-services, permitted;DNS:localhost, permitted;IP:127.0.0.1/255.255.255.255
+nameConstraints = critical, $permitted
 EOF
   openssl ecparam -name prime256v1 -genkey -noout -out "$tmp/ca.key"
   openssl req -x509 -new -sha256 -days $((TLS_DAYS + 1)) -key "$tmp/ca.key" -config "$tmp/ca.cnf" \
-    -extensions ext -set_serial "0x$(hex 16)" -out "$tmp/tls_ca.crt"
-  tls_leaf gateway_tls api-gateway
-  tls_leaf demo_services_tls demo-services
-  for f in $TLS_FILES; do
+    -extensions ext -set_serial "0x$(hex 16)" -out "$tmp/$ca.crt"
+  for server in "$@"; do tls_leaf "${server%%=*}" "${server#*=}"; done
+  for f in $files; do
     chmod 644 "$tmp/$f"  # readable by the containers' own users, as the other files here
     mv "$tmp/$f" "$dir/$f"
   done
   rm -rf "$tmp"
-  echo "created TLS certificates in $dir, valid for $TLS_DAYS days" >&2
+  echo "created $dir/$ca.crt and the certificates it signed, valid for $TLS_DAYS days" >&2
 }
 
-if ! command -v openssl >/dev/null 2>&1; then
-  tls_present || { echo "openssl is needed to create the TLS certificates" >&2; exit 1; }
-  echo "openssl not found: not checking when the TLS certificates expire" >&2
-elif ! tls_current; then
-  tls_issue
-fi
+tls_group tls_ca "Honeybee Compose deployment CA" gateway_tls=api-gateway demo_services_tls=demo-services
+tls_group data_ca "Honeybee Compose data CA" postgres_tls=postgres valkey_tls=valkey
 
 echo "secrets ready in $(pwd)/$dir"

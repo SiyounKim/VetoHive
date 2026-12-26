@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import ssl
 import subprocess
 import sys
 from collections import defaultdict
@@ -50,6 +51,7 @@ import honeybee.replay as replay
 import honeybee.response as response
 import honeybee.retention as retention
 import honeybee.security.receipts as receipts
+import honeybee.tls as tls
 import honeybee.webhooks as webhooks
 import honeybee_demo.receipts as demo_receipts
 import honeybee_demo.used_receipts as used_receipts
@@ -157,6 +159,40 @@ def _() -> None:
 )  # fmt: skip
 def _() -> None:
     connectors.unsendable_arguments = service.unsendable_arguments = lambda config, args: {}
+
+
+# --- RR-35: who the database and Valkey are ---
+
+
+@without(
+    "RR-35", "a connection is encrypted, whoever answers",
+    "integration/test_store_tls.py::test_the_gateway_tells_nothing_to_a_database_that_it_cannot_verify",
+    "integration/test_store_tls.py::test_a_valkey_that_cannot_be_verified_gets_no_password",
+    "integration/test_store_tls.py::test_the_certificate_is_checked_under_the_servers_event_loop_too",
+)  # fmt: skip
+def _() -> None:
+    verified = tls.store_ssl_context
+
+    def encrypted(ca_file: Any, noticed: Any = None) -> Any:
+        context = verified(ca_file, noticed)
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+        return context
+
+    tls.store_ssl_context = encrypted
+
+
+@without(
+    "RR-35", "the CAs that the machine trusts vouch for the stores too",
+    "integration/test_store_tls.py::test_the_machines_own_cas_do_not_vouch_for_the_stores",
+)  # fmt: skip
+def _() -> None:
+    def ours_and_everybody_elses(ca_file: Any, noticed: Any = None) -> Any:
+        context = ssl.create_default_context()  # what the Redis client does with its option for a CA file
+        context.load_verify_locations(cafile=str(ca_file))
+        return context
+
+    tls.store_ssl_context = ours_and_everybody_elses
 
 
 # --- RR-24, RR-25: what became of a call, and that nothing runs twice ---

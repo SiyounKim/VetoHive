@@ -23,7 +23,7 @@
 #   agents          agent workloads -> api-gateway (HTTPS), and nothing else
 #   resources       api-gateway -> protected resources over HTTPS (only the gateway holds their credentials)
 #   admin           dashboard -> api-admin
-#   data            api-gateway, api-admin, migrate, ops -> postgres, valkey
+#   data            api-gateway, api-admin, migrate, ops -> postgres, valkey (verified TLS only)
 #   telemetry       prometheus -> /metrics of both APIs; both APIs -> the trace backend
 #   egress          api-gateway, api-admin -> the internet (LLM providers, webhooks, companies that hold a
 #                   customer's records); publishes the gateway
@@ -57,7 +57,11 @@ x-honeybee-env: &honeybee-env
   HONEYBEE_LOG_LEVEL: ${HONEYBEE_LOG_LEVEL:-INFO}
   HONEYBEE_COOKIE_SECURE: "true"
   HONEYBEE_DATABASE_URL_FILE: /run/secrets/database_url
+  HONEYBEE_DATABASE_TLS: verify-full  # only to a server that data_ca.crt vouches for
+  HONEYBEE_DATABASE_CA_FILE: /run/secrets/data_ca.crt
   HONEYBEE_REDIS_URL_FILE: /run/secrets/redis_url
+  HONEYBEE_REDIS_TLS: verify-full
+  HONEYBEE_REDIS_CA_FILE: /run/secrets/data_ca.crt
   HONEYBEE_API_KEY_PEPPER_FILE: /run/secrets/api_key_pepper
   HONEYBEE_AUDIT_HMAC_KEY_FILE: /run/secrets/audit_hmac_key
   HONEYBEE_HONEYTOKEN_HMAC_KEY_FILE: /run/secrets/honeytoken_hmac_key
@@ -91,21 +95,24 @@ services:
     <<: *hardened
     image: postgres:16-trixie@sha256:ecbbbb0453093dc78b6b392958709fe7a7c631c1e860f0123ef4938c2c5246ea
     user: "999:999"  # the image's postgres user; the data volume starts out owned by it
+    entrypoint: ["/bin/sh", "/etc/honeybee/start.sh"]  # the image's own, with TLS and pg_hba.conf
     environment:
       POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
       HONEYBEE_OWNER_PASSWORD_FILE: /run/secrets/db_owner_password
       HONEYBEE_APP_PASSWORD_FILE: /run/secrets/db_app_password
       HONEYBEE_DB_NAME: honeybee
-    secrets: [postgres_password, db_owner_password, db_app_password]
+    secrets: [postgres_password, db_owner_password, db_app_password, postgres_tls.crt, postgres_tls.key]
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./postgres/init:/docker-entrypoint-initdb.d:ro
+      - ./postgres/start.sh:/etc/honeybee/start.sh:ro
+      - ./postgres/pg_hba.conf:/etc/honeybee/pg_hba.conf:ro
     tmpfs: ["/var/run/postgresql:size=1m,mode=1777", "/tmp:size=16m,mode=1777"]
     shm_size: 128m
     networks: [data]
     healthcheck:
       # Over TCP: during first-run initialisation the server listens on its socket only.
-      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "honeybee"]
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "honeybee_app", "-d", "honeybee"]
       interval: 5s
       timeout: 5s
       retries: 12
@@ -125,16 +132,26 @@ services:
       - ""
       - --appendonly
       - "no"
+      - --port
+      - "0"  # nothing without TLS
+      - --tls-port
+      - "6379"
+      - --tls-cert-file
+      - /run/secrets/valkey_tls.crt
+      - --tls-key-file
+      - /run/secrets/valkey_tls.key
+      - --tls-auth-clients
+      - "no"  # Honeybee signs in with its ACL user's password
       - --protected-mode
       - "no"  # the ACL file restricts the unauthenticated default user to PING
       - --maxmemory
       - 128mb
       - --maxmemory-policy
       - volatile-lru
-    secrets: [valkey_users.acl]
+    secrets: [valkey_users.acl, valkey_tls.crt, valkey_tls.key, data_ca.crt]
     networks: [data]
     healthcheck:
-      test: ["CMD", "valkey-cli", "ping"]
+      test: ["CMD", "valkey-cli", "--tls", "--cacert", "/run/secrets/data_ca.crt", "-h", "localhost", "ping"]
       interval: 5s
       timeout: 3s
       retries: 12
@@ -147,7 +164,8 @@ services:
     environment:  # the owner's URL and nothing else: migrate loads no application keys
       HONEYBEE_ENV: production
       HONEYBEE_DATABASE_OWNER_URL_FILE: /run/secrets/database_owner_url
-    secrets: [database_owner_url]
+      HONEYBEE_DATABASE_CA_FILE: /run/secrets/data_ca.crt
+    secrets: [database_owner_url, data_ca.crt]
     networks: [data]
     depends_on:
       postgres: { condition: service_healthy }
@@ -164,6 +182,7 @@ services:
     secrets:
       - database_url
       - redis_url
+      - data_ca.crt
       - api_key_pepper
       - audit_hmac_key
       - honeytoken_hmac_key
@@ -194,6 +213,7 @@ services:
     secrets:
       - database_url
       - redis_url
+      - data_ca.crt
       - api_key_pepper
       - audit_hmac_key
       - honeytoken_hmac_key
@@ -240,6 +260,7 @@ services:
       - database_url
       - database_owner_url
       - redis_url
+      - data_ca.crt
       - api_key_pepper
       - audit_hmac_key
       - honeytoken_hmac_key
@@ -277,6 +298,11 @@ secrets:
   receipt_signing_key: { file: ./secrets/receipt_signing_key }
   metrics_token: { file: ./secrets/metrics_token }
   tenant_admin_password: { file: ./secrets/tenant_admin_password }
+  data_ca.crt: { file: ./secrets/data_ca.crt }
+  postgres_tls.crt: { file: ./secrets/postgres_tls.crt }
+  postgres_tls.key: { file: ./secrets/postgres_tls.key }
+  valkey_tls.crt: { file: ./secrets/valkey_tls.crt }
+  valkey_tls.key: { file: ./secrets/valkey_tls.key }
   tls_ca.crt: { file: ./secrets/tls_ca.crt }
   gateway_tls.crt: { file: ./secrets/gateway_tls.crt }
   gateway_tls.key: { file: ./secrets/gateway_tls.key }

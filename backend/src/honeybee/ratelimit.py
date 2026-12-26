@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import ssl
 import time
 from collections import OrderedDict
 from collections.abc import Callable
@@ -87,6 +88,25 @@ return {allowed, tostring(retry), tostring(tokens)}
 # Of connecting, and of one answer. Redis is not needed for a decision, so a call does not wait for it.
 REDIS_TIMEOUT_SECONDS = 0.5
 PAUSE_SECONDS = 5.0  # between two attempts to reach a Redis that failed
+
+
+def redis_client(url: str, ssl_context: ssl.SSLContext | None = None) -> Any:
+    """With a context (:func:`honeybee.tls.redis_ssl`), connections are made only to a server that this
+    context accepts. The client's own TLS options would let the machine's public CAs vouch for it as well."""
+    from redis.asyncio import Redis
+    from redis.asyncio.connection import Connection, SSLConnection
+
+    class Verified(SSLConnection):
+        def __init__(self, **options: Any) -> None:
+            super().__init__(**options)
+            self.ssl_context.context = ssl_context
+
+    return Redis.from_url(
+        url,
+        connection_class=Connection if ssl_context is None else Verified,
+        socket_connect_timeout=REDIS_TIMEOUT_SECONDS,  # the client's own default is 5 s
+        socket_timeout=REDIS_TIMEOUT_SECONDS,
+    )
 
 
 class RedisRateLimiter:

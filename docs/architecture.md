@@ -495,7 +495,7 @@ arguments or outputs. The details are in [observability.md](observability.md):
 
 - `/metrics` needs a token;
 - incoming trace context is ignored unless trusted;
-- 19 alert rules have `promtool` tests, both firing and silent.
+- 20 alert rules have `promtool` tests, both firing and silent.
 
 ## Technology
 
@@ -536,3 +536,4 @@ Licences of the runtime dependencies and images are listed in
 | [ADR-0018](adr/0018-connections-fail-and-outcomes-are-kept.md) | Every wait ends, and a process records later what it knows | Accepted |
 | [ADR-0019](adr/0019-evidence-from-several-systems.md) | An operation rests on evidence from several systems | Accepted |
 | [ADR-0020](adr/0020-copies-share-the-memory-of-used-receipts.md) | Copies of a protected service share one memory of used receipts | Accepted |
+| [ADR-0021](adr/0021-stores-are-verified-or-not-used.md) | PostgreSQL and Valkey show who they are, or are not used | Accepted |

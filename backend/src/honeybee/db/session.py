@@ -19,6 +19,7 @@ which says whether it may have been committed all the same.
 from __future__ import annotations
 
 import logging
+import ssl
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -71,6 +72,7 @@ class Database:
         connect_timeout: float = CONNECT_TIMEOUT_SECONDS,
         statement_timeout: float | None = STATEMENT_TIMEOUT_SECONDS,  # None: no limit (jobs of an operator)
         idle_transaction_timeout: float = IDLE_TRANSACTION_SECONDS,
+        ssl_context: ssl.SSLContext | None = None,  # honeybee.tls.database_ssl
     ):
         # No per-checkout ping by default (it costs one round trip per transaction, and a tool
         # call runs several). Connections are recycled; after a database restart the first
@@ -84,7 +86,8 @@ class Database:
             pool_timeout=statement_timeout or STATEMENT_TIMEOUT_SECONDS,
             echo=echo,
             hide_parameters=True,  # an error message goes to the log: the values do not
-            connect_args=_limits(connect_timeout, statement_timeout, idle_transaction_timeout),
+            connect_args=_limits(connect_timeout, statement_timeout, idle_transaction_timeout)
+            | connection_security(ssl_context),
         )
         self.sessionmaker = async_sessionmaker(self.engine, expire_on_commit=False, autoflush=False)
         self.pool_capacity = pool_size + max_overflow  # reported by honeybee_db_pool_max_connections
@@ -187,6 +190,12 @@ def _limits(
         "command_timeout": statement_timeout + _DRIVER_MARGIN_SECONDS,
         "server_settings": server | {"statement_timeout": _milliseconds(statement_timeout)},
     }
+
+
+def connection_security(ssl_context: ssl.SSLContext | None) -> dict[str, Any]:
+    """With a context, the driver connects only to a server that this context accepts, and sends nothing
+    of value before. Without one it takes encryption if it is offered, from anybody."""
+    return {} if ssl_context is None else {"ssl": ssl_context}
 
 
 def _milliseconds(seconds: float) -> str:
