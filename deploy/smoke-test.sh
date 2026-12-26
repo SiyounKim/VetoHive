@@ -13,7 +13,9 @@
 # LLM provider):
 #   * a tenant can be created, the demo seeded over the admin API, and the enterprise demo
 #     scenario holds (demo-run exits non-zero if any step's outcome differs), with the gateway
-#     and the demo services on HTTPS and every receipt checked against the request it came with;
+#     and the demo services on HTTPS and every receipt checked against the request it came with.
+#     The gateway asks its clients for certificates there, and one key of an agent works on
+#     connections that show its certificate only;
 #   * the demo services keep the receipts they have used on their volume, and still have them
 #     after their container was replaced;
 #   * the demo tenant's audit chain verifies after the scenario, and the break-glass

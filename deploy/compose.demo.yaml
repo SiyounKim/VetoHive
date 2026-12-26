@@ -19,7 +19,8 @@
 # runs there and shows that the gateway is all it can reach, and that it cannot open raw sockets.
 #
 # The gateway and the demo services serve HTTPS with certificates from gen-secrets.sh's private
-# CA; every client here verifies them against secrets/tls_ca.crt (DEMO_CA_FILE).
+# CA; every client here verifies them against secrets/tls_ca.crt (DEMO_CA_FILE). The gateway also asks
+# its clients for a certificate, which one key of support-bot is bound to.
 
 x-hardened: &hardened
   read_only: true
@@ -41,6 +42,8 @@ services:
       HONEYBEE_ENV: development
       HONEYBEE_CONNECTOR_PRIVATE_HOSTS: '["demo-services"]'  # the one private host the gateway may call
       HONEYBEE_OUTBOUND_CA_FILE: /run/secrets/tls_ca.crt  # the demo services' certificates
+      HONEYBEE_TLS_CLIENT_CA_FILE: /run/secrets/demo_agents_ca.crt  # whose client certificates count
+    secrets: [demo_agents_ca.crt]
 
   api-admin:
     environment:
@@ -128,7 +131,9 @@ services:
     environment:
       DEMO_ADMIN_TOKEN_FILE: /run/secrets/demo_operator_token
       DEMO_CA_FILE: /run/secrets/tls_ca.crt
-    secrets: [demo_operator_token, tls_ca.crt]
+      DEMO_CLIENT_CERT_FILE: /run/secrets/demo_agent_tls.crt
+      DEMO_CLIENT_KEY_FILE: /run/secrets/demo_agent_tls.key
+    secrets: [demo_operator_token, tls_ca.crt, demo_agent_tls.crt, demo_agent_tls.key]
     volumes: ["demo-state:/home/nonroot"]
     networks: [agents, admin, operator]
     depends_on:
@@ -167,3 +172,6 @@ secrets:
   demo_operator_token: { file: ./secrets/demo_operator_token }
   demo_services_tls.crt: { file: ./secrets/demo_services_tls.crt }
   demo_services_tls.key: { file: ./secrets/demo_services_tls.key }
+  demo_agents_ca.crt: { file: ./secrets/demo_agents_ca.crt }
+  demo_agent_tls.crt: { file: ./secrets/demo_agent_tls.crt }
+  demo_agent_tls.key: { file: ./secrets/demo_agent_tls.key }

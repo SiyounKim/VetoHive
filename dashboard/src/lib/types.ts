@@ -66,6 +66,7 @@ export interface Tenant {
   kill_switch_changed_at: string | null;
   delegation_configured: boolean;
   mfa_required: boolean;
+  static_keys_allowed: boolean;
 }
 
 export const RETENTION_KINDS = ["decisions", "events", "incidents", "llm_requests", "usage", "audit", "sign_ins"] as const;
@@ -114,6 +115,7 @@ export interface Agent {
   roles: string[];
   restricted_mode: boolean;
   requires_user_context: boolean;
+  static_keys_allowed: boolean;
   rate_limit_per_minute: number | null;
   daily_token_budget: number | null;
   labels: Record<string, string>;
@@ -131,6 +133,7 @@ export interface AgentKey {
   key_id: string;
   name: string;
   scopes: string[];
+  certificate: string | null; // the client certificate that has to come with it
   state: "active" | "revoked" | "expired";
   created_at: string;
   expires_at: string | null;
@@ -151,8 +154,44 @@ export interface Grant {
   revoked_at: string | null;
 }
 
+/** A workload that signs in as an agent with the tokens of its platform (ADR-0022). */
+export interface AgentWorkload {
+  workload_id: string;
+  name: string;
+  issuer_id: string;
+  issuer_name: string;
+  issuer: string;
+  subject: string;
+  scopes: string[];
+  certificate: string | null;
+  state: "active" | "revoked" | "issuer_off";
+  created_at: string;
+  last_used_at: string | null;
+  revoked_at: string | null;
+}
+
+/** Whose signed tokens the company accepts from its agents. */
+export interface IdentityIssuer {
+  id: string;
+  name: string;
+  issuer: string;
+  jwks_url: string | null;
+  keys_given: boolean;
+  max_lifetime_minutes: number;
+  enabled: boolean;
+  workloads: number;
+  created_at: string;
+  created_by: string;
+}
+
+export interface IdentityIssuers {
+  audience: string; // what a token has to be meant for
+  issuers: IdentityIssuer[];
+}
+
 export interface AgentDetail extends Agent {
   keys: AgentKey[];
+  workloads: AgentWorkload[];
   grants: Grant[];
 }
 

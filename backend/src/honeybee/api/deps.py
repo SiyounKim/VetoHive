@@ -8,9 +8,10 @@ from typing import Any
 from fastapi import Depends, Request
 
 from honeybee.api.errors import ApiError
-from honeybee.auth.agents import AgentPrincipal, authenticate_agent
+from honeybee.auth.agents import AgentPrincipal, IdentityUnavailableError, authenticate_agent
 from honeybee.auth.rbac import has_permission
 from honeybee.auth.users import CSRF_HEADER, SESSION_COOKIE, UserPrincipal, resolve_session
+from honeybee.security.certificates import client_certificate
 from honeybee.services import Services
 
 UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
@@ -39,7 +40,15 @@ async def agent_principal(request: Request) -> AgentPrincipal:
     scheme, _, token = header.partition(" ")
     if scheme.lower() != "bearer" or not token:
         raise ApiError(401, "unauthorized", "Agent API key required", headers={"WWW-Authenticate": "Bearer"})
-    principal = await authenticate_agent(services, token.strip())
+    try:
+        principal = await authenticate_agent(services, token.strip(), client_certificate(request.scope))
+    except IdentityUnavailableError as exc:
+        raise ApiError(
+            503,
+            "identity_unavailable",
+            "The issuer of this token does not give us its keys now. Try again later",
+            headers={"Retry-After": "30"},
+        ) from exc
     if principal is None:
         raise ApiError(
             401, "unauthorized", "Invalid agent credentials", headers={"WWW-Authenticate": "Bearer"}

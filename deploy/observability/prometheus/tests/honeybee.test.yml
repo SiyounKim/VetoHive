@@ -573,3 +573,29 @@ tests:
       exp_annotations:
         summary: More than one failed agent_unknown authentication per second
         description: Possible credential guessing, or a client still using a revoked key.
+- interval: 1m
+  input_series:
+  - series: honeybee_auth_failures_total{job="honeybee", instance="api-gateway:8000", kind="agent_issuer_unavailable"}
+    values: 0x9 1 2 3 3x20
+  - series: honeybee_auth_failures_total{job="honeybee", instance="api-gateway:8000", kind="agent_rejected"}
+    values: 0+3x33
+  - series: honeybee_auth_failures_total{job="honeybee", instance="api-admin:8000", kind="agent_issuer_unavailable"}
+    values: 0x33
+  alert_rule_test:
+  - eval_time: 9m
+    alertname: HoneybeeTokenIssuerUnavailable
+    exp_alerts: []
+  - eval_time: 12m
+    alertname: HoneybeeTokenIssuerUnavailable
+    exp_alerts:
+    - exp_labels:
+        instance: api-gateway:8000
+        severity: critical
+      exp_annotations:
+        summary: api-gateway:8000 cannot check the tokens of agents
+        description: The keys of an issuer could not be read for an hour, or since the process started, so agents
+          that sign in with its tokens are answered 503 and nothing of theirs is executed (T121). The log of the
+          process says why ("the keys of an issuer could not be read"). Agents with API keys are not affected.
+  - eval_time: 25m
+    alertname: HoneybeeTokenIssuerUnavailable
+    exp_alerts: []

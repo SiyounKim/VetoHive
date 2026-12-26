@@ -27,6 +27,7 @@ from sqlalchemy import select
 
 import honeybee.api.integrations as integrations
 import honeybee.api.ops as ops
+import honeybee.auth.agents as agents
 import honeybee.detection.dlp as dlp
 import honeybee.detection.engine as detection
 import honeybee.detection.excerpts as excerpts
@@ -50,6 +51,7 @@ import honeybee.records.stripe as stripe
 import honeybee.replay as replay
 import honeybee.response as response
 import honeybee.retention as retention
+import honeybee.security.issuers as issuers
 import honeybee.security.receipts as receipts
 import honeybee.tls as tls
 import honeybee.webhooks as webhooks
@@ -193,6 +195,73 @@ def _() -> None:
         return context
 
     tls.store_ssl_context = ours_and_everybody_elses
+
+
+# --- RR-30: who an agent is ---
+
+
+@without(
+    "RR-30", "a workload token counts, whoever has signed it",
+    "unit/test_issuers.py::test_a_token_that_somebody_else_signed_is_refused",
+    "integration/test_agent_identity.py::test_a_forged_token_opens_nothing_and_leaves_a_trace",
+)  # fmt: skip
+def _() -> None:
+    decode = issuers.jwt.decode
+
+    def unchecked(token: str, key: Any, *, options: dict[str, Any], **more: Any) -> Any:
+        believed = {**options, "verify_signature": False, "verify_aud": True, "verify_iss": True}
+        return decode(token, key, options=believed, **more)
+
+    issuers.jwt.decode = unchecked
+
+
+@without(
+    "RR-30", "a token says itself how it is to be checked",
+    "unit/test_issuers.py::test_a_key_verifies_only_the_algorithms_that_fit_it",
+)  # fmt: skip
+def _() -> None:
+    class Any_(tuple[str, ...]):
+        def __contains__(self, _: object) -> bool:
+            return True
+
+    published = issuers._signing_key
+
+    def for_everything(jwk: dict[str, Any]) -> Any:
+        key = published(jwk)
+        return key and replace(key, algorithms=Any_())
+
+    issuers._signing_key = for_everything
+
+
+@without(
+    "RR-30", "a token may be good for years, like a stored secret",
+    "unit/test_issuers.py::test_a_token_counts_only_in_its_time",
+    "integration/test_agent_identity.py::test_a_forged_token_opens_nothing_and_leaves_a_trace",
+)  # fmt: skip
+def _() -> None:
+    verify = issuers.verify
+
+    def however_long(*args: Any, **more: Any) -> Any:
+        return verify(*args, **{**more, "max_lifetime_seconds": float("inf")})
+
+    issuers.verify = agents.verify = however_long
+
+
+@without(
+    "RR-30", "a credential that is bound to a certificate works without it",
+    "integration/test_agent_identity.py::test_a_stolen_key_is_worth_nothing_without_the_certificate",
+    "integration/test_agent_identity.py::test_a_token_can_be_bound_to_a_certificate_as_well",
+)  # fmt: skip
+def _() -> None:
+    agents._unproven = lambda *_: None
+
+
+@without(
+    "RR-30", "a key alone is enough, whatever the company says",
+    "integration/test_agent_identity.py::test_a_company_can_do_without_keys_that_are_enough_alone",
+)  # fmt: skip
+def _() -> None:
+    agents._enough_alone = lambda *_: True
 
 
 # --- RR-24, RR-25: what became of a call, and that nothing runs twice ---

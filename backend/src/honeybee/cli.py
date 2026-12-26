@@ -18,8 +18,10 @@ import base64
 import getpass
 import os
 import secrets
+import ssl
 import sys
 import uuid
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from honeybee.config import get_settings
@@ -69,7 +71,19 @@ def cmd_serve(args: argparse.Namespace) -> None:
         ssl_certfile=settings.tls_cert_file,
         ssl_keyfile=settings.tls_key_file,
         ssl_ciphers=TLS12_CIPHERS,
+        **_client_certificates(settings.tls_client_ca_file),
     )
+
+
+def _client_certificates(ca_file: Path | None) -> dict[str, Any]:
+    """Options for uvicorn: ask clients for a certificate, and tell the application which one they have."""
+    if ca_file is None:
+        return {}
+    return {
+        "ssl_ca_certs": ca_file,
+        "ssl_cert_reqs": ssl.CERT_OPTIONAL,  # one that does not verify ends the connection, none does not
+        "http": "honeybee.serving:WithClientCertificate",
+    }
 
 
 def cmd_migrate(_: argparse.Namespace) -> None:

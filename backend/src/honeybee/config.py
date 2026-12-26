@@ -180,6 +180,8 @@ class Settings(StoreSettings):
     # Private-network hosts webhooks may target (e.g. an internal SIEM collector). Operator
     # configuration only: tenant administrators cannot reach the private network otherwise.
     webhook_private_hosts: list[str] = Field(default_factory=list)
+    # The same for whoever signs the tokens of agents and people (honeybee.security.issuers).
+    issuer_private_hosts: list[str] = Field(default_factory=list)
     background_tasks_enabled: bool = True
 
     # --- TLS (honeybee.tls) -----------------------------------------------------------
@@ -190,11 +192,18 @@ class Settings(StoreSettings):
     # Extra CA certificates (PEM) trusted for connector and webhook HTTPS alongside the public
     # roots: for protected resources whose certificates come from a private CA.
     outbound_ca_file: Path | None = None
+    # CA certificates (PEM) for clients. With it, the server asks every client for a certificate; one that
+    # shows none can connect all the same, and use what is not bound to a certificate (ADR-0022).
+    tls_client_ca_file: Path | None = None
+    # What the tokens of agents have to be meant for: "<this>/<tenant slug>". Give each deployment a name of
+    # its own, so that a token for one is of no use at another.
+    agent_token_audience: str = Field(default="honeybee", pattern=r"^[A-Za-z0-9._~:/-]{1,200}$")
 
     @field_validator(
         "cors_origins",
         "connector_private_hosts",
         "webhook_private_hosts",
+        "issuer_private_hosts",
         "mcp_allowed_origins",
         mode="before",
     )
@@ -222,7 +231,11 @@ class Settings(StoreSettings):
     def _tls_files(self) -> Settings:
         if (self.tls_cert_file is None) != (self.tls_key_file is None):
             raise ValueError("tls_cert_file and tls_key_file must be set together")
-        for name in ("tls_cert_file", "tls_key_file", "outbound_ca_file"):
+        if self.tls_client_ca_file is not None and self.tls_cert_file is None:
+            raise ValueError(
+                "tls_client_ca_file needs tls_cert_file: a client shows its certificate to whoever ends TLS"
+            )
+        for name in ("tls_cert_file", "tls_key_file", "outbound_ca_file", "tls_client_ca_file"):
             path = getattr(self, name)
             if path is not None and not path.is_file():
                 raise ValueError(f"{name}: no such file: {path}")

@@ -24,7 +24,7 @@ from honeybee.detection.engine import (
     build_default_engine,
 )
 from honeybee.detection.taxonomy import CATEGORIES
-from honeybee.egress import Resolver
+from honeybee.egress import EgressGuard, Resolver, pinned_http_client
 from honeybee.eventbus import EventBus
 from honeybee.gateway.connectors import ConnectorRegistry
 from honeybee.llm.registry import ProviderRegistry, build_registry
@@ -32,6 +32,7 @@ from honeybee.metrics import Metrics
 from honeybee.policy.store import PolicyStore
 from honeybee.ratelimit import MemoryRateLimiter, RateLimiter, RedisRateLimiter, redis_client
 from honeybee.security.crypto import KeyRing
+from honeybee.security.issuers import Issuers
 from honeybee.security.receipts import ReceiptSigner
 from honeybee.telemetry import build_tracer
 from honeybee.tls import certificate_expiry, database_ssl, outbound_ssl_context, redis_ssl
@@ -50,6 +51,7 @@ class Services:
     limiter: RateLimiter
     connectors: ConnectorRegistry
     receipts: ReceiptSigner
+    issuers: Issuers  # the published keys of those who sign the tokens of agents
     clock: Clock = field(default_factory=SystemClock)
     metrics: Metrics = field(default_factory=Metrics)
     redis: Any = None
@@ -93,6 +95,7 @@ class Services:
         async_detectors: list[AsyncDetector] | None = None,
         webhook_client: httpx.AsyncClient | None = None,
         webhook_resolver: Resolver | None = None,
+        issuers: Issuers | None = None,
         llm_providers: ProviderRegistry | None = None,
     ) -> Services:
         receipts = _receipt_signer(settings)  # first: a refused start builds nothing else
@@ -146,6 +149,11 @@ class Services:
                 ssl_context=outbound_ssl_context(settings.outbound_ca_file),
             ),
             receipts=receipts,
+            issuers=issuers
+            or Issuers(
+                pinned_http_client(outbound_ssl_context(settings.outbound_ca_file)),
+                EgressGuard(private_host_allowlist=frozenset(settings.issuer_private_hosts)),
+            ),
             clock=clock or SystemClock(),
             metrics=metrics,
             redis=redis,
@@ -203,6 +211,7 @@ class Services:
         if self.webhooks is not None:
             await self.webhooks.aclose()
         await self.connectors.aclose()
+        await self.issuers.aclose()
         await self.llm.aclose()
         if self.redis is not None:
             await self.redis.aclose()

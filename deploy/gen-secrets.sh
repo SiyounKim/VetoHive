@@ -88,14 +88,16 @@ secret demo_operator_token hex 24 >/dev/null
 
 # TLS (docs/deployment.md, "TLS"). Two private CAs, each for its own networks: agents and resources trust
 # tls_ca.crt, and only Honeybee's own processes trust data_ca.crt, which vouches for the database and
-# Valkey. A CA signs one certificate per server and is then thrown away: its key exists only in a
+# Valkey. A third one vouches for the client certificate of an agent of the demo; for your agents' use your
+# own ("Agent identity" there). A CA signs what is named below and is then thrown away: its key exists only in a
 # temporary directory while this script runs, so nothing can issue further certificates under it, and its
 # name constraints limit what it vouches for to these Compose service names and loopback. What belongs to
 # one CA is issued again, together, when a file is missing or a certificate expires within 30 days: rerun
 # this script, then recreate the containers (docker compose up -d --force-recreate).
 TLS_DAYS=397
 
-# tls_group CA NAME LEAF=HOST...: CA.crt, and LEAF.crt and LEAF.key for each server HOST.
+# tls_group CA NAME LEAF=HOST...: CA.crt, and LEAF.crt and LEAF.key for each server HOST, or for each
+# client if HOST is a name like uri:spiffe://example.com/agents/one.
 tls_group() {
   ca=$1 ca_name=$2
   shift 2
@@ -120,19 +122,24 @@ tls_current() {
   done
 }
 
-# tls_leaf NAME HOST: a server certificate for HOST (and localhost, 127.0.0.1 for health checks).
+# tls_leaf NAME HOST: a server certificate for HOST (and localhost, 127.0.0.1 for health checks), or a
+# client certificate for uri:...
 tls_leaf() {
+  case "$2" in
+    uri:*) cn=${2##*/} purpose=clientAuth names="URI:${2#uri:}" ;;
+    *) cn=$2 purpose=serverAuth names="DNS:$2, DNS:localhost, IP:127.0.0.1" ;;
+  esac
   cat > "$tmp/$1.cnf" <<EOF
 [req]
 distinguished_name = dn
 prompt = no
 [dn]
-CN = $2
+CN = $cn
 [ext]
 basicConstraints = critical, CA:FALSE
 keyUsage = critical, digitalSignature
-extendedKeyUsage = serverAuth
-subjectAltName = DNS:$2, DNS:localhost, IP:127.0.0.1
+extendedKeyUsage = $purpose
+subjectAltName = $names
 subjectKeyIdentifier = hash
 authorityKeyIdentifier = keyid
 EOF
@@ -146,7 +153,13 @@ tls_issue() {
   tmp="$(mktemp -d)"
   trap 'rm -rf "$tmp"' EXIT
   permitted="permitted;DNS:localhost, permitted;IP:127.0.0.1/255.255.255.255"
-  for server in "$@"; do permitted="permitted;DNS:${server#*=}, $permitted"; done
+  for server in "$@"; do
+    host=${server#*=}
+    case "$host" in
+      uri:*) host=${host#*://} && permitted="permitted;URI:${host%%/*}, $permitted" ;;
+      *) permitted="permitted;DNS:$host, $permitted" ;;
+    esac
+  done
   cat > "$tmp/ca.cnf" <<EOF
 [req]
 distinguished_name = dn
@@ -173,5 +186,7 @@ EOF
 
 tls_group tls_ca "Honeybee Compose deployment CA" gateway_tls=api-gateway demo_services_tls=demo-services
 tls_group data_ca "Honeybee Compose data CA" postgres_tls=postgres valkey_tls=valkey
+tls_group demo_agents_ca "Honeybee demo agents CA" \
+  demo_agent_tls=uri:spiffe://acme-retail.example/agents/support-bot
 
 echo "secrets ready in $(pwd)/$dir"

@@ -45,6 +45,8 @@ the deception routes are not mounted at all.
 | Caller | Credential | Checked by |
 |---|---|---|
 | Agent | `Authorization: Bearer hb_ak_…` API key. The key carries scopes, chosen when it is created: `gateway:call`, `gateway:read`, `llm:proxy`, `mcp` (default `gateway:call` and `gateway:read`) | keyed hash (HMAC-SHA256 with a pepper) compared in constant time; the key's agent must exist, the key must not be expired or revoked |
+| Agent, without a stored secret | `Authorization: Bearer <JWT>`: a short-lived token of the platform that the agent runs on, issued for the audience `honeybee/<tenant>` ([Agents that prove who they are](#agents-that-prove-who-they-are)). The registered workload carries the scopes | the signature, with the keys that the tenant's issuer publishes; issuer, audience, times; the subject is registered for the agent |
+| Agent, in addition | Its client certificate, in the TLS handshake, if the key or the workload is bound to one | the CA in `HONEYBEE_TLS_CLIENT_CA_FILE`; the certificate's fingerprint, or a name in it |
 | Person (dashboard) | `hb_session` cookie (HttpOnly, SameSite=Strict, `Secure` in production) and, on `POST`, `PUT`, `PATCH` and `DELETE`, the `X-CSRF-Token` header returned by sign-in | server-side session with idle (30 min) and absolute (12 h) timeouts; the permission named per route below, through the person's roles |
 | End user an agent acts for | `X-Honeybee-User-Context` header (or the `user_context` body field): an HS256 token signed by the customer's backend with the tenant's delegation secret, bound to the agent (`agt`), at most 15 minutes long. An optional `sid` claim names the session, and the agent cannot change it. A session named this way is judged on its own labels ([policy-language.md](policy-language.md#information-flow-across-sessions)) | the gateway; never taken from arguments or model output (T02 in [threat-model.md](threat-model.md)) |
 | Prometheus | `Authorization: Bearer <metrics token>` | constant-time comparison |
@@ -52,7 +54,7 @@ the deception routes are not mounted at all.
 The tenant is always derived from the credential. A tenant id in a body, query or header is
 never used to choose the tenant.
 
-In the tables below, **Scope** is an agent API key scope, **Permission** is a dashboard
+In the tables below, **Scope** is a scope of the agent's key or workload, **Permission** is a dashboard
 permission (see [Role permissions](#role-permissions)), and **public** means no credential.
 
 ### Errors
@@ -74,6 +76,10 @@ While PostgreSQL cannot be used, every route that needs it answers `503 temporar
 with `Retry-After: 5`. A tool call answered this way was not sent to its resource. Send it again, with
 the same idempotency key if it had one. Before you repeat a change to the configuration, look whether
 it was saved: the connection may have broken just after that.
+
+An agent whose credential is not accepted gets `401 unauthorized`, whatever is wrong with it; the reason is
+in the tenant's security events. `503 identity_unavailable` with `Retry-After: 30` means that nobody can
+tell now whether its token is genuine, because the issuer's keys cannot be read. Nothing was executed.
 
 Gateway decisions are not errors: a denied tool call is `403` with a decision body (below).
 
@@ -438,11 +444,11 @@ verified one reaches only the `/v1/auth/*` routes: every `/v1/admin/*` route ans
 
 ## Administration
 
-Tenant configuration: agents, keys, grants, tools, connector secrets, policies, users.
+Tenant configuration: agents, how they sign in, grants, tools, connector secrets, policies, users.
 
 | Route | Permission | Purpose |
 |---|---|---|
-| `GET /v1/admin/tenant` | `metrics:read` | Tenant name, status, plan, kill-switch state and whether a second factor is required (`mfa_required`) |
+| `GET /v1/admin/tenant` | `metrics:read` | Tenant name, status, plan, kill-switch state, whether a second factor is required (`mfa_required`), and whether an API key alone is enough for agents (`static_keys_allowed`) |
 | `PUT /v1/admin/tenant/mfa` | `tenant:manage` | `{"required"}`: require a second factor from every user of the tenant. Turning it on needs a verified second factor on the caller's own session (`409 mfa_not_enabled`); the answer counts the active users who have none yet (`users_without_mfa`). Turning it off raises a medium `authentication_weakened` event. Audited with the old and new value |
 | `POST /v1/admin/tenant/kill-switch` | `tenant:kill_switch` | Engage or release the tenant-wide emergency stop (`{"enabled", "reason"}`). Engaging denies every tool call and cancels pending approvals |
 | `POST /v1/admin/tenant/delegation-secret` | `tenant:manage` | Create or rotate the HS256 secret the customer's backend signs user-context tokens with. Shown once; tokens signed with the previous secret stop working |
@@ -454,13 +460,19 @@ Tenant configuration: agents, keys, grants, tools, connector secrets, policies, 
 | `POST /v1/admin/users/{user_id}/password/reset` | `users:manage` | `{"password"}`: give a user another temporary password, for a forgotten one; returns the user. Signs out their sessions and lifts a lockout; a second factor stays on. Not for one's own account (`409 self_reset`). Raises a medium `authentication_weakened` event. Audited, with how many sessions ended |
 | `POST /v1/admin/users/{user_id}/mfa/reset` | `users:manage` | Remove a user's second factor, for a lost device, and sign out their sessions; returns the user. Until they set one up again the password alone signs them in, so confirm who is asking first. Not for one's own account (`409 self_reset`); `409 mfa_not_enabled` if there is nothing to remove. Raises a medium `authentication_weakened` event if the factor was on (not for an unfinished set-up). Audited, with how many sessions ended |
 | `GET /v1/admin/agents` | `agents:read` | Agents |
-| `POST /v1/admin/agents` | `agents:write` | Register an agent: slug, roles, environment, labels, limits |
-| `GET /v1/admin/agents/{agent_id}` | `agents:read` | One agent, its keys (never the secrets) and grants |
-| `PATCH /v1/admin/agents/{agent_id}` | `agents:write` | Change roles, restricted mode, limits, labels |
+| `POST /v1/admin/agents` | `agents:write` | Register an agent: slug, roles, environment, labels, limits, and whether an API key alone is enough for it (`static_keys_allowed`, true unless set) |
+| `GET /v1/admin/agents/{agent_id}` | `agents:read` | One agent, its keys (never the secrets), workloads and grants |
+| `PATCH /v1/admin/agents/{agent_id}` | `agents:write` | Change roles, restricted mode, limits, labels, `static_keys_allowed` |
 | `POST /v1/admin/agents/{agent_id}/suspend` | `agents:suspend` | Quarantine an agent: every call is denied and its pending approvals are cancelled |
 | `POST /v1/admin/agents/{agent_id}/reactivate` | `agents:reactivate` | Lift a suspension (administrators only) |
-| `POST /v1/admin/agents/{agent_id}/keys` | `keys:write` | Issue an API key with scopes and an expiry. The secret is shown once |
+| `POST /v1/admin/agents/{agent_id}/keys` | `keys:write` | Issue an API key with scopes and an expiry, and with `certificate` bound to a client certificate. The secret is shown once. `409 static_keys_not_allowed` for a key without a certificate where a key alone is not enough |
 | `POST /v1/admin/agents/{agent_id}/keys/{key_id}/revoke` | `keys:revoke` | Revoke a key |
+| `POST /v1/admin/agents/{agent_id}/workloads` | `keys:write` | `{"issuer_id", "subject", "name", "scopes", "certificate"}`: from now on, whoever has a token of this issuer for this subject is this agent. `409 conflict` if the workload is an agent already |
+| `POST /v1/admin/agents/{agent_id}/workloads/{workload_id}/revoke` | `keys:revoke` | Its tokens are refused at once, also those that have not expired. The same subject can be registered again |
+| `GET /v1/admin/identity-issuers` | `agents:read` | The issuers whose tokens the tenant accepts from its agents, with the number of workloads of each, and the `audience` that the tokens have to be issued for |
+| `POST /v1/admin/identity-issuers` | `identity:write` | Accept an issuer's tokens (administrators only). Its keys are read once before it is saved ([below](#agents-that-prove-who-they-are)) |
+| `PATCH /v1/admin/identity-issuers/{issuer_id}` | `identity:write` | `{"enabled", "name", "max_lifetime_minutes", "jwks"}`: switch an issuer off, and with it every workload that it vouches for, or on again; or replace its keys, if they were given (`409 keys_are_read` if it publishes them). The issuer itself cannot be changed: add another |
+| `PUT /v1/admin/tenant/static-keys` | `tenant:manage` | `{"allowed"}`: whether an API key alone is enough for the tenant's agents. If not, keys that are bound to no certificate stop working at once; the answer counts them (`keys_refused`). Allowing them again raises a medium `authentication_weakened` event |
 | `POST /v1/admin/agents/{agent_id}/grants` | `grants:write` | Time-limited extra capability (tools × resources) for `duration_minutes`, at most the policy's `max_grant_duration_hours`, with a reason |
 | `POST /v1/admin/grants/{grant_id}/revoke` | `grants:revoke` | Revoke a grant |
 | `GET /v1/admin/tools` | `tools:read` | Registered tools |
@@ -480,6 +492,52 @@ Tenant configuration: agents, keys, grants, tools, connector secrets, policies, 
 | `POST /v1/admin/policies/{version}/activate` | `policies:activate` | Make a version active (administrators only, separate from writing, T09) |
 | `POST /v1/admin/policies/simulate` | `policies:simulate` | Evaluate a draft document (or a stored version) for one hypothetical call: agent, tool, arguments, delegated user, risk, the session labels and classification that count, carried over or not, whose data the session has read (`session_resources`, for example `{"customer:c-1": "confidential"}`) and what the trusted records would say (`facts`, by the names the tool gives them) and which detectors are down (`failed_detectors`). Nothing is looked up, executed or activated: without `facts`, a tool that needs them is judged as if the records could not be read |
 | `POST /v1/admin/policies/replay` | `policies:simulate` and `tool_calls:read` | What a draft document, a stored version or the active policy would have decided on past work: calls on record, or cases with the records as the providers give them ([Replaying past work](#replaying-past-work)). Nothing is sent, looked up, stored or activated. Audited with counts only |
+
+### Agents that prove who they are
+
+An API key is a secret that somebody has to hand out, keep and replace. The platform that an agent runs on
+can vouch for it instead, and a client certificate can make a copied key worthless
+([ADR-0022](adr/0022-agents-prove-who-they-are.md)). How to set up Kubernetes, SPIRE and certificates is in
+[deployment.md](deployment.md#agent-identity).
+
+**An issuer**, whose tokens count:
+
+```json
+{"name": "Production cluster", "issuer": "https://oidc.cluster-1.example", "max_lifetime_minutes": 60}
+```
+
+- `issuer` is what the tokens say in `iss`, character by character.
+- Its public keys are read from `jwks_url`, or, without one, from where the issuer's own description
+  (`<issuer>/.well-known/openid-configuration`) says that they are. For an issuer that the gateway cannot
+  reach, give them in `jwks`, a JSON Web Key Set, and replace them when the issuer changes them.
+- They are read when the issuer is added. If that does not work, nothing is saved, and the `422` says why:
+
+| Code | What is wrong |
+|---|---|
+| `address_not_allowed` | Not `https://`, or a private address that is not in `HONEYBEE_ISSUER_PRIVATE_HOSTS` |
+| `issuer_unreachable` | No answer within 3 seconds, no such host, or a certificate that does not verify |
+| `issuer_refused` | An answer other than 200, a redirect for example |
+| `issuer_unreadable` | Not JSON, over 256 KB, or a description without the address of the keys |
+| `issuer_differs` | Its description names another issuer |
+| `keys_unreadable` | Not a key set, or no key in it that verifies signatures: RSA from 2,048 bits, P-256, P-384, P-521 and Ed25519 count |
+| `keys_private` | The set contains a secret or private key. Whoever published it has to replace it |
+
+- A token has to have `iss`, `sub`, `aud`, `iat` and `exp`. Its whole life may be at most
+  `max_lifetime_minutes` (1 to 1,440, 60 unless set). Clocks may differ by a minute.
+
+**A certificate**, in `certificate` of a key or a workload, is named in one of three ways: `sha256:` and its
+fingerprint (as `openssl x509 -fingerprint -sha256` prints it, too), `uri:` or `dns:` and one of its subject
+alternative names. There are no wildcards. The credential then works on connections whose client shows that
+certificate, until the certificate ends, and on no other.
+
+What the tenant's security events say, always in the category `authentication_failure`:
+
+| Event | Severity |
+|---|---|
+| Bound agent API key (or workload token) used without its client certificate, or with another one | High: unless the agent is set up wrong, somebody has copied the credential |
+| Workload token not accepted (`signature`, `algorithm`, `unknown_key`, `lifetime` …) | Medium; low for `expired` |
+| Revoked workload identity used; agent API key used where a key alone is not enough | Medium |
+| Genuine token of a workload that is registered for no agent; workload token of an issuer that is switched off | Low |
 
 ### Tool registration
 
@@ -794,8 +852,8 @@ the dashboard hiding a control is a convenience only.
 Read access is `agents:read`, `tools:read`, `policies:read`, `approvals:read`, `events:read`,
 `incidents:read`, `tool_calls:read`, `llm_requests:read` and `metrics:read`.
 
-Only `admin` holds `tenant:manage`, `users:manage`, `agents:reactivate`, `policies:activate`,
-`webhooks:manage` and `deception:manage`. Separation of duties follows from this: whoever writes
+Only `admin` holds `tenant:manage`, `users:manage`, `identity:write`, `agents:reactivate`,
+`policies:activate`, `webhooks:manage` and `deception:manage`. Separation of duties follows from this: whoever writes
 a policy cannot activate it unless they are an administrator, and a suspension by an analyst is
 lifted by an administrator.
 

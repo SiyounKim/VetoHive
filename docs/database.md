@@ -31,7 +31,7 @@ application never connects as a superuser or as the schema owner.
 | Role | Login | Used by | Can |
 |---|---|---|---|
 | `honeybee_owner` | yes | `migrate` and the `ops` commands (`create-tenant`, `prune`) | Owns the schema and runs migrations. Creates and deletes tenants. Deletes records past their retention windows, audit entries included ([Retention](#retention)) |
-| `honeybee_app` | yes | the API processes | `SELECT`, `INSERT`, `UPDATE`, `DELETE` on tenant data, **except** `audit_log` (`INSERT` and `SELECT` only: the database enforces the append-only log), `tenant_retention` and `agent_exposures` (no `DELETE`). `SELECT` and `UPDATE` on `tenants`, never `INSERT` or `DELETE`. `NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS`, owns nothing, so row-level security always applies to it |
+| `honeybee_app` | yes | the API processes | `SELECT`, `INSERT`, `UPDATE`, `DELETE` on tenant data, **except** `audit_log` (`INSERT` and `SELECT` only: the database enforces the append-only log), `tenant_retention`, `agent_exposures`, `identity_issuers` and `agent_workloads` (no `DELETE`). `SELECT` and `UPDATE` on `tenants`, never `INSERT` or `DELETE`. `NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS`, owns nothing, so row-level security always applies to it |
 | `honeybee_auth` | no | owner of the sign-in and outbox lookup functions | Column-level `SELECT` on `tenants (id, slug, status)`, `agent_api_keys (key_id, tenant_id)`, `user_sessions (token_hash, tenant_id)` and `event_outbox (tenant_id, next_attempt_at, created_at)`, nothing else |
 
 The migrations read the role names from `HONEYBEE_DB_APP_ROLE` and `HONEYBEE_DB_AUTH_ROLE`
@@ -55,7 +55,8 @@ Design: [ADR-0003](adr/0003-postgres-row-level-security.md).
   `set_config('app.tenant_id', '<uuid>', true)`. The setting is transaction-local and discarded
   at commit or rollback, so a pooled connection never carries one tenant's context into the
   next request (`honeybee.db.session.Database.tenant_tx`).
-- The tenant id comes from the verified credential (API key or session), never from the request.
+- The tenant id comes from the verified credential (API key, workload token or session), never from the
+  request.
 - A transaction without a tenant sees no rows at all. `NULLIF` matters: once a session has used
   the setting, `current_setting` returns `''` rather than NULL outside the transaction that set it.
 
@@ -122,6 +123,8 @@ erDiagram
     tenants ||--o{ policy_versions : versions
     users ||--o{ user_sessions : "signs in"
     agents ||--o{ agent_api_keys : holds
+    agents ||--o{ agent_workloads : "is run as"
+    identity_issuers ||--o{ agent_workloads : "vouches for"
     agents ||--o{ agent_grants : receives
     agents ||--o{ agent_sessions : runs
     agents ||--o| agent_exposures : "has taken in"
@@ -165,6 +168,7 @@ what they point to and so writes stay cheap: `security_events.tool_call_id`,
 | `0013_trusted_context` | `tools.facts`, `tools.privileged` and `tools.memory`; `agent_sessions.resources`; `approvals.facts`, `approvals.facts_sha256` and `approvals.approvers_required`; `approval_decisions` (with its row-level security), filled with the decisions made so far |
 | `0014_webhook_deliveries` | `webhook_deliveries` (with its row-level security), `webhooks.retry_at`, and the two `hb_auth` functions the webhook worker uses. It starts empty: what the old version had in memory is lost when it stops |
 | `0015_credential_hosts` | `connector_secrets.hosts`. Existing credentials keep an empty list, which means any host that a tool names |
+| `0016_agent_identity` | `identity_issuers` and `agent_workloads` (with their row-level security), `agent_api_keys.certificate`, and `static_keys_allowed` on `tenants` and `agents`, which is true for all that exist: nothing changes for them |
 
 Apply them with `honeybee migrate` (the Compose `migrate` service runs it as `honeybee_owner`
 before the API starts). Each migration has a downgrade; downgrading `0002` removes the
@@ -241,6 +245,7 @@ One row per customer organisation. Every other table hangs off it. Created by th
 | `settings` | jsonb | no | Not used by the current code (reserved) |
 | `delegation_secret_enc` | text | yes | AES-256-GCM ciphertext of the HS256 secret that verifies user-context tokens |
 | `mfa_required` | boolean | no | Every user needs a second factor: until they have one, their sessions reach only the sign-in and set-up routes ([api.md](api.md#dashboard-sign-in)) |
+| `static_keys_allowed` | boolean | no | Whether an API key alone is enough for this tenant's agents ([ADR-0022](adr/0022-agents-prove-who-they-are.md)) |
 | `created_at` | timestamptz | no |  |
 | `updated_at` | timestamptz | no |  |
 
@@ -331,6 +336,7 @@ Registered AI agents: the principals the gateway authorizes.
 | `roles` | text[] | no | Agent roles from the policy document; they grant capabilities |
 | `restricted_mode` | boolean | no | Graduated response: side-effecting calls need approval |
 | `requires_user_context` | boolean | no | Every call must carry a user-context token |
+| `static_keys_allowed` | boolean | no | Whether an API key alone is enough for this agent. The tenant's switch counts as well |
 | `labels` | jsonb | no | Free-form attributes, visible to rules as `agent.labels.*` |
 | `rate_limit_per_minute` | integer | yes | Overrides the default per-agent limit |
 | `daily_token_budget` | integer | yes | Overrides the policy's per-agent LLM token budget |
@@ -358,6 +364,49 @@ Agent API keys. The key id is public; the secret is shown once and stored as a k
 | `revoked_at` | timestamptz | yes |  |
 | `revoked_by` | varchar(128) | yes |  |
 | `last_used_at` | timestamptz | yes | Updated at most once a minute |
+| `certificate` | varchar(512) | yes | The client certificate that has to come with the key: `sha256:<fingerprint>`, `uri:<name>` or `dns:<name>` |
+
+### `identity_issuers`
+
+Whose signed tokens a tenant accepts from its agents ([ADR-0022](adr/0022-agents-prove-who-they-are.md)). The application role creates and updates them, and never deletes one: an issuer is switched off.
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `id` | uuid | no | PK |
+| `tenant_id` | uuid | no | → `tenants.id` |
+| `name` | varchar(200) | no |  |
+| `issuer` | varchar(512) | no | Exactly what its tokens say in `iss` |
+| `jwks_url` | varchar(2048) | yes | Where it publishes its public keys |
+| `jwks` | jsonb | yes | Its public keys, for an issuer that the gateway cannot reach. Either this or `jwks_url` |
+| `max_lifetime_minutes` | integer | no | Tokens with a longer life are refused; 1 to 1440 |
+| `enabled` | boolean | no | While false, none of its workloads signs in |
+| `created_at` | timestamptz | no |  |
+| `created_by` | varchar(128) | no |  |
+
+Constraints: unique (tenant_id, issuer).
+
+### `agent_workloads`
+
+Which workload of an issuer is which agent. The application role never deletes one: a workload is revoked.
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `id` | uuid | no | PK |
+| `tenant_id` | uuid | no | → `tenants.id` |
+| `agent_id` | uuid | no | → `agents.id` |
+| `issuer_id` | uuid | no | → `identity_issuers.id` |
+| `workload_id` | varchar(32) | no | unique; What records call it (`wl_…`), where they would name the key id |
+| `subject` | varchar(512) | no | Exactly what its tokens say in `sub` |
+| `name` | varchar(200) | no |  |
+| `scopes` | text[] | no | As for a key |
+| `certificate` | varchar(512) | yes | As for a key |
+| `created_at` | timestamptz | no |  |
+| `created_by` | varchar(128) | no |  |
+| `revoked_at` | timestamptz | yes |  |
+| `revoked_by` | varchar(128) | yes |  |
+| `last_used_at` | timestamptz | yes | Updated at most once a minute |
+
+Constraints: unique (issuer_id, subject) among those that are not revoked.
 
 ### `agent_grants`
 

@@ -1,5 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { answerLabel, fmtCompact, fmtDateTime, fmtDuration, fmtPct, fmtRelative, fmtUsd, humanize, shortId } from "@/lib/format";
+import {
+  answerLabel,
+  boundTo,
+  fmtCompact,
+  fmtCount,
+  fmtDateTime,
+  fmtDuration,
+  fmtPct,
+  fmtRelative,
+  fmtUsd,
+  humanize,
+  shortId,
+} from "@/lib/format";
 
 describe("formatting", () => {
   it("shows times in UTC", () => {
@@ -48,5 +60,19 @@ describe("answerLabel", () => {
     [{ ...call, status: "denied" }, "None returned to the agent"],
   ])("%j", (c, label) => {
     expect(answerLabel(c)).toBe(label);
+  });
+});
+
+describe("boundTo", () => {
+  it("names the certificate that a credential needs", () => {
+    expect(boundTo(null)).toBe("none");
+    expect(boundTo("uri:spiffe://shop.example/agents/refunds")).toBe("uri:spiffe://shop.example/agents/refunds");
+    expect(boundTo(`sha256:${"ab".repeat(32)}`)).toBe("SHA-256 abababababababab…");
+  });
+});
+
+describe("fmtCount", () => {
+  it("counts one and many", () => {
+    expect([fmtCount(0, "key"), fmtCount(1, "key"), fmtCount(1200, "key")]).toEqual(["0 keys", "1 key", "1,200 keys"]);
   });
 });

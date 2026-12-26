@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
+import { AgentSignIn } from "@/components/agent-sign-in";
 import { useAuth } from "@/components/auth";
 import { useShell } from "@/components/shell";
 import { StatusBadge } from "@/components/badges";
@@ -247,6 +248,13 @@ export default function TenantPage() {
           />
         </Card>
         <MfaRequirement
+          tenant={data}
+          onChanged={(message) => {
+            setNotice(message);
+            reload();
+          }}
+        />
+        <AgentSignIn
           tenant={data}
           onChanged={(message) => {
             setNotice(message);

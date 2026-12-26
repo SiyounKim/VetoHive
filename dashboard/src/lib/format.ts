@@ -75,8 +75,20 @@ export function fmtRelative(iso: string | null | undefined, now: number = Date.n
 export function fmtDuration(seconds: number): string {
   const units: [number, string][] = [[86_400, "day"], [3600, "hour"], [60, "minute"]];
   const [size, name] = units.find(([s]) => seconds >= s && seconds % s === 0) ?? [1, "second"];
-  const n = seconds / size;
+  return fmtCount(seconds / size, name);
+}
+
+/** "1 key", "2 keys". */
+export function fmtCount(n: number, name: string): string {
   return `${INT.format(n)} ${name}${n === 1 ? "" : "s"}`;
+}
+
+/** The client certificate that a credential is bound to (honeybee.security.certificates). A fingerprint is
+ *  cut to what a person compares; names are shown as they are. */
+export function boundTo(certificate: string | null): string {
+  if (certificate === null) return "none";
+  const fingerprint = /^sha256:([0-9a-f]{64})$/.exec(certificate)?.[1];
+  return fingerprint ? `SHA-256 ${fingerprint.slice(0, 16)}…` : certificate;
 }
 
 export function humanize(code: string | null | undefined): string {

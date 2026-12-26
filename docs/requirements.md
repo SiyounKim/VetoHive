@@ -9,7 +9,7 @@ and names how it is verified. Status values come from actual test runs recorded 
 
 | # | Capability | In MVP |
 |---|---|---|
-| F1 | AI agent authentication (API keys, scopes, expiry, revocation) | Yes |
+| F1 | AI agent authentication (API keys, workload tokens, client certificates; scopes, expiry, revocation) | Yes |
 | F2 | Security gateway for tool calls (execute mode + authorize-only mode) | Yes |
 | F3 | Deterministic policy enforcement (RBAC, ABAC, grants, delegation, approvals, kill switch) | Yes |
 | F4 | Sensitive data leakage prevention (DLP on egress arguments, outputs and LLM prompts; redaction) | Yes |
@@ -127,6 +127,8 @@ and names how it is verified. Status values come from actual test runs recorded 
 | SR-37 | Degraded controls and critical security events raise alerts, and each alert rule has tests that show it firing and staying silent | T79, T118, RR-11, RR-26 | `promtool` rule tests; smoke test (the critical-event alert fires) |
 | SR-38 | In the reference deployment, agents reach the gateway over TLS only, and so does the gateway's traffic to protected resources: TLS 1.3, or TLS 1.2 with ECDHE and AEAD ciphers. Every client verifies the server's certificate by name, against the deployment's CA; the gateway also trusts the public roots. No setting turns verification off. Pinned outbound requests never reuse a connection. The served certificate's expiry is exported, and an alert fires 30 days ahead ([deployment.md](deployment.md#tls)) | T69, T75, T80, T81, RR-30 | `test_tls.py`, `tests/unit/demo/test_cli.py`; smoke test (plain HTTP refused, expiry metric); `promtool` rule tests |
 | SR-59 | In production, Honeybee uses a PostgreSQL or Valkey server only after that server has shown a valid certificate for its name from the CA that the operator names, whichever Honeybee process or command connects. Before that it sends no user name, password or query. No setting asks for encryption without verification, and contradictory settings stop the process at its start. In the reference deployment both servers refuse connections without TLS | T120, T81, RR-35 | `test_store_tls.py`, `test_tls.py`, `test_gen_secrets.py`; smoke test; `promtool` rule tests |
+| SR-60 | An agent can sign in with a short-lived token of the platform that it runs on, and stores no secret. The token counts only if an issuer that the tenant's administrator has named signed it with a public-key algorithm, if it was issued for this tenant, within its times and with a short life, and if its subject is registered for exactly one agent. While nobody can tell whether it is genuine, it is not accepted | T121, RR-30 | `test_issuers.py`, `test_agent_identity.py`; demo scenario |
+| SR-61 | An API key or workload can be bound to a client certificate. It is then refused on every connection whose client has not proven to hold the certificate's private key, and the attempt is a high event. A tenant can refuse keys that are bound to none, for one agent or for all | T01, T121, RR-30 | `test_client_certificates.py`, `test_agent_identity.py` (real connections to `honeybee serve`), `test_gen_secrets.py`; demo scenario; smoke test |
 
 ### Evaluation
 

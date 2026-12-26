@@ -2,18 +2,20 @@
 
 import { useState } from "react";
 import { useParams } from "next/navigation";
+import { WorkloadsCard } from "@/components/agent-sign-in";
 import { useAuth } from "@/components/auth";
 import { DecisionBadge, StateBadge } from "@/components/badges";
 import { ConfirmDialog } from "@/components/dialog";
 import { Button, Card, Chips, EmptyState, ErrorBanner, KeyValues, Loading, Mono, Notice, PageHeader, Table, Td, TextLink } from "@/components/ui";
 import { api, apiPath } from "@/lib/api";
 import { useApi } from "@/lib/use-api";
-import { fmtDateTime, fmtInt, fmtRelative } from "@/lib/format";
-import type { AgentDetail, AgentKey, AgentSessions, CarriedOver, Grant, ToolCall } from "@/lib/types";
+import { boundTo, fmtDateTime, fmtInt, fmtRelative } from "@/lib/format";
+import type { AgentDetail, AgentKey, AgentSessions, AgentWorkload, CarriedOver, Grant, ToolCall } from "@/lib/types";
 
 type Pending =
   | { kind: "suspend" | "reactivate" }
   | { kind: "revoke-key"; key: AgentKey }
+  | { kind: "revoke-workload"; workload: AgentWorkload }
   | { kind: "revoke-grant"; grant: Grant };
 
 /** Why a call in a session that looks clean can still be held: labels outlive their session. */
@@ -68,6 +70,10 @@ export default function AgentDetailPage() {
         await api.post(apiPath`/v1/admin/agents/${a.id}/keys/${pending.key.key_id}/revoke`, {});
         setNotice(`Key ${pending.key.key_id} revoked.`);
         break;
+      case "revoke-workload":
+        await api.post(apiPath`/v1/admin/agents/${a.id}/workloads/${pending.workload.workload_id}/revoke`, {});
+        setNotice(`Workload ${pending.workload.workload_id} can no longer sign in.`);
+        break;
       case "revoke-grant":
         await api.post(apiPath`/v1/admin/grants/${pending.grant.id}/revoke`, { reason });
         setNotice("Grant revoked.");
@@ -116,6 +122,7 @@ export default function AgentDetailPage() {
               ["Environment", a.environment],
               ["Roles", <Chips key="r" items={a.roles} empty="no roles" />],
               ["Requires end-user context", a.requires_user_context ? "Yes" : "No"],
+              ["An API key alone", a.static_keys_allowed ? "Is enough, unless the organization says otherwise" : "Is not enough for this agent"],
               ["Restricted mode", a.restricted_mode ? "On: every write or irreversible operation needs approval" : "Off"],
               ["Rate limit", a.rate_limit_per_minute ? `${fmtInt(a.rate_limit_per_minute)} calls per minute` : "Tenant default"],
               ["Daily LLM token budget", a.daily_token_budget ? fmtInt(a.daily_token_budget) : "Policy default"],
@@ -130,7 +137,7 @@ export default function AgentDetailPage() {
             {a.keys.length === 0 ? (
               <EmptyState>No keys.</EmptyState>
             ) : (
-              <Table label="API keys" headers={["Key", "Name", "Scopes", "State", "Last used", "Expires", ""]}>
+              <Table label="API keys" headers={["Key", "Name", "Scopes", "Certificate", "State", "Last used", "Expires", ""]}>
                 {a.keys.map((k) => (
                   <tr key={k.key_id}>
                     <Td>
@@ -140,6 +147,7 @@ export default function AgentDetailPage() {
                     <Td>
                       <Chips items={k.scopes} />
                     </Td>
+                    <Td className="break-all">{boundTo(k.certificate)}</Td>
                     <Td>
                       <StateBadge state={k.state} />
                     </Td>
@@ -157,6 +165,10 @@ export default function AgentDetailPage() {
               </Table>
             )}
           </Card>
+          <WorkloadsCard
+            workloads={a.workloads}
+            onRevoke={can("keys:revoke") ? (workload) => setPending({ kind: "revoke-workload", workload }) : undefined}
+          />
           <Card title="Time-limited grants">
             {a.grants.length === 0 ? (
               <EmptyState>No grants. Grants add tools for a limited time on top of the agent&apos;s roles.</EmptyState>
@@ -246,17 +258,25 @@ export default function AgentDetailPage() {
               ? `Reactivate ${a.slug}?`
               : pending?.kind === "revoke-key"
                 ? `Revoke key ${pending.key.key_id}?`
-                : "Revoke this grant?"
+                : pending?.kind === "revoke-workload"
+                  ? `Revoke workload ${pending.workload.workload_id}?`
+                  : "Revoke this grant?"
         }
         confirmLabel={pending?.kind === "reactivate" ? "Reactivate" : pending?.kind === "suspend" ? "Suspend" : "Revoke"}
         variant={pending?.kind === "reactivate" ? "primary" : "danger"}
-        reason={pending?.kind === "revoke-key" ? undefined : { label: "Reason", minLength: 3, required: true }}
+        reason={
+          pending?.kind === "revoke-key" || pending?.kind === "revoke-workload"
+            ? undefined
+            : { label: "Reason", minLength: 3, required: true }
+        }
         onConfirm={perform}
         onClose={() => setPending(null)}
       >
-        {pending?.kind === "suspend" && "The gateway denies every tool call and LLM request from this agent until it is reactivated. Pending approvals stay pending."}
+        {pending?.kind === "suspend" && "The gateway denies every tool call and LLM request from this agent until it is reactivated. Its pending approvals are cancelled."}
         {pending?.kind === "reactivate" && "Only reactivate once the cause of the suspension is understood."}
         {pending?.kind === "revoke-key" && "Requests signed with this key are rejected immediately. This cannot be undone."}
+        {pending?.kind === "revoke-workload" &&
+          "Its tokens are refused immediately, also those that have not expired. The workload can be registered again."}
         {pending?.kind === "revoke-grant" && "The extra tools stop working for this agent immediately."}
       </ConfirmDialog>
     </>

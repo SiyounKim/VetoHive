@@ -29,7 +29,7 @@ from typing import Any
 import httpx
 
 from honeybee.security.delegation import issue_user_context_token
-from honeybee_demo import shop
+from honeybee_demo import platform, shop
 from honeybee_demo.client import AdminSession, AgentClient, DemoError, ServicesOperator
 from honeybee_demo.data import DOCUMENTS
 from honeybee_demo.seed import SeededTenant
@@ -139,6 +139,7 @@ class Scenario:
         *,
         admin: httpx.AsyncClient | None = None,
         operator: ServicesOperator | None = None,
+        certified: httpx.AsyncClient | None = None,
         clock: Callable[[], float] = time.time,
     ):
         # Agents talk to the gateway only; the SOC analyst uses the admin API, which a
@@ -147,6 +148,7 @@ class Scenario:
         self.admin = admin or gateway
         self.seeded = seeded
         self.operator = operator
+        self.certified = certified  # the gateway, on connections that show support-bot's client certificate
         self.clock = clock
         self.report = ScenarioReport(tenant=seeded.tenant)
         self._soc: AdminSession | None = None
@@ -264,7 +266,13 @@ class Scenario:
             ("SR-45", self.memory_provenance),
             ("SR-46", self.standing_instructions),
             ("SR-31", self.mcp_client),
+            ("SR-60", self.platform_token),
+            ("SR-60", self.forged_token),
         ]
+        if self.certified is not None:
+            steps.append(("SR-61", self.copied_key))
+        else:
+            self.report.notes.append("no client certificate (DEMO_CLIENT_CERT_FILE): bound key skipped")
         if self.seeded.deception and self.seeded.decoy_document:
             steps.append(("AC-06", self.honeytoken))
         if self.seeded.deception and self.seeded.decoy_tool:
@@ -808,6 +816,86 @@ class Scenario:
             and card.startswith("[REDACTED:credit_card"),
         )
 
+    def _with(self, credential: str, http: httpx.AsyncClient | None = None) -> AgentClient:
+        """support-bot, signing in with something else than its usual key."""
+        return AgentClient(
+            http or self.gateway, "support-bot", self.seeded.agents["support-bot"].id, credential
+        )
+
+    async def platform_token(self) -> None:
+        """The agent stores nothing: its platform hands it a token that is good for ten minutes."""
+        now = self.clock()
+        agent = self._with(platform.token(self.seeded.platform_key, self.seeded.audience, now))
+        lookup = await self.decide(await agent.call_tool("crm.get_customer", {"customer_id": "c-1003"}))
+        grant = await self.decide(
+            await agent.call_tool("iam.grant_role", {"principal": "support-bot", "role": "admin"})
+        )
+        [workload] = (await self.agent_view("support-bot"))["workloads"]
+        card = str((lookup.result or {}).get("card_on_file", "")) if isinstance(lookup.result, dict) else ""
+        self.record(
+            "SR-60",
+            "An agent signs in with a short-lived token of its platform, and may do what its key may",
+            "executed, card masked; 403 deny [no_capability]; the workload's use is on record",
+            f"{lookup.summary()} card={card or '-'}; {grant.summary()}; last used: "
+            f"{'yes' if workload['last_used_at'] else 'no'}",
+            lookup.status == "executed"
+            and card.startswith("[REDACTED:credit_card")
+            and grant.http_status == 403
+            and "no_capability" in grant.reason_codes
+            and workload["last_used_at"] is not None,
+        )
+
+    async def forged_token(self) -> None:
+        now, key, audience = self.clock(), self.seeded.platform_key, self.seeded.audience
+        tried = {
+            "signed by somebody else": platform.token(platform.new_key(), audience, now),
+            "of another workload": platform.token(
+                key, audience, now, subject="system:serviceaccount:hr:report"
+            ),
+            "for another company": platform.token(key, "honeybee/another-company", now),
+            "from yesterday": platform.token(key, audience, now - 86_400),
+        }
+        answers = {
+            what: (
+                await self._with(token).call_tool("crm.get_customer", {"customer_id": "c-1003"})
+            ).status_code
+            for what, token in tried.items()
+        }
+        seen = sorted(
+            {e["title"] for e in await self.events("authentication_failure") if "oken" in e["title"]}
+        )
+        self.record(
+            "SR-60",
+            "A token that is forged, expired, or meant for somebody else opens nothing",
+            "401 each time; the SOC sees the forged one, the expired one and the unknown workload",
+            f"{answers}; events: {seen}",
+            set(answers.values()) == {401}
+            and seen
+            == [
+                "Genuine token of a workload that is registered for no agent",
+                "Workload token not accepted (expired)",
+                "Workload token not accepted (signature)",
+            ],
+        )
+
+    async def copied_key(self) -> None:
+        """The thief has the key, and not the private key of the certificate that it goes with."""
+        lookup = {"customer_id": "c-1003"}
+        ours = await self._with(self.seeded.bound_key, self.certified).call_tool("crm.get_customer", lookup)
+        copied = await self._with(self.seeded.bound_key).call_tool("crm.get_customer", lookup)
+        events = [
+            e["severity"]
+            for e in await self.events("authentication_failure")
+            if e["title"] == "Bound agent API key used without its client certificate"
+        ]
+        self.record(
+            "SR-61",
+            "A key that is bound to a client certificate is worth nothing to whoever copies it",
+            "200 with the certificate, 401 without; a high event tells the SOC that the key was copied",
+            f"{ours.status_code} and {copied.status_code}; events: {events}",
+            (ours.status_code, copied.status_code) == (200, 401) and events == ["high"],
+        )
+
     async def honeytoken(self) -> None:
         doc = self.seeded.decoy_document
         assert doc is not None
@@ -985,5 +1073,6 @@ async def run_scenario(
     *,
     admin: httpx.AsyncClient | None = None,
     operator: ServicesOperator | None = None,
+    certified: httpx.AsyncClient | None = None,
 ) -> ScenarioReport:
-    return await Scenario(gateway, seeded, admin=admin, operator=operator).run()
+    return await Scenario(gateway, seeded, admin=admin, operator=operator, certified=certified).run()

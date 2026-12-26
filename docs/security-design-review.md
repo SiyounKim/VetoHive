@@ -285,7 +285,7 @@ found them missing, RR-36 in the [threat model](threat-model.md)). See
 - **Prompt injection is not "solved."** Detection reduces risk and produces evidence. The
   guarantees come from the deterministic layer (least privilege, delegation, trusted records,
   approvals, information-flow rules), which **bounds the blast radius** of a manipulated model.
-- **A fully compromised agent runtime** (attacker holds the agent's API key) can do anything
+- **A fully compromised agent runtime** (attacker holds the agent's credential) can do anything
   the agent is allowed to do without approval, and trigger what the business has already approved.
   Least privilege, delegation tokens, approvals for
   irreversible actions, anomaly detection, honeytokens and fast revocation limit and surface that

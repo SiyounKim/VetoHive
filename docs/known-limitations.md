@@ -131,7 +131,7 @@ Honeybee bounds what an agent can do; it does not make a manipulated agent safe.
   - Without one, all sign-ins share one per-IP bucket.
   - Anyone who knows a tenant slug and an e-mail address can lock that account for 15 minutes (RR-22).
 - **Self-approval is recognised by name.** Honeybee compares the user in the agent's token with the approver's address and with the *subject in user tokens* on their account. Where your tokens name people by another id, enter it on the Users page; until then a person can approve what an agent asks for in their name.
-- **Agents authenticate with API keys**, not client certificates or workload identity (RR-30).
+- **An API key alone is enough for an agent until you say otherwise.** A copy of one works from anywhere. Tokens of the agent's platform and client certificates do better, and are set up through the API. They have not been tried with a real Kubernetes cluster, cloud or SPIRE (RR-30).
 
 ## Data protection and compliance
 

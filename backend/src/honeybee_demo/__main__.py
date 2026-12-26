@@ -23,6 +23,8 @@ TLS (all optional; certificates are always verified):
 * ``DEMO_TLS_CERT_FILE`` and ``DEMO_TLS_KEY_FILE``: ``services`` serves HTTPS with these PEM files.
 * ``DEMO_CA_FILE``: verify the gateway's and the services' certificates against these CA
   certificates (the Compose deployment's private CA) instead of the public roots.
+* ``DEMO_CLIENT_CERT_FILE`` and ``DEMO_CLIENT_KEY_FILE``: ``run`` shows this client certificate where
+  support-bot uses the key that is bound to it. Without them, that step is skipped.
 
 ``seed`` writes the agents' keys and the SOC analyst's password to a credentials file created
 with mode 0600 (default ``.demo/<tenant>.json``, which git ignores).
@@ -65,15 +67,21 @@ def _env(name: str, *, required: bool = True) -> str | None:
 TLS12_CIPHERS = "ECDHE+AESGCM:ECDHE+CHACHA20"
 
 
-def _verify() -> ssl.SSLContext | bool:
-    """Certificate verification: against DEMO_CA_FILE when set, else the public roots."""
+def _verify(certificate: tuple[str, str] | None = None) -> ssl.SSLContext | bool:
+    """Certificate verification: against DEMO_CA_FILE when set, else the public roots. ``certificate``: the
+    files of the client certificate to show."""
     ca_file = os.environ.get("DEMO_CA_FILE")
-    return ssl.create_default_context(cafile=ca_file) if ca_file else True
+    if ca_file is None and certificate is None:
+        return True
+    context = ssl.create_default_context(cafile=ca_file)
+    if certificate is not None:
+        context.load_cert_chain(*certificate)
+    return context
 
 
-def _client(base_url: str) -> httpx.AsyncClient:
+def _client(base_url: str, certificate: tuple[str, str] | None = None) -> httpx.AsyncClient:
     return httpx.AsyncClient(
-        base_url=base_url, timeout=30.0, follow_redirects=False, trust_env=False, verify=_verify()
+        base_url=base_url, timeout=30.0, follow_redirects=False, trust_env=False, verify=_verify(certificate)
     )
 
 
@@ -199,7 +207,11 @@ async def _run(args: argparse.Namespace, seeded: SeededTenant) -> bool:
         if args.services_admin_url and token:
             services = await stack.enter_async_context(_client(args.services_admin_url))
             operator = ServicesOperator(services, token)
-        report = await run_scenario(gateway, seeded, admin=admin, operator=operator)
+        certified = None
+        shown = os.environ.get("DEMO_CLIENT_CERT_FILE"), os.environ.get("DEMO_CLIENT_KEY_FILE")
+        if shown[0] and shown[1]:
+            certified = await stack.enter_async_context(_client(args.gateway, (shown[0], shown[1])))
+        report = await run_scenario(gateway, seeded, admin=admin, operator=operator, certified=certified)
     print(report.render())
     return report.passed
 

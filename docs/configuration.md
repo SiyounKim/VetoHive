@@ -89,7 +89,9 @@ production secrets; `deploy/gen-secrets.sh` writes them as files for Compose.
 | `HONEYBEE_DEFAULT_TENANT_RATE_PER_MINUTE` | `2400` | Requests per tenant per minute |
 | `HONEYBEE_MAX_PENDING_APPROVALS_PER_AGENT` | `20` | Pending approvals per agent before new ones are refused (T23) |
 | `HONEYBEE_MCP_ALLOWED_ORIGINS` | none | Browser origins allowed to call `/v1/mcp`. Requests with any other `Origin` are refused (T56) |
-| `HONEYBEE_OUTBOUND_CA_FILE` | none | PEM file of extra CA certificates trusted for connector and webhook HTTPS, alongside the public roots. Verification cannot be turned off |
+| `HONEYBEE_OUTBOUND_CA_FILE` | none | PEM file of extra CA certificates trusted for the HTTPS of connectors, webhooks and token issuers, alongside the public roots. Verification cannot be turned off |
+| `HONEYBEE_AGENT_TOKEN_AUDIENCE` | `honeybee` | What the workload tokens of agents have to be issued for: `<this>/<tenant slug>` ([ADR-0022](adr/0022-agents-prove-who-they-are.md)). Give each installation a name of its own, so that a token for one is of no use at another |
+| `HONEYBEE_ISSUER_PRIVATE_HOSTS` | none | Host names on private networks where token issuers may publish their keys, such as your cluster's API server. Give both API surfaces the same list: the admin API reads the keys when an issuer is added, the gateway when an agent signs in |
 
 ## Detection
 
@@ -144,6 +146,7 @@ Base URLs are operator configuration: tenants and agents cannot choose where cal
 |---|---|---|
 | `HONEYBEE_TLS_CERT_FILE` | none | PEM certificate chain. With the key file set too, the API serves HTTPS itself (TLS 1.3, or TLS 1.2 with ECDHE and AES-GCM or ChaCha20). Leave both unset behind a TLS-terminating proxy |
 | `HONEYBEE_TLS_KEY_FILE` | none | PEM private key. Must be set together with the certificate |
+| `HONEYBEE_TLS_CLIENT_CA_FILE` | none | PEM file of the CA certificates for clients. With it, the API asks every client for a certificate; one that shows none connects all the same, and uses what is bound to none ([deployment.md](deployment.md#agent-identity)). Needs the two files above, because a client shows its certificate to whoever ends TLS |
 
 ## Outside `Settings`
 

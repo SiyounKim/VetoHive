@@ -2,7 +2,8 @@
 
 ``make_pki`` issues certificates shaped like deploy/gen-secrets.sh's: a private CA with a
 subject key identifier, and an ECDSA P-256 server certificate with SANs, an authority key
-identifier and serverAuth, which Python's strict X.509 verification requires.
+identifier and serverAuth, which Python's strict X.509 verification requires. ``ClientCa`` issues those that
+clients show (RR-30).
 
 ``tls_front`` is what a client meets instead of PostgreSQL or Valkey: it has the certificate that a test
 gives it, passes everything on to the real server, and remembers what clients sent before they were sure.
@@ -17,7 +18,7 @@ import json
 import socket
 import ssl
 import struct
-from collections.abc import AsyncIterator, Awaitable, Callable, MutableMapping
+from collections.abc import AsyncIterator, Awaitable, Callable, MutableMapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -57,54 +58,131 @@ def _usage(*, cert_sign: bool) -> x509.KeyUsage:
     )  # fmt: skip
 
 
-def make_pki(directory: Path, *hosts: str, days: int = 1) -> Pki:
-    """A private CA and one server certificate for ``hosts`` (DNS names), as PEM files. The certificate is
-    valid for so many days, or has expired so many days ago."""
-    directory.mkdir(exist_ok=True)
+def _start(now: dt.datetime, days: int) -> dt.datetime:
+    return now - (dt.timedelta(minutes=5) if days > 0 else dt.timedelta(days=30))
+
+
+def _new_ca(name: str, days: int) -> tuple[ec.EllipticCurvePrivateKey, x509.Certificate]:
     now = dt.datetime.now(dt.UTC).replace(microsecond=0)
-    start = now - (dt.timedelta(minutes=5) if days > 0 else dt.timedelta(days=30))
-    ca_key = ec.generate_private_key(ec.SECP256R1())
-    ca = (
+    key = ec.generate_private_key(ec.SECP256R1())
+    certificate = (
         x509.CertificateBuilder()
-        .subject_name(_name(CA_NAME))
-        .issuer_name(_name(CA_NAME))
-        .public_key(ca_key.public_key())
+        .subject_name(_name(name))
+        .issuer_name(_name(name))
+        .public_key(key.public_key())
         .serial_number(x509.random_serial_number())
-        .not_valid_before(start)
+        .not_valid_before(_start(now, days))
         .not_valid_after(now + dt.timedelta(days=max(days, 1) + 1))
         .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
         .add_extension(_usage(cert_sign=True), critical=True)
-        .add_extension(x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key()), critical=False)
-        .sign(ca_key, hashes.SHA256())
+        .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
+        .sign(key, hashes.SHA256())
     )
+    return key, certificate
+
+
+def _issue(
+    ca_key: ec.EllipticCurvePrivateKey,
+    ca: x509.Certificate,
+    subject: str,
+    names: Sequence[x509.GeneralName],
+    days: int,
+    purpose: x509.ObjectIdentifier,
+    cert_file: Path,
+    key_file: Path,
+) -> x509.Certificate:
+    """A certificate that is valid for so many days, or has expired so many days ago, as PEM files."""
+    now = dt.datetime.now(dt.UTC).replace(microsecond=0)
     key = ec.generate_private_key(ec.SECP256R1())
-    not_after = now + dt.timedelta(days=days)
-    leaf = (
+    builder = (
         x509.CertificateBuilder()
-        .subject_name(_name(hosts[0]))
+        .subject_name(_name(subject))
         .issuer_name(ca.subject)
         .public_key(key.public_key())
         .serial_number(x509.random_serial_number())
-        .not_valid_before(start)
-        .not_valid_after(not_after)
+        .not_valid_before(_start(now, days))
+        .not_valid_after(now + dt.timedelta(days=days))
         .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
         .add_extension(_usage(cert_sign=False), critical=True)
-        .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
-        .add_extension(x509.SubjectAlternativeName([x509.DNSName(h) for h in hosts]), critical=False)
+        .add_extension(x509.ExtendedKeyUsage([purpose]), critical=False)
         .add_extension(
             x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()), critical=False
         )
-        .sign(ca_key, hashes.SHA256())
     )
-    pki = Pki(directory / "ca.crt", directory / "server.crt", directory / "server.key", not_after)
-    pki.ca_file.write_bytes(ca.public_bytes(serialization.Encoding.PEM))
-    pki.cert_file.write_bytes(leaf.public_bytes(serialization.Encoding.PEM))
-    pki.key_file.write_bytes(
+    if names:
+        builder = builder.add_extension(x509.SubjectAlternativeName(names), critical=False)
+    certificate = builder.sign(ca_key, hashes.SHA256())
+    cert_file.write_bytes(certificate.public_bytes(serialization.Encoding.PEM))
+    key_file.write_bytes(
         key.private_bytes(
             serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
         )
     )
-    return pki
+    return certificate
+
+
+def make_pki(directory: Path, *hosts: str, days: int = 1) -> Pki:
+    """A private CA and one server certificate for ``hosts`` (DNS names), as PEM files. The certificate is
+    valid for so many days, or has expired so many days ago."""
+    directory.mkdir(exist_ok=True)
+    ca_key, ca = _new_ca(CA_NAME, days)
+    cert_file, key_file = directory / "server.crt", directory / "server.key"
+    names = [x509.DNSName(h) for h in hosts]
+    leaf = _issue(ca_key, ca, hosts[0], names, days, ExtendedKeyUsageOID.SERVER_AUTH, cert_file, key_file)
+    ca_file = directory / "ca.crt"
+    ca_file.write_bytes(ca.public_bytes(serialization.Encoding.PEM))
+    return Pki(ca_file, cert_file, key_file, leaf.not_valid_after_utc)
+
+
+@dataclass(frozen=True)
+class ClientCertificateFiles:
+    cert_file: Path
+    key_file: Path
+    pem: str
+    fingerprint: str
+    not_after: dt.datetime
+
+
+class ClientCa:
+    """Whoever issues the certificates of agents: what HONEYBEE_TLS_CLIENT_CA_FILE names."""
+
+    def __init__(self, directory: Path, name: str = "test client CA") -> None:
+        directory.mkdir(exist_ok=True)
+        self._directory = directory
+        self._key, self._certificate = _new_ca(name, 30)
+        self.ca_file = directory / "clients-ca.crt"
+        self.ca_file.write_bytes(self._certificate.public_bytes(serialization.Encoding.PEM))
+
+    def issue(
+        self, name: str, *, uris: Sequence[str] = (), dns: Sequence[str] = (), days: int = 1,
+        purpose: x509.ObjectIdentifier = ExtendedKeyUsageOID.CLIENT_AUTH,
+    ) -> ClientCertificateFiles:  # fmt: skip
+        names: list[x509.GeneralName] = [x509.UniformResourceIdentifier(u) for u in uris]
+        names += [x509.DNSName(d) for d in dns]
+        cert_file, key_file = self._directory / f"{name}.crt", self._directory / f"{name}.key"
+        issued = _issue(self._key, self._certificate, name, names, days, purpose, cert_file, key_file)
+        return ClientCertificateFiles(
+            cert_file, key_file, cert_file.read_text(), issued.fingerprint(hashes.SHA256()).hex(),
+            issued.not_valid_after_utc,
+        )  # fmt: skip
+
+
+def with_client_certificate(app: Any, certificate: ClientCertificateFiles | None) -> Any:
+    """An app as clients meet it whose connections have this certificate, as the web server would say it."""
+
+    async def told(scope: Scope, receive: Receive, send: Send) -> None:
+        chain = [certificate.pem] if certificate else []
+        await app({**scope, "extensions": {"tls": {"client_cert_chain": chain}}}, receive, send)
+
+    return told
+
+
+def client_context(server_ca: Path, shown: ClientCertificateFiles | None = None) -> ssl.SSLContext:
+    """What a client connects with, and the certificate that it shows if it is asked for one."""
+    context = ssl.create_default_context(cafile=str(server_ca))
+    if shown is not None:
+        context.load_cert_chain(shown.cert_file, shown.key_file)
+    return context
 
 
 async def echo(scope: Scope, receive: Receive, send: Send) -> None:
@@ -129,13 +207,13 @@ async def echo(scope: Scope, receive: Receive, send: Send) -> None:
 
 
 @contextlib.asynccontextmanager
-async def https_server(pki: Pki) -> AsyncIterator[int]:
-    """The echo app over HTTPS on 127.0.0.1 (yields the port), with the API server's TLS settings."""
+async def https_server(pki: Pki, app: Any = echo, **options: Any) -> AsyncIterator[int]:
+    """An app (the echo) over HTTPS on 127.0.0.1 (yields the port), with the API server's TLS settings."""
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))
     config = uvicorn.Config(
-        echo, log_level="warning", lifespan="off",
-        ssl_certfile=pki.cert_file, ssl_keyfile=pki.key_file, ssl_ciphers=TLS12_CIPHERS,
+        app, log_level="warning", lifespan="off",
+        ssl_certfile=pki.cert_file, ssl_keyfile=pki.key_file, ssl_ciphers=TLS12_CIPHERS, **options,
     )  # fmt: skip
     server = uvicorn.Server(config)
     task = asyncio.create_task(server.serve(sockets=[sock]))

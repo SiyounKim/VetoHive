@@ -246,3 +246,15 @@ groups:
         annotations:
           summary: "More than one failed {{ $labels.kind }} authentication per second"
           description: Possible credential guessing, or a client still using a revoked key.
+
+      - alert: HoneybeeTokenIssuerUnavailable
+        expr: sum by (instance) (increase(honeybee_auth_failures_total{kind="agent_issuer_unavailable"}[5m])) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.instance }} cannot check the tokens of agents"
+          description: >-
+            The keys of an issuer could not be read for an hour, or since the process started, so agents
+            that sign in with its tokens are answered 503 and nothing of theirs is executed (T121). The
+            log of the process says why ("the keys of an issuer could not be read"). Agents with API
+            keys are not affected.

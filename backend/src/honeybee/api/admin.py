@@ -35,8 +35,9 @@ from honeybee.api.definitions import audit as _audit
 from honeybee.api.definitions import iso as _iso
 from honeybee.api.deps import get_services, require
 from honeybee.api.errors import ApiError
+from honeybee.api.identity import CertificateBinding, chosen_scopes, workload_view
 from honeybee.audit import last_prune_entry
-from honeybee.auth.agents import AGENT_SCOPES, DEFAULT_KEY_SCOPES, new_key_material
+from honeybee.auth.agents import new_key_material
 from honeybee.auth.credentials import CredentialError, revoke_sessions, weakened_event
 from honeybee.auth.mfa import clear_factor
 from honeybee.auth.passwords import hash_new_password, set_temporary_password
@@ -47,7 +48,9 @@ from honeybee.db.models import (
     Agent,
     AgentApiKey,
     AgentGrant,
+    AgentWorkload,
     ConnectorSecret,
+    IdentityIssuer,
     PolicyVersion,
     Tenant,
     TenantRetention,
@@ -113,6 +116,7 @@ async def get_tenant(request: Request, p: UserPrincipal = Depends(require("metri
         "kill_switch_changed_at": _iso(t.kill_switch_changed_at),
         "delegation_configured": bool(t.delegation_secret_enc),
         "mfa_required": t.mfa_required,
+        "static_keys_allowed": t.static_keys_allowed,
     }
 
 
@@ -508,6 +512,7 @@ def _agent_view(a: Agent) -> dict[str, Any]:
         "roles": list(a.roles or []),
         "restricted_mode": a.restricted_mode,
         "requires_user_context": a.requires_user_context,
+        "static_keys_allowed": a.static_keys_allowed,
         "rate_limit_per_minute": a.rate_limit_per_minute,
         "daily_token_budget": a.daily_token_budget,
         "labels": a.labels or {},
@@ -523,6 +528,7 @@ class AgentCreate(_In):
     roles: list[str] = Field(default_factory=list, max_length=20)
     restricted_mode: bool = False
     requires_user_context: bool = False
+    static_keys_allowed: bool = True  # False: it needs a workload token, or a key bound to a certificate
     rate_limit_per_minute: int | None = Field(default=None, ge=1, le=100_000)
     # LLM proxy tokens per UTC day; None = the policy's llm.agent_daily_token_budget.
     daily_token_budget: int | None = Field(default=None, ge=1, le=2_000_000_000)
@@ -536,6 +542,7 @@ class AgentUpdate(_In):
     roles: list[str] | None = Field(default=None, max_length=20)
     restricted_mode: bool | None = None
     requires_user_context: bool | None = None
+    static_keys_allowed: bool | None = None
     rate_limit_per_minute: int | None = Field(default=None, ge=1, le=100_000)
     daily_token_budget: int | None = Field(default=None, ge=1, le=2_000_000_000)
     labels: dict[str, str] | None = Field(default=None, max_length=20)
@@ -602,6 +609,7 @@ async def create_agent(
         roles=sorted(set(body.roles)),
         restricted_mode=body.restricted_mode,
         requires_user_context=body.requires_user_context,
+        static_keys_allowed=body.static_keys_allowed,
         rate_limit_per_minute=body.rate_limit_per_minute,
         daily_token_budget=body.daily_token_budget,
         labels=body.labels,
@@ -638,6 +646,14 @@ async def get_agent(
             .scalars()
             .all()
         )
+        workloads = (
+            await tx.execute(
+                select(AgentWorkload, IdentityIssuer)
+                .join(IdentityIssuer, IdentityIssuer.id == AgentWorkload.issuer_id)
+                .where(AgentWorkload.agent_id == agent_id)
+                .order_by(AgentWorkload.created_at)
+            )
+        ).all()
         grants = (
             (
                 await tx.execute(
@@ -651,6 +667,7 @@ async def get_agent(
         )
     return _agent_view(agent) | {
         "keys": [_key_view(k, now) for k in keys],
+        "workloads": [workload_view(w, issuer) for w, issuer in workloads],
         "grants": [_grant_view(g, now) for g in grants],
     }
 
@@ -729,6 +746,7 @@ def _key_view(k: AgentApiKey, now: datetime) -> dict[str, Any]:
         "key_id": k.key_id,
         "name": k.name,
         "scopes": list(k.scopes or []),
+        "certificate": k.certificate,
         "state": state,
         "created_at": _iso(k.created_at),
         "expires_at": _iso(k.expires_at),
@@ -737,7 +755,7 @@ def _key_view(k: AgentApiKey, now: datetime) -> dict[str, Any]:
     }
 
 
-class KeyCreate(_In):
+class KeyCreate(CertificateBinding):
     name: str = Field(default="", max_length=200)
     expires_in_days: int | None = Field(default=90, ge=1, le=730)
     scopes: list[str] | None = None
@@ -748,15 +766,19 @@ async def create_key(
     agent_id: uuid.UUID, body: KeyCreate, request: Request, p: UserPrincipal = Depends(require("keys:write"))
 ) -> dict[str, Any]:
     services = get_services(request)
-    scopes = sorted(set(DEFAULT_KEY_SCOPES if body.scopes is None else body.scopes))
-    if not scopes:
-        raise ApiError(422, "scopes_required", "A key needs at least one scope")
-    if not set(scopes) <= AGENT_SCOPES:
-        raise ApiError(422, "unknown_scope", f"Scopes must be a subset of {sorted(AGENT_SCOPES)}")
+    scopes = chosen_scopes(body.scopes)
     now = services.clock.now()
     full, key_id, secret_hash = new_key_material(services.api_key_pepper)
     async with services.db.tenant_tx(p.tenant_id) as tx:
-        await _agent_or_404(tx, agent_id)
+        agent = await _agent_or_404(tx, agent_id)
+        tenant = await tx.get(Tenant, p.tenant_id)
+        assert tenant is not None
+        if body.certificate is None and not (tenant.static_keys_allowed and agent.static_keys_allowed):
+            raise ApiError(
+                409,
+                "static_keys_not_allowed",
+                "A key alone is not enough for this agent: bind it to a certificate, or register a workload",
+            )
         key = AgentApiKey(
             id=uuid.uuid4(),
             tenant_id=p.tenant_id,
@@ -765,14 +787,16 @@ async def create_key(
             secret_hash=secret_hash,
             name=body.name,
             scopes=scopes,
+            certificate=body.certificate,
             created_at=now,
             created_by=p.actor_id,
             expires_at=now + timedelta(days=body.expires_in_days) if body.expires_in_days else None,
         )
         tx.add(key)
         await tx.flush()
+        details = {"key_id": key_id, "scopes": scopes, "certificate": body.certificate}
         await _audit(services, tx, p, "agent_key.create", target_type="agent", target_id=str(agent_id),
-                     details={"key_id": key_id, "scopes": scopes})  # fmt: skip
+                     details=details)  # fmt: skip
     return _key_view(key, now) | {
         "api_key": full,
         "notice": "Store this key now; it will not be shown again.",

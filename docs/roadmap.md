@@ -45,8 +45,8 @@ What matters most now, in this order:
    customer records, and tried on past cases before anything is activated
    ([integrations.md](integrations.md)). The adapters were written from published descriptions. Their test
    modes come next: that needs accounts there, and somebody's go-ahead (RR-41).
-4. **What a pilot with real data needs first:** an identity for each agent that is more than a key (RR-30),
-   single sign-on (RR-7), and backups that have been restored in a test (RR-33).
+4. **What a pilot with real data needs first:** single sign-on (RR-7), and backups that have been restored in a
+   test (RR-33).
 5. **Python from upstream in the API image** (RR-29), instead of Debian's 3.13.5, so its security fixes arrive
    when Python releases them.
 
@@ -54,7 +54,7 @@ What matters most now, in this order:
 
 | Priority | Item | Addresses |
 |---|---|---|
-| Then | Mutual TLS or workload identity for agents, in place of API keys alone | RR-30 |
+| Next | Try agent sign-in with a real Kubernetes cluster and with SPIRE | RR-30, [deployment.md](deployment.md#agent-identity) |
 | Next | Try the adapters in the providers' test modes, and settle what their descriptions leave open | RR-41, [integrations.md](integrations.md#what-was-verified) |
 | Then | Adapters for further payment, support and CRM systems, and ready-made workflows for other operations (cancelling an order, changing payout details, mail to a customer) | RR-1, [evaluation.md](evaluation.md#69-the-default-policy-on-tasks-that-other-people-wrote) |
 | Then | Shadow mode: decide with a second policy beside the active one, for what a replay of records cannot show | [ADR-0019](adr/0019-evidence-from-several-systems.md) |

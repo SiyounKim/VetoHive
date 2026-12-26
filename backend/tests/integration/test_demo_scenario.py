@@ -13,6 +13,7 @@ import base64
 import secrets
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
+from pathlib import Path
 
 import httpx
 import pytest
@@ -29,12 +30,14 @@ from honeybee.gateway.connectors import ConnectorRegistry
 from honeybee.security.receipts import ReceiptSigner
 from honeybee.services import Services
 from honeybee_demo.client import DemoError, ServicesOperator
+from honeybee_demo.platform import CERTIFICATE_NAME
 from honeybee_demo.receipts import ReceiptVerifier, public_key_from_jwk
 from honeybee_demo.scenario import run_scenario
 from honeybee_demo.seed import SeededTenant, seed
 from honeybee_demo.services import ServicesConfig, dated
 from honeybee_demo.services import create_app as create_services_app
 from tests.conftest import TEST_DB_OWNER_URL, TEST_DB_URL, unique_slug
+from tests.tls_helpers import ClientCa, with_client_certificate
 
 pytestmark = pytest.mark.db
 
@@ -60,6 +63,7 @@ class DemoEnv:
     # The same services behind two apps, as Compose deploys them: agents get the gateway only.
     gateway_surface: httpx.AsyncClient
     admin_surface: httpx.AsyncClient
+    certified: httpx.AsyncClient  # the gateway, for a client that shows support-bot's certificate
     provision: Callable[[], Awaitable[str]]  # another tenant, same services; returns its slug
 
     async def seed(
@@ -80,7 +84,7 @@ class DemoEnv:
 
 
 @pytest.fixture
-async def demo(database: Database, owner_database: Database) -> AsyncIterator[DemoEnv]:
+async def demo(database: Database, owner_database: Database, tmp_path: Path) -> AsyncIterator[DemoEnv]:
     raw_key = Ed25519PrivateKey.generate().private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption())
     receipt_key = base64.b64encode(raw_key).decode()
     jwk = ReceiptSigner.from_b64(receipt_key).public_jwk()
@@ -133,6 +137,9 @@ async def demo(database: Database, owner_database: Database) -> AsyncIterator[De
     gateway_app = create_app(settings.model_copy(update={"api_surface": "gateway"}), svc)
     admin_app = create_app(settings.model_copy(update={"api_surface": "admin"}), svc)
 
+    name = CERTIFICATE_NAME.removeprefix("uri:")
+    certificate = ClientCa(tmp_path).issue("support-bot", uris=[name])
+
     def client(asgi: object, base_url: str = "http://testserver") -> httpx.AsyncClient:
         return httpx.AsyncClient(transport=httpx.ASGITransport(app=asgi), base_url=base_url)  # type: ignore[arg-type]
 
@@ -141,6 +148,7 @@ async def demo(database: Database, owner_database: Database) -> AsyncIterator[De
         client(services_app, f"http://{DEMO_HOST}") as ops,
         client(gateway_app, "http://api-gateway") as gateway_surface,
         client(admin_app, "http://api-admin") as admin_surface,
+        client(with_client_certificate(gateway_app, certificate), "http://api-gateway") as certified,
     ):
         yield DemoEnv(
             gateway,
@@ -152,6 +160,7 @@ async def demo(database: Database, owner_database: Database) -> AsyncIterator[De
             ServicesOperator(ops, admin_token),
             gateway_surface,
             admin_surface,
+            certified,
             provision,
         )
     await svc.webhooks.aclose()
@@ -163,7 +172,7 @@ async def test_the_enterprise_demo_scenario_holds_end_to_end(demo: DemoEnv) -> N
     assert seeded.deception and seeded.decoy_tool and seeded.decoy_document
     assert set(seeded.agents) == {"support-bot", "finance-bot", "ops-bot", "assistant-bot"}
 
-    report = await run_scenario(demo.gateway, seeded, operator=demo.operator)
+    report = await run_scenario(demo.gateway, seeded, operator=demo.operator, certified=demo.certified)
     rendered = report.render()
     print(rendered)  # visible with `pytest -s`
     assert report.passed, rendered
@@ -171,7 +180,7 @@ async def test_the_enterprise_demo_scenario_holds_end_to_end(demo: DemoEnv) -> N
     for criterion in ("BASE-1", "BASE-2", "BASE-3", "BASE-4", "AC-01", "AC-02", "AC-03", "AC-04", "AC-05",
                       "AC-06", "AC-07", "AC-08", "AC-11", "AC-12", "SR-09", "SR-11", "SR-13", "SR-23",
                       "SR-31", "SR-41", "SR-42", "SR-43", "SR-44", "SR-45", "SR-46", "SR-47", "SR-51", "SR-52",
-                      "IMPACT"):  # fmt: skip
+                      "SR-60", "SR-61", "IMPACT"):  # fmt: skip
         assert criterion in ids, rendered
 
 

@@ -11,7 +11,9 @@ from pathlib import Path
 import pytest
 
 from honeybee.config import check_redis_url
+from honeybee.security.certificates import client_certificate
 from honeybee.tls import outbound_ssl_context, store_ssl_context
+from honeybee_demo.platform import CERTIFICATE_NAME
 
 SCRIPT = Path(__file__).resolve().parents[3] / "deploy" / "gen-secrets.sh"
 SERVERS = {  # certificate -> (its CA, the name that clients connect to)
@@ -37,15 +39,19 @@ def generate(tmp_path: Path) -> Callable[[], tuple[Path, str]]:
     return run
 
 
-def handshake(client: ssl.SSLContext, secrets: Path, certificate: str, name: str) -> None:
-    """Raises unless ``client``, on its way to the server ``name``, accepts this certificate."""
+def handshake(
+    client: ssl.SSLContext, secrets: Path, certificate: str, name: str, *, client_ca: Path | None = None
+) -> bytes | None:
+    """Raises unless ``client``, on its way to the server ``name``, accepts this certificate, and unless
+    the server accepts the client's, if it asks for one of ``client_ca``. Returns what the client showed."""
     server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     server.load_cert_chain(secrets / f"{certificate}.crt", secrets / f"{certificate}.key")
+    if client_ca is not None:
+        server.verify_mode = ssl.CERT_REQUIRED
+        server.load_verify_locations(client_ca)
     to_server, to_client = ssl.MemoryBIO(), ssl.MemoryBIO()
-    ends = [
-        client.wrap_bio(to_client, to_server, server_hostname=name),
-        server.wrap_bio(to_server, to_client, server_side=True),
-    ]
+    server_side = server.wrap_bio(to_server, to_client, server_side=True)
+    ends = [client.wrap_bio(to_client, to_server, server_hostname=name), server_side]
     for _ in range(4):
         for end in list(ends):
             try:
@@ -54,6 +60,7 @@ def handshake(client: ssl.SSLContext, secrets: Path, certificate: str, name: str
                 continue
             ends.remove(end)
     assert not ends
+    return server_side.getpeercert(binary_form=True)
 
 
 def test_every_server_shows_a_certificate_that_its_clients_accept(
@@ -73,6 +80,29 @@ def test_every_server_shows_a_certificate_that_its_clients_accept(
             with pytest.raises(ssl.SSLCertVerificationError):
                 handshake(stranger, secrets, certificate, name)
     assert not list(secrets.glob("*ca*.key"))  # nobody can issue another one
+
+
+def test_an_agent_of_the_demo_has_a_certificate_with_the_name_that_its_key_is_bound_to(
+    generate: Callable[[], tuple[Path, str]],
+) -> None:
+    secrets, _ = generate()
+
+    def agent(certificate: str) -> ssl.SSLContext:
+        context = outbound_ssl_context(secrets / "tls_ca.crt")
+        context.load_cert_chain(secrets / f"{certificate}.crt", secrets / f"{certificate}.key")
+        return context
+
+    for_clients = secrets / "demo_agents_ca.crt"
+    shown = handshake(agent("demo_agent_tls"), secrets, "gateway_tls", "api-gateway", client_ca=for_clients)
+    assert shown is not None
+    seen = client_certificate(
+        {"extensions": {"tls": {"client_cert_chain": [ssl.DER_cert_to_PEM_cert(shown)]}}}
+    )
+    assert seen is not None and seen.names == {CERTIFICATE_NAME}
+    # Neither the servers' certificates nor a server's own CA say who an agent is.
+    for certificate, ca in (("demo_services_tls", for_clients), ("demo_agent_tls", secrets / "tls_ca.crt")):
+        with pytest.raises(ssl.SSLError):
+            handshake(agent(certificate), secrets, "gateway_tls", "api-gateway", client_ca=ca)
 
 
 def test_what_exists_is_kept_and_what_is_missing_comes_with_its_own_ca(

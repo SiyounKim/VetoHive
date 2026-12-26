@@ -111,15 +111,15 @@ Shared pieces:
 
 | Package | What it holds |
 |---|---|
-| `honeybee/auth/` | Agent API keys, dashboard users and sessions, their passwords (`passwords.py`, [ADR-0012](adr/0012-temporary-passwords.md)) and the TOTP second factor (`mfa.py`, [ADR-0010](adr/0010-totp-second-factor.md)), role-based access control |
+| `honeybee/auth/` | Agents and how they sign in (`agents.py`: API keys, workload tokens, certificates, [ADR-0022](adr/0022-agents-prove-who-they-are.md)), dashboard users and sessions, their passwords (`passwords.py`, [ADR-0012](adr/0012-temporary-passwords.md)) and the TOTP second factor (`mfa.py`, [ADR-0010](adr/0010-totp-second-factor.md)), role-based access control |
 | `honeybee/records/` | Records of payments, tickets and customers in one form, whoever keeps them, and an adapter per provider (`stripe.py`, `intercom.py`, `generic.py`). `gateway/lookups.py` asks the systems at the same time ([ADR-0019](adr/0019-evidence-from-several-systems.md)) |
 | `honeybee/integrations/` | The ready-made workflow for customer refunds: what to ask a company, the tool and the policy that come out, and what is wrong or risky with the choices ([integrations.md](integrations.md)). Nothing in it runs when a call is decided |
 | `honeybee/replay.py`, `honeybee/policy/snapshot.py` | Past calls and cases against another policy, as functions of data that is already here; and what the record of a decision keeps for that |
-| `honeybee/security/` | AES-256-GCM encryption, keyed hashes, user-context (delegation) tokens, decision receipts (`receipts.py`, [ADR-0013](adr/0013-receipts-state-the-whole-decision.md)), password strength and hashing, TOTP codes (RFC 6238) |
+| `honeybee/security/` | AES-256-GCM encryption, keyed hashes, user-context (delegation) tokens, decision receipts (`receipts.py`, [ADR-0013](adr/0013-receipts-state-the-whole-decision.md)), password strength and hashing, TOTP codes (RFC 6238), tokens that others sign and the keys that they publish (`issuers.py`), client certificates (`certificates.py`) |
 | `honeybee/db/` | Models and tenant-scoped transactions under row-level security |
 | `honeybee/audit.py` | The per-tenant HMAC chain |
 | `honeybee/ratelimit.py` | Rate limits in Valkey, with an in-process fallback |
-| `honeybee/egress.py` | Outbound HTTP pinned to a checked address, for connectors and webhooks |
+| `honeybee/egress.py` | Outbound HTTP pinned to a checked address, for connectors, webhooks and token issuers |
 | `honeybee/telemetry.py`, `metrics.py`, `logs.py` | Traces, Prometheus metrics and logs, all without content |
 | `honeybee/cli.py` | `serve`, `migrate`, `create-tenant`, `verify-audit`, `prune`, `reset-password`, `reset-mfa`, `gen-secrets` |
 | `honeybee/retention.py` | Retention windows and the pruning run |
@@ -495,7 +495,7 @@ arguments or outputs. The details are in [observability.md](observability.md):
 
 - `/metrics` needs a token;
 - incoming trace context is ignored unless trusted;
-- 20 alert rules have `promtool` tests, both firing and silent.
+- 21 alert rules have `promtool` tests, both firing and silent.
 
 ## Technology
 
@@ -537,3 +537,4 @@ Licences of the runtime dependencies and images are listed in
 | [ADR-0019](adr/0019-evidence-from-several-systems.md) | An operation rests on evidence from several systems | Accepted |
 | [ADR-0020](adr/0020-copies-share-the-memory-of-used-receipts.md) | Copies of a protected service share one memory of used receipts | Accepted |
 | [ADR-0021](adr/0021-stores-are-verified-or-not-used.md) | PostgreSQL and Valkey show who they are, or are not used | Accepted |
+| [ADR-0022](adr/0022-agents-prove-who-they-are.md) | An agent can prove who it is without a stored secret | Accepted |

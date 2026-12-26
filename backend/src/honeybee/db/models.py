@@ -110,6 +110,8 @@ class Tenant(Base):
     delegation_secret_enc: Mapped[str | None] = mapped_column(Text)
     # Every dashboard session must pass a second factor (TOTP) before using the admin API.
     mfa_required: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    # Whether an agent may sign in with an API key and nothing else (ADR-0022).
+    static_keys_allowed: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
     created_at: Mapped[datetime] = _created()
     updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=_utcnow)
 
@@ -192,6 +194,8 @@ class Agent(Base):
     # Restricted mode: every side-effecting call needs approval (graduated response).
     restricted_mode: Mapped[bool] = mapped_column(Boolean, default=False)
     requires_user_context: Mapped[bool] = mapped_column(Boolean, default=False)
+    # False: a stolen API key is of no use for this agent (ADR-0022). The tenant's switch counts as well.
+    static_keys_allowed: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
     labels: Mapped[dict[str, Any]] = mapped_column(default=dict)
     rate_limit_per_minute: Mapped[int | None] = mapped_column(Integer)
     daily_token_budget: Mapped[int | None] = mapped_column(Integer)
@@ -212,6 +216,63 @@ class AgentApiKey(Base):
     created_at: Mapped[datetime] = _created()
     created_by: Mapped[str | None] = mapped_column(String(128))
     expires_at: Mapped[datetime | None]
+    revoked_at: Mapped[datetime | None]
+    revoked_by: Mapped[str | None] = mapped_column(String(128))
+    last_used_at: Mapped[datetime | None]
+    # The client certificate that has to come with the key (honeybee.security.certificates).
+    certificate: Mapped[str | None] = mapped_column(String(512))
+
+
+class IdentityIssuer(Base):
+    """Somebody whose signed tokens a tenant accepts from its agents: a Kubernetes cluster, a cloud, a SPIFFE
+    trust domain (ADR-0022). Whoever controls it can be every agent that is registered with it."""
+
+    __tablename__ = "identity_issuers"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "issuer", name="uq_identity_issuers_tenant_issuer"),
+        CheckConstraint("(jwks_url IS NULL) <> (jwks IS NULL)", name="one_source_of_keys"),
+        CheckConstraint("max_lifetime_minutes BETWEEN 1 AND 1440", name="lifetime"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    tenant_id: Mapped[uuid.UUID] = _tenant_fk()
+    name: Mapped[str] = mapped_column(String(200))
+    issuer: Mapped[str] = mapped_column(String(512))  # exactly the token's "iss"
+    # Where its public keys are, or the keys themselves for an issuer that we cannot reach.
+    jwks_url: Mapped[str | None] = mapped_column(String(2048))
+    jwks: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
+    max_lifetime_minutes: Mapped[int] = mapped_column(Integer)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = _created()
+    created_by: Mapped[str] = mapped_column(String(128))
+
+
+class AgentWorkload(Base):
+    """A workload that signs in as an agent with the tokens of its issuer, and stores no secret."""
+
+    __tablename__ = "agent_workloads"
+    __table_args__ = (
+        Index(  # a workload is one agent at a time
+            "uq_agent_workloads_issuer_subject",
+            "issuer_id",
+            "subject",
+            unique=True,
+            postgresql_where=text("revoked_at IS NULL"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    tenant_id: Mapped[uuid.UUID] = _tenant_fk()
+    agent_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"), index=True)
+    issuer_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("identity_issuers.id", ondelete="CASCADE"))
+    # Where records name the credential that a call came with, next to the key ids of API keys.
+    workload_id: Mapped[str] = mapped_column(String(32), unique=True)
+    subject: Mapped[str] = mapped_column(String(512))  # exactly the token's "sub"
+    name: Mapped[str] = mapped_column(String(200), default="")
+    scopes: Mapped[list[str]] = mapped_column(default=list)
+    certificate: Mapped[str | None] = mapped_column(String(512))
+    created_at: Mapped[datetime] = _created()
+    created_by: Mapped[str] = mapped_column(String(128))
     revoked_at: Mapped[datetime | None]
     revoked_by: Mapped[str | None] = mapped_column(String(128))
     last_used_at: Mapped[datetime | None]

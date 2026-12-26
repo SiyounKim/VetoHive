@@ -5,7 +5,8 @@ analyst and a second approver, registers the demo services as tools (the gateway
 connector secret, agents never see it), publishes and activates a policy, creates four agents
 with API keys, sets up the refunds of the web shop on the records of its payment provider and support
 desk, issues the delegation secret and, when the deception module is on, plants a decoy document and a
-decoy tool.
+decoy tool. ``support-bot`` can also sign in with a token of the platform that it runs on, and has a second
+key that is bound to its client certificate.
 
 The tenant itself is provisioned with ``honeybee create-tenant``. Seeding is a one-time step:
 a tenant that already has the demo agents is refused, so a second run cannot silently mix two
@@ -20,7 +21,7 @@ from typing import Any
 
 import httpx
 
-from honeybee_demo import shop
+from honeybee_demo import platform, shop
 from honeybee_demo.client import AdminSession, DemoError, ServicesOperator
 
 # The *name* of the connector secret holding the services' credential (the value never leaves Honeybee).
@@ -64,6 +65,11 @@ class SeededTenant:
     decoy_tool: str | None = None
     decoy_document: str | None = None
     notes: list[str] = field(default_factory=list)
+    # support-bot's other ways to sign in (honeybee_demo.platform): the platform's private key, what its
+    # tokens have to be meant for, and the key that is bound to a client certificate.
+    platform_key: str = ""
+    audience: str = ""
+    bound_key: str = ""
 
     def to_json(self) -> dict[str, Any]:
         return asdict(self)
@@ -511,6 +517,35 @@ async def _agent(
     return AgentCredentials(id=agent["id"], slug=slug, key=key["api_key"])
 
 
+async def _other_sign_ins(admin: AdminSession, seeded: SeededTenant) -> None:
+    """support-bot signs in without a stored secret, and with a key that is worth nothing alone."""
+    path = f"/v1/admin/agents/{seeded.agents['support-bot'].id}"
+    seeded.platform_key = platform.new_key()
+    issuer = await admin.ok(
+        "POST",
+        "/v1/admin/identity-issuers",
+        {
+            "name": "Acme's cluster",
+            "issuer": platform.ISSUER,
+            "jwks": platform.public_keys(seeded.platform_key),
+        },
+    )
+    await admin.ok(
+        "POST",
+        f"{path}/workloads",
+        {"issuer_id": issuer["id"], "subject": platform.SUBJECT, "name": "support-bot's pods",
+         "scopes": AGENT_SCOPES},
+    )  # fmt: skip
+    seeded.audience = (await admin.ok("GET", "/v1/admin/identity-issuers"))["audience"]
+    key = await admin.ok(
+        "POST",
+        f"{path}/keys",
+        {"name": "bound to its certificate", "expires_in_days": 7, "scopes": AGENT_SCOPES,
+         "certificate": platform.CERTIFICATE_NAME},
+    )  # fmt: skip
+    seeded.bound_key = key["api_key"]
+
+
 async def seed(
     api: httpx.AsyncClient,
     services: httpx.AsyncClient | None,
@@ -591,6 +626,7 @@ async def seed(
         deception=False,
         notes=notes,
     )
+    await _other_sign_ins(admin, seeded)
     if deception:
         await _seed_deception(admin, services, services_admin_token, seeded)
     await admin.logout()

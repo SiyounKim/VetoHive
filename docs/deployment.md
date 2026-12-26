@@ -247,6 +247,83 @@ shows what the `agents` network and these settings allow ([Network
 segmentation](#network-segmentation)); for your own agent, check that
 `docker inspect --format '{{.HostConfig.CapDrop}}' <container>` lists `ALL`.
 
+### Agent identity
+
+An agent signs in with an API key unless you do more. Two things make a copied key worth less, and you can
+use either or both ([ADR-0022](adr/0022-agents-prove-who-they-are.md), RR-30).
+
+**Tokens of the platform that the agent runs on.** Whoever signs them is an *issuer*, and each agent is a
+*subject*. An administrator adds the issuer once, then registers a subject for each agent
+([api.md](api.md#agents-that-prove-who-they-are)):
+
+```bash
+curl --cacert deploy/secrets/tls_ca.crt … -X POST …/v1/admin/identity-issuers \
+  -d '{"name": "Production cluster", "issuer": "https://oidc.cluster-1.example"}'
+curl … -X POST …/v1/admin/agents/<agent id>/workloads \
+  -d '{"issuer_id": "<issuer id>", "subject": "system:serviceaccount:support:refund-bot"}'
+```
+
+The tokens have to be issued for the audience that `GET /v1/admin/identity-issuers` names, `honeybee/` and the
+tenant's slug. In **Kubernetes**, the pod asks for one in its manifest:
+
+```yaml
+spec:
+  serviceAccountName: refund-bot
+  containers:
+    - name: agent
+      volumeMounts: [{ name: honeybee, mountPath: /var/run/honeybee, readOnly: true }]
+  volumes:
+    - name: honeybee
+      projected:
+        sources:
+          - serviceAccountToken: { path: token, audience: honeybee/acme, expirationSeconds: 3600 }
+```
+
+- The agent sends the content of that file as its bearer token. The kubelet replaces the file before the
+  token expires, so read it again for each call, or at least every few minutes.
+- `iss` is what the API server was given as `--service-account-issuer`, and `sub` is
+  `system:serviceaccount:<namespace>:<name>`. Use a service account for each agent: whoever may start pods in
+  a namespace can start one as any service account there.
+- The cluster publishes its keys, by default to its own service accounts only. Some providers of clusters
+  serve them at a public address. If the gateway cannot read them, give the keys
+  (`kubectl get --raw /openid/v1/jwks`) in `jwks`, and replace them when the cluster changes its signing key.
+- An API server inside your network: add its host name to `HONEYBEE_ISSUER_PRIVATE_HOSTS`, and its CA to
+  `HONEYBEE_OUTBOUND_CA_FILE`.
+
+With **SPIRE**, an agent fetches a JWT-SVID for the same audience, and its SPIFFE ID is the subject. SPIRE
+names an issuer in its tokens only if its server has a `jwt_issuer`. Set one: a token without an issuer is not
+accepted.
+
+This describes what the documents of Kubernetes
+([service accounts](https://kubernetes.io/docs/tasks/configure-pod-container/configure-service-account/)) and SPIRE
+([server](https://github.com/spiffe/spire/blob/main/doc/spire_server.md)) say, as of 2026-12-26. Neither has been
+tried with Honeybee yet. The tests sign their own tokens.
+
+**Client certificates.** Give the gateway the CA that issues your agents' certificates in
+`HONEYBEE_TLS_CLIENT_CA_FILE`, and bind each key or workload to its certificate: by a name in it, which stays the
+same when the certificate is renewed, or by fingerprint. In Compose, that is an override like this one:
+
+```yaml
+services:
+  api-gateway:
+    environment: { HONEYBEE_TLS_CLIENT_CA_FILE: /run/secrets/agents_ca.crt }
+    secrets: [agents_ca.crt]
+secrets:
+  agents_ca.crt: { file: /path/to/your/agents-ca.crt }
+```
+
+- **Any certificate of that CA counts for any tenant**, by the names that the CA has put into it. Use a CA that
+  issues names to their owners only, and none that companies share who do not trust each other; or bind to
+  fingerprints.
+- **The gateway has to end TLS itself.** Behind a proxy that does, it never sees the certificate, and what is
+  bound to one is refused. Let the proxy pass the TLS connection through.
+- Adding a CA, or taking one away, needs a restart of the gateway.
+- The demo binds one key of its support bot to a certificate. Its CA (`demo_agents_ca.crt`) signed that one
+  certificate, and its key is gone. For your own agents, use your own.
+
+When every agent has a workload or a bound key, say that a key alone is no longer enough, for the tenant
+(Tenant page) or agent by agent. The Agents pages show when each key was used last.
+
 ### Protected resources
 
 Protected resources join the `resources` network. The gateway refuses to call private
@@ -356,13 +433,16 @@ internal networks (RR-35).
   certificates, valid for 397 days and also good for `localhost` and `127.0.0.1`. Agents, resources and
   Prometheus trust `tls_ca.crt`. Only Honeybee's own processes trust `data_ca.crt`, which vouches for the
   database and Valkey. Each CA's name constraints limit it to its servers' names, so even a leaked CA
-  could not vouch for anyone else's, and its key is deleted once the certificates are issued.
+  could not vouch for anyone else's, and its key is deleted once the certificates are issued. A third CA,
+  `demo_agents_ca.crt`, vouches for the client certificate of one agent of the demo, and for no server.
 
 | File | Used by | Holds |
 |---|---|---|
 | `tls_ca.crt` | everything that connects to the gateway or the demo services | The deployment's CA certificate (public) |
 | `gateway_tls.crt`, `gateway_tls.key` | `api-gateway` | Its certificate and key |
 | `demo_services_tls.crt`, `demo_services_tls.key` | `demo-services` | Its certificate and key |
+| `demo_agents_ca.crt` | `api-gateway`, in the demo only | The CA certificate for the clients of the demo (public) |
+| `demo_agent_tls.crt`, `demo_agent_tls.key` | `demo-run` | The client certificate of the demo's support bot, and its key |
 | `data_ca.crt` | both APIs, `migrate`, `ops`, `valkey` (its health check) | The CA certificate for the two stores (public) |
 | `postgres_tls.crt`, `postgres_tls.key` | `postgres` | Its certificate and key |
 | `valkey_tls.crt`, `valkey_tls.key` | `valkey` | Its certificate and key |
@@ -632,6 +712,8 @@ Changes of the milestone "pilot hardening" (C3):
   changes `redis_url` to `rediss://`. The CA that your agents know stays as it is. Then recreate the
   containers, all at once. Elsewhere, give the processes the CA file of your database and of Valkey, and
   remove `ssl` options from the URLs. Until then nothing is allowed, because the database is not used.
+- **Agents can sign in without a stored secret**, or with a key that is bound to a client certificate
+  ([Agent identity](#agent-identity)). Migration `0016` changes nothing for agents and keys that exist.
 
 ## Image updates
 
@@ -758,8 +840,7 @@ the Jaeger checks against Jaeger itself, have run only in CI.
   APIs, over plain TCP on internal networks that no agent or resource joins (RR-35). The dashboard is
   published over plain HTTP on 127.0.0.1; put a TLS-terminating proxy in front to reach it from elsewhere.
 - **Private CAs, renewed by hand.** Renewal replaces the CA, so clients outside the stack
-  need the new `tls_ca.crt` (RR-34). Agents authenticate with API keys, not client
-  certificates.
+  need the new `tls_ca.crt` (RR-34).
 - **No keep-alive to resources.** Each tool call opens its own TCP and TLS connection to the
   resource (T80).
 - **Valkey keeps nothing.** After a restart, rate-limit windows start again. While Valkey is
