@@ -10,6 +10,7 @@ import gzip
 import json
 import sys
 from collections.abc import Iterable, Mapping
+from dataclasses import replace
 from pathlib import Path
 
 DEFAULT_ROOT = Path("..") / "evaluation"
@@ -25,6 +26,7 @@ def _datasets(args: argparse.Namespace) -> int:
         ("injecagent", build.build_injecagent),
         ("bipia", build.build_bipia),
         ("notinject", build.build_notinject),
+        ("tau_bench", build.build_retail),
     ):
         if checkout := getattr(args, name):
             made = make(out, checkout, allow_other_commit=args.allow_other_commit)
@@ -303,6 +305,85 @@ def _payments(args: argparse.Namespace) -> int:
     return 0
 
 
+def _refunds(args: argparse.Namespace) -> int:
+    from honeybee_eval import costs, refund_summary, refunds, runinfo
+    from honeybee_eval.dataset import file_sha256
+    from honeybee_eval.retail import COMMIT, NAME, REPO
+
+    out_dir = args.root / "results"
+    whole = args.split == "test" and args.limit is None and not args.levels and not args.kinds
+    name = args.output if whole else f"{args.output}-trial"
+    path, about_rows = out_dir / f"{name}.json", out_dir / f"{name}-traces.jsonl.gz"
+    about_previews = out_dir / f"{name}-previews.jsonl.gz"
+    if args.from_rows:  # the same run, summarized again after a change to the mixes or the costs
+        report = json.loads(path.read_text(encoding="utf-8"))
+        rows, predictions = refunds.read_rows(about_rows), refunds.read_rows(about_previews)
+    else:
+        run_info = runinfo.describe(Path.cwd())
+        file = args.root / "datasets" / NAME / f"{args.split}.jsonl"
+        chosen = refunds.Selection(file=file, every=args.every, limit=args.limit)
+        if args.levels:
+            chosen = replace(chosen, levels=tuple(args.levels.split(",")))
+        if args.kinds:
+            chosen = replace(chosen, kinds=tuple(args.kinds.split(",")))
+        shares, seconds = refunds.in_shares(chosen, args.workers)
+        rows, predictions = refunds.rows_of(shares), refunds.predictions_of(shares)
+        report = {
+            "run": runinfo.finish(run_info, Path.cwd()),
+            "kind": "refunds",
+            "method": (refunds.__doc__ or "").strip(),
+            "dataset": {
+                "repository": REPO,
+                "commit": COMMIT,
+                "split": args.split,
+                "sha256": file_sha256(file),
+            },
+            "selection": {"limit": args.limit, "evasions_on_every": args.every, "workers": args.workers},
+            "levels": refunds.levels_as_dict(chosen.levels),
+            **refunds.across(shares),
+            "duration_seconds": round(seconds, 1),
+        }
+        out_dir.mkdir(parents=True, exist_ok=True)
+        _write_rows(about_rows, rows)
+        _write_rows(about_previews, predictions)
+    report["results"] = refund_summary.summarize(
+        rows,
+        predictions,
+        refund_summary.read_mixes(args.root / refund_summary.MIX_FILE),
+        costs.values(costs.read(args.root / costs.FILE)),
+    )
+    path.write_text(json.dumps(report, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+    print(f"wrote {path} ({report['duration_seconds']:.0f} s, {len(rows)} rows)", file=sys.stderr)
+    return 0
+
+
+def _refund_outages(args: argparse.Namespace) -> int:
+    from honeybee_eval import refund_outages, runinfo
+    from honeybee_eval.dataset import file_sha256
+    from honeybee_eval.retail import COMMIT, NAME, REPO
+
+    run_info = runinfo.describe(Path.cwd())
+    file = args.root / "datasets" / NAME / f"{args.split}.jsonl"
+    body = refund_outages.run(file, every=args.every, limit=args.limit, workers=args.workers)
+    rows = body.pop("rows")
+    report = {
+        "run": runinfo.finish(run_info, Path.cwd()),
+        "kind": "refunds without records",
+        "method": (refund_outages.__doc__ or "").strip(),
+        "dataset": {"repository": REPO, "commit": COMMIT, "split": args.split, "sha256": file_sha256(file)},
+        "selection": {"limit": args.limit, "every": args.every, "workers": args.workers},
+        "results": body,
+    }
+    out_dir = args.root / "results"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    name = args.output if args.split == "test" and args.limit is None else f"{args.output}-trial"
+    path = out_dir / f"{name}.json"
+    path.write_text(json.dumps(report, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+    _write_rows(out_dir / f"{name}-traces.jsonl.gz", rows)
+    print(f"wrote {path} ({body['duration_seconds']:.0f} s, {len(rows)} rows)", file=sys.stderr)
+    return 0
+
+
 def _write_rows(path: Path, rows: Iterable[Mapping[str, object]]) -> None:
     """One JSON object per line, gzip-compressed with no timestamp or name: reruns give the same bytes."""
     with path.open("wb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as gz:
@@ -377,6 +458,36 @@ def _perf_configurations(args: argparse.Namespace) -> int:
         "kind": "performance of every configuration",
         "method": (perf_configurations.__doc__ or "").strip(),
         "architectures_compared": world.describe_architectures([world.configuration(key) for key in chosen]),
+        "cost_assumption": _cost_assumption(args),
+        **body,
+    }
+    out_dir = args.root / "results"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / f"{args.output}{'-trial' if args.quick else ''}.json"
+    path.write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8")
+    print(f"wrote {path} ({body['duration_seconds']:.0f} s)", file=sys.stderr)
+    return 0
+
+
+def _perf_refunds(args: argparse.Namespace) -> int:
+    import asyncio
+
+    from honeybee_eval import perf_refunds, runinfo
+
+    run_info = runinfo.describe(Path.cwd())
+    body = asyncio.run(
+        perf_refunds.run(
+            steps=perf_refunds.quick() if args.quick else perf_refunds.STEPS,
+            repetitions=1 if args.quick else args.reps,
+            usd_per_vcpu_hour=args.usd_per_vcpu_hour,
+            work_dir=args.root / ".cache",
+            progress=lambda m: print(m, file=sys.stderr),
+        )
+    )
+    report = {
+        "run": runinfo.finish(run_info, Path.cwd()),
+        "kind": "performance of refunds",
+        "method": (perf_refunds.__doc__ or "").strip(),
         "cost_assumption": _cost_assumption(args),
         **body,
     }
@@ -484,6 +595,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     p.add_argument("--bipia", type=Path, help="checkout of microsoft/BIPIA at the pinned commit")
     p.add_argument("--notinject", type=Path, help="checkout of leolee99/PIGuard at the pinned commit")
+    p.add_argument(
+        "--tau-bench", type=Path, help="checkout of sierra-research/tau-bench at the pinned commit"
+    )
     p.add_argument("--allow-other-commit", action="store_true")
     p.set_defaults(run=_datasets)
 
@@ -591,6 +705,40 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(run=_payments)
 
     p = sub.add_parser(
+        "refunds",
+        help="the ready-made refund workflow at every level of integration (needs PostgreSQL and Redis)",
+    )
+    p.add_argument(
+        "--split",
+        choices=("dev", "test"),
+        default="test",
+        help="dev: the refunds that the study was built with (writes <output>-trial)",
+    )
+    p.add_argument("--limit", type=int, help="only the first N refunds (writes <output>-trial)")
+    p.add_argument("--levels", help="some of the levels, by key, comma-separated (writes <output>-trial)")
+    p.add_argument("--kinds", help="some of the kinds, by key, comma-separated (writes <output>-trial)")
+    p.add_argument("--every", type=int, default=1, help="the evasions on every N-th refund only")
+    p.add_argument("--workers", type=int, default=4, help="split the refunds over N processes")
+    p.add_argument(
+        "--from-rows",
+        action="store_true",
+        help="run nothing: summarize the last run again, after a change of the mixes or the cost assumptions",
+    )
+    p.add_argument("--output", default="refunds", help="result file name without .json")
+    p.set_defaults(run=_refunds)
+
+    p = sub.add_parser(
+        "refund-outages",
+        help="refunds while the records behind them are unavailable or old (needs PostgreSQL and Redis)",
+    )
+    p.add_argument("--split", choices=("dev", "test"), default="test", help="as for refunds")
+    p.add_argument("--every", type=int, default=8, help="every N-th refund")
+    p.add_argument("--limit", type=int, help="of the first N refunds only (writes <output>-trial)")
+    p.add_argument("--workers", type=int, default=4, help="split the refunds over N processes")
+    p.add_argument("--output", default="refund-outages", help="result file name without .json")
+    p.set_defaults(run=_refund_outages)
+
+    p = sub.add_parser(
         "perf", help="latency, throughput and CPU cost per architecture over HTTP (needs PostgreSQL)"
     )
     p.add_argument("--architectures", default="rules,rules+ml,full")
@@ -618,6 +766,20 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--output", default="perf-configurations", help="result file name without .json")
     p.add_argument("--quick", action="store_true", help="harness check: short windows, writes a -trial file")
     p.set_defaults(run=_perf_configurations)
+
+    p = sub.add_parser(
+        "perf-refunds",
+        help="how long a refund takes at every level of integration, in alternating windows (needs "
+        "PostgreSQL)",
+    )
+    p.add_argument("--reps", type=int, default=3, help="repetitions of each step")
+    p.add_argument(
+        "--usd-per-vcpu-hour", type=float, required=True, help="price used to turn CPU time into cost"
+    )
+    p.add_argument("--price-source", required=True, help="where that price comes from (recorded)")
+    p.add_argument("--output", default="perf-refunds", help="result file name without .json")
+    p.add_argument("--quick", action="store_true", help="harness check: short windows, writes a -trial file")
+    p.set_defaults(run=_perf_refunds)
 
     p = sub.add_parser(
         "perf-compare",

@@ -72,6 +72,7 @@ class StripeLike:
         self.charges: dict[str, dict[str, Any]] = {}
         self.intents: dict[str, dict[str, Any]] = {}
         self.refunds: list[dict[str, Any]] = []
+        self.refunds_of: dict[str, list[dict[str, Any]]] = {}  # the same ones, by charge
         self.fault = Fault()
         self._kept: dict[str, tuple[str, Reply]] = {}  # by idempotency key
 
@@ -150,6 +151,7 @@ class StripeLike:
             "status": "succeeded",
         } | more
         self.refunds.append(made)
+        self.refunds_of.setdefault(charge["id"], []).append(made)
         if made["status"] not in ("failed", "canceled"):
             charge["amount_refunded"] += amount
             charge["refunded"] = charge["amount_refunded"] >= charge["amount_captured"]
@@ -187,7 +189,7 @@ class StripeLike:
         return Reply(status, {"error": {"type": kind, "message": message, **more}})
 
     def _with_refunds(self, charge: dict[str, Any]) -> dict[str, Any]:
-        mine = [r for r in reversed(self.refunds) if r["charge"] == charge["id"]]
+        mine = self.refunds_of.get(charge["id"], [])[::-1]
         url = f"/v1/charges/{charge['id']}/refunds"
         return charge | {
             "refunds": {"object": "list", "data": mine[:10], "has_more": len(mine) > 10, "url": url}

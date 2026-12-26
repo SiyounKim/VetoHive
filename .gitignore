@@ -46,6 +46,7 @@ evaluation/datasets/agentdojo/*.jsonl
 evaluation/datasets/injecagent/*.jsonl
 evaluation/datasets/bipia/*.jsonl
 evaluation/datasets/notinject/*.jsonl
+evaluation/datasets/tau-retail/*.jsonl
 
 # Local service data (Redis snapshots)
 *.rdb

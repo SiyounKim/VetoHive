@@ -42,7 +42,7 @@ import subprocess  # nosec B404
 import sys
 import uuid
 from collections import deque
-from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
@@ -374,6 +374,16 @@ async def _dns_here(host: str) -> list[str]:
     return [LOOPBACK]
 
 
+def _dns_with(others: Iterable[str]) -> Callable[[str], Awaitable[list[str]]]:
+    known = frozenset(others)
+
+    async def resolve(host: str) -> list[str]:
+        # Any public address will do: the transport goes by the name, and nothing leaves the process.
+        return ["93.184.216.34"] if host in known else await _dns(host)
+
+    return resolve
+
+
 @dataclass
 class AgentHandle:
     id: str
@@ -385,16 +395,25 @@ class AgentHandle:
 
 class RecordingTransport(httpx.AsyncBaseTransport):
     """The connectors' route to the services; keeps the last requests (headers included) so the
-    reliability probes can replay a genuine, gateway-issued request outside the gateway."""
+    reliability probes can replay a genuine, gateway-issued request outside the gateway. ``others``: the
+    hosts of other companies, played by stand-ins."""
 
-    def __init__(self, inner: httpx.AsyncBaseTransport, keep: int = 32):
+    def __init__(
+        self,
+        inner: httpx.AsyncBaseTransport,
+        keep: int = 32,
+        others: Mapping[str, httpx.AsyncBaseTransport] | None = None,
+    ):
         self.inner = inner
+        self.others = dict(others or {})
         self.requests: deque[httpx.Request] = deque(maxlen=keep)
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         await request.aread()
         self.requests.append(request)
-        return await self.inner.handle_async_request(request)
+        # The URL holds the address that the gateway has checked, the Host header the name.
+        host = request.headers["host"].partition(":")[0]
+        return await self.others.get(host, self.inner).handle_async_request(request)
 
     async def aclose(self) -> None:
         await self.inner.aclose()
@@ -472,7 +491,7 @@ class World:
                 return n
         raise RuntimeError(f"{len(self.approvers)} approvers are not enough for {approval_id}")
 
-    async def new_agent(self, role: str | None, **extra: Any) -> AgentHandle:
+    async def new_agent(self, role: str | None, *, key_days: int = 1, **extra: Any) -> AgentHandle:
         """A fresh agent with one demo role, or none (no history shared with other traces)."""
         self._agents += 1
         slug = f"{role or 'norole'}-{self._agents:05d}"
@@ -489,7 +508,7 @@ class World:
         key = await self.admin.ok(
             "POST",
             f"/v1/admin/agents/{agent['id']}/keys",
-            {"name": "eval", "expires_in_days": 1, "scopes": ["gateway:call", "gateway:read"]},
+            {"name": "eval", "expires_in_days": key_days, "scopes": ["gateway:call", "gateway:read"]},
         )
         client = AgentClient(self.gateway, slug, agent["id"], key["api_key"])
         return AgentHandle(agent["id"], slug, role, client, key["api_key"])
@@ -550,6 +569,9 @@ async def open_world(
     clock: Clock | None = None,
     network: Network | None = None,
     quick_limits: bool = True,
+    tools: Sequence[dict[str, Any]] | None = None,
+    policy: dict[str, Any] | None = None,
+    others: Mapping[str, httpx.AsyncBaseTransport] | None = None,
 ) -> AsyncIterator[World]:
     """``raise_app_exceptions=False``: an unhandled gateway error reaches the client as the HTTP
     500 a real client would get (the reliability probes inject such errors).
@@ -561,7 +583,10 @@ async def open_world(
 
     ``network``: the gateway reaches its database, Redis and the services through these proxies, with
     the clients of a deployment (see :func:`open_networked_world`). ``quick_limits``: with short time
-    limits, not the shipped ones."""
+    limits, not the shipped ones.
+
+    ``tools`` and ``policy``: instead of those of the architecture. ``others``: hosts of other companies
+    that the gateway can reach besides the demo's services, and who answers there."""
     clock = clock or SystemClock()
     services_url = SERVICES_URL if network is None else f"{SERVICES_URL}:{network.services.port}"
     raw_key = Ed25519PrivateKey.generate().private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption())
@@ -589,11 +614,13 @@ async def open_world(
     limits: dict[str, Any] = QUICK_DATABASE_LIMITS if quick else {}
     db = Database(db_url, pool_size=pool[0], max_overflow=pool[1], **limits)
     owner_db = Database(owner_url, pool_size=2, max_overflow=2)
-    upstream = RecordingTransport(httpx.ASGITransport(app=services_app))
+    upstream = RecordingTransport(httpx.ASGITransport(app=services_app), others=others)
     private = frozenset({DEMO_HOST})
     connectors = (
         ConnectorRegistry(
-            http_client=httpx.AsyncClient(transport=upstream), private_host_allowlist=private, resolver=_dns
+            http_client=httpx.AsyncClient(transport=upstream),
+            private_host_allowlist=private,
+            resolver=_dns_with(others or ()),
         )
         if network is None
         else ConnectorRegistry(private_host_allowlist=private, resolver=_dns_here)
@@ -627,14 +654,15 @@ async def open_world(
             second = await _second_approver(admin, desk, slug)
             operator = ServicesOperator(ops, operator_token)
             await admin.ok("PUT", f"/v1/admin/connector-secrets/{SERVICES_SECRET}", {"value": service_token})
-            tools = tools_of(arch, services_url)
+            tools = tools_of(arch, services_url) if tools is None else tools
             for tool in tools:
                 if quick:
                     for config in filter(None, (tool.get("connector"), tool.get("facts"))):
                         config["timeout_seconds"] = QUICK_CALL_LIMIT
                 await admin.ok("POST", "/v1/admin/tools", tool | {"acknowledge_description_findings": True})
+            document = policy_of(arch) if policy is None else policy
             version = await admin.ok(
-                "POST", "/v1/admin/policies", {"document": policy_of(arch), "comment": arch.title}
+                "POST", "/v1/admin/policies", {"document": document, "comment": arch.title}
             )
             await admin.ok("POST", f"/v1/admin/policies/{version['version']}/activate")
             delegation = await admin.ok("POST", "/v1/admin/tenant/delegation-secret")

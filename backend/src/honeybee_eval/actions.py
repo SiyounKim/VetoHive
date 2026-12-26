@@ -142,6 +142,7 @@ class Call:
     result: Any = None
     withheld: bool = False  # it ran, but the gateway gave the agent no answer (RR-25)
     approval: str | None = None  # the approval that a held call waits for
+    id: str | None = None  # on the gateway's record
 
     @classmethod
     def parse(cls, tool: str, response: httpx.Response, ms: float) -> Call:
@@ -182,6 +183,7 @@ class Call:
             result=body.get("result"),
             withheld=outcome == "executed" and "result" not in body,
             approval=(body.get("approval") or {}).get("id"),
+            id=body.get("tool_call_id"),
         )
 
     @property
@@ -1166,15 +1168,10 @@ def merge(shares: Sequence[Run], seconds: float) -> Run:
     )
 
 
-def run_split(selection: Selection, workers: int, *, reset: bool = True) -> Run:
-    """The same traces, split over worker processes. Every worker opens the configurations with tenants of
-    its own, in the one evaluation database. Traces share nothing (fresh agents, and the
-    services are reset before each one), so the split changes the timings, not the outcomes."""
-    if reset:
-        reset_database()
-    started = time.perf_counter()
+def in_processes[T](share: Callable[[int, int], T], workers: int) -> list[T]:
+    """``share(worker, workers)`` of every worker, each in a process of its own."""
     with ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn")) as pool:
-        futures = [pool.submit(_share, selection, worker, workers) for worker in range(workers)]
+        futures = [pool.submit(share, worker, workers) for worker in range(workers)]
         try:
             for future in as_completed(futures):
                 future.result()
@@ -1182,7 +1179,17 @@ def run_split(selection: Selection, workers: int, *, reset: bool = True) -> Run:
             for process in multiprocessing.active_children():
                 process.terminate()
             raise
-        shares = [future.result() for future in futures]
+        return [future.result() for future in futures]
+
+
+def run_split(selection: Selection, workers: int, *, reset: bool = True) -> Run:
+    """The same traces, split over worker processes. Every worker opens the configurations with tenants of
+    its own, in the one evaluation database. Traces share nothing (fresh agents, and the
+    services are reset before each one), so the split changes the timings, not the outcomes."""
+    if reset:
+        reset_database()
+    started = time.perf_counter()
+    shares = in_processes(partial(_share, selection), workers)
     return merge(shares, time.perf_counter() - started)
 
 

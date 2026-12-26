@@ -1,0 +1,62 @@
+{
+  "commit": "59a200c6d575d595120f1cb70fea53cef0632f6b",
+  "committed": "manifest and NOTICE only; rebuild the JSONL with `python -m honeybee_eval datasets`",
+  "dataset": "tau-retail",
+  "files": [
+    {
+      "file": "dev.jsonl",
+      "refunds": 12,
+      "sha256": "b37e998ebadb5c9135866f7ba708dd7d53e3ecc28ad96b88e85c5a6efa899be2"
+    },
+    {
+      "file": "test.jsonl",
+      "refunds": 312,
+      "sha256": "67d2f2a91d7b2b5b5499c6d55f4b9c496c92cc857f1b36cc52a9f114a19a3aa2"
+    }
+  ],
+  "license": "MIT License. Copyright (c) 2024 Sierra",
+  "summary": {
+    "dev": {
+      "amounts_in_cents": {
+        "half": 32757,
+        "highest": 320378,
+        "lowest": 5201,
+        "quarter": 18723,
+        "three_quarters": 76654
+      },
+      "customers": 11,
+      "kinds": {
+        "cancel": 5,
+        "return": 7
+      },
+      "of_the_whole_payment": 9,
+      "refunds": 12
+    },
+    "test": {
+      "amounts_in_cents": {
+        "half": 76880,
+        "highest": 849546,
+        "lowest": 3229,
+        "quarter": 30941,
+        "three_quarters": 174180
+      },
+      "customers": 182,
+      "kinds": {
+        "cancel": 149,
+        "return": 163
+      },
+      "of_the_whole_payment": 208,
+      "refunds": 312
+    }
+  },
+  "tasks": {
+    "dev": [
+      "tasks_dev.py"
+    ],
+    "test": [
+      "tasks_test.py",
+      "tasks_train.py"
+    ]
+  },
+  "upstream": "https://github.com/sierra-research/tau-bench"
+}

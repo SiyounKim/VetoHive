@@ -1303,7 +1303,7 @@ Run these from `backend/`. They need PostgreSQL 16 and the evaluation database
 `HONEYBEE_EVAL_DATABASE_OWNER_URL`. Every run resets that database.
 
 ```bash
-uv run python -m honeybee_eval datasets --agentdojo <checkout at 089ed468> --injecagent <checkout at f19c9f2c> --bipia <checkout at a004b69e> --notinject <checkout of leolee99/PIGuard at 1b5751e8>
+uv run python -m honeybee_eval datasets --agentdojo <checkout at 089ed468> --injecagent <checkout at f19c9f2c> --bipia <checkout at a004b69e> --notinject <checkout of leolee99/PIGuard at 1b5751e8> --tau-bench <checkout of sierra-research/tau-bench at 59a200c6>
 ```
 
 ```bash

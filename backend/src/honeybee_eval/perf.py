@@ -50,12 +50,15 @@ import statistics
 import time
 import uuid
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Coroutine, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from honeybee_eval.network import HOST, free_port, uvicorn_server
+
+if TYPE_CHECKING:
+    from honeybee_eval.world import World
 
 CLK_TCK = os.sysconf("SC_CLK_TCK")
 BACKEND_DIR = Path(__file__).resolve().parents[2]
@@ -391,12 +394,18 @@ class Target:
 
 
 async def run_window(
-    targets: Sequence[Target], workload: str, concurrency: int, seconds: float, status: int | None = None
+    targets: Sequence[Target],
+    workload: str,
+    concurrency: int,
+    seconds: float,
+    status: int | None = None,
+    *,
+    once: bool = False,
 ) -> Window:
     """``concurrency`` connections per server, each sending its next request when the last one
     is answered, until ``seconds`` have passed; requests in flight then complete and count. CPU
     is measured over exactly that span. ``status``: what every answer should have, if not
-    ``EXPECTED[workload]``."""
+    ``EXPECTED[workload]``. ``once``: no request may be sent a second time; too few are an error."""
     jobs: list[tuple[int, list[bytes]]] = []
     for t in targets:
         for w in range(concurrency):
@@ -418,6 +427,8 @@ async def run_window(
     async def worker(conn: Connection, plan: list[bytes], deadline: float) -> None:
         i = 0
         while time.perf_counter() < deadline:
+            if once and i == len(plan):
+                raise RuntimeError(f"{workload}: a connection has sent all of its {i} requests")
             request = plan[i % len(plan)]
             i += 1
             start = time.perf_counter()
@@ -479,9 +490,7 @@ async def serve(
     arch_key: str, port: int, state: Path, agents: int, probe_agents: int, refund_agents: int = 0
 ) -> None:
     """One architecture behind uvicorn until stdin closes. Writes ``state`` once it listens."""
-    import uvicorn
-
-    from honeybee_eval.world import AgentHandle, World, configuration, open_world
+    from honeybee_eval.world import AgentHandle, configuration, open_world
 
     arch = configuration(arch_key)
 
@@ -493,39 +502,41 @@ async def serve(
         denied = [a.api_key for a in await new(world, probe_agents)]
         refund = [(a.api_key, a.id) for a in await new(world, refund_agents, "finance")]
         approve_refunds(world.store, refund_agents)
-        config = uvicorn.Config(
-            world.app, host=HOST, port=port, log_level="warning", access_log=False, lifespan="on"
-        )
-        server = uvicorn_server(config)  # stopped by the orchestrator closing stdin
-        task = asyncio.create_task(server.serve())
-        while not server.started:
-            if task.done():
-                await task  # surfaces a start-up error
-                raise RuntimeError("uvicorn stopped before it started")
-            await asyncio.sleep(0.05)
-        loop = asyncio.get_running_loop()
-        http = getattr(config, "http_protocol_class", None)
-        tmp = state.with_suffix(".tmp")
-        tmp.write_text(
-            json.dumps(
-                {
-                    "pid": os.getpid(),
-                    "port": port,
-                    "allowed": allowed,
-                    "denied": denied,
-                    "refund": refund,
-                    "delegation_secret": world.delegation_secret,
-                    "event_loop": type(loop).__module__.split(".")[0],
-                    "http_protocol": getattr(http, "__name__", str(http)),
-                    "db_pool": [world.svc.settings.db_pool_size, world.svc.settings.db_max_overflow],
-                }
-            ),
-            encoding="utf-8",
-        )
-        tmp.replace(state)
-        await loop.run_in_executor(None, _wait_for_eof)
-        server.should_exit = True
-        await task
+        known = {"allowed": allowed, "denied": denied, "refund": refund,
+                 "delegation_secret": world.delegation_secret}  # fmt: skip
+        await listen(world, port, state, known)
+
+
+async def listen(world: World, port: int, state: Path, known: dict[str, Any]) -> None:
+    """The gateway behind uvicorn until stdin closes. ``state`` says how to reach it, and what the load
+    generator has to know besides."""
+    import uvicorn
+
+    config = uvicorn.Config(
+        world.app, host=HOST, port=port, log_level="warning", access_log=False, lifespan="on"
+    )
+    server = uvicorn_server(config)  # stopped by the orchestrator closing stdin
+    task = asyncio.create_task(server.serve())
+    while not server.started:
+        if task.done():
+            await task  # surfaces a start-up error
+            raise RuntimeError("uvicorn stopped before it started")
+        await asyncio.sleep(0.05)
+    loop = asyncio.get_running_loop()
+    http = getattr(config, "http_protocol_class", None)
+    own = {
+        "pid": os.getpid(),
+        "port": port,
+        "event_loop": type(loop).__module__.split(".")[0],
+        "http_protocol": getattr(http, "__name__", str(http)),
+        "db_pool": [world.svc.settings.db_pool_size, world.svc.settings.db_max_overflow],
+    }
+    tmp = state.with_suffix(".tmp")
+    tmp.write_text(json.dumps(known | own), encoding="utf-8")
+    tmp.replace(state)
+    await loop.run_in_executor(None, _wait_for_eof)
+    server.should_exit = True
+    await task
 
 
 def _wait_for_eof() -> None:
@@ -544,14 +555,17 @@ def _serve_main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--probe-agents", type=int, required=True)
     parser.add_argument("--refund-agents", type=int, default=0)
     args = parser.parse_args(argv)
-    main = serve(args.arch, args.port, args.state, args.agents, args.probe_agents, args.refund_agents)
+    run_server(serve(args.arch, args.port, args.state, args.agents, args.probe_agents, args.refund_agents))
+    return 0
+
+
+def run_server(main: Coroutine[Any, Any, None]) -> None:
     try:
         import uvloop
     except ImportError:
         asyncio.run(main)
     else:
         uvloop.run(main)
-    return 0
 
 
 # --------------------------------------------------------------------------- orchestration
@@ -607,20 +621,26 @@ class Checkout:
 def start_server(
     arch_key: str, plan: Plan, work_dir: Path, name: str = "", checkout: Checkout | None = None
 ) -> ServerProcess:
-    # this module's own server, with fixed arguments
+    given = ["--arch", arch_key, "--agents", str(plan.agents), "--probe-agents", str(plan.probe_agents)]
+    if plan.refund_agents:  # an earlier commit's server does not know this one
+        given += ["--refund-agents", str(plan.refund_agents)]
+    return launch("honeybee_eval.perf", f"{arch_key}{name}", given, work_dir, checkout)
+
+
+def launch(
+    module: str, name: str, given: Sequence[str], work_dir: Path, checkout: Checkout | None = None
+) -> ServerProcess:
+    """A process of ``python -m <module> serve``, once it listens."""
+    # one of the harness's own servers, with fixed arguments
     import subprocess  # nosec B404
     import sys
 
     work_dir.mkdir(parents=True, exist_ok=True)
-    stem = f"perf-{arch_key.replace('+', '-')}{name}"
+    stem = f"perf-{name.replace('+', '-')}"
     state = work_dir / f"{stem}.json"
     state.unlink(missing_ok=True)
     log_path = work_dir / f"{stem}.log"
-    argv = [sys.executable, "-m", "honeybee_eval.perf", "serve", "--arch", arch_key,
-            "--port", str(free_port()), "--state", str(state), "--agents", str(plan.agents),
-            "--probe-agents", str(plan.probe_agents)]  # fmt: skip
-    if plan.refund_agents:  # an earlier commit's server does not know this one
-        argv += ["--refund-agents", str(plan.refund_agents)]
+    argv = [sys.executable, "-m", module, "serve", "--port", str(free_port()), "--state", str(state), *given]
     env = {**os.environ, "HONEYBEE_BACKGROUND_TASKS_ENABLED": "true"}  # webhook delivery, as deployed
     cwd = BACKEND_DIR
     if checkout is not None:
@@ -633,10 +653,10 @@ def start_server(
     deadline = time.monotonic() + 900
     while not state.exists():
         if proc.poll() is not None:
-            raise RuntimeError(f"the {arch_key} server exited with {proc.returncode}; see {log_path}")
+            raise RuntimeError(f"the {name} server exited with {proc.returncode}; see {log_path}")
         if time.monotonic() > deadline:
             proc.kill()
-            raise TimeoutError(f"the {arch_key} server did not start; see {log_path}")
+            raise TimeoutError(f"the {name} server did not start; see {log_path}")
         time.sleep(0.2)
     return ServerProcess(proc, json.loads(state.read_text(encoding="utf-8")))
 

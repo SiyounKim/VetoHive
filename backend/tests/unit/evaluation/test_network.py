@@ -24,7 +24,8 @@ from honeybee_eval.network import (
     is_commit,
 )
 
-WAIT = 0.15  # long enough for an answer on this machine, when one comes
+SILENCE = 0.15  # after so many seconds nothing is taken to come any more
+ANSWER = 10.0  # for what does come: a busy machine may take its time
 
 
 @dataclass
@@ -58,14 +59,14 @@ class Client:
         self.reader, self.writer = reader, writer
 
     @classmethod
-    async def connect(cls, proxy: TcpProxy) -> Client:
-        return cls(*await asyncio.wait_for(asyncio.open_connection(HOST, proxy.port), WAIT))
+    async def connect(cls, proxy: TcpProxy, seconds: float = ANSWER) -> Client:
+        return cls(*await asyncio.wait_for(asyncio.open_connection(HOST, proxy.port), seconds))
 
-    async def ask(self, line: bytes = b"hello\n") -> bytes | str:
+    async def ask(self, line: bytes = b"hello\n", seconds: float = ANSWER) -> bytes | str:
         """The answer; "reset", or "nothing" when none came in time."""
         try:
             self.writer.write(line)
-            return await asyncio.wait_for(self.reader.readline(), WAIT) or "reset"
+            return await asyncio.wait_for(self.reader.readline(), seconds) or "reset"
         except TimeoutError:
             return "nothing"
         except ConnectionError:
@@ -87,7 +88,7 @@ async def test_a_mode_applies_to_open_connections(peer: Peer, mode: str, answer:
     client = await Client.connect(peer.proxy)
     assert await client.ask() == b"HELLO\n"
     await peer.proxy.set(mode)
-    assert await client.ask() == answer
+    assert await client.ask(seconds=SILENCE if answer == "nothing" else ANSWER) == answer
     assert len(peer.asked) == arrived
     await peer.proxy.restore()
     assert await (await Client.connect(peer.proxy)).ask() == b"HELLO\n"  # a new connection works again
@@ -99,7 +100,7 @@ async def test_a_mode_applies_to_open_connections(peer: Peer, mode: str, answer:
 async def test_a_peer_that_is_gone_cannot_be_reached(peer: Peer, mode: str, error: type[Exception]) -> None:
     await peer.proxy.set(mode)
     with pytest.raises(error):
-        await Client.connect(peer.proxy)
+        await Client.connect(peer.proxy, SILENCE if error is TimeoutError else ANSWER)
 
 
 async def test_only_the_named_request_breaks(peer: Peer) -> None:

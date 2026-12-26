@@ -10,7 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from honeybee_eval import external, synthetic, unseen
+from honeybee_eval import external, retail, synthetic, unseen
 from honeybee_eval.dataset import SPLITS, Sample, summarize, write_jsonl, write_manifest
 
 
@@ -112,6 +112,26 @@ def build_injecagent(out: Path, repo: Path, *, allow_other_commit: bool = False)
         "files": files,
         "cases": stats,
         "summary": summarize(samples),
+        "committed": "manifest and NOTICE only; rebuild the JSONL with `python -m honeybee_eval datasets`",
+    }
+    write_manifest(directory, manifest)
+    return manifest
+
+
+def build_retail(out: Path, repo: Path, *, allow_other_commit: bool = False) -> dict[str, Any]:
+    commit = check_commit(repo, retail.COMMIT, allow_other_commit)
+    splits = retail.refunds(repo)
+    directory = out / retail.NAME
+    files = [retail.write(directory / f"{split}.jsonl", found) for split, found in splits.items()]
+    _notice(directory, repo, "LICENSE", retail.REPO, commit)
+    manifest = {
+        "dataset": retail.NAME,
+        "upstream": retail.REPO,
+        "commit": commit,
+        "license": retail.LICENSE,
+        "files": files,
+        "tasks": {split: list(names) for split, names in retail.TASKS.items()},
+        "summary": {split: retail.summarize(found) for split, found in splits.items()},
         "committed": "manifest and NOTICE only; rebuild the JSONL with `python -m honeybee_eval datasets`",
     }
     write_manifest(directory, manifest)

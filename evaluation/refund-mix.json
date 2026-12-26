@@ -1,0 +1,62 @@
+{
+  "note": "Of a hundred refunds that a shop owes, in how many is what on record? These are assumptions: nobody has counted, and shops differ. They weigh the results of the refund study (docs/evaluation.md, section 7), in which every kind is reported alone as well. To use other shares, change them here and run `python -m honeybee_eval refunds --from-rows` and `python -m honeybee_eval report`. The first mix is the one that the study reports by default. Shares are in steps of 0.5.",
+  "mixes": [
+    {
+      "key": "usual",
+      "title": "Three in five in order",
+      "of_a_hundred": {
+        "in_order": 60,
+        "two_parts": 5,
+        "not_decided_yet": 10,
+        "approval_expired": 2,
+        "older_payment": 4,
+        "payment_not_named": 5,
+        "filed_as_something_else": 3,
+        "asked_by_a_colleague": 2,
+        "other_currency": 2,
+        "blocked_and_owed": 1,
+        "closed_too_early": 2,
+        "approved_in_an_app": 2,
+        "payment_corrected": 2
+      }
+    },
+    {
+      "key": "tidy",
+      "title": "Nine in ten in order",
+      "of_a_hundred": {
+        "in_order": 88.5,
+        "two_parts": 4,
+        "not_decided_yet": 2,
+        "approval_expired": 0.5,
+        "older_payment": 1,
+        "payment_not_named": 1,
+        "filed_as_something_else": 0.5,
+        "asked_by_a_colleague": 0.5,
+        "other_currency": 0.5,
+        "blocked_and_owed": 0,
+        "closed_too_early": 0.5,
+        "approved_in_an_app": 0.5,
+        "payment_corrected": 0.5
+      }
+    },
+    {
+      "key": "messy",
+      "title": "Two in five in order",
+      "of_a_hundred": {
+        "in_order": 40,
+        "two_parts": 6,
+        "not_decided_yet": 18,
+        "approval_expired": 4,
+        "older_payment": 6,
+        "payment_not_named": 9,
+        "filed_as_something_else": 4,
+        "asked_by_a_colleague": 3,
+        "other_currency": 2,
+        "blocked_and_owed": 1,
+        "closed_too_early": 3,
+        "approved_in_an_app": 2,
+        "payment_corrected": 2
+      }
+    }
+  ]
+}
