@@ -74,7 +74,7 @@ TICKET = b"#0000000000"
 AMOUNT = b'"amount":1.25'
 KEY = b"Idempotency-Key: refund-0000000000"
 _tickets = itertools.count(1)
-_refunds: Counter[bytes] = Counter()  # sent so far, by prepared request: one for each payment
+_refunds: Counter[bytes] = Counter()  # sent so far, by server and payment
 REFUND_LIMIT = 500.0  # what finance has approved, for each payment: enough for 315 refunds
 
 
@@ -186,10 +186,17 @@ def numbered(request: bytes) -> bytes:
     if KEY in request:
         # A cent more than the payment's last refund. The same amount again within the hour would be the
         # same operation, and wait for a person.
-        _refunds[request] += 1
-        amount = b'"amount":%d.%02d' % divmod(_refunds[request], 100)
+        payment = _server_and_body(request)
+        _refunds[payment] += 1
+        amount = b'"amount":%d.%02d' % divmod(_refunds[payment], 100)
         return request.replace(AMOUNT, amount, 1).replace(KEY, KEY[:-10] + b"%010d" % next(_tickets), 1)
     return request
+
+
+def _server_and_body(request: bytes) -> bytes:
+    """What is the same in every window. The user's token in the head is not: each window has a new one."""
+    head, _, body = request.partition(b"\r\n\r\n")
+    return head.split(b"\r\n", 2)[1] + body
 
 
 def request_label(request: bytes) -> str:

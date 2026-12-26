@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import uuid
+from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -24,8 +25,9 @@ def _header(request: bytes, name: str) -> str:
     return request.split(name.encode() + b": ", 1)[1].split(b"\r\n", 1)[0].decode()
 
 
-def test_every_refund_is_another_operation_with_a_key_of_its_own() -> None:
+def test_every_refund_is_another_operation_with_a_key_of_its_own(monkeypatch: pytest.MonkeyPatch) -> None:
     """The same amount of the same payment again within the hour would wait for a person."""
+    monkeypatch.setattr(perf, "_refunds", Counter())
     [first], [second], *_ = perf.refund_sequences(8000, AGENTS, SECRET)
     sent = [perf.numbered(request) for _ in range(315) for request in (first, second)]
     assert {len(request) for request in sent} == {len(first)} == {len(second)}
@@ -35,6 +37,20 @@ def test_every_refund_is_another_operation_with_a_key_of_its_own() -> None:
     for payment in ("p-9000", "p-9001"):
         amounts = [a["amount"] for a in arguments if a["payment_id"] == payment]
         assert len(amounts) == 315 and min(amounts) > 0 and sum(amounts) <= perf.REFUND_LIMIT
+
+
+def test_the_next_window_does_not_begin_again_with_the_first_cent(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The user signs in anew for every window, so its requests are other ones for the same payments."""
+    monkeypatch.setattr(perf, "_refunds", Counter())
+
+    def amounts(port: int, secret: str) -> list[Any]:
+        [request], *_ = perf.refund_sequences(port, AGENTS, secret)
+        sent: list[Any] = [_body(perf.numbered(request)) for _ in range(3)]
+        return [found["arguments"]["amount"] for found in sent]
+
+    assert amounts(8000, SECRET) == [0.01, 0.02, 0.03]
+    assert amounts(8000, SECRET[::-1]) == [0.04, 0.05, 0.06]
+    assert amounts(8001, SECRET) == [0.01, 0.02, 0.03]  # another gateway has books of its own
 
 
 def test_no_agent_reaches_the_limit_of_open_requests_for_approval() -> None:

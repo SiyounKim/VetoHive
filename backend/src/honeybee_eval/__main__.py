@@ -346,6 +346,8 @@ def _refunds(args: argparse.Namespace) -> int:
         out_dir.mkdir(parents=True, exist_ok=True)
         _write_rows(about_rows, rows)
         _write_rows(about_previews, predictions)
+        # What ran is on file before it is summed up, so --from-rows can go on from here.
+        path.write_text(json.dumps(report, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     report["results"] = refund_summary.summarize(
         rows,
         predictions,
