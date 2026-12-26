@@ -59,6 +59,11 @@ class Served:
         makes_it = keys.index(self.level) >= keys.index(EXECUTED_FROM)
         return 200 if workload == "in_order" and makes_it else 202
 
+    def seconds(self, step: Step) -> float:
+        """How long to measure. One connection has one request under way at a time: where every answer takes
+        longer, it needs more time for enough of them."""
+        return step.seconds * (1 + self.delay_ms / 100) if step.connections == 1 else step.seconds
+
 
 SERVED = (*(Served(found.key) for found in LEVELS), *(Served(COMPLETE.key, ms) for ms in DELAYS_MS))
 
@@ -76,12 +81,12 @@ class Step:
 
 
 STEPS = (
-    Step("held", 1, 10.0, 30),
-    Step("held", 16, 10.0, 160),
-    Step("in_order", 1, 10.0, 30),
-    Step("in_order", 16, 10.0, 160),
+    Step("held", 1, 20.0, 60),
+    Step("held", 16, 10.0, 64),
+    Step("in_order", 1, 20.0, 60),
+    Step("in_order", 16, 10.0, 64),
 )
-WARM_UP = Step("held", 16, 4.0, 64)
+WARM_UP = Step("held", 16, 4.0, 32)
 
 
 # ------------------------------------------------------------------------------- the server
@@ -171,9 +176,10 @@ async def run(
     async def window(key: str, step: Step) -> perf.Window:
         server = running[key]
         sequences = [next(waiting[key, step.workload]) for _ in range(step.agents)]
-        status = by_key[key].status(step.workload)
-        sent = [perf.Target(server.port, server.pid, sequences)]
-        return await perf.run_window(sent, step.workload, step.connections, step.seconds, status, once=True)
+        found, sent = by_key[key], [perf.Target(server.port, server.pid, sequences)]
+        return await perf.run_window(
+            sent, step.workload, step.connections, found.seconds(step), found.status(step.workload), once=True
+        )
 
     try:
         for key, found in by_key.items():
@@ -233,7 +239,7 @@ async def run(
 
 def quick() -> tuple[Step, ...]:
     """A harness check: short windows (results are never reported)."""
-    return tuple(replace(s, seconds=1.5, agents=max(4, s.agents // 5)) for s in STEPS)
+    return tuple(replace(s, seconds=1.5, agents=max(s.connections, s.agents // 5)) for s in STEPS)
 
 
 if __name__ == "__main__":

@@ -28,6 +28,12 @@ from honeybee_eval.report_connections import connections_section
 from honeybee_eval.report_detection import detection_section, verdict_changes
 from honeybee_eval.report_format import DASH, counts, dec, diff, num, pct, spread, table, tally
 from honeybee_eval.report_performance import costs_section, performance_section, signed
+from honeybee_eval.report_refunds import (
+    outages_section,
+    refund_latency_section,
+    refunds_at_a_glance,
+    refunds_section,
+)
 from honeybee_eval.report_scorecard import scorecard_section
 
 ARCHS = ("rules", "rules+ml", "full")
@@ -64,6 +70,9 @@ FILES = {
     "perf_configurations": "perf-configurations.json",
     "policy_latency": "policy-latency.json",
     "policy_latency_p5": "policy-latency-p5.json",
+    "refunds": "refunds.json",
+    "refund_outages": "refund-outages.json",
+    "perf_refunds": "perf-refunds.json",
 }
 # Studies that were run again on the code of a later milestone. The report has the later run, and the
 # history has the earlier one.
@@ -1016,6 +1025,9 @@ def render(results_dir: Path) -> str:
     configurations, speed = get("configurations"), get("perf_configurations")
     if configurations:
         glance = ["", *scorecard_section(results, assumptions)]
+    refunds, outages, refund_speed = get("refunds"), get("refund_outages"), get("perf_refunds")
+    if refunds:
+        glance += ["", *refunds_at_a_glance(results)]
 
     rules: list[list[str]] = []
     if guarantees := get("guarantees"):
@@ -1045,6 +1057,10 @@ def render(results_dir: Path) -> str:
         simulated.append(payments_section(payments, get("payments_before")))
     if connections := get("connections"):
         simulated.append(connections_section(connections, get("connections_before")))
+    if refunds:
+        simulated.append(refunds_section(refunds))
+    if outages:
+        simulated.append(outages_section(outages))
 
     detection: list[list[str]] = []
     if content := results.get("content_p5"):
@@ -1059,6 +1075,8 @@ def render(results_dir: Path) -> str:
     measured: list[list[str]] = []
     if speed:
         measured.append(performance_section(speed))
+    if refund_speed:
+        measured.append(refund_latency_section(refund_speed))
     for key in ("perf_p5", "perf_p6"):
         if comparison := get(key):
             measured.append(perf_compare_section(key, comparison))

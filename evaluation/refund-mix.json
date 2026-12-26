@@ -1,5 +1,5 @@
 {
-  "note": "Of a hundred refunds that a shop owes, in how many is what on record? These are assumptions: nobody has counted, and shops differ. They weigh the results of the refund study (docs/evaluation.md, section 7), in which every kind is reported alone as well. To use other shares, change them here and run `python -m honeybee_eval refunds --from-rows` and `python -m honeybee_eval report`. The first mix is the one that the study reports by default. Shares are in steps of 0.5.",
+  "note": "Of a hundred refunds that a shop owes, in how many is what on record? These are assumptions: nobody has counted, and shops differ. They weigh the results of the refund study (docs/evaluation.md, section 5.12), in which every kind is reported alone as well. To use other shares, change them here and run `python -m honeybee_eval refunds --from-rows` and `python -m honeybee_eval report`. The first mix is the one that the study reports by default. Shares are in steps of 0.5.",
   "mixes": [
     {
       "key": "usual",

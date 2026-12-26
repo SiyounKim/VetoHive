@@ -61,6 +61,12 @@ def test_the_two_kinds_of_refunds_are_on_either_side_of_the_limit() -> None:
     assert [found.level for found in SERVED[: len(LEVELS)]] == [found.key for found in LEVELS]
 
 
+def test_one_connection_is_measured_for_longer_where_answers_take_longer() -> None:
+    alone, together = Step("held", 1, 20.0, 60), Step("held", 16, 10.0, 64)
+    assert [found.seconds(alone) for found in SERVED] == [20.0] * len(LEVELS) + [40.0, 70.0]
+    assert {found.seconds(together) for found in SERVED} == {10.0}
+
+
 def test_there_are_enough_refunds_for_every_window() -> None:
     needed = perf_refunds.agents_needed(STEPS, 3)
     assert needed["held"] == 3 * sum(s.agents for s in STEPS if s.workload == "held") + WARM_UP.agents
@@ -90,7 +96,7 @@ async def test_every_window_has_refunds_that_no_window_before_has_sent(
     served = (Served("defaults"), Served("complete"), Served("complete", 100))
     ports = {"refunds-defaults": 1001, "refunds-complete": 1002, "refunds-complete+100ms": 1003}
     launched: dict[str, Sequence[str]] = {}
-    windows: list[tuple[int, str, int, int | None, list[bytes]]] = []
+    windows: list[tuple[int, str, int, int | None, float, list[bytes]]] = []
     stopped: list[int] = []
 
     def launch(module: str, name: str, given: Sequence[str], work_dir: Path) -> perf.ServerProcess:
@@ -104,7 +110,7 @@ async def test_every_window_has_refunds_that_no_window_before_has_sent(
     ) -> perf.Window:  # fmt: skip
         assert once
         sent = [request for one in targets[0].sequences for request in one]
-        windows.append((targets[0].port, workload, connections, status, sent))
+        windows.append((targets[0].port, workload, connections, status, seconds, sent))
         return _window("refund", status or 0, [10.0 * (targets[0].port - 1000)] * 4, expected=status)
 
     monkeypatch.setattr("honeybee_eval.world.reset_database", lambda: None)
@@ -121,12 +127,13 @@ async def test_every_window_has_refunds_that_no_window_before_has_sent(
     assert launched["refunds-complete+100ms"][:4] == ["--level", "complete", "--delay-ms", "100"]
     assert launched["refunds-defaults"][4:] == ["--held", str(2 * 5 + WARM_UP.agents), "--in-order", "4"]
     for port in (1001, 1002, 1003):
-        requests = [r for p, _, _, _, sent in windows if p == port for r in sent]
+        requests = [r for p, *_, sent in windows if p == port for r in sent]
         assert len(set(requests)) == len(requests)
     measured = windows[3:]  # after one warm-up each
     assert [port for port, *_ in measured[::3]] == [1001, 1002, 1003, 1001]  # who goes first
-    assert {w[1:4] for w in measured if w[0] == 1001} == {("held", 4, 202), ("in_order", 1, 202)}
-    assert {w[1:4] for w in measured if w[0] == 1002} == {("held", 4, 202), ("in_order", 1, 200)}
+    assert {w[1:5] for w in measured if w[0] == 1001} == {("held", 4, 202, 1.0), ("in_order", 1, 202, 1.0)}
+    assert {w[1:5] for w in measured if w[0] == 1002} == {("held", 4, 202, 1.0), ("in_order", 1, 200, 1.0)}
+    assert {w[1:5] for w in measured if w[0] == 1003} == {("held", 4, 202, 1.0), ("in_order", 1, 200, 2.0)}
     found = result["served"]["complete"]["steps"]["held@4"]
     assert found["latency_ms"] == {"requests": 8, "p50": 20.0, "p95": 20.0, "p99": 20.0}
     assert found["change_percent"]["latency_ms_p50"]["median"] == 100.0

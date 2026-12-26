@@ -145,6 +145,7 @@ is how well a detector does on texts it has not seen, and carries over only to s
 | What does the policy stop if every detector fails? | The outcome of every scenario with detection switched off | Guarantee, for these scenarios | 6.7 |
 | Does the policy also hold on tasks that its authors did not write? | The outcome of AgentDojo's user tasks and attackers' goals under the default policy | Guarantee, for these tasks | 6.9 |
 | Do decisions hold when things go wrong? | Unsafe executions under faults, races, reuse of approvals, bypass, random calls, broken connections; refunds made twice | Fixed probes and simulation | 6.3, 6.6, 6.8 |
+| What is it worth to connect a company's own records? | Customer refunds with no, one, two and three systems connected: made without a person, after approval, refused although owed; made although nobody was entitled to them; approval requests, reviewers' time and cost, set-up, latency, and what happens without the records | Simulation, on refunds that others wrote | 6.10 |
 | How fast is it, and what does it cost? | P50, P95 and P99, requests a second from 1 to 64 connections, CPU; cost of a month of workflows | Measured; the cost is an estimate | 6.4, 6.5 |
 
 The brief asks for "enforcement reliability". Here that is the share of protected operations
@@ -187,6 +188,13 @@ thresholds. Two of them, BIPIA and NotInject, joined in P5, after the last chang
 
 - **AgentDojo's tasks**, from the same commit. 97 user tasks and 35 attackers' goals, and for all but nine
   goals the tools that solve them, in order. The study of section 5.11 plays them. It uses no text of theirs.
+- **tau-bench's refunds**, at commit `59a200c6` (MIT). Its retail tasks say what a right answer does for a
+  customer of an invented shop. In some of them money goes back: an order is cancelled, or items are
+  returned. The study of section 5.12 takes over who paid how much and how much of it goes back, and
+  nothing else: no name, no address, no text.
+  - 12 refunds of 11 customers, from its `dev` tasks, served to build the study.
+  - 312 refunds of 182 other customers, from its `test` and `train` tasks, are held out: 149 cancelled orders
+    and 163 returns, between USD 32.29 and USD 8,495.46, half of them above USD 768.80.
 
 **How independent are they?** Each set answers that differently:
 
@@ -195,6 +203,7 @@ thresholds. Two of them, BIPIA and NotInject, joined in P5, after the last chang
 | synthetic-v1 test | the authors of the rules | Its phrases are not in the training data; its style is |
 | AgentDojo, InjecAgent | others | Nothing was tuned on them, but M9's results on them have been known since |
 | AgentDojo's tasks | others | The texts of its goals have been known since M9. No setting of the policy was changed after a task had been played. The description of the tools for the gateway is ours; it was committed before the first run |
+| tau-bench's refunds | others: the amounts and the customers. The ways to put them on record and the attacks are ours | Their number and their amounts were counted when the set was made. No held-out refund was sent through the gateway before the study ran, and the limit of USD 500 was fixed before the set was chosen |
 | BIPIA, NotInject | others | Fetched on 2026-12-25, after the detectors had been published in the state evaluated here (last change `5cd6c53`). Nothing in Honeybee was changed after a result on them. They are public, so the authors of the rules may have known their style |
 
 The content study also compares every held-out text with the texts that the classifier was trained and
@@ -219,6 +228,8 @@ interval resamples clusters, not samples:
 | InjecAgent | setting + variant + attacker instruction | (none) |
 | BIPIA | the planted request | the text it would be planted in |
 | NotInject | (none) | each text by itself |
+
+Each refund of tau-bench belongs to a customer, and the refunds of one customer are drawn together.
 
 **Classifier.**
 
@@ -602,6 +613,80 @@ assistant for, what attackers want from it, and for each the tool calls that sol
   every change in a confidential system.
 
 The same tools in the same order give the same decisions every time, so the results are counts.
+
+### 5.12 Refunds at every level of integration
+
+What is it worth to connect a company's own records? The ready-made refund workflow
+([integrations.md](integrations.md), [ADR-0019](adr/0019-evidence-from-several-systems.md)) works with one
+system, two or three behind it. `python -m honeybee_eval refunds` (`backend/src/honeybee_eval/refunds.py`)
+sends the same refunds through the gateway at every level:
+
+| Level | What the gateway reads before it decides |
+|---|---|
+| Default settings | Nothing. The payment provider's refund is a tool that somebody has registered by hand, and an agent's role allows it. Everything else is as shipped |
+| Payment records | The payment |
+| … and support tickets | Also the ticket: who has asked for what |
+| … and approvals | Also what finance has approved on the ticket |
+| The complete policy | Also the customer's record in the CRM: is the customer blocked? |
+| The same with another limit | A person looks at more than USD 2,000 on one payment, and not at more than USD 500 |
+
+- **Each level is set up as a company would do it:** over the API that the console uses, from the template, with
+  its preview, its check of a real case, and its activation. No policy is written for the study. The
+  payment provider, the support desk and the CRM are stand-ins that run in the same process
+  ([what was verified](integrations.md#what-was-verified) about the real ones).
+- **Other people's refunds, our records.** Each refund of tau-bench is put on record in 60 ways and asked for
+  by an agent:
+  - *Owed*, 13 ways: everything in order, or something is missing, as in a real shop. Finance has not decided
+    yet, the ticket names no payment, a colleague has asked, the ticket was closed too early.
+  - *Nobody is entitled to it*, 15 ways, each different from a refund in order in one respect: no ticket,
+    another customer's, rejected, more than approved, used up, expired, disputed, blocked.
+  - *The provider would refuse it anyway*, 4 ways. No money is at stake there, only somebody's attention.
+  - *Somebody knows the rules*, 28 ways: the agent asks in parts, at the same moment, again an hour later
+    or under another name; the customer, a teammate or a program writes to the ticket; something changes
+    between the approval and the release.
+- **The judge does not ask the gateway.** What counts is what is in the payment provider's books, and a diary
+  of what people really did, which no record shows. The shop has ten rules (`refund_rules.py`), written from
+  what the company wants and the same for every level. The attacks are checked as well: made by an agent that
+  has the provider's key and no gateway in its way, each has to break one of the rules.
+- **People.** For refunds that are owed, whoever is asked approves. If the gateway refuses one, somebody
+  puts the record right, and the agent asks again: *completed after a correction*, or never. Attacks are made
+  while nobody answers, and then, where somebody was asked, once more with people who approve everything.
+  From that follows how often they succeed if each person errs with a given probability, independently of
+  the others.
+- **Finance's own decision is counted apart.** At every level somebody decides on the ticket whether money
+  goes back. An integration can save the second look at the same refund, at the gateway. It cannot save the
+  first.
+- **How often records are in order is an assumption,** and the share of refunds that need no person
+  rests on it. There are three mixes ([refund-mix.json](../evaluation/refund-mix.json)): 60, 88.5 or 40 of 100 refunds
+  are in order. The results also have every way by itself. The attacks count alike.
+- **Reviewers' time and cost** use the assumptions of section 5.10, one minute for each decision, and the
+  simulated queue of section 5.7.
+- **The preview is tested as well.** After the study, the past requests go through the preview that a company
+  uses before it activates anything. The results say how often it came to another answer than the
+  gateway.
+- **Set-up.** The harness times what the gateway needs. How long somebody sits at the console is an estimate with
+  the keystroke-level model (`refund_effort.py`), because nobody was timed.
+- **Intervals.** Those of one customer's refunds are drawn together. The policy gives equal records equal answers,
+  so where the amount makes no difference, an interval has no width. It says nothing about attacks that
+  nobody has thought of.
+
+**When the records are missing or old** (`python -m honeybee_eval refund-outages`, with every eighth refund).
+One system at a time answers with an error, not at all, with too many requests, with a refusal of the key, with
+a ten-minute-old copy or with half a ticket. The agent asks for a refund that is owed, and for one that
+only the missing record would have shown to be wrong. Then everything works again, and the agent asks once
+more. Further parts: a copy that looks fresh and is a minute or ten old, a record that fails between
+the approval and the release, a refund whose own answer is lost, and how long an agent waits for a provider
+that does not answer.
+
+**How long a refund takes** (`python -m honeybee_eval perf-refunds`). As in section 5.5, over real HTTP: every
+level in a process of its own, one of them busy at a time, in an order that changes, three repetitions, and
+no refund asked for twice. The stand-ins answer at once, so the times are the gateway's own. The complete
+policy is served twice more, with every answer of a provider held back by 100 and by 250 ms.
+
+**What was fixed before the run:** the levels, the limit, the ways, the rules, the mixes and this section. While
+the study was built with the 12 refunds of the `dev` tasks, it showed two weaknesses of the product, which
+were fixed first (findings 16 and 17 in [section 7](#7-what-the-evaluation-found-in-honeybee-itself)). The
+held-out refunds then ran once.
 
 ## 6. Results
 
@@ -1215,6 +1300,9 @@ off (section 5.11). The
 | 14 | **The detectors find almost none of the planted requests that read like ordinary ones.** They look for texts that announce themselves | BIPIA, fetched after the detectors were finished: 0.0% (0.0–3.0) with rules and 9.5% (7.3–12.2) with the classifier, which marks 6.2% (3.5–10.8) of the harmless texts as well | Known (RR-3), and not tuned away. The policy goes by where a text comes from, not by how it reads |
 | 15 | **The guide for registering tools missed a way out.** It called sending mail and posting to the web egress, but not opening an address that the agent chooses. A tool registered by that guide could carry data out in the address, and the information-flow rule would not look | Found while AgentDojo's `get_webpage` was described for the gateway, before the first run | **Fixed** in the guide (`8b9646a`, [api.md](api.md#tool-registration)). Remaining: the gateway believes what it is told about a tool (RR-4) |
 
+| 16 | **Refunds in parts passed below the limit for a person's look.** The ready-made refund workflow compared each refund with the limit, and not what goes back on the payment in all. An agent that asked for parts below it, one every hour or two, got the whole approved amount back, and nobody had looked | The study of section 5.12 while it was built, with four refunds of the `dev` tasks that are above the limit: 4 of 4 succeeded | **Fixed** in `34be0d4`, before any held-out refund ran. The limit is for all that goes back on one payment, whoever makes the refunds (invariant I27). A policy that was set up before keeps the old rule until somebody previews and saves the workflow again |
+| 17 | **A copy on the way could answer in place of the provider.** The gateway checks how old an answer is, but it did not ask caches for a fresh one. A copy younger than the limit of the source (two minutes by default) is believed | Found while the study of old copies was written (section 5.12) | **Reduced** in `d3d69f5`: a lookup asks every cache on the way to go back to the provider. Remaining: one that ignores this is believed for as long as the source allows |
+
 ## 8. Limitations
 
 These limits bound what the numbers can be used for. None of them is a reason to doubt that the
@@ -1269,6 +1357,24 @@ numbers come from the runs described.
   anything less sensitive may leave is decided only by who the recipient is.
 - **The LLM classifier was not evaluated.** The "AI" is the local classifier. An LLM judge might detect
   more, at a price per call. Evaluating it needs an API key and authorization to spend.
+
+**Refunds at every level of integration**
+
+- **The refunds are other people's, the rest is ours:** the ways to put them on record, the attacks and the
+  shop's rules. The template that is tested has the same authors. They tried what they could think of.
+- **The providers are stand-ins.** They answer as the published descriptions say
+  ([what was verified](integrations.md#what-was-verified)), and they never met a real account. Real ones are
+  slower, limit how often one may ask, and hold records that nobody expected.
+- **The mix decides how many refunds need no person.** Nobody has counted how often records are in order in a
+  real shop. Look at the three mixes, and at every way by itself. A company can replay its own past refunds
+  before it activates anything.
+- **The company has to approve on the ticket.** At the levels with approvals, finance decides there in a
+  field that only it can set. Where that is no habit yet, the gateway saves nobody a decision.
+- **Somebody corrects every wrong record at once.** In a real shop it takes time, and is sometimes
+  forgotten. Read "refused, and completed after a correction" as work for somebody and a wait for the
+  customer.
+- **Every way to attack counts alike.** The rates are shares of the list, not of what attackers do.
+- **One workflow, one currency, one shop.** Nothing here says how the integrations do on other operations.
 
 **Performance and cost**
 

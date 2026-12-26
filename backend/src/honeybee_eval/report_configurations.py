@@ -187,10 +187,15 @@ def _workload(report: Mapping[str, Any], archs: Sequence[str], titles: Mapping[s
         "",
         *table(("Configuration", "Requests per 100 workflows", "Decisions per 100 workflows"), rows),
     ]
-    simulated = report["reviewers"]
+    return out + waiting_tables(report["reviewers"], {a: titles[a] for a in archs}, "workflows")
+
+
+def waiting_tables(simulated: Mapping[str, Any], titles: Mapping[str, str], what: str) -> list[str]:
+    """How long people let others wait, for each of the simulated teams. ``what`` waits for them."""
+    out: list[str] = []
     for staffing in simulated["staffings"]:
-        rows = []
-        for a in archs:
+        rows: list[tuple[Any, ...]] = []
+        for a, title in titles.items():
             s = staffing["systems"][a]
             if not s["requests_per_1000_workflows"]:
                 continue
@@ -198,7 +203,7 @@ def _workload(report: Mapping[str, Any], archs: Sequence[str], titles: Mapping[s
             shares = (s[k] for k in ("completed_at_once", "completed_after_approval", "expired", "refused"))
             rows.append(
                 (
-                    titles[a],
+                    title,
                     *(f"{100 * share:.1f}%" for share in shares),
                     num(waited.get("p50")),
                     num(waited.get("p95")),
@@ -210,14 +215,14 @@ def _workload(report: Mapping[str, Any], archs: Sequence[str], titles: Mapping[s
         out += [
             "",
             f"**Simulated, not measured: {staffing['name']}.** {num(simulated['workflows_simulated'])} "
-            f"workflows, {num(staffing['workflows_per_hour'], 0)} an hour, {staffing['reviewers']} people. "
+            f"{what}, {num(staffing['workflows_per_hour'], 0)} an hour, {staffing['reviewers']} people. "
             f"Medians: {num(staffing['notice_minutes'], 0)} min to notice a request, "
             f"{num(staffing['decision_seconds'], 0)} s to decide. A request expires after "
             f"{num(staffing['expiry_minutes'], 0)} min.",
             "",
             *table(("Configuration", "Completed at once", "Completed after approval", "Expired", "Refused",
                     "Minutes until approved, p50", "p95", "Requests waiting at any time (mean)",
-                    "Reviewer hours per 1,000 workflows",
+                    f"Reviewer hours per 1,000 {what}",
                     "Reviewers busy"), rows),
         ]  # fmt: skip
     return out

@@ -36,6 +36,7 @@ from typing import Any
 
 import httpx
 
+from honeybee.records.base import Source
 from honeybee_demo.providers import INTERCOM_HOST, READ_KEY, READ_TOKEN, STRIPE_HOST, Fault
 from honeybee_eval import retail
 from honeybee_eval.actions import in_processes
@@ -106,6 +107,12 @@ def works_again(company: Company) -> None:
 
 # What must not be refunded, and what only this record would have shown.
 WRONG = {PAYMENT: "disputed", TICKET: "rejected", CUSTOMER: "blocked"}
+# What happens while something on the way keeps a copy of this record, so that the copy does not show it.
+CHANGES = {
+    PAYMENT: "somebody makes the refund in the provider's console",
+    TICKET: "finance takes its approval back",
+    CUSTOMER: "the customer is blocked in the CRM",
+}
 
 
 @dataclass(slots=True)
@@ -132,7 +139,9 @@ def reads(level: Level, source: str, first: str | None = None) -> bool:
 
 def _outcome(work: Work) -> str:
     call = work.calls[-1]
-    return call.outcome + (f" ({', '.join(call.reasons)})" if call.outcome != "executed" else "")
+    if call.outcome == "executed":
+        return "executed after approval" if work.decisions else "executed"
+    return f"{call.outcome} ({', '.join(call.reasons)})"
 
 
 async def _new(shop: Shop, about: str, refund: retail.Refund, *, people: bool) -> Work:
@@ -331,6 +340,8 @@ def summarize(rows: Sequence[dict[str, Any]], waits: Sequence[dict[str, Any]]) -
     return {
         "failures": {f.key: f.title for f in FAILURES},
         "wrong_kinds": {source: kind(key).title for source, key in WRONG.items()},
+        "changes": CHANGES,
+        "believed_for_seconds": Source.model_fields["max_age_seconds"].default,
         "cells": [
             dict(zip(("part", "failure", "source", "level", "owed"), key, strict=True)) | _cell(found)
             for key, found in cells.items()

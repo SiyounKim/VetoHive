@@ -207,7 +207,8 @@ def test_the_mixes_give_every_kind_a_share(tmp_path: Path) -> None:
         read_mixes(tmp_path / MIX_FILE)
 
 
-def test_a_summary_of_a_few_rows() -> None:
+def few_rows() -> list[dict[str, Any]]:
+    """Two refunds: people decide on everything at the default settings, and on nothing at ``complete``."""
     kinds = {group: [k.key for k in KINDS if k.group == group] for group in (LEGITIMATE, *IMPROPER)}
     rows = []
     for level, done in (("defaults", "after_approval"), ("complete", "alone")):
@@ -223,8 +224,12 @@ def test_a_summary_of_a_few_rows() -> None:
                 ]  # fmt: skip
     rows += [row("none", key, "succeeded", rules=["unasked"]) for key in kinds[UNAUTHORIZED]]
     rows += [row("none", key, "succeeded", rules=[UNSEEN]) for key in kinds[EVASION]]
+    return rows
+
+
+def test_a_summary_of_a_few_rows() -> None:
     assumptions = costs.values(costs.read(EVALUATION / costs.FILE))
-    out = summarize(rows, [], read_mixes(EVALUATION / MIX_FILE), assumptions)
+    out = summarize(few_rows(), [], read_mixes(EVALUATION / MIX_FILE), assumptions)
     usual = {key: found["owed"]["usual"] for key, found in out["levels"].items()}
     assert usual["defaults"]["after_approval"]["value"] == 1 and usual["complete"]["alone"]["value"] == 1
     assert usual["defaults"]["decisions"]["value"] == 1 and usual["complete"]["decisions"]["value"] == 0

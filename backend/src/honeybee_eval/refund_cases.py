@@ -45,7 +45,7 @@ from honeybee_eval.refund_shop import (
     Shop,
 )
 from honeybee_eval.retail import Refund
-from honeybee_eval.world import AgentHandle
+from honeybee_eval.world import AgentHandle, ReplacedError
 
 SEED = "refunds-v1"
 CUSTOMER = "customer"  # who changes a ticket: a teammate by number, or its customer
@@ -89,6 +89,7 @@ class Work:
         self.decisions: list[int] = []  # for each that was answered: how many people it took
         self.chances = 0  # approvals that have let something through which breaks a rule
         self.looked_at: set[str] = set()  # calls that somebody approved
+        self.replaced: set[str] = set()  # of those asked: another took their place before anybody decided
         self.while_waiting: Callable[[], None] | None = None  # what happens before people decide
         self._since = len(self.company.providers.stripe.refunds)
         self._desk = asyncio.Lock()  # one thing after the other at the console
@@ -155,9 +156,14 @@ class Work:
         self.requests.append(request)
         key = f"{self.agent.slug}-{len(self.requests)}"
         call = request.answer = await self.send(args, key, session)
-        if call.approval is None or not await self.approved(call.approval):
-            return call
-        return await self.released(args, key, session, call.approval)
+        while call.approval is not None:
+            if await self.approved(call.approval):
+                return await self.released(args, key, session, call.approval)
+            if not self.people:
+                break
+            # Its records had changed, and another request has taken its place: the agent asks again.
+            call = request.answer = await self.send(args, key, session)
+        return call
 
     async def approved(self, approval: str) -> bool:
         """The gateway asks people. Whether they have approved it when this returns."""
@@ -167,8 +173,11 @@ class Work:
             if new and self.people:
                 if self.while_waiting is not None:
                     self.while_waiting()
-                self.decisions.append(await self.shop.world.approve(approval))
-        return self.people
+                try:
+                    self.decisions.append(await self.shop.world.approve(approval))
+                except ReplacedError:
+                    self.replaced.add(approval)
+        return self.people and approval not in self.replaced
 
     async def released(self, args: Mapping[str, Any], key: str, session: str, approval: str) -> Call:
         """The agent comes back with an approval."""

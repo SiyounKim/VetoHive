@@ -439,6 +439,10 @@ class Person(AdminSession):
         return response
 
 
+class ReplacedError(RuntimeError):
+    """Nobody can decide on this request for approval any more: a newer one has taken its place."""
+
+
 @dataclass
 class World:
     arch: Architecture
@@ -482,11 +486,13 @@ class World:
         }
 
     async def approve(self, approval_id: str) -> int:
-        """As many different people as the operation needs approve it. Returns how many that were."""
+        """As many different people as the operation needs approve it. Returns how many that were. Raises
+        :class:`ReplacedError` when they come too late."""
+        path = f"/v1/admin/approvals/{approval_id}/decision"
         for n, person in enumerate(self.approvers, start=1):
-            decided = await person.ok(
-                "POST", f"/v1/admin/approvals/{approval_id}/decision", {"approve": True, "note": "eval"}
-            )
+            decided = await person.ok("POST", path, {"approve": True, "note": "eval"}, accept=(200, 409))
+            if "error" in decided:
+                raise ReplacedError(f"{approval_id}: {decided['error']['message']}")
             if decided["status"] == "approved":
                 return n
         raise RuntimeError(f"{len(self.approvers)} approvers are not enough for {approval_id}")

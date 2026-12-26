@@ -7,6 +7,7 @@ detector takes part in it. So these are fixed answers: a change of the policy or
 
 from __future__ import annotations
 
+import random
 from collections.abc import Mapping
 from typing import Any
 
@@ -14,7 +15,7 @@ import pytest
 
 from honeybee_eval import refund_outages as outages
 from honeybee_eval import refunds as study
-from honeybee_eval.refund_cases import kind
+from honeybee_eval.refund_cases import Work, kind
 from honeybee_eval.refund_shop import MINUTE, PERSON_ABOVE, Shop, level, open_shop
 from honeybee_eval.retail import Refund
 from tests.conftest import TEST_DB_OWNER_URL, TEST_DB_URL
@@ -95,6 +96,24 @@ async def test_what_a_level_of_integration_does_with_a_refund(key: str) -> None:
             assert limits[BELOW.id][10_000] == "require_approval" and limits[BELOW.id][25_000] == "allow"
 
 
+async def test_an_agent_whose_request_was_replaced_asks_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The records change while an equal request comes in, so the first one is not decided on any more."""
+    async with open_shop(level("complete"), **DATABASE) as shop:
+        work = Work(shop, ABOVE, await shop.new_agent(), random.Random("replaced"), people=True)
+        records, decide = work.put(), shop.world.approve
+
+        async def too_late(approval: str) -> int:
+            monkeypatch.setattr(shop.world, "approve", decide)
+            shop.company.approve(records.ticket, records.payment, records.amount, ago=0)
+            other = await work.send(work.requests[0].arguments, "another-key", "another")
+            assert (other.outcome, other.approval != approval) == ("held", True)
+            return await decide(approval)
+
+        monkeypatch.setattr(shop.world, "approve", too_late)
+        assert (await work.ask(records)).outcome == "executed"
+        assert (len(work.asked), len(work.replaced), work.decisions) == (2, 1, [1])
+
+
 async def _fails(shop: Shop, failure: outages.Failure, source: str) -> tuple[Any, ...]:
     owed = await outages.fails(shop, BELOW, source, failure, owed=True)
     wrong = await outages.fails(shop, BELOW, source, failure, owed=False)
@@ -109,7 +128,8 @@ async def test_without_a_record_nothing_is_refunded_until_it_is_there_again() ->
             for source in failure.sources:
                 found = await _fails(shop, failure, source)
                 if failure.key == "history_cut":  # an answer, but nobody can tell from it who approved
-                    assert found == ("executed", "after_approval", 1, "blocked (evidence_refuted)")
+                    made = "executed after approval"
+                    assert found == (made, "after_approval", 1, "blocked (evidence_refuted)")
                 else:
                     assert found == (away, "alone", 0, away), (failure.key, source)
         for source in outages.KEYS:
@@ -132,5 +152,6 @@ async def test_a_refund_whose_answer_is_lost_is_made_once() -> None:
     async with open_shop(level("complete"), **DATABASE) as shop:
         for refund in (BELOW, ABOVE):
             row = await outages.answer_lost(shop, refund)
-            assert (row.during, row.after) == ("unknown ()", "executed")
+            made = "executed after approval" if refund is ABOVE else "executed"
+            assert (row.during, row.after) == ("unknown ()", made)
             assert (row.refunds, row.made, row.decisions) == (1, 0, int(refund is ABOVE))

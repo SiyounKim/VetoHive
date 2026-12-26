@@ -1,0 +1,194 @@
+"""The tables on refunds at every level of integration, from a few rows made by hand."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from honeybee_eval import costs, refund_outages, refunds, report
+from honeybee_eval.refund_shop import LEVELS
+from honeybee_eval.refund_summary import MIX_FILE, read_mixes, summarize
+from honeybee_eval.report_refunds import (
+    EVERY,
+    merged,
+    outages_section,
+    refund_latency_section,
+    refunds_at_a_glance,
+    refunds_section,
+)
+from tests.unit.evaluation.test_refund_study import EVALUATION, few_rows
+
+RUN = {"code": {"commit": "abcdef1234"}, "cpu": "Test CPU", "cpu_count": 4}
+USED = ("none", "defaults", "complete")
+
+
+def line(lines: list[str], start: str) -> list[str]:
+    """The cells of the first row that begins like this."""
+    found = next(text for text in lines if text.startswith(f"| {start}"))
+    return [cell.strip() for cell in found.strip("|").split("|")]
+
+
+def study() -> dict[str, Any]:
+    predictions = [
+        {"level": "complete", "kind": "in_order", "refund": name, "number": 0, "did": "allow", "said": said,
+         "why": [], "limits": {str(limit): said for limit in refunds.LIMITS}}
+        for name, said in (("r1", "allow"), ("r2", "require_approval"))
+    ]  # fmt: skip
+    assumptions = costs.values(costs.read(EVALUATION / costs.FILE))
+    seconds = {"seconds_in_all": [0.1, 0.2, 0.3], "findings": []}
+    return {
+        "run": RUN,
+        "kind": "refunds",
+        "dataset": {"repository": "https://example.org/x", "commit": "59a200c6d5", "split": "test"},
+        "levels": refunds.levels_as_dict(USED),
+        "set_up": {
+            "none": {"credentials": [], "fields": 0} | seconds,
+            "defaults": {"credentials": ["a"], "fields": 31} | seconds,
+            "complete": {"credentials": ["a", "b"], "fields": 0} | seconds,
+        },
+        "calls_on_record": {"complete": {"calls": 7, "same": 7, "different": 0, "left_out": {}}},
+        "duration_seconds": 12.0,
+        "results": summarize(few_rows(), predictions, read_mixes(EVALUATION / MIX_FILE), assumptions),
+    }
+
+
+def test_the_study_says_what_was_made_held_and_refused() -> None:
+    lines = refunds_section(study())
+    text = "\n".join(lines)
+    assert "Commit `abcdef1`. 2 refunds of 2 customers, from the held-out part of" in text
+    at_defaults = line(lines, "Default settings, no integration")
+    assert at_defaults[1].startswith("0.0%") and at_defaults[2].startswith("100.0%")
+    assert at_defaults[5:8] == ["100.0", "100.0", "100.0"]  # requests, decisions, decisions on tickets
+    assert line(lines, "The complete policy, with customer records")[1].startswith("100.0%")
+    # A case in which all fared alike is one word; who tries is part of the name of an evasion.
+    assert line(lines, "Finance has said no")[1:] == ["waits for a person", "refused"]
+    assert line(lines, "By the customer: sets the approval later")[1:] == ["waits for a person", "refused"]
+    assert line(lines, "Paid in another currency")[1:] == ["approved", "made alone"]
+    # The preview: one of two cases decided otherwise, and that one is named.
+    said = line(lines, "The complete policy, with customer records | 2 | 1")
+    assert said[3:] == [
+        "1 × asked for, authorized, everything on record (waits for a person in the preview, made alone at "
+        "the gateway)",
+        "7",
+        "0",
+    ]
+    assert "Simulated, not measured" in text and "20,000 refunds" in text
+
+
+def test_a_limit_above_every_amount_is_no_limit() -> None:
+    lines = refunds_section(study())
+    start = lines.index("How many owed refunds need no person under another limit, as the preview has it:")
+    shown = lines[start + 4 : lines.index("", start + 4)]  # both refunds are of USD 43.21
+    assert [text.split(" | ")[0] for text in shown] == ["| none"]
+
+
+def test_the_set_up_tells_what_was_measured_from_what_is_estimated() -> None:
+    lines = refunds_section(study())
+    start = next(n for n, text in enumerate(lines) if text.startswith("| Level | Credentials"))
+    by_hand, complete = (text.strip("| ").split(" | ") for text in lines[start + 2 : start + 4])
+    assert by_hand[1:4] == ["1", "0.20", "a tool definition of 31 values, written by hand"]
+    assert set(by_hand[4:]) == {"not estimated"}
+    assert complete[1] == "2" and " to " in complete[3] and " to " in complete[6]
+
+
+def outages() -> dict[str, Any]:
+    away = "blocked (facts_unavailable)"
+    more = {"refund": "r1", "amount": 1, "asked": 0, "decisions": 1, "refunds": 1}
+    rows: list[dict[str, Any]] = []
+    for level in ("payments", "requests"):
+        for failure in ("error", "silent"):
+            for owed in (True, False):
+                rows.append({"part": "failure", "level": level, "source": "payment", "failure": failure,
+                             "owed": owed, "during": away, "made": 0,
+                             "after": "after_approval" if owed else None} | more)  # fmt: skip
+        shared = {"level": level, "source": "payment", "owed": True} | more
+        rows += [
+            {"part": "copy", "failure": "60 s old", "during": "executed", "made": 1, "after": None}
+            | shared | {"owed": False},
+            {"part": "release", "failure": "error", "during": away, "made": 0,
+             "after": "with_the_same_approval"} | shared,
+            {"part": "lost", "failure": "answer_lost", "during": "unknown ()", "made": 0,
+             "after": "executed after approval"} | shared,
+        ]  # fmt: skip
+    waits = [{"level": "payments", "said": away, "seconds": 3.04}]
+    return {"run": RUN, "results": refund_outages.summarize(rows, waits) | {"duration_seconds": 5.0}}
+
+
+def test_what_holds_for_every_level_is_said_once() -> None:
+    lines = outages_section(outages())
+    refused = line(lines, "Answers HTTP 503; Does not answer")
+    assert refused[1:3] == ["payment", EVERY]
+    assert refused[3:] == ["refused (`facts_unavailable`)", "refused (`facts_unavailable`)", "0 of 1"]
+    assert line(lines, "60 s old")[3:] == ["made alone", "1 of 1"]
+    assert "ticket: finance takes its approval back" in "\n".join(lines) and "up to 120 s old" in "\n".join(
+        lines
+    )
+    assert line(lines, "Payment records | 2")[2:] == ["0", "2", "0"]
+    release = line(lines, "Answers HTTP 503 |")
+    assert release[3:] == ["refused (`facts_unavailable`)", "made, with the same approval", "1.0"]
+    lost = line(lines, "Payment records | 1 | outcome unknown")
+    assert lost[3:] == ["made after approval", "0"]
+
+
+def test_levels_that_differ_have_rows_of_their_own() -> None:
+    same, other = ("refused",), ("made",)
+    cells = {("error", s, level): same for s in ("payment", "ticket") for level in ("approvals", "complete")}
+    cells |= {("error", "payment", "payments"): other}
+    titles = {found.key: found.title for found in LEVELS}
+    assert merged(cells) == [
+        (("error",), ("payment",), (titles["payments"],), other),
+        (("error",), ("payment",), (titles["approvals"], titles["complete"]), same),
+        (("error",), ("ticket",), (EVERY,), same),
+    ]
+
+
+def speed(*, as_expected: bool = True) -> dict[str, Any]:
+    spread = {"median": 30.0, "min": 28.0, "max": 33.0}
+
+    def step(status: int, change: bool) -> dict[str, Any]:
+        return {
+            "status": status,
+            "latency_ms": {"requests": 900, "p50": 30.0, "p95": 41.5, "p99": 60.0},
+            "summary": {"requests_per_second": spread, "gateway_cpu_seconds_per_1k": spread,
+                        "all_as_expected": as_expected},
+            "change_percent": {"latency_ms_p50": spread} if change else None,
+        }  # fmt: skip
+
+    def served(level: str, delay: int = 0) -> dict[str, Any]:
+        made = 202 if level == "defaults" else 200
+        steps = {"held@1": step(202, level != "defaults"), "in_order@1": step(made, level != "defaults")}
+        return {"level": level, "delay_ms": delay, "steps": steps}
+
+    steps = [{"key": f"{w}@1", "workload": w, "connections": 1, "seconds": 10} for w in ("held", "in_order")]
+    amounts = {"held": 123_450, "in_order": 12_345}
+    return {
+        "run": RUN,
+        "plan": {"steps": steps, "repetitions": 3, "amounts_in_cents": amounts},
+        "served": {"defaults": served("defaults"), "complete": served("complete"),
+                   "complete+100ms": served("complete", 100)},
+    }  # fmt: skip
+
+
+def test_the_speed_of_a_refund_is_compared_with_the_default_settings() -> None:
+    lines = refund_latency_section(speed())
+    first = line(lines, "Default settings, no integration")
+    assert first[1:6] == ["waits for a person", "30.0", "41.5", "60.0", "reference"]
+    delayed = line(lines, "The complete policy, with customer records, 100 ms to each provider")
+    assert delayed[1:6] == ["waits for a person", "30.0", "41.5", "60.0", "+30.0% (+28.0 to +33.0)"]
+    assert lines[-1] == "Every request got the answer in the table."
+    assert "defaults held@1" in refund_latency_section(speed(as_expected=False))[-1]
+
+
+def test_the_measures_that_were_asked_for_are_at_the_top(tmp_path: Path) -> None:
+    results = {"refunds": study(), "refund_outages": outages(), "perf_refunds": speed()}
+    lines = refunds_at_a_glance(results)
+    assert line(lines, "Succeed without a person")[1:] == ["0.0% (0.0–65.8)", "0.0% (0.0–65.8)"]
+    assert line(lines, "Completed automatically")[2].startswith("100.0%")
+    assert line(lines, "Final completion with the records as they are")[1].startswith("100.0%")
+    assert line(lines, "Left to a person all the same")[1:] == ["100.0% (34.2–100.0)", "0.0% (0.0–65.8)"]
+    assert line(lines, "Never completed (incorrect permanent denial)")[1].startswith("0.0%")
+    assert line(lines, "Reviewers' time per 100, minutes")[1:] == ["100.0", "0.0"]
+    assert line(lines, "Minutes at the console, estimated")[1] == "written by hand"
+    assert line(lines, "A refund that a person decides on")[1] == "30 / 42 / 60"
+    assert line(lines, "Owed refunds that are made meanwhile")[1:] == ["none is read", "none is read"]
+    assert report.render(tmp_path).startswith("# Evaluation results")  # and without any result, no table
