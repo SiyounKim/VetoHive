@@ -300,6 +300,35 @@ async def test_a_person_looks_at_high_amounts_in_any_case(desk: Desk, approver: 
     assert done.json()["status"] == "executed", done.text
 
 
+async def test_a_refund_in_parts_does_not_pass_below_the_limit(desk: Desk, approver: Session) -> None:
+    """A person looks when more than 200.00 goes back on one payment, in one refund or in several."""
+    payment = desk.paid(amount=50_000)
+    ticket = desk.ticket(payment)
+    desk.approve(ticket, 500.0)
+    # What staff have refunded in the provider's own dashboard counts, too.
+    by_hand = desk.paid(amount=50_000)
+    desk.providers.stripe.refund(by_hand, 19_999)
+    desk.clock.advance(minutes=6)
+    ticket = desk.ticket(by_hand)
+    desk.approve(ticket, 50.0)
+    r = await desk.refund(by_hand, ticket, 2, idempotency_key="part")
+    assert (r.status_code, codes(r)) == (202, ["policy_rule_approval", "evidence_confirmed"]), r.text
+    assert (await desk.record_of(r))["decision_detail"]["policy"]["matched_rules"] == [TEMPLATE + HIGH_AMOUNT]
+    approval = await desk.agree(approver, r)
+    done = await desk.refund(by_hand, ticket, 2, idempotency_key="part", approval_id=approval)
+    assert done.json()["status"] == "executed", done.text
+    # And what the agent has refunded, also when the gateway's own guard against repeats has forgotten it.
+    payment = desk.paid(amount=50_000)
+    ticket = desk.ticket(payment)
+    desk.approve(ticket, 500.0)
+    for part in (15_000, 5_000):  # the limit itself, in all
+        assert (await desk.refund(payment, ticket, part)).json()["status"] == "executed"
+        desk.clock.advance(hours=2)
+    r = await desk.refund(payment, ticket, 1)
+    assert (r.status_code, codes(r)) == (202, ["policy_rule_approval", "evidence_confirmed"]), r.text
+    assert desk.providers.stripe.refunded(payment) == 20_000
+
+
 # ----------------------------------------------------------------- one authorization, one refund
 async def test_an_authorization_is_good_for_its_amount_once(desk: Desk, services: Services) -> None:
     payment = desk.paid(amount=20_000)

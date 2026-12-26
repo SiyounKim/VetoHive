@@ -212,7 +212,7 @@ def looked_at(rules: Iterable[Rule], workflows: Iterable[Workflow] = ()) -> froz
     conditions = [c for rule in rules for c in rule.conditions]
     for workflow in workflows:
         conditions += [c for _, evidence in workflow.evidence.questions() for c in evidence.conditions]
-    return frozenset(path for c in conditions for path in (c.attr, c.value_from) if path)
+    return frozenset(path for c in conditions for path in c.paths)
 
 
 # --------------------------------------------------------------------------------------
@@ -335,7 +335,8 @@ def _matches(m: RuleMatch, inp: PolicyInput) -> bool:
 
 def _named(condition: Condition) -> str:
     """A condition as text, for people. Without the values that it met: those may be anybody's data."""
-    parts = [condition.attr, condition.op]
+    plus = [] if condition.plus is None else ["plus", condition.plus]
+    parts = [condition.attr, *plus, condition.op]
     if condition.value is not None:
         parts.append(str(condition.value))
     if condition.value_from is not None:

@@ -38,6 +38,7 @@ import honeybee.gateway.outcomes as outcomes
 import honeybee.gateway.provenance as provenance
 import honeybee.gateway.service as service
 import honeybee.outbox as outbox
+import honeybee.policy.conditions as conditions
 import honeybee.policy.document as document
 import honeybee.policy.engine as engine
 import honeybee.policy.snapshot as snapshot
@@ -426,6 +427,16 @@ def _() -> None:
 )  # fmt: skip
 def _() -> None:
     records.sum = lambda amounts: 0  # type: ignore[attr-defined]
+
+
+@without(
+    "T119", "a person looks at each refund above the limit, whatever went back on the payment before",
+    "unit/policy/test_workflows.py::test_the_limit_is_for_all_that_goes_back_on_one_payment",
+    "unit/policy/test_workflows.py::test_i27_no_refund_passes_below_the_limit_in_parts",
+    "integration/test_record_sources.py::test_a_refund_in_parts_does_not_pass_below_the_limit",
+)  # fmt: skip
+def _() -> None:
+    conditions._total = lambda amount, before: amount
 
 
 @without(

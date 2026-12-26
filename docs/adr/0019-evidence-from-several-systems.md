@@ -61,6 +61,15 @@ approved amount less every refund of that payment since the approval, whoever ma
 good for its amount once, also when a colleague makes the refund by hand. If one refund is not known, the
 field is missing, and a person decides.
 
+### A limit for all that goes back on one payment
+Above an amount that the company sets, a person looks, whatever the records say. In the first version that
+limit was for each refund. The evaluation's development cases showed what follows from it: an agent that
+asks for parts below the limit, one every hour or two, got the whole amount back without anybody looking,
+in 4 of 4 cases (the approval on the ticket covered it, and no more). Now the rule compares the refund
+**plus what has gone back on the payment before**, by whomever. For this the policy language can add two
+amounts (`plus`, [policy-language.md](../policy-language.md#conditions)); nothing else in it calculates. A
+part of the sum that is missing or negative makes the condition indeterminate, and then a person looks.
+
 ### Another company's API gets nothing of ours
 Requests to a provider are the ones its documentation describes. The decision receipt and the headers
 that name the tenant, the agent and the user stay here. The other side of this: **the provider cannot

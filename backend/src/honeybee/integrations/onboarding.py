@@ -144,7 +144,7 @@ def coverage(found: Plan) -> list[dict[str, Any]]:
     answers = []
     for name, title in found.template.questions.items():
         evidence = found.workflow["evidence"][name]
-        paths = [c[k] for c in evidence["conditions"] for k in ("attr", "value_from") if c.get(k)]
+        paths = [c[k] for c in evidence["conditions"] for k in ("attr", "plus", "value_from") if c.get(k)]
         asked = [path for path in dict.fromkeys(paths) if path.startswith("facts.")]
         missing = [path for path in asked if path not in known]
         by = "records" if not missing else "nobody" if evidence["unknown"] == "deny" else "person"

@@ -23,6 +23,9 @@ is enough left             the amount is above zero and still refundable      re
 
 With payment records only, nobody can say that the customer asked or that anybody authorized it: such a
 refund is never made without a person. Every further source answers more of the questions.
+
+Whatever the answers, a person looks as soon as more than the company's limit goes back on one payment. What
+was refunded before counts, so a refund in parts does not pass below the limit.
 """
 
 from __future__ import annotations
@@ -98,7 +101,8 @@ class RefundSettings(BaseModel):
         ge=0,
         le=MAX_AMOUNT,
         title="A person looks at refunds above",
-        description="In the smallest unit of the currency: 10000 for 100.00. Whatever the records say.",
+        description="In the smallest unit of the currency: 10000 for 100.00. Whatever the records say. What "
+        "has gone back on the same payment before counts as well.",
     )
     people_needed: int = Field(
         default=1, ge=1, le=3, title="How many people have to approve those", description="Different ones."
@@ -235,11 +239,19 @@ def rules(own_id: str, settings: RefundSettings) -> list[dict[str, Any]]:
         },
         {
             "id": own_id + HIGH_AMOUNT,
-            "description": "A person looks at every refund above this amount",
+            "description": "A person looks when more than this goes back on one payment, in one refund or in "
+            "several",
             "effect": "require_approval",
             "approvers": settings.people_needed,
             "match": match,
-            "conditions": [{"attr": f"args.{AMOUNT}", "op": "gt", "value": settings.person_above}],
+            "conditions": [
+                {
+                    "attr": f"args.{AMOUNT}",
+                    "plus": "facts.payment.refunded_amount",
+                    "op": "gt",
+                    "value": settings.person_above,
+                }
+            ],
         },
     ]
 
@@ -407,11 +419,18 @@ def examples(settings: RefundSettings, sources: Sources, now: datetime) -> tuple
         Example("unavailable", "One of the systems does not answer", named | {AMOUNT: usual}, None),
     ]  # fmt: skip
     high = settings.person_above + 1
-    covered = {k.value: dict(v) for k, v in configured.items()}  # the records would allow it
-    enough = {"captured_amount", "remaining_amount", "approved_amount", "open_amount"}
-    for record in covered.values():
-        record |= dict.fromkeys(enough & set(record), high)
-    found.insert(1, Example("high-amount", "An amount above your limit", named | {AMOUNT: high}, covered))
+
+    def covered(refunded: int) -> dict[str, dict[str, Any]]:
+        """The records allow ``high`` in all, and this much of it has gone back."""
+        amounts = {"captured_amount": high, "refunded_amount": refunded, "remaining_amount": high - refunded,
+                   "approved_amount": high, "open_amount": high - refunded}  # fmt: skip
+        return {k.value: v | {n: a for n, a in amounts.items() if n in v} for k, v in configured.items()}
+
+    found[1:1] = [
+        Example("high-amount", "An amount above your limit", named | {AMOUNT: high}, covered(0)),
+        Example("in-parts", "A further part of a refund, which is above your limit in all",
+                named | {AMOUNT: usual}, covered(high - usual)),
+    ]  # fmt: skip
     if approves(sources):
         asked = {FOUND, "id", "status", "customer", "created_at", "request", "payment"}
         unapproved = {name: value for name, value in configured[Kind.TICKET].items() if name in asked}

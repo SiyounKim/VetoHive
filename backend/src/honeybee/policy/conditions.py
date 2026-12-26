@@ -10,7 +10,8 @@ So a deny rule such as ``args.amount > 1000`` cannot be skipped by omitting ``am
 ``domain_not_in`` cannot be skipped with an address that does not parse
 (``"x@corp.com@evil.com"``). A condition with ``value_from`` compares two attributes, and is
 INDETERMINATE when either is missing: a record that does not state an approved amount never
-passes for one that approves any.
+passes for one that approves any. A condition with ``plus`` compares the total of two amounts, and is
+INDETERMINATE when one of them is missing, no number or below zero, which would take from the total.
 """
 
 from __future__ import annotations
@@ -110,8 +111,17 @@ def _domain_allowed(domain: str, allowed: Sequence[Any]) -> bool:
     return False
 
 
+def _total(*amounts: Any) -> Any:
+    for amount in amounts:
+        if isinstance(amount, bool) or not isinstance(amount, int | float) or not amount >= 0:
+            return MISSING
+    return sum(amounts)
+
+
 def evaluate_condition(cond: Condition, ctx: Mapping[str, Any]) -> Tri:
     actual = resolve(ctx, cond.attr)
+    if cond.plus is not None:
+        actual = _total(actual, resolve(ctx, cond.plus))
     op, expected = cond.op, cond.value
     if cond.value_from is not None:
         expected = resolve(ctx, cond.value_from)

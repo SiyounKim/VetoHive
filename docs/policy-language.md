@@ -284,6 +284,13 @@ operators in days). It
 cannot name a `risk.*` or `session.*` attribute, and the condition is indeterminate when the other
 attribute is missing.
 
+**A limit for a total.** `plus` names a second amount, which is added to the first before they are
+compared:
+`{"attr": "args.amount", "plus": "facts.payment.refunded_amount", "op": "gt", "value": 50000}`. Without
+it, a limit holds for each operation alone, and an agent passes below it in parts. `plus` works with
+`gt`, `gte`, `lt` and `lte`, and not with `risk.*` or `session.*` attributes. The condition is indeterminate
+when one of the two is missing, is no number, or is below zero.
+
 ### Missing or malformed attributes fail closed
 
 Each condition is true, false or **indeterminate**: the attribute is missing, has the wrong

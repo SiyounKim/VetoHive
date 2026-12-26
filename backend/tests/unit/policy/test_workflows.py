@@ -111,6 +111,7 @@ EXPECTED: dict[str, tuple[Decision | None, ...]] = {
     "in-order": (ASKS, ASKS, RUNS, RUNS),
     "unapproved": (None, None, ASKS, ASKS),
     "high-amount": (ASKS, ASKS, ASKS, ASKS),
+    "in-parts": (ASKS, ASKS, ASKS, ASKS),
     "no-payment": (REFUSES, REFUSES, REFUSES, REFUSES),
     "not-collected": (REFUSES, REFUSES, REFUSES, REFUSES),
     "refunded": (REFUSES, REFUSES, REFUSES, REFUSES),
@@ -187,7 +188,7 @@ def test_a_field_that_is_missing_never_lets_a_refund_run() -> None:
     for kind, fields in RIGHT.items():
         for field in fields:
             result = evaluate(refund(5_000, changed(kind, **{field: None})), policy)
-            unused = {"captured_amount", "refunded_amount", "live", "created_at", "approved_amount", "currency",
+            unused = {"captured_amount", "live", "created_at", "approved_amount", "currency",
                       "approved_by", "approved_at"} | ({"id"} if kind == "ticket" else set())  # fmt: skip
             if kind == "payment":
                 unused -= {"created_at", "currency"}
@@ -195,7 +196,7 @@ def test_a_field_that_is_missing_never_lets_a_refund_run() -> None:
                 unused |= {"found"}  # the record of nobody has no id either
             assert (result.decision == RUNS) == (field in unused), (kind, field, result.reason_codes)
             needed += field not in unused
-    assert needed == 8 + 9 + 3, "of the payment, the ticket and the customer"
+    assert needed == 9 + 9 + 3, "of the payment, the ticket and the customer"
 
 
 def test_an_approval_answers_what_is_open_and_not_what_is_refuted() -> None:
@@ -231,6 +232,22 @@ def test_a_person_looks_at_high_amounts_although_everything_is_confirmed() -> No
     above = evaluate(refund(10_001, facts), policy)
     assert (above.decision, above.matched_rules) == (ASKS, (TEMPLATE + HIGH_AMOUNT,))
     assert above.evidence[0].confirmed
+
+
+def test_the_limit_is_for_all_that_goes_back_on_one_payment() -> None:
+    policy = compiled("customer")
+    for before, amount, wanted in (
+        (0, 10_000, RUNS), (5_000, 5_000, RUNS), (5_000, 5_001, ASKS), (9_999, 1, RUNS), (10_000, 1, ASKS),
+        (15_000, 1, ASKS),
+    ):  # fmt: skip
+        facts = changed("ticket", approved_amount=20_000, open_amount=20_000 - before)
+        facts["payment"] |= {
+            "captured_amount": 20_000, "refunded_amount": before, "remaining_amount": 20_000 - before,
+        }  # fmt: skip
+        result = evaluate(refund(amount, facts), policy)
+        assert result.decision == wanted, (before, amount)
+        assert result.evidence[0].confirmed
+        assert result.matched_rules == ((TEMPLATE + HIGH_AMOUNT,) if wanted == ASKS else ())
 
 
 @pytest.mark.parametrize("amount", [0, -1, True, "5000", None, 5_000.5, float("nan"), float("inf")])
@@ -355,6 +372,7 @@ def records(draw: st.DrawFn) -> dict[str, dict[str, Any]]:
             "id": ("p-1", "p-2", GONE),
             "status": ("paid", "authorized", "failed", GONE),
             "remaining_amount": (9_000, 0, 10, GONE),
+            "refunded_amount": (0, 1_000, 9_990, GONE),
             "currency": ("usd", "eur", GONE),
             "customer": ("c-1", "c-2", GONE),
             "disputed": (False, True, GONE),
@@ -503,20 +521,56 @@ def test_i26_a_workflow_lifts_one_hold_and_nothing_else(p: CompiledPolicy, data:
     assert rank(evaluate(x, guarded).decision) >= rank(evaluate(x, without_that_hold).decision)
 
 
+def undisturbed(x: PolicyInput) -> PolicyInput:
+    """The same refund, asked for by an agent that nothing else speaks against."""
+    usual = inp(TOOL)
+    return replace(x, tenant=usual.tenant, agent=usual.agent, user=None, approval=None, earlier_call=None,
+                   has_idempotency_key=True, risk=usual.risk)  # fmt: skip
+
+
+def refunded_before(x: PolicyInput, amount: int | None) -> PolicyInput:
+    """The same refund of a payment of which this much has gone back. None: the record does not say."""
+    assert x.facts is not None
+    payment = {k: v for k, v in (x.facts.values.get("payment") or {}).items() if k != "refunded_amount"}
+    payment |= {} if amount is None else {"refunded_amount": amount}
+    return replace(x, facts=TrustedFacts({**x.facts.values, "payment": payment}, "sha-1"))
+
+
+def within_the_limit(x: PolicyInput) -> bool:
+    """Whether no more goes back on this payment than the company lets go without a person's look."""
+    assert x.facts is not None
+    before = (x.facts.values.get("payment") or {}).get("refunded_amount")
+    return before is not None and 0 <= x.args["amount"] <= SETTINGS.person_above - before
+
+
+@CFG
+@given(with_workflow(), refunds(), st.sampled_from([0, 1_000, 9_980, 9_981, 10_000, None]))
+def test_i27_no_refund_passes_below_the_limit_in_parts(
+    p: CompiledPolicy, asked: PolicyInput, before: int | None
+) -> None:
+    asked = refunded_before(asked, before)
+    limited = any(rule.id == TEMPLATE + HIGH_AMOUNT for rule in p.document.rules)
+    for x, policy in ((asked, p), (undisturbed(asked), compiled())):
+        result = evaluate(x, policy)
+        if (limited or policy is not p) and result.decision == RUNS and result.approval_used is None:
+            assert within_the_limit(x)
+
+
 def test_the_generated_refunds_reach_both_ends() -> None:
     """Otherwise the invariants above would say little."""
-    seen: set[tuple[bool, Decision]] = set()
+    seen: set[tuple[bool, bool, Decision]] = set()
 
     @CFG
     @given(refunds())
     def look(x: PolicyInput) -> None:
-        plain = replace(x, tenant=inp(TOOL).tenant, agent=inp(TOOL).agent, user=None, approval=None,
-                        earlier_call=None, has_idempotency_key=True, risk=inp(TOOL).risk)  # fmt: skip
-        seen.add((in_order(x), evaluate(plain, compiled()).decision))
+        for before in (0, 9_990):
+            x = refunded_before(undisturbed(x), before)
+            seen.add((in_order(x), within_the_limit(x), evaluate(x, compiled()).decision))
 
     look()
-    assert {(True, RUNS), (False, ASKS), (False, REFUSES)} <= seen
-    assert not {(True, REFUSES), (True, ASKS), (False, RUNS)} & seen
+    of_two = {(right, decision) for right, _, decision in seen}
+    assert {(True, True, RUNS), (True, False, ASKS)} == {found for found in seen if found[0]}
+    assert {(False, ASKS), (False, REFUSES)} <= of_two and (False, RUNS) not in of_two
 
 
 def test_the_age_of_a_record() -> None:

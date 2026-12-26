@@ -143,12 +143,36 @@ def test_a_release_rule_cannot_reward_risk() -> None:
         {"attr": "args.names", "op": "all_in", "value": []},
         {"attr": "args.names", "op": "not_all_in", "value": []},
         {"attr": "args.names", "op": "not_all_in", "value": "acme.example"},
+        # Totals are of amounts, and compared with an amount.
+        {"attr": "args.a", "plus": "facts.a", "op": "eq", "value": 1},
+        {"attr": "args.a", "plus": "facts.a", "op": "in", "value": [1]},
+        {"attr": "args.a", "plus": "facts.a", "op": "exists"},
+        {"attr": "args.a", "plus": "facts.a", "op": "between", "value": [1, 2]},
+        {"attr": "args.a", "plus": "facts.a", "op": "older_than_days", "value": 1},
+        {"attr": "args.a", "plus": "facts.a", "op": "gt", "value": "high"},
+        {"attr": "args.a", "plus": "facts.a", "op": "gt"},
+        {"attr": "args.a", "plus": "secrets.a", "op": "gt", "value": 1},
+        {"attr": "args.a", "plus": "risk.score", "op": "gt", "value": 1},
+        {"attr": "session.tool_call_count", "plus": "args.a", "op": "gt", "value": 1},
+        {"attr": "args.a", "plus": ["facts.a", "facts.b"], "op": "gt", "value": 1},
     ],
 )
 def test_what_a_condition_cannot_compare(condition: dict[str, Any]) -> None:
     rule = {"id": "r", "effect": "deny", "match": {"tools": ["x"]}, "conditions": [condition]}
     with pytest.raises(ValidationError):
         PolicyDocument.model_validate({"rules": [rule]})
+
+
+def test_a_policy_without_totals_keeps_its_hash() -> None:
+    """Receipts and the audit trail name a policy by its hash, and hold it from before there were totals."""
+    condition = {"attr": "args.amount", "op": "gt", "value": 500}
+    rule = {"id": "r", "effect": "deny", "match": {"tools": ["x"]}, "conditions": [condition]}
+    plain = PolicyDocument.model_validate({"rules": [rule]})
+    assert "plus" not in plain.model_dump(mode="json")["rules"][0]["conditions"][0]
+    total = {"rules": [rule | {"conditions": [condition | {"plus": "facts.refunded"}]}]}
+    document = PolicyDocument.model_validate(total)
+    assert document.model_dump(mode="json")["rules"][0]["conditions"][0]["plus"] == "facts.refunded"
+    assert document.content_hash() != plain.content_hash()
 
 
 def test_the_number_of_approvers_has_limits() -> None:

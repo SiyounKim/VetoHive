@@ -102,6 +102,8 @@ class _Strict(BaseModel):
 LIST_OPS = frozenset({"in", "not_in", "contains_any", "all_in", "not_all_in", "domain_in", "domain_not_in"})
 # Operators that compare a time (seconds since 1970) with the time of the call.
 AGE_OPS = frozenset({"younger_than_days", "older_than_days"})
+# Operators that compare amounts, so that the first may be a total of two.
+TOTAL_OPS = frozenset({"gt", "gte", "lt", "lte"})
 # Operators that compare two values, so the second may come from another attribute.
 COMPARING_OPS = frozenset(
     {
@@ -118,8 +120,12 @@ class Condition(_Strict):
     # Another attribute to compare with, instead of a constant:
     # {"attr": "args.amount", "op": "gt", "value_from": "facts.approved_amount"}
     value_from: str | None = None
+    # A second amount, added to the first before it is compared. So a limit holds for a total, and not for
+    # each of its parts: {"attr": "args.amount", "plus": "facts.refunded_amount", "op": "gt", "value": 500}
+    # Left out where it is not used, so that the hash of a policy without it stays as it was.
+    plus: str | None = Field(default=None, exclude_if=lambda path: path is None)
 
-    @field_validator("attr", "value_from")
+    @field_validator("attr", "value_from", "plus")
     @classmethod
     def _attr_path(cls, v: str | None) -> str | None:
         if v is not None and (not _ATTR_RE.fullmatch(v) or v.split(".", 1)[0] not in ATTRIBUTE_ROOTS):
@@ -127,21 +133,30 @@ class Condition(_Strict):
         return v
 
     @property
+    def paths(self) -> tuple[str, ...]:
+        """The attributes that it looks at."""
+        return tuple(path for path in (self.attr, self.plus, self.value_from) if path is not None)
+
+    @property
     def trusted(self) -> bool:
         """Whether the condition looks at something that no agent can influence."""
-        return any(path.startswith(TRUSTED_ROOTS) for path in (self.attr, self.value_from or ""))
+        return any(path.startswith(TRUSTED_ROOTS) for path in self.paths)
 
     @property
     def beyond_payment(self) -> bool:
         """Whether it cannot be true without a trusted attribute that is not of a payment record. An
         attribute that is missing makes every condition but ``not_exists`` indeterminate."""
-        paths = (self.attr, self.value_from or "")
-        others = (p for p in paths if p.startswith(TRUSTED_ROOTS) and not p.startswith(PAYMENT_ROOT))
+        others = (p for p in self.paths if p.startswith(TRUSTED_ROOTS) and not p.startswith(PAYMENT_ROOT))
         return self.op != "not_exists" and any(others)
 
     @model_validator(mode="after")
     def _value_shape(self) -> Condition:
         op, value = self.op, self.value
+        if self.plus is not None:
+            if op not in TOTAL_OPS or isinstance(value, str):
+                raise ValueError("plus adds two amounts, to compare them with another (gt, gte, lt, lte)")
+            if self.attr.startswith(MONOTONE_ROOTS) or self.plus.startswith(MONOTONE_ROOTS):
+                raise ValueError("plus cannot add a risk or session attribute")
         if self.value_from is not None:
             if value is not None:
                 raise ValueError("a condition has a value or a value_from, not both")
@@ -331,7 +346,7 @@ class Workflow(_Strict):
             return {
                 c.attr
                 for c in evidence.conditions
-                if c.op == "lte" and c.value_from == field and c.attr.startswith("args.")
+                if c.op == "lte" and c.value_from == field and c.attr.startswith("args.") and c.plus is None
             }
 
         def equal(evidence: Evidence, one: str, other: str) -> bool:
@@ -355,7 +370,10 @@ class Workflow(_Strict):
         positive = {
             c.attr
             for c in e.remaining_amount.conditions
-            if c.op in ("gt", "gte") and isinstance(c.value, int | float) and c.value >= (c.op == "gte")
+            if c.op in ("gt", "gte")
+            and c.plus is None
+            and isinstance(c.value, int | float)
+            and c.value >= (c.op == "gte")
         }
         need(amounts <= positive, "remaining_amount", "keeps the same amount above zero (gt 0)")
         need(
@@ -390,15 +408,13 @@ class Workflow(_Strict):
         for op, end in (("gte", "facts.ticket.valid_from"), ("lte", "facts.ticket.valid_until")):
             need(
                 any(
-                    c.attr == "request.time" and c.op == op and c.value_from == end
+                    c.attr == "request.time" and c.plus is None and c.op == op and c.value_from == end
                     for c in e.execution_timing.conditions
                 ),
                 "execution_timing",
                 f"compares request.time with the authorization ({op} value_from {end})",
             )
-        if any(
-            path.startswith("facts.customer.") for c in conditions for path in (c.attr, c.value_from or "")
-        ):
+        if any(path.startswith("facts.customer.") for c in conditions for path in c.paths):
             # The agent names the customer record, so it has to be the record of whoever paid.
             need(
                 equal(e.eligibility, "facts.customer.id", "facts.payment.customer"),

@@ -30,8 +30,8 @@ each is answered on its own:
 | May it be made now? | The first day has come, and the approval has not run out | Refused before the first day; a person decides after the last |
 | Is enough of the payment left? | The provider says so, all earlier refunds counted | Refused |
 
-A refund with six confirmed answers is made at once, up to the limit that you set. Above it a person
-decides in the console in any case. If a system does not answer, nothing is refunded, and the agent can
+A refund with six confirmed answers is made at once, as long as no more goes back on the payment than the
+limit that you set. Above it, in one refund or in several, a person decides in the console in any case. If a system does not answer, nothing is refunded, and the agent can
 try again.
 
 What you get from each further system:
@@ -68,7 +68,8 @@ To change a set-up that is in use, preview the new choices and take the tool's d
 from there. A changed source makes a new version of the tool, and approvals given for the old one no
 longer count.
 
-**Limits you decide on:** the amount above which a person looks (`person_above`), how many people
+**Limits you decide on:** the amount above which a person looks (`person_above`; what has gone back on the
+same payment before counts), how many people
 (`people_needed`), how old a payment may be (`refund_days`), and whether refunds that nobody has asked for
 go to a person or are refused (`unasked`).
 

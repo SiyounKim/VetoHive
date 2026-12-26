@@ -126,6 +126,38 @@ def test_a_missing_attribute_to_compare_with_is_indeterminate() -> None:
             assert evaluate_condition(cond, ctx) is Tri.INDETERMINATE
 
 
+@pytest.mark.parametrize(
+    ("first", "second", "op", "limit", "result"),
+    [
+        (400, 100, "gt", 500, Tri.FALSE),
+        (400, 101, "gt", 500, Tri.TRUE),
+        (400, 100, "gte", 500, Tri.TRUE),
+        (400, 100, "lte", 500, Tri.TRUE),
+        (400, 100, "lt", 500, Tri.FALSE),
+        (0, 0, "gt", 0, Tri.FALSE),
+        (0.5, 0.25, "gt", 0.7, Tri.TRUE),
+        # Not two amounts: neither above the limit nor below it. A negative part would hide the other.
+        (501, None, "gt", 500, Tri.INDETERMINATE),
+        (None, 501, "gt", 500, Tri.INDETERMINATE),
+        (501, "100", "gt", 500, Tri.INDETERMINATE),
+        ("501", 100, "gt", 500, Tri.INDETERMINATE),
+        (501, True, "gt", 500, Tri.INDETERMINATE),
+        (501, [100], "gt", 500, Tri.INDETERMINATE),
+        (501, -100, "gt", 500, Tri.INDETERMINATE),
+        (-100, 501, "gt", 500, Tri.INDETERMINATE),
+        (501, float("nan"), "gt", 500, Tri.INDETERMINATE),
+    ],
+)
+def test_the_total_of_two_amounts_is_compared(
+    first: object, second: object, op: str, limit: object, result: Tri
+) -> None:
+    ctx = {"args": {"x": first}, "facts": {"before": second, "limit": limit}}
+    for measure in ({"value": limit}, {"value_from": "facts.limit"}):
+        cond = Condition.model_validate({"attr": "args.x", "plus": "facts.before", "op": op, **measure})
+        assert evaluate_condition(cond, ctx) is result
+    assert evaluate_condition(cond, {"args": {"x": first}, "facts": {"limit": limit}}) is Tri.INDETERMINATE
+
+
 def test_kleene_conjunction() -> None:
     t = Condition(attr="args.amount", op="gt", value=1)
     f = Condition(attr="args.amount", op="lt", value=1)
