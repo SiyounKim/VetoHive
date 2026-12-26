@@ -66,6 +66,7 @@ services:
       DEMO_RECEIPT_KEYS_URL: https://api-gateway:8000/v1/gateway/receipt-keys
       DEMO_ORIGIN: https://demo-services:8100  # refuse receipts that name another service
       DEMO_LEDGER_FILE: /home/nonroot/payments.sqlite  # what was paid survives a restart
+      DEMO_USED_RECEIPTS: /home/nonroot/receipts.sqlite  # and so does which receipts were used
       DEMO_TLS_CERT_FILE: /run/secrets/demo_services_tls.crt
       DEMO_TLS_KEY_FILE: /run/secrets/demo_services_tls.key
       DEMO_CA_FILE: /run/secrets/tls_ca.crt

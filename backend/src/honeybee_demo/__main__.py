@@ -14,6 +14,9 @@ local users can read in the process list. Each variable can instead name a file 
   receipts issued for a request to any other are refused.
 * ``DEMO_LEDGER_FILE`` (optional): where the payment service records what it has performed; without
   it, the record is lost when the service stops.
+* ``DEMO_USED_RECEIPTS`` (optional): where the services remember which receipts they have used: the path
+  of a file (it survives a restart, and all processes on one machine can share it), or a
+  ``postgresql://`` URL (all replicas share it). Without it, each process remembers its own.
 
 TLS (all optional; certificates are always verified):
 
@@ -45,6 +48,7 @@ import httpx
 
 from honeybee_demo.client import DemoError, ServicesOperator
 from honeybee_demo.seed import BALANCED, DEFAULT_LLM_MODEL, PROFILES, SeededTenant, seed
+from honeybee_demo.used_receipts import UsedReceipts
 
 
 def _env(name: str, *, required: bool = True) -> str | None:
@@ -83,6 +87,29 @@ def write_private_json(path: Path, data: dict[str, Any]) -> None:
     os.replace(tmp, path)
 
 
+def _used_receipts() -> UsedReceipts:
+    """The memory of used receipts, with its table. Without it the services do not start: they would
+    refuse every call."""
+    from honeybee_demo.used_receipts import InPostgres, MemoryUnavailableError, open_memory
+
+    where = _env("DEMO_USED_RECEIPTS", required=False)
+    memory = open_memory(where)
+    if isinstance(memory, InPostgres):
+
+        async def prepare() -> None:  # with connections of its own: the server has another event loop
+            first = InPostgres(str(where), wait_seconds=10)
+            try:
+                await first.create_table()
+            finally:
+                await first.close()
+
+        try:
+            asyncio.run(prepare())
+        except MemoryUnavailableError as exc:
+            raise SystemExit(f"DEMO_USED_RECEIPTS: the database cannot be used ({exc})") from exc
+    return memory
+
+
 def cmd_services(args: argparse.Namespace) -> None:
     import uvicorn
 
@@ -99,6 +126,7 @@ def cmd_services(args: argparse.Namespace) -> None:
     verifier = ReceiptVerifier(
         keys_url=keys_url,
         http=keys_client,
+        used=_used_receipts(),
         tenant_id=_env("DEMO_TENANT_ID", required=False),
         origin=_env("DEMO_ORIGIN", required=False),
     )

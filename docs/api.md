@@ -331,7 +331,9 @@ in headers next to the receipt: `X-Honeybee-Agent`, `X-Honeybee-Tool-Call`, `X-H
 
 The resource verifies the signature with the key from `GET /v1/gateway/receipt-keys`, compares
 every claim with the request it received and with what it is about to do, and accepts each receipt
-once. For an operation that rests on a record of its own, it computes the digest of that record in
+once, also when it runs in several copies or has been restarted
+([deployment.md](deployment.md#protected-resources)). For an operation that rests on a record of its own,
+it computes the digest of that record in
 the transaction that performs the operation, and refuses when `fct` is another: the record has
 changed since the decision. `backend/src/honeybee_demo/receipts.py` is a complete verifier without Honeybee code. When a
 resource refuses a receipt it should answer 401 or 403 with the header

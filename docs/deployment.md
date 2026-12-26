@@ -270,10 +270,28 @@ What a resource should do, most important first. The demo's payment service does
    address, the request as the bytes it received, and then the arguments it is about to use
    ([api.md](api.md#decision-receipts)). `honeybee_demo.receipts` is a reference verifier. Without
    this, whoever holds the service credential and reaches the resource can bypass the gateway.
-2. **Perform each `Idempotency-Key` once**, and record the key in the transaction that performs the
+2. **Remember which receipts were used**, where all copies of the service look and a restart forgets
+   nothing: in the service's own database, never in Honeybee's. `honeybee_demo.used_receipts` does it with
+   PostgreSQL or a file. In any language it is one statement, committed before the service acts, or part of
+   the transaction that has the effect. A row means that the receipt is new. Without a row
+   (`receipt_replayed`), or after an error, the call has to be refused with a `403`:
+
+   ```sql
+   CREATE TABLE used_receipts (digest text PRIMARY KEY, expires_at timestamptz NOT NULL);
+
+   -- $1: SHA-256 of the receipt's signed part, $2: its "exp". Remove rows an hour after they expired.
+   INSERT INTO used_receipts SELECT $1, to_timestamp($2)
+   WHERE to_timestamp($2) > now() - interval '1 hour'
+   ON CONFLICT DO NOTHING RETURNING digest;
+   ```
+
+   Without it, somebody who has captured a request can send it once more to every other copy, and after a
+   restart, for up to 120 seconds
+   ([ADR-0020](adr/0020-copies-share-the-memory-of-used-receipts.md)).
+3. **Perform each `Idempotency-Key` once**, and record the key in the transaction that performs the
    operation. The gateway sends one with every call that can change something and never repeats a call
    itself, but a network can deliver a request twice.
-3. **Say what became of a key.** With an `outcome_lookup` in the tool's connector
+4. **Say what became of a key.** With an `outcome_lookup` in the tool's connector
    ([api.md](api.md#tool-registration)) the gateway settles calls without an answer itself; without
    one, each of them waits for a person, and the same operation is refused until then.
 

@@ -52,6 +52,7 @@ import honeybee.retention as retention
 import honeybee.security.receipts as receipts
 import honeybee.webhooks as webhooks
 import honeybee_demo.receipts as demo_receipts
+import honeybee_demo.used_receipts as used_receipts
 from honeybee.db.models import ConnectorSecret
 from honeybee.domain import Decision
 from honeybee.policy.document import PolicySettings
@@ -105,6 +106,39 @@ def _() -> None:
         return confirm(fitting, arguments=arguments, resource=resource, approved=approved)
 
     demo_receipts.PendingReceipt.confirm = whatever
+
+
+# --- RR-21: a receipt is good once, for all copies of a service together ---
+
+
+@without(
+    "RR-21", "a copy of the service does not hear that another one has used the receipt",
+    "unit/demo/test_used_receipts.py::test_a_file_remembers_across_a_restart_and_a_process_does_not",
+    "integration/test_used_receipts.py::test_of_many_who_ask_at_once_one_hears_that_the_receipt_is_new",
+)  # fmt: skip
+def _() -> None:
+    for memory in (used_receipts.InSqlite, used_receipts.InPostgres):
+        # What every copy had until C3: a memory of its own.
+        memory.first_use = lambda self, digest, expires_at: self.__dict__.setdefault(
+            "own", used_receipts.InProcess()
+        ).first_use(digest, expires_at)
+
+
+@without(
+    "RR-21", "a service that cannot ask whether a receipt was used acts all the same",
+    "unit/demo/test_used_receipts.py::test_without_a_yes_from_the_memory_no_call_is_accepted",
+)  # fmt: skip
+def _() -> None:
+    use_up = demo_receipts.ReceiptVerifier._use_up
+
+    async def hope(self: Any, receipt: str, exp: int) -> None:
+        try:
+            await use_up(self, receipt, exp)
+        except demo_receipts.ReceiptError as exc:
+            if exc.code == "receipt_replayed":
+                raise
+
+    demo_receipts.ReceiptVerifier._use_up = hope
 
 
 @without(

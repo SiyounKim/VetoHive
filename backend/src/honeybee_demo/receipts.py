@@ -31,16 +31,20 @@ afterwards: that the service's records say what they said when Honeybee asked th
 A leaked service credential alone is then not enough to call the service, a captured request
 cannot be replayed, and a captured receipt fits no other request. Anything between the gateway
 and the service that re-encodes requests makes every call fail, never pass.
+
+"For the first time" is as good as the memory of used receipts (:mod:`honeybee_demo.used_receipts`): a
+service that runs more than once, or that restarts, needs one that all of it shares and that lasts.
 """
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import hashlib
 import json
+import logging
 import time
-from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -49,6 +53,10 @@ from urllib.parse import unquote
 import httpx
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+from honeybee_demo.used_receipts import InProcess, MemoryFullError, MemoryUnavailableError, UsedReceipts
+
+log = logging.getLogger("honeybee_demo.receipts")
 
 RECEIPT_VERSION = 2
 MAX_RECEIPT_BYTES = 4096
@@ -213,15 +221,15 @@ class PendingReceipt:
 
 
 class ReceiptVerifier:
-    """Step 1 above; remembers the receipts it has accepted until they expire.
+    """Step 1 above.
 
     Keys come from a static mapping (key id → public key) or from the gateway's
     ``/v1/gateway/receipt-keys`` endpoint, fetched again (at most every 10 seconds) when a
     receipt names an unknown key.
 
-    The memory of used receipts is this process's: after a restart, or in another replica, a
-    captured request could be replayed until its receipt expires. A service whose operations have
-    side effects closes that gap with the idempotency key (:mod:`honeybee_demo.ledger`).
+    ``used`` remembers the receipts that were accepted. Without it, this process does, which is
+    enough only for a service that runs once and whose operations do no harm when a request that
+    somebody has captured is sent again right after a restart.
     """
 
     def __init__(
@@ -231,7 +239,7 @@ class ReceiptVerifier:
         keys_url: str | None = None,
         http: httpx.AsyncClient | None = None,
         clock: Callable[[], float] = time.time,
-        max_remembered: int = 100_000,
+        used: UsedReceipts | None = None,
         tenant_id: str | None = None,
         origin: str | None = None,
     ):
@@ -244,17 +252,18 @@ class ReceiptVerifier:
         self._http = http
         self._clock = clock
         self._last_fetch = float("-inf")
-        self._seen: OrderedDict[str, int] = OrderedDict()  # digest of the receipt -> expiry
-        self._max_remembered = max_remembered
+        self._fetching = asyncio.Lock()
+        self._used = used if used is not None else InProcess(clock=clock)
 
     async def _key(self, kid: str) -> Ed25519PublicKey:
+        if kid not in self._keys and self._keys_url is not None:
+            async with self._fetching:  # who comes meanwhile waits for the same answer
+                now = self._clock()
+                due = now - self._last_fetch >= KEY_REFRESH_INTERVAL_SECONDS  # bounded refetching
+                if kid not in self._keys and due:
+                    self._last_fetch = now
+                    await self._fetch_keys()
         key = self._keys.get(kid)
-        if key is None and self._keys_url is not None:
-            now = self._clock()
-            if now - self._last_fetch >= KEY_REFRESH_INTERVAL_SECONDS:  # bounded refetching
-                self._last_fetch = now
-                await self._fetch_keys()
-                key = self._keys.get(kid)
         if key is None:
             raise ReceiptError("receipt_unknown_key")
         return key
@@ -294,7 +303,7 @@ class ReceiptVerifier:
         if iat > now + CLOCK_SKEW_SECONDS:
             raise ReceiptError("receipt_not_yet_valid")
         user = self._check_facts(claims, request, tool, mode)
-        self._remember(receipt, exp, now)
+        await self._use_up(receipt, exp)
         return PendingReceipt(claims, user)
 
     async def _authenticate(self, receipt: str) -> dict[str, Any]:
@@ -344,13 +353,15 @@ class ReceiptVerifier:
                 raise ReceiptError(code)
         return user
 
-    def _remember(self, receipt: str, exp: int, now: float) -> None:
-        while self._seen and next(iter(self._seen.values())) < now:  # roughly time-ordered
-            self._seen.popitem(last=False)
-        # The signed part identifies the receipt: a signature could be encoded in other ways.
-        used = _digest(_b64decode(receipt.partition(".")[0]))
-        if used in self._seen:
+    async def _use_up(self, receipt: str, exp: int) -> None:
+        """The last check, so that no other one uses a receipt up that a genuine request still needs."""
+        try:
+            # The signed part identifies the receipt: a signature could be encoded in other ways.
+            first = await self._used.first_use(_digest(_b64decode(receipt.partition(".")[0])), exp)
+        except MemoryFullError:
+            raise ReceiptError("receipt_capacity") from None
+        except MemoryUnavailableError as exc:
+            log.error("the memory of used receipts cannot be used (%s): refusing every call", exc)
+            raise ReceiptError("receipt_memory_unavailable") from exc
+        if not first:
             raise ReceiptError("receipt_replayed")
-        if len(self._seen) >= self._max_remembered:
-            raise ReceiptError("receipt_capacity")  # fail closed rather than forget
-        self._seen[used] = exp

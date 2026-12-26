@@ -45,9 +45,9 @@ What matters most now, in this order:
    customer records, and tried on past cases before anything is activated
    ([integrations.md](integrations.md)). The adapters were written from published descriptions. Their test
    modes come next: that needs accounts there, and somebody's go-ahead (RR-41).
-4. **What a pilot with real data needs first:** a shared memory of used receipts (RR-21), encryption to
-   PostgreSQL and Valkey (RR-35), an identity for each agent that is more than a key (RR-30), single sign-on
-   (RR-7), and backups that have been restored in a test (RR-33).
+4. **What a pilot with real data needs first:** encryption to PostgreSQL and Valkey (RR-35), an identity for
+   each agent that is more than a key (RR-30), single sign-on (RR-7), and backups that have been restored in
+   a test (RR-33).
 5. **Python from upstream in the API image** (RR-29), instead of Debian's 3.13.5, so its security fixes arrive
    when Python releases them.
 
@@ -63,7 +63,7 @@ What matters most now, in this order:
 | Then | A warning at registration when a tool takes an address and is not marked as egress | RR-4 |
 | Then | Let the agent's runtime mark the messages of a prompt that it did not get through the gateway | RR-27 |
 | Then | A policy switch that stops LLM use in restricted mode | RR-20 |
-| Then | A shared replay store (for example Valkey `SET NX` with the receipt expiry) in the reference receipt verifier | RR-21 |
+| Then | The receipt verifier as a small package of its own, for Python and one more language, so that a customer does not copy the reference | RR-21, RR-23 |
 | Then | Follow a `202 Accepted` to its end: poll the resource until the operation is done | RR-24 |
 | Later | External secret managers for connector credentials, and connectors in separate sandboxes | RR-2 |
 | Later | An audit key held in a KMS, and write-once export of chain heads | RR-6 |

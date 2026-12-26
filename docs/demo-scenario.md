@@ -272,7 +272,8 @@ another profile of the policy
 the default, `balanced`. `DEMO_TENANT_ID` makes the services accept receipts
 issued for that tenant only, `DEMO_ORIGIN` (for example `http://127.0.0.1:8100`) only receipts for
 requests to that address, and `DEMO_LEDGER_FILE` keeps the payment service's records in a SQLite
-file instead of in memory.
+file instead of in memory. `DEMO_USED_RECEIPTS` names a file, or a `postgresql://` address, for the
+receipts that were used.
 
 Run the scenario once per seeded tenant. It uses up the assistant's daily token budget and
 leaves `ops-bot` restricted, as a real incident would. Seeding a tenant a second time is
@@ -334,6 +335,8 @@ measured properly in the evaluation (M9).
   well detection does on varied attacks. That is the evaluation's job (M9).
 - **The LLM is the offline mock.** The proxy's adapters for real providers have been tested
   against mocked transports only (RR-15).
-- **Receipt replay protection is per process.** Each replica of a service keeps its own memory
-  of used receipts. A service running several replicas needs a shared store (RR-21).
+- **Used receipts are remembered where the operator says.** Started by hand without
+  `DEMO_USED_RECEIPTS`, the services remember them until they stop. The Compose demo keeps them in a file
+  on its volume. Copies on several machines would need PostgreSQL (RR-21,
+  [ADR-0020](adr/0020-copies-share-the-memory-of-used-receipts.md)).
 - **One tenant.** Cross-tenant isolation is tested separately (see above).

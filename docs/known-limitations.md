@@ -38,7 +38,9 @@ Honeybee bounds what an agent can do; it does not make a manipulated agent safe.
 - **Resources must refuse traffic that does not come through the gateway.**
   - The gateway signs a receipt bound to each executed request. Checking it is up to the resource, and so is keeping agents off the resource's network.
   - A resource that skips the check accepts any request that reaches it (RR-21, RR-23).
-  - The reference verifier keeps its replay memory per process (RR-21).
+  - The reference verifier remembers used receipts in its process unless it is told to keep them in a file
+    or in the service's database. Only then do copies share them, and a restart does not forget them
+    (RR-21).
 - **Memory is only as traceable as its store** (RR-28).
   - Where the store keeps the gateway's labels, an entry's origin is known in every later session. A store that cannot keep them is read as untrusted, and after untrusted content its writes wait for approval.
   - Only tools registered with the categories `memory_write` and `memory_read` are covered. Memory outside the gateway is not seen.

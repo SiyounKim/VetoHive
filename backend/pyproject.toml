@@ -105,7 +105,7 @@ packages = ["honeybee", "honeybee_demo", "honeybee_eval"]
 warn_unused_ignores = true
 
 [[tool.mypy.overrides]]
-module = ["jsonschema.*", "argon2.*", "prometheus_client.*", "opentelemetry.*"]
+module = ["asyncpg.*", "jsonschema.*", "argon2.*", "prometheus_client.*", "opentelemetry.*"]
 ignore_missing_imports = true
 
 [tool.bandit]

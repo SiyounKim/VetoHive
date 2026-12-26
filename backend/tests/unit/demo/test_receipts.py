@@ -7,6 +7,7 @@ no code with it.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import time
@@ -31,6 +32,7 @@ from honeybee_demo.receipts import (
     public_key_from_jwk,
     record_digest,
 )
+from honeybee_demo.used_receipts import InProcess
 
 TENANT = str(uuid.uuid4())
 AGENT = str(uuid.uuid4())
@@ -308,7 +310,7 @@ async def test_time_claims_are_strict() -> None:
 
 async def test_replay_memory_is_bounded_and_fails_closed() -> None:
     clock = [float(int(time.time()))]
-    v = verifier_for(clock=lambda: clock[0], max_remembered=2)
+    v = verifier_for(clock=lambda: clock[0], used=InProcess(clock=lambda: clock[0], max_remembered=2))
 
     async def use() -> str:
         auth = decision()
@@ -362,6 +364,29 @@ async def test_keys_come_from_the_gateway_with_bounded_refetching() -> None:
         clock[0] += 10
         await accept(v, rotated.sign(auth, SENT), arriving(auth))
         assert len(fetches) == 2
+
+
+async def test_calls_that_arrive_together_wait_for_the_same_keys() -> None:
+    """At the first call after a start, and after the gateway's key has changed, the keys are on their way
+    while other genuine calls arrive."""
+    fetches: list[str] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        fetches.append(str(request.url))
+        await asyncio.sleep(0.05)
+        return httpx.Response(200, json={"keys": [SIGNER.public_jwk()]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        v = ReceiptVerifier(keys_url=KEYS_URL, http=http)
+        calls = [decision() for _ in range(5)]
+        accepted = await asyncio.gather(*(accept(v, SIGNER.sign(c, SENT), arriving(c)) for c in calls))
+        assert [a.tool_call_id for a in accepted] == [c.tool_call_id for c in calls]
+        # The same for a key that nobody has: one question to the gateway, however many calls name it.
+        fetches.clear()
+        stranger = ReceiptSigner.from_b64(None)
+        codes = [code_of(v, stranger.sign(c, SENT), arriving(c)) for c in calls]
+        assert await asyncio.gather(*codes) == ["receipt_unknown_key"] * 5
+        assert len(fetches) <= 1
 
 
 async def test_an_unreachable_gateway_keeps_known_keys_and_refuses_unknown_ones() -> None:

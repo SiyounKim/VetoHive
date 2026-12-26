@@ -12,6 +12,8 @@
 #   * a tenant can be created, the demo seeded over the admin API, and the enterprise demo
 #     scenario holds (demo-run exits non-zero if any step's outcome differs), with the gateway
 #     and the demo services on HTTPS and every receipt checked against the request it came with;
+#   * the demo services keep the receipts they have used on their volume, and still have them
+#     after their container was replaced;
 #   * the demo tenant's audit chain verifies after the scenario, and the break-glass
 #     second-factor reset reaches the database from the ops container (verify-audit, reset-mfa);
 #   * an agent container on the agents network reaches the gateway and nothing else, and cannot
@@ -323,6 +325,18 @@ demo_tenant_id=$(printf '%s\n' "$created" | sed -n 's/^tenant .* created: id=\([
 [ -n "$demo_tenant_id" ] || { echo "  no tenant id in the create-tenant output" >&2; exit 1; }
 docker compose run --rm -T demo-seed
 docker compose run --rm -T demo-run
+
+step "Protected services: used receipts outlive the container"
+# How many receipts the demo services have on record as used, read from the file on their volume.
+used_receipts() {
+  docker compose exec -T demo-services /app/venv/bin/python -c \
+    'import sqlite3; db = sqlite3.connect("/home/nonroot/receipts.sqlite"); print(db.execute("SELECT count(*) FROM used_receipts").fetchone()[0])'
+}
+before=$(used_receipts)
+docker compose up --detach --wait --force-recreate --no-deps demo-services >/dev/null 2>&1
+after=$(used_receipts)
+echo "  $before before, $after after"
+[ "$before" -gt 0 ] && [ "$after" -eq "$before" ] || { echo "  the services forgot used receipts" >&2; exit 1; }
 
 step "Operator commands: audit chain and break-glass resets"
 # Exit status 2 if the chain does not verify.
