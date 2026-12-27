@@ -278,6 +278,14 @@ class Metrics:
             ["worker"],
             registry=self.registry,
         )
+        # Updated by honeybee.maintenance (processes with background tasks), from the database.
+        self.maintenance_last_success = Gauge(
+            "honeybee_maintenance_last_success_timestamp_seconds",
+            "When a job of the deployment last succeeded, by task: backup (deploy/backup) or prune (the "
+            "retention job); 0 if it never did",
+            ["task"],
+            registry=self.registry,
+        )
         self.response_actions = Counter(
             "honeybee_response_actions_total",
             "Automated response actions",
@@ -358,8 +366,8 @@ class Metrics:
             self.memory_entries.labels(trust)
         for reason in DROPPED_REASONS:
             self.webhook_dropped.labels(reason)
-        for kind in ("agent_issuer_unavailable", "user_issuer_unavailable"):
-            self.auth_failures.labels(kind)
+        for failure in ("agent_issuer_unavailable", "user_issuer_unavailable"):
+            self.auth_failures.labels(failure)
 
     def watch_pool(self, pool: Any, capacity: int) -> None:
         """Expose a SQLAlchemy connection pool's occupancy, read at scrape time."""

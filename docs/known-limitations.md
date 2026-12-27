@@ -138,15 +138,16 @@ Honeybee bounds what an agent can do; it does not make a manipulated agent safe.
 
 ## Data protection and compliance
 
-- **Retention runs only when the operator schedules it.** Compose has no scheduler: run `honeybee prune` from the host, daily ([deployment.md](deployment.md#retention)). Until then records are kept.
-- **Retention covers the database only.** Logs, traces, Prometheus, webhook receivers, SIEM copies and backups keep what they received for as long as they are configured to.
+- **Retention covers the database only.** Logs, traces, Prometheus, webhook receivers and SIEM copies keep what they received for as long as they are configured to. Backups keep what has been deleted since, for 14 days by default ([recovery.md](recovery.md#setting-up-backups)).
 - **Requests for approval keep contact data readable.** Approvers have to see which address a mail goes to, so the e-mail addresses and phone numbers in a call's arguments stay in that record until it is pruned (`decisions_days`).
 - **Pruning can make a dormant tool look new.** The first-use anomaly check looks at the tool calls that are kept, so after pruning, the first call to a tool unused for longer than the decisions window raises the anomaly again: a false positive, not a miss.
-- **No backups, replication or disk encryption in the reference deployment.** These are the operator's job ([database.md](database.md)).
+- **Up to a day is lost with the machine.** Backups are made once a day where they are set up, and nothing takes them off the machine by itself. There is no point-in-time recovery, no replication and no disk encryption ([recovery.md](recovery.md#what-can-be-lost-and-how-long-it-takes), RR-33).
+- **The audit key cannot be changed.** Entries say which version of the key signed them, but a deployment can be given one version only. With a new key, everything written before fails verification. Whoever has had the key, and can write to the database as its owner, can rewrite the past without a trace (RR-43). Compare with the copies that your webhooks or SIEM received.
+- **Stored secrets are encrypted anew only when they are entered anew.** A new version of the encryption key is used for what is stored from then on; the old version has to stay until the last secret stored with it has been replaced.
 - **No certification.**
   - Honeybee is not certified against SOC 2 or ISO 27001, and no audit has taken place.
   - The design supports future readiness: a tamper-evident audit trail, RBAC, encryption of stored secrets and versioned policies.
-  - The gaps above would be findings in an audit: no tested backups, no single sign-on, and a second factor that is optional unless the tenant requires it.
+  - The gaps above would be findings in an audit: no point-in-time recovery, one audit key that cannot be changed, and a second factor that is optional unless the tenant requires it. Nobody has yet shown over months that backups are made and restored as [recovery.md](recovery.md) says.
 - **No independent security review or penetration test** has been done. The [security design review](security-design-review.md) and the [threat model](threat-model.md) were written by the same team that built the code.
 
 ## LLM proxy
@@ -159,7 +160,8 @@ Honeybee bounds what an agent can do; it does not make a manipulated agent safe.
 
 The reference deployment is one Docker Compose host. [deployment.md](deployment.md#limitations) lists its limits in full. The main ones:
 
-- **One host.** There is no database replication or failover. Rate-limit windows restart with Valkey, and traces are lost when Jaeger restarts (RR-33).
+- **One host.** There is no database replication or failover, and an update stops the gateway for a moment. Rate-limit windows restart with Valkey, and traces are lost when Jaeger restarts (RR-33).
+- **After a restore, every agent stands still** until an administrator of each tenant has compared what was done since the backup, and releases the emergency stop. That is meant so ([recovery.md](recovery.md#after-a-restore)).
 - **Two links without TLS inside the stack.** The admin API behind the dashboard and the telemetry services run on internal networks that no agent or resource joins (RR-35).
 - **Private CAs, renewed by hand.** Renewal replaces the CA (RR-34).
 - **Agents share one network with the gateway.** A container run without the agent template can still spoof ARP (RR-30).

@@ -20,6 +20,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 # Development-only defaults. They are deliberately recognizable so that the production
 # check below can reject them.
 _DEV_MARKER = "dev-insecure-"
+_DEV_AUDIT_KEY = _DEV_MARKER + "audit-hmac-key-change-me-00000000000"
 _SECRET_FIELDS = (
     "api_key_pepper",
     "audit_hmac_key",
@@ -80,6 +81,23 @@ class StoreSettings(BaseSettings):
         return self
 
 
+class JobSettings(StoreSettings):
+    """What ``honeybee prune`` needs. It may run all the time in a container of its own, as the owner of the
+    schema, so it neither asks for nor is given any other key of the application."""
+
+    database_owner_url: SecretStr
+    audit_hmac_key: SecretStr = SecretStr(_DEV_AUDIT_KEY)  # each run that deletes leaves an entry
+
+    @model_validator(mode="after")
+    def _production_guard(self) -> JobSettings:
+        check_database_url(self.database_owner_url.get_secret_value())
+        if self.env == "production" and _weak(self.audit_hmac_key):
+            raise ValueError(
+                f"Refusing to start with insecure production config: {_too_weak('audit_hmac_key')}"
+            )
+        return self
+
+
 class Settings(StoreSettings):
     # Which API surface this process serves. Running "gateway" and "admin" as separate
     # processes on separate networks keeps agents away from administrative endpoints.
@@ -98,7 +116,7 @@ class Settings(StoreSettings):
 
     # --- Keys -------------------------------------------------------------------------
     api_key_pepper: SecretStr = SecretStr(_DEV_MARKER + "api-key-pepper-change-me-0000000000")
-    audit_hmac_key: SecretStr = SecretStr(_DEV_MARKER + "audit-hmac-key-change-me-00000000000")
+    audit_hmac_key: SecretStr = SecretStr(_DEV_AUDIT_KEY)
     honeytoken_hmac_key: SecretStr = SecretStr(_DEV_MARKER + "honeytoken-key-change-me-0000000000")
     # Comma-separated "version:base64(32 bytes)" list; the highest version encrypts.
     encryption_keys: SecretStr = SecretStr(
@@ -285,9 +303,8 @@ class Settings(StoreSettings):
             return self
         problems: list[str] = []
         for name in ("api_key_pepper", "audit_hmac_key", "honeytoken_hmac_key"):
-            value = getattr(self, name).get_secret_value()
-            if value.startswith(_DEV_MARKER) or len(value) < 32:
-                problems.append(f"{name} must be a unique secret of at least 32 characters")
+            if _weak(getattr(self, name)):
+                problems.append(_too_weak(name))
         if "dev-insecure" in base64.b64decode(self._active_key_b64()).decode("latin-1"):
             problems.append("encryption_keys uses the development key")
         if not self.cookie_secure:
@@ -308,6 +325,15 @@ class Settings(StoreSettings):
     def _active_key_b64(self) -> str:
         entries = parse_key_ring(self.encryption_keys.get_secret_value())
         return base64.b64encode(entries[max(entries)]).decode()
+
+
+def _weak(key: SecretStr) -> bool:
+    value = key.get_secret_value()
+    return value.startswith(_DEV_MARKER) or len(value) < 32
+
+
+def _too_weak(name: str) -> str:
+    return f"{name} must be a unique secret of at least 32 characters"
 
 
 def check_database_url(url: str) -> bool:

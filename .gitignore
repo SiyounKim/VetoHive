@@ -32,6 +32,12 @@ playwright-report/
 *.key
 secrets/
 
+# Backups and what goes with them (deploy/backup)
+deploy/backups/
+honeybee-recovery-key.asc
+honeybee-secrets-*.tar.gpg
+backup_signer.asc
+
 # Local data
 pgdata/
 *.log

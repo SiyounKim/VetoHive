@@ -12,7 +12,7 @@
 * The documents that count the alert rules and their tests count them right.
 * IDs cited anywhere in the docs (T01, RR-1, AC-01, SR-01, W1, SA-1, TB1) exist where they are defined.
 * Every test that a document cites as evidence exists.
-* Relative links and #anchors in the Markdown files resolve.
+* Relative links and #anchors in the Markdown files resolve, and no table is cut in two.
 """
 
 from __future__ import annotations
@@ -547,6 +547,23 @@ def test_every_test_that_a_document_cites_exists() -> None:
             assert any(f.startswith(name[:-1]) for f in functions), (doc_name, name)
         else:
             assert name in (files if name.endswith(".py") else functions), (doc_name, name)
+
+
+def test_no_table_is_cut_in_two_by_an_empty_line() -> None:
+    """What comes after the empty line would be shown as text with bars in it."""
+    problems: list[str] = []
+    for path in _markdown_files():
+        text = re.sub(
+            r"```.*?```", lambda m: "\n" * m.group().count("\n"), path.read_text("utf-8"), flags=re.S
+        )
+        lines = ["", *text.splitlines(), ""]
+        problems += [
+            f"{path.relative_to(ROOT)}:{number}"
+            for number in range(1, len(lines) - 1)
+            if lines[number].startswith("|") and not lines[number - 1].startswith("|")
+            if not re.fullmatch(r"\|(\s*:?-+:?\s*\|)+", lines[number + 1].strip())
+        ]
+    assert problems == []
 
 
 def test_relative_links_and_anchors_resolve() -> None:

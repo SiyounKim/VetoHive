@@ -66,6 +66,7 @@ from honeybee.domain import (
     SideEffect,
 )
 from honeybee.events import EventContext, make_event, store
+from honeybee.gateway.credentials import secret_context
 from honeybee.gateway.links import contact_points
 from honeybee.gateway.service import argument_errors, policy_input
 from honeybee.gateway.state import active_grants
@@ -1107,7 +1108,7 @@ async def put_secret(
         raise ApiError(422, "invalid_name", "Secret names use a-z, 0-9, '_', '.', '-'")
     services = get_services(request)
     now = services.clock.now()
-    enc = services.keyring.encrypt(body.value, context=f"tenant:{p.tenant_id}:connector-secret:{name}")
+    enc = services.keyring.encrypt(body.value, context=secret_context(p.tenant_id, name))
     fingerprint = sha256_hex(body.value)[:12]
     async with services.db.tenant_tx(p.tenant_id) as tx:
         row = (

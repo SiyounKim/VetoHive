@@ -2,7 +2,8 @@
 # dependencies and a scan of the built images for known vulnerabilities (.github/ci/image_scan.py;
 # image-pins.yml scans the third-party images weekly), and an end-to-end test of the Compose deployment
 # (deploy/smoke-test.sh: production start-up, the enterprise demo scenario, network
-# segmentation, alert rules, Grafana, traces, and the dashboard's Playwright suite).
+# segmentation, alert rules, Grafana, traces, and the dashboard's Playwright suite), and another one that
+# loses the deployment, restores it from a backup, updates it and goes back (deploy/recovery-test.sh).
 #
 # Supply chain: no third-party actions run here. The commit is fetched with git; uv (from PyPI)
 # and Node (from nodejs.org) are pinned versions checked against pinned SHA-256 digests; uv
@@ -299,3 +300,22 @@ jobs:
       - name: Image digests (for the record)
         if: always()
         run: docker image ls --digests --format 'table {{.Repository}}:{{.Tag}}\t{{.Digest}}\t{{.Size}}'
+
+  recovery:
+    name: Backup, restore, update and the way back (end to end)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out the commit
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraheader GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"
+          git init -q .
+          git fetch -q --depth=1 --no-tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+
+      - name: Lose a deployment and get it back
+        run: deploy/recovery-test.sh

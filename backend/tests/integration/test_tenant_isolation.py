@@ -204,3 +204,23 @@ async def test_every_tenant_table_has_forced_rls(database: Database) -> None:
     assert len(rows) >= 20
     offenders = [r.relname for r in rows if not (r.relrowsecurity and r.relforcerowsecurity and r.has_policy)]
     assert offenders == []
+
+
+async def test_only_tables_about_the_deployment_have_no_tenant(database: Database) -> None:
+    """A table without a tenant is readable for every tenant's requests, so a new one needs a reason. These
+    two say which migrations were applied, and when a backup was made. The application role can read them and
+    nothing more."""
+    async with database.system_tx() as s:
+        rows = await s.execute(
+            text(
+                """
+                SELECT c.relname, has_table_privilege(c.oid, 'SELECT') AS reads,
+                       has_table_privilege(c.oid, 'INSERT, UPDATE, DELETE, TRUNCATE') AS writes
+                FROM pg_class c
+                WHERE c.relkind IN ('r', 'p', 'v', 'm') AND c.relnamespace = 'public'::regnamespace
+                  AND NOT c.relrowsecurity
+                """
+            )
+        )
+        found = {r.relname: (r.reads, r.writes) for r in rows}
+    assert found == {"alembic_version": (True, False), "maintenance_runs": (True, False)}

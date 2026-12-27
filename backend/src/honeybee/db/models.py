@@ -1,8 +1,9 @@
 """SQLAlchemy ORM models.
 
-Every table except ``tenants`` carries ``tenant_id`` and is protected by a PostgreSQL
-row-level-security policy created in the initial migration (ADR-0003). Status-like columns
-use CHECK constraints instead of PostgreSQL enums to keep migrations simple.
+Every table except ``tenants`` and ``maintenance_runs`` carries ``tenant_id`` and is protected by a
+PostgreSQL row-level-security policy created with it (ADR-0003). ``tenants`` has such a policy on its own id;
+``maintenance_runs`` is about the deployment and holds nothing of a tenant's. Status-like columns use CHECK
+constraints instead of PostgreSQL enums to keep migrations simple.
 """
 
 from __future__ import annotations
@@ -1027,6 +1028,25 @@ class DeceptionAsset(Base):
     last_triggered_at: Mapped[datetime | None]
 
 
+MAINTENANCE_TASKS = ("backup", "prune")
+
+
+class MaintenanceRun(Base):
+    """A backup, or a run of the retention job, that succeeded (:mod:`honeybee.maintenance`)."""
+
+    __tablename__ = "maintenance_runs"
+    __table_args__ = (
+        _check_in("task", MAINTENANCE_TASKS, "task"),
+        Index("ix_maintenance_runs_task_finished", "task", "finished_at"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    task: Mapped[str] = mapped_column(String(16))
+    started_at: Mapped[datetime]
+    finished_at: Mapped[datetime]
+    details: Mapped[dict[str, Any]]  # of a backup its file and size, of the retention job the rows deleted
+
+
 TENANT_SCOPED_TABLES: tuple[str, ...] = tuple(
-    t.name for t in Base.metadata.sorted_tables if t.name != "tenants"
+    t.name for t in Base.metadata.sorted_tables if "tenant_id" in t.c
 )

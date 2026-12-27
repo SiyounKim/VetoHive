@@ -75,6 +75,7 @@ docker compose run --rm ops create-tenant --slug acme --name "Acme" --admin-emai
 Then sign in at <http://127.0.0.1:3000> with organisation `acme`, that e-mail address, and the password in `deploy/secrets/tenant_admin_password`. The console asks you to choose your own password first. Everything listens on 127.0.0.1 only.
 
 - [deployment.md](docs/deployment.md) covers agents, resources, TLS and the observability overlay.
+- [recovery.md](docs/recovery.md) covers backups, restores and updates.
 - [demo-scenario.md](docs/demo-scenario.md) runs the synthetic Acme Retail attack scenario end to end.
 
 ## Documentation
@@ -92,6 +93,7 @@ Then sign in at <http://127.0.0.1:3000> with organisation `acme`, that e-mail ad
 | [database.md](docs/database.md) | Every table and column, row-level security and roles |
 | [configuration.md](docs/configuration.md) | Every setting, with its default |
 | [deployment.md](docs/deployment.md) | Images, the Compose stack, network segmentation, TLS and secrets |
+| [recovery.md](docs/recovery.md) | Encrypted backups, restoring them, updating and going back, and what to do when a key is lost or stolen |
 | [observability.md](docs/observability.md) | Metrics, traces, logs, alerts and dashboards |
 | [dashboard.md](docs/dashboard.md) | The console: pages, security model and tests |
 | [demo-scenario.md](docs/demo-scenario.md) | The synthetic end-to-end scenario |

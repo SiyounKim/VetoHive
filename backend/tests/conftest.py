@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
+DEPLOY_DIR = BACKEND_DIR.parent / "deploy"  # the scripts that the tests of backups and updates run
 
 os.environ.setdefault("HONEYBEE_ENV", "test")
 os.environ.setdefault("HONEYBEE_BACKGROUND_TASKS_ENABLED", "false")

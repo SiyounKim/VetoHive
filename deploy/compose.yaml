@@ -12,8 +12,9 @@
 # The gateway serves HTTPS with a certificate from gen-secrets.sh's private CA: clients trust
 # secrets/tls_ca.crt, e.g. curl --cacert secrets/tls_ca.crt https://127.0.0.1:8000/healthz
 #
-# Overlays add to this file: compose.observability.yaml (Prometheus, Grafana, Jaeger) and
-# compose.demo.yaml (the synthetic Acme Retail demo).
+# Overlays add to this file: compose.backup.yaml (encrypted backups: docs/recovery.md),
+# compose.observability.yaml (Prometheus, Grafana, Jaeger) and compose.demo.yaml (the synthetic Acme Retail
+# demo).
 #
 # Third-party images are pinned by digest (name:tag@sha256:...), so a moved tag cannot change
 # what runs; to pull them from a mirror, override `image:` in a compose.override.yaml. The API
@@ -23,7 +24,7 @@
 #   agents          agent workloads -> api-gateway (HTTPS), and nothing else
 #   resources       api-gateway -> protected resources over HTTPS (only the gateway holds their credentials)
 #   admin           dashboard -> api-admin
-#   data            api-gateway, api-admin, migrate, ops -> postgres, valkey (verified TLS only)
+#   data            api-gateway, api-admin, migrate, retention, ops -> postgres, valkey (verified TLS only)
 #   telemetry       prometheus -> /metrics of both APIs; both APIs -> the trace backend
 #   egress          api-gateway, api-admin -> the internet (LLM providers, webhooks, companies that hold a
 #                   customer's records); publishes the gateway
@@ -249,6 +250,20 @@ services:
     depends_on:
       api-admin: { condition: service_healthy }
     deploy: { resources: { limits: { memory: 512m, cpus: "1.0", pids: 128 } } }
+
+  retention:  # deletes once a day what is past its tenant's retention windows (docs/deployment.md)
+    <<: [*hardened, *honeybee-image]
+    command: ["prune", "--every-hours", "24"]
+    environment:  # the owner's URL, because nobody else can delete audit entries, and the key of the audit log
+      HONEYBEE_ENV: production
+      HONEYBEE_DATABASE_OWNER_URL_FILE: /run/secrets/database_owner_url
+      HONEYBEE_DATABASE_CA_FILE: /run/secrets/data_ca.crt
+      HONEYBEE_AUDIT_HMAC_KEY_FILE: /run/secrets/audit_hmac_key
+    secrets: [database_owner_url, data_ca.crt, audit_hmac_key]
+    networks: [data]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    deploy: { resources: { limits: { memory: 256m, cpus: "0.5", pids: 32 } } }
 
   ops:  # operator commands, run on demand: docker compose run --rm ops <command>
     <<: [*hardened, *honeybee-image]

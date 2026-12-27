@@ -21,18 +21,19 @@ fails when a table or column is added, renamed or removed without updating this 
 - Tables: [tenants and people](#tenants-and-people), [agents and credentials](#agents-and-credentials),
   [tools and policy](#tools-and-policy), [gateway records](#gateway-records),
   [events and response](#events-and-response), [audit](#audit),
-  [integrations and deception](#integrations-and-deception)
+  [integrations and deception](#integrations-and-deception), [the deployment itself](#the-deployment-itself)
 
 ## Roles and privileges
 
-`deploy/postgres/init/01-roles.sh` creates three roles the first time the database starts. The
-application never connects as a superuser or as the schema owner.
+`deploy/postgres/init/01-roles.sh` creates three roles the first time the database starts, and
+`deploy/backup/setup.sh` a fourth. The application never connects as a superuser or as the schema owner.
 
 | Role | Login | Used by | Can |
 |---|---|---|---|
-| `honeybee_owner` | yes | `migrate` and the `ops` commands (`create-tenant`, `prune`) | Owns the schema and runs migrations. Creates and deletes tenants. Deletes records past their retention windows, audit entries included ([Retention](#retention)) |
+| `honeybee_owner` | yes | `migrate`, `retention`, and the `ops` commands (`create-tenant`, `prune`, `verify-restore`, `check-rollback`) | Owns the schema and runs migrations. Creates and deletes tenants. Deletes records past their retention windows, audit entries included ([Retention](#retention)) |
 | `honeybee_app` | yes | the API processes | `SELECT`, `INSERT`, `UPDATE`, `DELETE` on tenant data, **except** `audit_log` (`INSERT` and `SELECT` only: the database enforces the append-only log), `tenant_retention`, `agent_exposures`, `sso_providers`, `identity_issuers` and `agent_workloads` (no `DELETE`). `SELECT` and `UPDATE` on `tenants`, never `INSERT` or `DELETE`. `NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS`, owns nothing, so row-level security always applies to it |
 | `honeybee_auth` | no | owner of the sign-in and outbox lookup functions | Column-level `SELECT` on `tenants (id, slug, status)`, `agent_api_keys (key_id, tenant_id)`, `user_sessions (token_hash, tenant_id)` and `event_outbox (tenant_id, next_attempt_at, created_at)`, nothing else |
+| `honeybee_backup` | yes | the service `backup`, where backups are set up | Reads everything, every tenant's rows included (`pg_read_all_data`, `BYPASSRLS`): a backup has to be complete. It writes nothing except that a backup was made (`INSERT` on `maintenance_runs`) |
 
 The migrations read the role names from `HONEYBEE_DB_APP_ROLE` and `HONEYBEE_DB_AUTH_ROLE`
 (defaults above) and accept plain identifiers only. Migration `0002` refuses to run until both
@@ -57,6 +58,12 @@ Design: [ADR-0003](adr/0003-postgres-row-level-security.md).
   next request (`honeybee.db.session.Database.tenant_tx`).
 - The tenant id comes from the verified credential (API key, workload token or session), never from the
   request.
+- Two tables have no tenant and no row-level security, because they say nothing about one:
+  `alembic_version` and [`maintenance_runs`](#maintenance_runs). A test holds the list to these two.
+- **The policies bind the owner of the tables as well, with one exception that matters to whoever writes a
+  query for it.** `honeybee_owner` is a member of `honeybee_auth`, whose own policy lets it look up rows of
+  every tenant, so in the seven tables of the lookup functions the owner reads all tenants' rows whatever
+  the setting says. Its queries therefore name the tenant themselves. The application role is no member.
 - A transaction without a tenant sees no rows at all. `NULLIF` matters: once a session has used
   the setting, `current_setting` returns `''` rather than NULL outside the transaction that set it.
 
@@ -96,7 +103,7 @@ tenant's own context ([`event_outbox`](#event_outbox), [`tool_calls`](#tool_call
 
 | Data | Stored as |
 |---|---|
-| Connector credentials, webhook signing secrets, tenant delegation secrets, users' TOTP secrets | AES-256-GCM, with the key version in the ciphertext and the tenant and object bound in as associated data. Keys come from `HONEYBEE_ENCRYPTION_KEYS`; the highest version encrypts, older ones still decrypt |
+| Connector credentials, webhook signing secrets, tenant delegation secrets, client secrets for single sign-on, users' TOTP secrets | AES-256-GCM, with the key version in the ciphertext and the tenant and object bound in as associated data. Keys come from `HONEYBEE_ENCRYPTION_KEYS`; the highest version encrypts, older ones still decrypt |
 | Agent API key secrets | HMAC-SHA256 under `HONEYBEE_API_KEY_PEPPER`; the secret is shown once |
 | Honeytoken values | HMAC-SHA256 under `HONEYBEE_HONEYTOKEN_HMAC_KEY`, plus a six-character hint; the value is shown once |
 | Dashboard session, CSRF and sign-in challenge tokens | SHA-256 |
@@ -108,8 +115,9 @@ tenant's own context ([`event_outbox`](#event_outbox), [`tool_calls`](#tool_call
 | Event evidence and audit details | Snippets with secrets masked, and identifiers. Addresses in the evidence stay readable: they show where data was to go |
 | Audit entries | HMAC chain under `HONEYBEE_AUDIT_HMAC_KEY`, held outside the database (ADR-0005) |
 
-The keys never enter the database. Whoever holds both a database dump and the keys can read the
-encrypted secrets and forge audit entries; that is attacker A6 in the threat model.
+The keys never enter the database, and so no backup of it either ([recovery.md](recovery.md#setting-up-backups)).
+Whoever holds both a database dump and the keys can read the encrypted secrets and forge audit entries; that
+is attacker A6 in the threat model.
 
 ## Relationships
 
@@ -170,20 +178,26 @@ what they point to and so writes stay cheap: `security_events.tool_call_id`,
 | `0014_webhook_deliveries` | `webhook_deliveries` (with its row-level security), `webhooks.retry_at`, and the two `hb_auth` functions the webhook worker uses. It starts empty: what the old version had in memory is lost when it stops |
 | `0015_credential_hosts` | `connector_secrets.hosts`. Existing credentials keep an empty list, which means any host that a tool names |
 | `0016_agent_identity` | `identity_issuers` and `agent_workloads` (with their row-level security), `agent_api_keys.certificate`, and `static_keys_allowed` on `tenants` and `agents`, which is true for all that exist: nothing changes for them |
+| `0017_single_sign_on` | `sso_providers` (with its row-level security); `users.sso_issuer` and `users.sso_subject`, who somebody is at the identity provider, and `users.mfa_challenge_method`; `users.password_hash` may be empty from now on; `user_sessions.method` and `user_sessions.factor`, how a session began. Nothing changes for the users that exist |
+| `0018_maintenance_runs` | `maintenance_runs`, for backups and the retention job |
 
 Apply them with `honeybee migrate` (the Compose `migrate` service runs it as `honeybee_owner`
 before the API starts). Each migration has a downgrade; downgrading `0002` removes the
 row-level security, so do not run it against a database in use.
+
+**The first digit of a number is its generation.** Within a generation, a migration only adds what older
+versions can do without, so that going back to the version before needs no downgrade
+([recovery.md](recovery.md#updating-and-going-back)). `backend/tests/unit/test_schema_version.py` and
+`backend/tests/integration/test_rollback.py` hold every migration to that.
 
 ## Retention
 
 Each tenant sets how many days each kind of record is kept: `GET` and `PUT /v1/admin/retention`
 ([api.md](api.md)), stored in [`tenant_retention`](#tenant_retention). Without a row the
 defaults apply. No window can be shorter than its minimum, so recent evidence cannot be cut
-short; the database checks the bounds too. The operator runs `honeybee prune` as the schema
-owner on a schedule ([deployment.md](deployment.md#retention)). Nothing is deleted until it
-runs. Each run handles one tenant at a time, in one transaction per tenant, and deletes at most
-`--limit` rows of each kind per tenant, oldest first.
+short; the database checks the bounds too. The service `retention` runs `honeybee prune` once a day as
+the schema owner ([deployment.md](deployment.md#retention)). Each run handles one tenant at a time, in one
+transaction per tenant, and deletes at most `--limit` rows of each kind per tenant, oldest first.
 
 | Window | Deletes | Default | Min | Max |
 |---|---|---|---|---|
@@ -218,12 +232,14 @@ runs. Each run handles one tenant at a time, in one transaction per tenant, and 
   the same run deletes are counted only by the next run.
 - **Space is reused, not returned.** PostgreSQL reuses the space of deleted rows (autovacuum);
   the volume itself does not shrink.
+- **Backups remember.** What was deleted is still in the backups made before, 14 days with the defaults.
+- **`maintenance_runs` is about the deployment**, and `prune` deletes its rows after 400 days.
 
 ## Not provided
 
-- **Backups and point-in-time recovery.** The reference deployment keeps PostgreSQL on one
-  Docker volume (RR-33). Production needs the operator's own backups, replication and disk
-  encryption.
+- **Point-in-time recovery, replication and disk encryption.** The reference deployment keeps PostgreSQL on
+  one Docker volume, and makes encrypted backups once a day where they are set up
+  ([recovery.md](recovery.md), RR-33). What came after the last one is lost with the volume.
 - **Partitioning.** `tool_calls`, `security_events`, `audit_log` and `llm_requests` grow with
   traffic; none is partitioned yet.
 
@@ -930,3 +946,23 @@ Honeytokens, decoy documents and decoy tools (ADR-0008). Token values are never 
 | `last_triggered_at` | timestamptz | yes |  |
 
 Constraints: unique (tenant_id, token_mac).
+
+## The deployment itself
+
+### `maintenance_runs`
+
+One row for every backup and every run of the retention job that succeeded, from which the alerts
+`HoneybeeBackupOverdue` and `HoneybeePruneOverdue` know when the last one was
+([ADR-0024](adr/0024-a-backup-is-a-program-that-runs-as-superuser.md)). It is about the deployment and holds
+nothing of a tenant's, so it has no `tenant_id` and no row-level security. The application role can only read
+it: a compromised API cannot pretend that there is a backup.
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `id` | bigint | no | PK |
+| `task` | varchar(16) | no | `backup` or `prune` |
+| `started_at` | timestamptz | no |  |
+| `finished_at` | timestamptz | no |  |
+| `details` | jsonb | no | Of a backup the file's name and size; of the retention job how many tenants and rows |
+
+Index `ix_maintenance_runs_task_finished` on (task, finished_at).

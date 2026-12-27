@@ -2,7 +2,8 @@
 
 Each entry below removes one safeguard, in a process of its own, and names the tests that show its
 risk is dealt with. Every one of them has to fail then, on an assertion about what the platform did.
-First, all of them have to pass with everything in place. No file is changed.
+First, all of them have to pass with everything in place. No file is changed: a safeguard in one of the
+deployment's scripts is left out of a copy.
 
 From ``backend/``, with the test database running (docs/development.md):
 
@@ -11,11 +12,14 @@ From ``backend/``, with the test database running (docs/development.md):
 
 from __future__ import annotations
 
+import atexit
 import json
 import os
+import shutil
 import ssl
 import subprocess
 import sys
+import tempfile
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -27,6 +31,7 @@ from sqlalchemy import select
 
 import honeybee.api.integrations as integrations
 import honeybee.api.ops as ops
+import honeybee.app as app
 import honeybee.auth.agents as agents
 import honeybee.auth.sso as sso
 import honeybee.auth.users as users
@@ -52,7 +57,9 @@ import honeybee.records.intercom as intercom
 import honeybee.records.stripe as stripe
 import honeybee.replay as replay
 import honeybee.response as response
+import honeybee.restore as restore
 import honeybee.retention as retention
+import honeybee.rollback as rollback
 import honeybee.security.issuers as issuers
 import honeybee.security.receipts as receipts
 import honeybee.tls as tls
@@ -63,6 +70,7 @@ from honeybee.db.models import ConnectorSecret
 from honeybee.domain import Decision
 from honeybee.policy.document import PolicySettings
 from honeybee.policy.facts import CarriedFacts
+from tests import conftest
 
 
 @dataclass(frozen=True)
@@ -781,6 +789,117 @@ def _() -> None:
         return True
 
     sso.an_admin_is_left = surely
+
+
+# --- RR-33: backups, restores, updates and the way back ---
+
+
+def in_script(name: str, *changes: tuple[str, str]) -> None:
+    """From here on the tests run a copy of ``deploy/`` in which one script says something else."""
+    copy = Path(tempfile.mkdtemp(prefix="honeybee-without-")) / "deploy"
+    atexit.register(shutil.rmtree, copy.parent)
+    shutil.copytree(conftest.DEPLOY_DIR, copy, ignore=shutil.ignore_patterns("secrets", "backups"))
+    script = copy / name
+    text = script.read_text("utf-8")
+    for old, new in changes:
+        if text.count(old) != 1:
+            sys.exit(f"{name} does not have this once: {old}")
+        text = text.replace(old, new)
+    script.write_text(text, "utf-8")
+    conftest.DEPLOY_DIR = copy
+
+
+@without(
+    "T123", "a backup counts if it can be decrypted, whoever has made or changed it",
+    "unit/test_backup_encryption.py::test_a_backup_that_the_server_did_not_make_is_refused",
+    "unit/test_backup_encryption.py::test_a_backup_that_was_changed_or_cut_off_is_refused",
+    "integration/test_backup.py::test_a_backup_from_somebody_else_never_reaches_the_database",
+)  # fmt: skip
+def _() -> None:
+    in_script("backup/crypt.sh", ('if [ -n "$wrong" ]; then', "if false; then"))
+
+
+@without(
+    "T123", "a backup counts although nobody has signed it",
+    "unit/test_backup_encryption.py::test_a_backup_that_the_server_did_not_make_is_refused",
+)  # fmt: skip
+def _() -> None:
+    in_script("backup/crypt.sh", ('| grep -F "$signers") || wrong=yes', "| tail -n 1)"))
+
+
+@without(
+    "T123", "a restore begins before it has seen the whole backup",
+    "integration/test_backup.py::test_a_backup_from_somebody_else_never_reaches_the_database",
+)  # fmt: skip
+def _() -> None:
+    in_script("backup/restore.sh", ("  decrypted > /dev/null\n", ""))
+
+
+@without(
+    "T124", "a restored database goes into use as it is",
+    "integration/test_backup.py::test_a_restored_deployment_waits_until_somebody_has_looked_at_what_the_backup_does_not_know",
+)  # fmt: skip
+def _() -> None:
+    in_script(
+        "backup/restore.sh",
+        ('ops after-restore --database "$restored"', "ops --help > /dev/null"),
+        (" --made-safe", ""),
+    )
+
+
+@without(
+    "T124", "nobody looks whether a restored database keeps tenants apart and the audit log unchanged",
+    "integration/test_backup.py::test_a_database_that_the_gateway_cannot_rely_on_is_not_accepted",
+)  # fmt: skip
+def _() -> None:
+    async def fine(database: Any) -> Any:
+        return restore.Check("isolation", True, {})
+
+    restore._isolation = fine
+
+
+@without(
+    "T124", "nobody looks whether the secrets in a restored database can be read",
+    "integration/test_backup.py::test_a_database_without_its_keys_is_not_accepted",
+)  # fmt: skip
+def _() -> None:
+    async def none(tx: Any, tenant_id: Any) -> list[Any]:
+        return []
+
+    restore.stored_secrets = none
+
+
+@without(
+    "T125", "an update that does not become healthy stays",
+    "unit/test_update_script.py::test_a_version_that_does_not_become_healthy_is_taken_back",
+    "unit/test_update_script.py::test_what_runs_is_kept_and_not_what_was_built_last",
+)  # fmt: skip
+def _() -> None:
+    in_script("update.sh", ("if ./gen-secrets.sh && start; then", "if ./gen-secrets.sh; start || true; then"))
+
+
+@without(
+    "T125", "going back does not ask what an older version ignores",
+    "unit/test_update_script.py::test_going_back_stops_where_it_would_open_a_door",
+)  # fmt: skip
+def _() -> None:
+    in_script("update.sh", ('|| [ "$anyway" = yes ] ||', "|| true ||"))
+
+
+@without(
+    "T125", "nobody is told which protections an older version ignores",
+    "integration/test_rollback.py::test_what_an_older_version_would_ignore_is_said_before_going_back",
+)  # fmt: skip
+def _() -> None:
+    rollback.LOSSES = ()
+
+
+@without(
+    "T125", "a process says it is ready with a database that it cannot work with",
+    "integration/test_app_hardening.py::test_a_process_is_ready_only_with_a_schema_that_it_can_work_with",
+)  # fmt: skip
+def _() -> None:
+    app.schema_state = lambda revision: "ok"
 
 
 # --- Running them ---

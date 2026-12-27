@@ -21,7 +21,6 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from fastapi.telemetry import TelemetryConfig
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
-from sqlalchemy import text
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from honeybee import __version__
@@ -41,6 +40,7 @@ from honeybee.api import (
 )
 from honeybee.api.errors import INTERNAL_ERROR_MESSAGE, error_body, install_error_handlers, log
 from honeybee.config import Settings, get_settings
+from honeybee.db.schema import REVISION, current_revision, schema_state
 from honeybee.gateway.service import GatewayService
 from honeybee.llm.proxy import LLMProxyService
 from honeybee.logs import request_id_var
@@ -220,6 +220,7 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
             svc.outbox,  # redelivers events a consumer missed (RR-11)
             svc.open_calls,  # settles calls whose outcome is not known (RR-25)
             svc.webhooks,  # sends the notifications that are waiting (RR-12)
+            svc.maintenance,  # exports when the last backup was made (RR-33)
         )
         if settings.background_tasks_enabled:
             for worker in workers:
@@ -273,23 +274,36 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
     async def healthz() -> dict[str, str]:
         return {"status": "ok"}
 
+    not_ready_because: set[str] = set()  # what the log has been told, until this process is ready again
+
     @app.get("/readyz", include_in_schema=False)
     async def readyz(request: Request) -> JSONResponse:
         svc: Services = request.app.state.services
         checks: dict[str, str] = {}
+        why = ""
         try:
             async with svc.db.system_tx() as tx:
-                await tx.execute(text("SELECT 1"))
+                revision = await current_revision(tx)
             checks["database"] = "ok"
-        except Exception:  # noqa: BLE001 - readiness reports, it does not raise
+            checks["schema"] = schema_state(revision)
+            # "ahead" is where going back to this version leaves the database, and it can work with it.
+            if checks["schema"] in ("behind", "incompatible"):
+                why = f"the database has schema {revision}, and this version was written for {REVISION}"
+        except Exception as exc:  # noqa: BLE001 - readiness reports, it does not raise
             checks["database"] = "unavailable"
+            why = f"the database cannot be used: {exc}"
         if svc.redis is not None:
             try:
                 await svc.redis.ping()
                 checks["redis"] = "ok"
             except Exception:  # noqa: BLE001
                 checks["redis"] = "degraded"  # rate limiting falls back to per-process buckets
-        ready = checks["database"] == "ok"
+        ready = not why
+        if ready:
+            not_ready_because.clear()
+        elif why not in not_ready_because:  # whoever asked is told no more than the state
+            not_ready_because.add(why)
+            log.error("not ready: %s", why)
         return JSONResponse(
             {"status": "ready" if ready else "not_ready", "checks": checks}, status_code=200 if ready else 503
         )

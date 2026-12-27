@@ -45,7 +45,9 @@ What matters most now, in this order:
    customer records, and tried on past cases before anything is activated
    ([integrations.md](integrations.md)). The adapters were written from published descriptions. Their test
    modes come next: that needs accounts there, and somebody's go-ahead (RR-41).
-4. **What a pilot with real data needs first:** backups that have been restored in a test (RR-33).
+4. **What the first pilot has to try in its own surroundings:** a restore with the real recovery key (RR-33),
+   sign-in at the company's identity provider (RR-7), and its agents' platform as an issuer of tokens (RR-30).
+   All three have been tested against stand-ins of our own.
 5. **Python from upstream in the API image** (RR-29), instead of Debian's 3.13.5, so its security fixes arrive
    when Python releases them.
 
@@ -99,7 +101,7 @@ What matters most now, in this order:
 | Priority | Item | Addresses |
 |---|---|---|
 | Then | Time-partitioned `tool_calls`, `security_events`, `audit_log` and `llm_requests`, so pruning drops whole partitions instead of deleting rows | — |
-| Then | Documented backup, restore and disaster-recovery procedures, tested | RR-33 |
+| Then | Several versions of the audit key, so that it can be changed; and a command that encrypts stored secrets anew under the newest version of the encryption key | RR-43, [recovery.md](recovery.md#when-somebody-else-may-have-a-key) |
 | Then | Readiness work for SOC 2 and ISO 27001 (see below) | — |
 | Next | An independent penetration test of an isolated, authorised deployment | [known-limitations.md](known-limitations.md#data-protection-and-compliance) |
 
@@ -124,7 +126,7 @@ None of this is certification. Honeybee makes no compliance claim until an accre
 |---|---|---|
 | Then | Kubernetes manifests with NetworkPolicies that rebuild the Compose segmentation | RR-33, [deployment.md](deployment.md#limitations) |
 | Then | TLS for the admin API behind the dashboard and for the telemetry links, for deployments on several hosts | RR-35 |
-| Then | Replicated PostgreSQL and persistent trace storage | RR-33 |
+| Then | Replicated PostgreSQL with point-in-time recovery, for a deployment without a managed database, and persistent trace storage | RR-33, [recovery.md](recovery.md#what-can-be-lost-and-how-long-it-takes) |
 | Then | Certificates from the organisation's PKI or ACME, with automatic renewal | RR-34 |
 | Later | Sign-in for Prometheus and Jaeger, or no published ports | RR-32 |
 

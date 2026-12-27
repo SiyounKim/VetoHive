@@ -4,13 +4,15 @@ Honeybee ships as two container images and a Docker Compose stack for one machin
 starts in production mode and publishes its ports on 127.0.0.1 only. Agents sit on a network
 where the gateway is the only thing they can reach, and talk to it over HTTPS.
 
-Two overlays extend it:
+Three overlays extend it:
 
 - `compose.observability.yaml` adds Prometheus, Grafana and Jaeger
   ([observability.md](observability.md));
+- `compose.backup.yaml` adds encrypted backups ([recovery.md](recovery.md));
 - `compose.demo.yaml` adds the synthetic Acme Retail demo ([demo-scenario.md](demo-scenario.md)).
 
-`deploy/smoke-test.sh` runs the whole stack end to end, and CI runs that script on every push.
+`deploy/smoke-test.sh` runs the whole stack end to end, `deploy/recovery-test.sh` loses it and gets it back,
+and CI runs both on every push.
 
 This is a reference deployment for evaluation, demos and small pilots on a single host. It is
 not a high-availability setup; see [Limitations](#limitations).
@@ -58,7 +60,12 @@ docker build --secret id=ca_bundle,src=/path/to/ca-bundle.crt -t honeybee-api:lo
 | `api-gateway` | `honeybee-api` | Agent surface: tool calls, LLM proxy, MCP, receipt keys. HTTPS only | `127.0.0.1:8000` |
 | `api-admin` | `honeybee-api` | Admin surface: sign-in and the admin API. Reached only through the dashboard | none |
 | `dashboard` | `honeybee-dashboard` | Operator console. Forwards `/v1/auth/*` and `/v1/admin/*` to `api-admin` | `127.0.0.1:3000` |
+| `retention` | `honeybee-api` | Deletes once a day what is past its tenant's [retention windows](#retention), as the schema owner | none |
 | `ops` | `honeybee-api` | Operator commands, run on demand (profile `ops`) | none |
+
+With `compose.backup.yaml` there are two more, both from the database's own image, which has `pg_dump` and
+GnuPG: `backup` makes an encrypted backup every day, and `backup-tools` runs on demand, without a network, for
+keys and restores ([recovery.md](recovery.md)).
 
 Each API container runs one worker process, so one Prometheus scrape sees all of its counters.
 Variables override the defaults:
@@ -120,21 +127,28 @@ docker compose run --rm ops verify-audit --tenant-id <tenant id>
 
 Stop the stack with `docker compose down`. Add `--volumes` to delete the database as well.
 
+### Backups
+
+Nothing is backed up until you set it up, because the key that reads the backups has to go to a person and
+off this machine. Two commands do it, and [recovery.md](recovery.md) says what belongs where, how to try a
+restore, and what to do on the day it is needed.
+
 ### Retention
 
 Each tenant sets how long each kind of record is kept with `PUT /v1/admin/retention`, which
 needs the `tenant:manage` permission ([api.md](api.md)). The defaults, the limits and what each
-window deletes are in [database.md](database.md#retention). Nothing is deleted until the
-operator runs `prune`, which connects as the schema owner. Check what it would delete first:
+window deletes are in [database.md](database.md#retention). The service `retention` deletes what is past
+them once a day, by running `prune` as the schema owner. In a new deployment it begins at once. See what it
+would delete:
 
 ```bash
 docker compose run --rm ops prune --dry-run
 ```
 
-Then run it for real, and from then on on a schedule:
+And what its last runs deleted:
 
 ```bash
-docker compose run --rm ops prune
+docker compose logs retention
 ```
 
 - It prints one JSON line per tenant: the windows, the cutoffs and how many rows of each kind
@@ -149,9 +163,14 @@ docker compose run --rm ops prune
 - A run that deletes anything writes a `retention.pruned` audit entry. When it deletes audit
   entries, that entry is the checkpoint `verify-audit` starts from
   ([ADR-0005](adr/0005-tamper-evident-audit-chain.md)).
-- Compose has no scheduler. Run it daily from the host, for example with a cron entry such as
-  `17 3 * * * cd /srv/honeybee/deploy && docker compose run --rm ops prune >> /var/log/honeybee-prune.log 2>&1`
-  (adjust the path), and alert when it fails.
+- With `--every-hours`, as the service runs it, it goes on after a failure and tries again ten minutes
+  later. A run that worked is put on record, so that a restart does not begin another, and the alert
+  `HoneybeePruneOverdue` fires when there has been none for two days
+  ([observability.md](observability.md#alerts)). The runtime role cannot write that record.
+- To delete by hand only, leave the service out (`docker compose up -d --scale retention=0 …`), run `prune`
+  without `--every-hours` from your own scheduler, and expect the alert if you forget.
+- What has been deleted is still in the backups made before, until those are gone as well
+  ([recovery.md](recovery.md#setting-up-backups)).
 
 ### Lost passwords and second factors
 
@@ -435,7 +454,7 @@ exist to publish ports.
 | `agents` | `api-gateway`; your agents | Agents reach the gateway and nothing else |
 | `resources` | `api-gateway`; the protected resources | Only the gateway holds the resources' credentials |
 | `admin` | `dashboard`, `api-admin` | The console's only way into the admin API |
-| `data` | `api-gateway`, `api-admin`, `migrate`, `ops`, `postgres`, `valkey` | State |
+| `data` | `api-gateway`, `api-admin`, `migrate`, `retention`, `ops`, `backup`, `postgres`, `valkey` | State |
 | `telemetry` | both APIs, `prometheus`, `grafana`, `jaeger` | Scrapes of `/metrics`; spans to Jaeger |
 | `egress` | `api-gateway`, `api-admin` | LLM providers, webhook receivers, and the payment provider, support desk or CRM that hold your records; publishes the gateway port |
 | `dashboard-edge` | `dashboard` | Publishes the dashboard port |
@@ -496,7 +515,7 @@ internal networks (RR-35).
 | `demo_services_tls.crt`, `demo_services_tls.key` | `demo-services` | Its certificate and key |
 | `demo_agents_ca.crt` | `api-gateway`, in the demo only | The CA certificate for the clients of the demo (public) |
 | `demo_agent_tls.crt`, `demo_agent_tls.key` | `demo-run` | The client certificate of the demo's support bot, and its key |
-| `data_ca.crt` | both APIs, `migrate`, `ops`, `valkey` (its health check) | The CA certificate for the two stores (public) |
+| `data_ca.crt` | both APIs, `migrate`, `retention`, `ops`, `backup`, `valkey` (its health check) | The CA certificate for the two stores (public) |
 | `postgres_tls.crt`, `postgres_tls.key` | `postgres` | Its certificate and key |
 | `valkey_tls.crt`, `valkey_tls.key` | `valkey` | Its certificate and key |
 
@@ -540,21 +559,25 @@ are close to expiry. To start over, delete `deploy/secrets/` together with the d
 |---|---|---|
 | `postgres_password` | `postgres` (first start only) | Superuser password |
 | `db_owner_password`, `db_app_password` | `postgres` (first start only) | Passwords of the two login roles |
-| `database_owner_url` | `migrate`, `ops` | Schema owner's connection URL |
+| `database_owner_url` | `migrate`, `retention`, `ops` | Schema owner's connection URL |
 | `database_url` | both APIs, `ops` | Runtime role's connection URL |
 | `valkey_users.acl` | `valkey` | Valkey users, with only the password's SHA-256 |
 | `redis_url` | both APIs, `ops` | Valkey URL with that password (`rediss://`: with TLS) |
 | `valkey_password` | nothing (kept for the operator) | The plaintext Valkey password |
-| `api_key_pepper`, `audit_hmac_key`, `honeytoken_hmac_key`, `encryption_keys` | both APIs, `ops` | Application keys |
+| `api_key_pepper`, `audit_hmac_key`, `honeytoken_hmac_key`, `encryption_keys` | both APIs, `ops`; `audit_hmac_key` also `retention`, which writes audit entries | Application keys |
 | `receipt_signing_key` | `api-gateway` only | Ed25519 key that signs decision receipts |
 | `metrics_token` | both APIs, `prometheus` | Bearer token for `/metrics` |
 | `tenant_admin_password` | `ops`, `demo-seed` | First tenant administrator's password |
 | `grafana_admin_password` | `grafana` | Grafana `admin` password |
+| `db_backup_password` | `backup` | Password of the role that makes the backups |
+| `backup_recipient.asc`, `backup_signing_key.asc`, `backup_signer.asc` | `backup` (the first two) | Public part of the key that reads the backups; the key that signs them, and its public part. Made by `backup/setup.sh`. The key that reads them is not here ([recovery.md](recovery.md#setting-up-backups)) |
 | `demo_service_token`, `demo_operator_token` | the demo only | The demo services' credential, which only the gateway holds, and the demo operator's token |
 | `tls_ca.crt`, `data_ca.crt`, `*_tls.crt`, `*_tls.key` | see [TLS](#tls) | The deployment's CAs and server certificates |
 
 How they are handled:
 
+- **How to change one**, and what it breaks if you do, is in
+  [recovery.md](recovery.md#when-somebody-else-may-have-a-key).
 - **Files, not environment variables.** Compose passes only paths (`HONEYBEE_<NAME>_FILE`),
   and each process reads the files when it starts. The values never appear in the container's
   configuration (`docker inspect`), in Compose files or on command lines.
@@ -579,8 +602,8 @@ Every long-running service:
 - runs as an unprivileged user (uid 65532, or the image's own non-root user);
 - has memory, CPU and process-count limits;
 - rotates its logs (json-file, 3 × 10 MB);
-- has a health check, except Grafana and Jaeger, and starts only once the services it depends
-  on are healthy.
+- has a health check, except Grafana, Jaeger and `retention` (its alert says when it does not work), and
+  starts only once the services it depends on are healthy.
 
 The Honeybee images have no shell, so their health checks use the runtime itself: Python's
 urllib for the API (with proxies disabled) and Node's `fetch` for the dashboard.
@@ -614,7 +637,7 @@ This publishes Grafana on <http://127.0.0.1:3001> (user `admin`, password in
 <http://127.0.0.1:16686>. Metrics, alerts, traces and logs are described in
 [observability.md](observability.md). On Windows, separate the files in `COMPOSE_FILE` with `;`.
 
-## Smoke test and CI
+## Smoke test, recovery test and CI
 
 `deploy/smoke-test.sh` checks the deployment end to end, as the Compose project
 `honeybee-smoke`, and removes its containers, volumes and networks when it finishes:
@@ -624,21 +647,24 @@ This publishes Grafana on <http://127.0.0.1:3001> (user `admin`, password in
    - the gateway is ready, and its `/docs` and `/openapi.json` return 404;
    - `/metrics` refuses requests without the token, and serves `honeybee_build_info` and the
      certificate's expiry with it;
-   - Prometheus scrapes both APIs, the gateway over HTTPS.
+   - Prometheus scrapes both APIs, the gateway over HTTPS;
+   - PostgreSQL and Valkey refuse everybody who comes without TLS, every connection to the database
+     has it, and Honeybee refuses a database that its CA does not vouch for.
 2. **Demo stack.**
-   - Create a tenant, then seed it and run the scenario: all 38 steps must come out as
+   - Create a tenant, then seed it and run the scenario: all 45 steps must come out as
      expected. The gateway and the demo services talk HTTPS, and the services check every
-     receipt against the request it came with.
+     receipt against the request it came with. One agent's key works only with its client certificate.
+   - Replace the demo services' container: the receipts that they had used are still on record.
    - From the `ops` container, verify the tenant's audit chain, run `reset-mfa` for the
      administrator, who has no second factor, so nothing changes, and give them a temporary
      password with `reset-password`.
    - Run `netcheck`: the gateway only, and no raw sockets.
 3. **Alert rules.**
-   - Prometheus loads every rule in the rules file (16 today), all healthy, and their
+   - Prometheus loads every rule in the rules file (24 today), all healthy, and their
      `promtool` unit tests pass.
    - The critical-event alert fires for the demo's decoy and honeytoken use.
 4. **Grafana and Jaeger.**
-   - Grafana is healthy, the provisioned dashboard has every panel in its file (24 today),
+   - Grafana is healthy, the provisioned dashboard has every panel in its file (29 today),
      and every data source Grafana provisions passes Grafana's health check.
    - Jaeger has traces from both APIs, with allow, deny and approval decisions. The test reads
      them through Jaeger's API v3 (`/api/v3/services` and `/api/v3/traces`): Jaeger 2.23.0 no
@@ -661,6 +687,18 @@ deploy/smoke-test.sh
 `SMOKE_SKIP="grafana jaeger"` skips those checks. `SMOKE_EXTRA_COMPOSE` adds a Compose file,
 for example one that swaps an image.
 
+`deploy/recovery-test.sh` does what [recovery.md](recovery.md) says, in a checkout and a Compose project
+(`honeybee-recovery`) of its own:
+
+1. **Backups.** Set them up, make one, and look for the tenant's name in it: it is encrypted.
+2. **An exercise.** Restore it next to the database in use, with every check, and throw the copy away.
+3. **The machine is lost.** Remove the containers, the volumes, the secrets and the backups. Bring back the
+   secrets and the database from the copies kept elsewhere: the audit chain verifies, every agent is
+   stopped, the administrator signs in and releases the stop.
+4. **An update and the way back.** `update.sh` to a version with one more migration, back to the one before
+   with the newer schema in place, and then to a version that does not become healthy: the script has to
+   notice, and go back by itself.
+
 CI (`.github/workflows/ci.yml`) runs on every push and pull request. Dependabot's branches
 are tested through their pull requests only, so each commit runs once:
 
@@ -672,6 +710,7 @@ are tested through their pull requests only, so each commit runs once:
 | Image pins | Every third-party image is pinned by digest; each pin is a multi-platform index with linux/amd64 and linux/arm64; a pin whose tag has moved since is reported as a warning ([Image updates](#image-updates)) |
 | Image scan | Builds both images and scans them for known vulnerabilities; fails when a finding awaits a decision ([Vulnerability scans](#vulnerability-scans)) |
 | Images and Compose | Builds both images, then runs `SMOKE_E2E=1 deploy/smoke-test.sh` with the real third-party images, and lists the image digests it used |
+| Recovery | Builds both images, then runs `deploy/recovery-test.sh`: backup, restore, a lost machine, an update and the way back |
 
 The workflow uses no third-party actions:
 
@@ -682,11 +721,13 @@ The workflow uses no third-party actions:
 
 ## Updating a deployment
 
-Back up the database, update the checkout, and run the command of the first start again.
-`migrate` applies new migrations before the APIs start:
+`./update.sh <version>` makes a backup, builds the version, starts it, and goes back by itself if it does not
+become healthy ([recovery.md](recovery.md#updating-and-going-back)). It comes with C3. An update *to* C3 from
+a version before it is made by hand: back up the database, update the checkout, and run the commands of the
+first start again. `migrate` applies new migrations before the APIs start:
 
 ```bash
-docker compose up -d --build --wait
+./gen-secrets.sh && docker compose up -d --build --wait --force-recreate
 ```
 
 Three changes of the hardening milestone H2 can surprise a deployment made before it:
@@ -767,6 +808,17 @@ Changes of the milestone "pilot hardening" (C3):
   remove `ssl` options from the URLs. Until then nothing is allowed, because the database is not used.
 - **Agents can sign in without a stored secret**, or with a key that is bound to a client certificate
   ([Agent identity](#agent-identity)). Migration `0016` changes nothing for agents and keys that exist.
+- **People can sign in at your identity provider** ([Single sign-on](#single-sign-on)). Migration `0017`
+  changes nothing for the users that exist, who go on with their passwords until you set it up.
+- **The deployment deletes by itself what is past its retention**, once a day ([Retention](#retention)). If
+  you never ran `prune`, its first run deletes everything older than the windows, up to 50,000 rows of a kind
+  at a time: look first (`prune --dry-run`), and set the windows of each tenant that needs longer ones. If
+  you ran it from cron, take that entry out.
+- **There are encrypted backups to set up** ([recovery.md](recovery.md)). Until you do, the alert
+  `HoneybeeBackupOverdue` fires. If something else backs up your database, take the rule out.
+- **`/readyz` answers 503 while the database's schema is older than the version needs**, not only while the
+  database is away ([observability.md](observability.md)). An orchestrator then waits for the migrations by
+  itself.
 
 ## Image updates
 
@@ -886,9 +938,10 @@ the Jaeger checks against Jaeger itself, have run only in CI.
 
 ## Limitations
 
-- **One host.** No replication, failover or rolling upgrade. PostgreSQL is a single instance
-  on a local volume, and backups are up to you (`pg_dump` from a container on the `data`
-  network).
+- **One host.** No replication, failover or rolling upgrade: an update stops the gateway for a moment.
+  PostgreSQL is a single instance on a local volume. Its backups are made once a day, so what came after the
+  last one is lost with the machine, and copying them to another machine is up to you
+  ([recovery.md](recovery.md#what-can-be-lost-and-how-long-it-takes), RR-33).
 - **Two links without TLS.** The dashboard reaches the admin API, and the telemetry services reach the
   APIs, over plain TCP on internal networks that no agent or resource joins (RR-35). The dashboard is
   published over plain HTTP on 127.0.0.1; put a TLS-terminating proxy in front to reach it from elsewhere.

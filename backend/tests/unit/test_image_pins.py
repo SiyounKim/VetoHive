@@ -75,6 +75,19 @@ def test_unpinned_and_hidden_references_are_caught(pins: ModuleType, tmp_path: P
                        "${BASE}", "python:3.13"]  # fmt: skip
 
 
+def test_an_image_has_one_pin_in_all_compose_files(pins: ModuleType, tmp_path: Path) -> None:
+    """The backup overlay names PostgreSQL's image again. An update of only one of the two is caught."""
+    compose, overlay = tmp_path / "compose.yaml", tmp_path / "compose.backup.yaml"
+    compose.write_text(f"services:\n  db:\n    image: postgres:16-trixie@{DIGEST}\n", encoding="utf-8")
+    overlay.write_text(f"services:\n  backup:\n    image: postgres:16-trixie@{DIGEST}\n", encoding="utf-8")
+    assert pins.static_problems(pins.compose_refs(compose) + pins.compose_refs(overlay)) == []
+
+    overlay.write_text(f"services:\n  backup:\n    image: postgres:16-trixie@{MOVED}\n", encoding="utf-8")
+    [(ref, message)] = pins.static_problems(pins.compose_refs(compose) + pins.compose_refs(overlay))
+    assert ref.path == overlay
+    assert "compose.yaml:3" in message
+
+
 def index(
     digest: str, *platforms: str, media_type: str = "application/vnd.oci.image.index.v1+json"
 ) -> dict[str, Any]:

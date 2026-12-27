@@ -49,8 +49,10 @@ valkey_acl() {
     "$(printf '%s' "$1" | sha256)"
 }
 
-# Database: superuser (used only while initialising), schema owner (migrations) and runtime role.
+# Database: superuser (used only while initialising), schema owner (migrations), runtime role, and the role
+# that makes backups (backup/setup.sh creates it).
 secret postgres_password hex 24 >/dev/null
+secret db_backup_password hex 24 >/dev/null
 owner_pw="$(secret db_owner_password hex 24)"
 app_pw="$(secret db_app_password hex 24)"
 secret database_owner_url printf 'postgresql+asyncpg://honeybee_owner:%s@postgres:5432/honeybee' "$owner_pw" >/dev/null

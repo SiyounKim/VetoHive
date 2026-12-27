@@ -116,15 +116,17 @@ Shared pieces:
 | `honeybee/integrations/` | The ready-made workflow for customer refunds: what to ask a company, the tool and the policy that come out, and what is wrong or risky with the choices ([integrations.md](integrations.md)). Nothing in it runs when a call is decided |
 | `honeybee/replay.py`, `honeybee/policy/snapshot.py` | Past calls and cases against another policy, as functions of data that is already here; and what the record of a decision keeps for that |
 | `honeybee/security/` | AES-256-GCM encryption, keyed hashes, user-context (delegation) tokens, decision receipts (`receipts.py`, [ADR-0013](adr/0013-receipts-state-the-whole-decision.md)), password strength and hashing, TOTP codes (RFC 6238), tokens that others sign and the keys that they publish (`issuers.py`), client certificates (`certificates.py`) |
-| `honeybee/db/` | Models and tenant-scoped transactions under row-level security |
+| `honeybee/db/` | Models and tenant-scoped transactions under row-level security; which version of the schema this code was written for, and which others it can work with (`schema.py`) |
 | `honeybee/audit.py` | The per-tenant HMAC chain |
 | `honeybee/ratelimit.py` | Rate limits in Valkey, with an in-process fallback |
 | `honeybee/egress.py` | Outbound HTTP pinned to a checked address, for connectors, webhooks and token issuers |
 | `honeybee/telemetry.py`, `metrics.py`, `logs.py` | Traces, Prometheus metrics and logs, all without content |
-| `honeybee/cli.py` | `serve`, `migrate`, `create-tenant`, `verify-audit`, `prune`, `reset-password`, `reset-mfa`, `allow-passwords`, `gen-secrets` |
-| `honeybee/retention.py` | Retention windows and the pruning run |
+| `honeybee/cli.py` | `serve`, `migrate`, `create-tenant`, `verify-audit`, `prune`, `reset-password`, `reset-mfa`, `allow-passwords`, `verify-restore`, `after-restore`, `check-rollback`, `gen-secrets` |
+| `honeybee/serving.py`, `honeybee/tls.py` | The web server with its certificate and the clients' certificates; the certificate checks of the connections to PostgreSQL and Valkey ([ADR-0021](adr/0021-stores-are-verified-or-not-used.md)) |
+| `honeybee/retention.py`, `honeybee/maintenance.py` | Retention windows and the pruning run; when it and the last backup succeeded, for the alerts |
+| `honeybee/restore.py`, `honeybee/rollback.py` | What a restored database has to pass, and what makes it harmless; which protections in use an older version would ignore ([recovery.md](recovery.md)) |
 | `honeybee/canonical.py` | Canonical arguments, the operation hash, and RFC 8785 JSON for the digests that others recompute |
-| `honeybee/worker.py` | The loop that background jobs run in: the event outbox and the calls of unknown outcome |
+| `honeybee/worker.py` | The loop that background jobs run in: the event outbox, webhooks, the calls of unknown outcome, and the watch over backups and retention |
 
 Two packages sit beside the product: `honeybee_demo` (synthetic protected services, the demo
 agent and the network check; [demo-scenario.md](demo-scenario.md)) and `honeybee_eval` (the
@@ -443,8 +445,12 @@ All state lives in PostgreSQL ([database.md](database.md)):
 - the audit log is an HMAC chain per tenant, with its key outside the database, and the
   application role can only insert and read it
   ([ADR-0005](adr/0005-tamper-evident-audit-chain.md));
-- each tenant sets how long records are kept, and `honeybee prune`, run as the schema owner,
-  deletes older ones, checkpointing the audit chain first ([Retention](database.md#retention)).
+- each tenant sets how long records are kept, and `honeybee prune`, which the service `retention` runs
+  every day as the schema owner, deletes older ones, checkpointing the audit chain first
+  ([Retention](database.md#retention));
+- backups are encrypted for a key that is not on the server, and signed. A restore goes into a database of
+  its own, is checked, and comes back with every agent stopped until a person has compared what is missing
+  ([ADR-0024](adr/0024-a-backup-is-a-program-that-runs-as-superuser.md), [recovery.md](recovery.md)).
 
 Valkey holds only rate-limit counters. Losing it loses no security state.
 
@@ -485,6 +491,9 @@ flowchart LR
 - Every network except `egress` and the two edge networks is internal. Each container runs
   unprivileged, without capabilities, with a read-only root file system and resource limits,
   and gets only the secret files it lists.
+- `update.sh` takes the deployment to another version, waits until that is healthy, and otherwise goes back
+  by itself. An older version can work with a newer schema of the same generation, so the data stays as it is
+  ([recovery.md](recovery.md#updating-and-going-back)).
 - One host means no failover (RR-33). Production needs replicated PostgreSQL and network
   policies across hosts; Kubernetes manifests are on the [roadmap](roadmap.md).
 
@@ -495,7 +504,7 @@ arguments or outputs. The details are in [observability.md](observability.md):
 
 - `/metrics` needs a token;
 - incoming trace context is ignored unless trusted;
-- 22 alert rules have `promtool` tests, both firing and silent.
+- 24 alert rules have `promtool` tests, both firing and silent.
 
 ## Technology
 
@@ -539,3 +548,4 @@ Licences of the runtime dependencies and images are listed in
 | [ADR-0021](adr/0021-stores-are-verified-or-not-used.md) | PostgreSQL and Valkey show who they are, or are not used | Accepted |
 | [ADR-0022](adr/0022-agents-prove-who-they-are.md) | An agent can prove who it is without a stored secret | Accepted |
 | [ADR-0023](adr/0023-people-sign-in-at-their-company.md) | People can sign in at their company's identity provider | Accepted |
+| [ADR-0024](adr/0024-a-backup-is-a-program-that-runs-as-superuser.md) | A backup is a program that runs as superuser | Accepted |

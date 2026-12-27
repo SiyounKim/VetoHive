@@ -9,10 +9,13 @@ import re
 import secrets
 import subprocess
 import sys
+import time
+import uuid
 from pathlib import Path
 
 import pytest
 
+from honeybee.db.schema import REVISION
 from tests.conftest import TEST_DB_OWNER_URL, TEST_DB_URL, unique_slug
 
 pytestmark = pytest.mark.db
@@ -152,8 +155,82 @@ def test_prune_reports_each_tenant_as_json_and_refuses_a_zero_limit(tmp_path: Pa
     assert "--limit must be at least 1" in zero.stderr
 
 
+DEVELOPMENT = {"HONEYBEE_ENV": "development", "HONEYBEE_DATABASE_OWNER_URL": TEST_DB_OWNER_URL}
+
+
+def _runs_on_record() -> list[tuple[object, ...]]:
+    return _sql("SELECT details FROM maintenance_runs WHERE task = 'prune' ORDER BY id")
+
+
+def test_only_a_whole_run_of_prune_is_put_on_record(migrated_db: str) -> None:
+    before = _runs_on_record()
+    for part in (["--dry-run"], ["--tenant-id", str(uuid.uuid4())]):
+        _cli(["prune", *part], DEVELOPMENT)
+    assert _runs_on_record() == before
+    assert _cli(["prune"], DEVELOPMENT).returncode == 0
+    [(details,)] = _runs_on_record()[len(before) :]
+    assert isinstance(details, dict) and set(details) == {"tenants", "rows"}
+
+
+def test_the_retention_service_needs_no_more_than_the_owner_url_and_the_audit_key(migrated_db: str) -> None:
+    database = {"HONEYBEE_DATABASE_OWNER_URL": TEST_DB_OWNER_URL, "HONEYBEE_DATABASE_TLS": "off"}
+    done = _cli(["prune", "--dry-run"], database | {"HONEYBEE_AUDIT_HMAC_KEY": secrets.token_hex(32)})
+    assert done.returncode == 0, done.stderr
+    refused = _cli(["prune", "--dry-run"], database)
+    assert refused.returncode != 0
+    assert "audit_hmac_key must be a unique secret of at least 32 characters" in refused.stderr
+    assert "HONEYBEE_DATABASE_OWNER_URL is required" in _cli(["prune"], {}).stderr
+
+
+def test_prune_goes_on_by_itself_when_the_last_run_is_long_enough_ago(migrated_db: str) -> None:
+    for wrong in (["--every-hours", "0"], ["--every-hours", "24", "--dry-run"]):
+        refused = _cli(["prune", *wrong], DEVELOPMENT)
+        assert refused.returncode != 0 and "--every-hours takes a number above 0" in refused.stderr
+
+    def runs_within(seconds: float) -> int:
+        """How many runs the service makes, that is started and stopped again."""
+        before = len(_runs_on_record())
+        service = subprocess.Popen(
+            [sys.executable, "-m", "honeybee.cli", "prune", "--every-hours", "24"],
+            cwd=BACKEND, env={"PATH": os.environ.get("PATH", "")} | DEVELOPMENT,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )  # fmt: skip
+        try:
+            deadline = time.monotonic() + seconds
+            while time.monotonic() < deadline and len(_runs_on_record()) == before:
+                time.sleep(0.2)
+            time.sleep(0.5)  # it does not begin another one right after it
+            assert service.poll() is None
+            return len(_runs_on_record()) - before
+        finally:
+            service.kill()
+            service.wait()
+
+    _sql("UPDATE maintenance_runs SET finished_at = finished_at - interval '25 hours' WHERE task = 'prune'")
+    assert runs_within(20) == 1
+    assert runs_within(4) == 0  # started again, it knows when the last one was
+
+
+@pytest.mark.parametrize(
+    ("revision", "status", "says"),
+    [
+        ("0999", 0, "kept as it is"),  # somebody has gone back to this version
+        ("1001", 1, "this version cannot work with the database: it has schema 1001"),
+    ],
+)
+def test_migrate_leaves_a_later_schema_alone(migrated_db: str, revision: str, status: int, says: str) -> None:
+    set_to = "UPDATE alembic_version SET version_num = :revision"
+    _sql(set_to, revision=revision)
+    try:
+        done = _cli(["migrate"], DEVELOPMENT)
+        assert _sql("SELECT version_num FROM alembic_version") == [(revision,)]
+    finally:
+        _sql(set_to, revision=REVISION)
+    assert done.returncode == status and says in done.stdout + done.stderr
+
+
 def _sql(statement: str, **params: object) -> list[tuple[object, ...]]:
-    """As the schema owner, in the tenant that ``params`` names."""
+    """As the schema owner, in the tenant that ``params`` names, if it names one."""
     import asyncio
 
     from sqlalchemy import text
@@ -165,7 +242,8 @@ def _sql(statement: str, **params: object) -> list[tuple[object, ...]]:
             async with engine.begin() as conn:
                 # Row-level security applies to the owner too (FORCE): name the tenant first.
                 await conn.execute(
-                    text("SELECT set_config('app.tenant_id', :tenant, true)"), {"tenant": params["tenant"]}
+                    text("SELECT set_config('app.tenant_id', :tenant, true)"),
+                    {"tenant": params.get("tenant", "")},
                 )
                 result = await conn.execute(text(statement), params)
                 return [tuple(row) for row in result] if result.returns_rows else []

@@ -2,11 +2,15 @@
 
 * ``serve``          run the API (uvicorn)
 * ``migrate``        apply database migrations as the schema owner
+* ``check-rollback`` say what an older version would not keep to, before you go back to it
 * ``create-tenant``  provision a tenant and its first administrator
 * ``verify-audit``   recompute a tenant's audit HMAC chain
-* ``prune``          delete records older than each tenant's retention windows (RR-36)
+* ``prune``          delete records older than each tenant's retention windows (RR-36), once or every N hours
+* ``verify-restore`` say whether a database restored from a backup is whole (RR-33)
+* ``after-restore``  make it safe to use: stop every agent, end every session, cancel open approvals
 * ``reset-password`` give a dashboard user a temporary password (break-glass)
 * ``reset-mfa``      remove a dashboard user's second factor (break-glass)
+* ``allow-passwords`` accept passwords again where only an identity provider signs people in (break-glass)
 * ``gen-secrets``    print fresh random keys for a production environment file
 """
 
@@ -24,7 +28,7 @@ import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from honeybee.config import get_settings
+from honeybee.config import JobSettings, StoreSettings, get_settings, load_file_secrets
 
 if TYPE_CHECKING:
     from honeybee.db.session import Database
@@ -37,12 +41,19 @@ def _owner_url() -> str:
     return settings.database_owner_url.get_secret_value()
 
 
-def _database(url: str, **options: Any) -> Database:
+def _named(url: str, database: str | None) -> str:
+    """The URL of another database, on the same server and with the same credentials."""
+    from sqlalchemy import make_url
+
+    return url if database is None else make_url(url).set(database=database).render_as_string(False)
+
+
+def _database(url: str, settings: StoreSettings | None = None, **options: Any) -> Database:
     """One connection, made as the API makes its own (ADR-0021)."""
     from honeybee.db.session import Database
     from honeybee.tls import database_ssl
 
-    context = database_ssl(get_settings(), url)
+    context = database_ssl(settings or get_settings(), url)
     return Database(url, pool_size=1, max_overflow=0, ssl_context=context, **options)
 
 
@@ -86,17 +97,48 @@ def _client_certificates(ca_file: Path | None) -> dict[str, Any]:
     }
 
 
-def cmd_migrate(_: argparse.Namespace) -> None:
+async def _schema_of(url: str) -> str | None:
+    from honeybee.db.schema import current_revision
+
+    db = _database(url, StoreSettings())  # migrate is given no keys
+    try:
+        async with db.system_tx() as tx:
+            return await current_revision(tx)
+    finally:
+        await db.dispose()
+
+
+def cmd_migrate(args: argparse.Namespace) -> None:
     from alembic import command
     from alembic.config import Config
 
-    from honeybee.config import load_file_secrets
+    from honeybee.db.schema import REVISION, schema_state
+    from honeybee.db.session import DatabaseUnavailableError
 
     # Migrations need the schema owner's URL and nothing else, so this command neither loads nor
     # requires the application's keys (a migration container is given only that one secret).
     load_file_secrets()
     if not os.environ.get("HONEYBEE_DATABASE_OWNER_URL"):
         sys.exit("HONEYBEE_DATABASE_OWNER_URL (or HONEYBEE_DATABASE_OWNER_URL_FILE) is required")
+    os.environ["HONEYBEE_DATABASE_OWNER_URL"] = _named(
+        os.environ["HONEYBEE_DATABASE_OWNER_URL"], args.database
+    )
+    try:
+        found = asyncio.run(_schema_of(os.environ["HONEYBEE_DATABASE_OWNER_URL"]))
+    except DatabaseUnavailableError as exc:
+        sys.exit(f"the database cannot be used: {exc}")
+    if schema_state(found) == "ahead":
+        # Somebody has gone back to this version (docs/recovery.md). It has no migration to the newer schema
+        # and needs none.
+        print(
+            f"the database has schema {found}, from a later version than this one ({REVISION}): kept as it is"
+        )
+        return
+    if schema_state(found) == "incompatible":
+        sys.exit(
+            f"this version cannot work with the database: it has schema {found}, and this version knows the "
+            f"schemas up to {REVISION}. Run a later version, or restore a backup from before the update"
+        )
     here = os.path.dirname(os.path.abspath(__file__))
     ini = os.environ.get("HONEYBEE_ALEMBIC_INI") or os.path.join(here, "..", "..", "alembic.ini")
     command.upgrade(Config(ini), "head")
@@ -177,19 +219,24 @@ def cmd_verify_audit(args: argparse.Namespace) -> None:
     sys.exit(0 if asyncio.run(_verify(uuid.UUID(args.tenant_id))) else 2)
 
 
-async def _prune(args: argparse.Namespace) -> int:
+PRUNE_BUSY, PRUNE_CLOCK = 3, 4  # exit statuses: another run had a tenant, or the clocks disagree
+
+
+async def _prune(args: argparse.Namespace, settings: JobSettings) -> tuple[int, bool]:
+    """One run. Returns the exit status, and whether a limit was met, so that there may be more to delete."""
     import json
     from datetime import UTC, datetime
 
     from honeybee.audit import AuditLogger
+    from honeybee.maintenance import forget_old_runs, record_run
     from honeybee.retention import ClockSkewError, prune_tenant, tenant_ids
 
-    settings = get_settings()
     # As the schema owner: the application role cannot delete audit entries (ADR-0005). Without a limit
     # on a statement: the first run may have years to delete.
-    db = _database(_owner_url(), statement_timeout=None)
+    db = _database(settings.database_owner_url.get_secret_value(), settings, statement_timeout=None)
     audit = AuditLogger({1: settings.audit_hmac_key.get_secret_value().encode()})
-    skipped = 0
+    started = datetime.now(UTC)
+    skipped, deleted, more = 0, 0, False
     try:
         targets = [uuid.UUID(args.tenant_id)] if args.tenant_id else await tenant_ids(db)
         for tenant_id in targets:
@@ -199,18 +246,143 @@ async def _prune(args: argparse.Namespace) -> int:
                 )
             except ClockSkewError as exc:
                 print(f"prune: {exc}", file=sys.stderr)
-                return 4
+                return PRUNE_CLOCK, False
             skipped += report.skipped
+            deleted += report.total
+            more = more or any(count >= args.limit for count in report.deleted.values())
             print(json.dumps(report.as_dict(), sort_keys=True), flush=True)
+        if not (args.tenant_id or args.dry_run or skipped):  # a whole run: honeybee.maintenance
+            finished = datetime.now(UTC)
+            async with db.system_tx() as tx:
+                await record_run(
+                    tx, "prune", started_at=started, finished_at=finished,
+                    details={"tenants": len(targets), "rows": deleted},
+                )  # fmt: skip
+                await forget_old_runs(tx, finished)
     finally:
         await db.dispose()
-    return 3 if skipped else 0
+    return PRUNE_BUSY if skipped else 0, more
+
+
+async def _prune_again_and_again(args: argparse.Namespace, settings: JobSettings) -> None:
+    """A run when the last one on record is that long ago, whoever made it, and so also after a restart."""
+    from datetime import UTC, datetime
+
+    from honeybee.maintenance import last_success
+
+    while True:
+        wait = float(args.retry_seconds)
+        try:
+            db = _database(settings.database_owner_url.get_secret_value(), settings)
+            try:
+                async with db.system_tx() as tx:
+                    last = (await last_success(tx))["prune"]
+            finally:
+                await db.dispose()
+            age = (datetime.now(UTC) - last).total_seconds() if last else float("inf")
+            due_in = args.every_hours * 3600 - age
+            if due_in > 0:
+                wait = due_in
+            else:
+                status, more = await _prune(args, settings)
+                if status == 0:
+                    wait = 0 if more else args.every_hours * 3600
+        except Exception as exc:  # noqa: BLE001 - the database is away, say: it goes on when that is back
+            print(f"prune: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+        await asyncio.sleep(wait)
 
 
 def cmd_prune(args: argparse.Namespace) -> None:
     if args.limit < 1:
         sys.exit("--limit must be at least 1")
-    sys.exit(asyncio.run(_prune(args)))
+    load_file_secrets()
+    if not os.environ.get("HONEYBEE_DATABASE_OWNER_URL"):
+        sys.exit("HONEYBEE_DATABASE_OWNER_URL is required for this command")
+    settings = JobSettings()
+    if args.every_hours is None:
+        sys.exit(asyncio.run(_prune(args, settings))[0])
+    if args.every_hours < 1 or args.tenant_id or args.dry_run:
+        sys.exit("--every-hours takes a number above 0, and goes with neither --tenant-id nor --dry-run")
+    asyncio.run(_prune_again_and_again(args, settings))
+
+
+async def _check_rollback(to: str) -> bool:
+    import json
+
+    from honeybee.rollback import losses
+
+    owner = _database(_owner_url())
+    try:
+        found = await losses(owner, to)
+    finally:
+        await owner.dispose()
+    for loss in found:
+        print(json.dumps(loss, sort_keys=True))
+    return all(loss["effect"] != "opens" for loss in found)
+
+
+def cmd_check_rollback(args: argparse.Namespace) -> None:
+    from honeybee.db.schema import REVISION
+    from honeybee.rollback import OLDEST
+
+    if not (args.to.isdigit() and OLDEST <= args.to <= REVISION and len(args.to) == len(REVISION)):
+        sys.exit(f"--to is the schema of the version to go back to, from {OLDEST} to {REVISION}")
+    sys.exit(0 if asyncio.run(_check_rollback(args.to)) else 2)
+
+
+async def _verify_restore(database: str | None, made_safe: bool) -> bool:
+    import json
+
+    from honeybee.audit import AuditLogger
+    from honeybee.config import parse_key_ring
+    from honeybee.restore import verify_database
+    from honeybee.security.crypto import KeyRing
+
+    settings = get_settings()
+    owner = _database(_named(_owner_url(), database), statement_timeout=None)
+    app = _database(_named(settings.database_url.get_secret_value(), database), statement_timeout=None)
+    try:
+        checks = await verify_database(
+            owner,
+            app,
+            AuditLogger({1: settings.audit_hmac_key.get_secret_value().encode()}),
+            KeyRing(parse_key_ring(settings.encryption_keys.get_secret_value())),
+            made_safe=made_safe,
+        )
+    finally:
+        await owner.dispose()
+        await app.dispose()
+    for check in checks:
+        print(json.dumps(check.as_dict(), sort_keys=True))
+    return all(check.ok for check in checks)
+
+
+def cmd_verify_restore(args: argparse.Namespace) -> None:
+    sys.exit(0 if asyncio.run(_verify_restore(args.database, args.made_safe)) else 2)
+
+
+async def _after_restore(database: str) -> None:
+    import json
+    from datetime import UTC, datetime
+
+    from honeybee.audit import AuditLogger
+    from honeybee.restore import make_safe
+    from honeybee.retention import tenant_ids
+
+    settings = get_settings()
+    audit = AuditLogger({1: settings.audit_hmac_key.get_secret_value().encode()})
+    owner = _database(_named(_owner_url(), database))  # which tenants there are: only it can see them all
+    app = _database(_named(settings.database_url.get_secret_value(), database), statement_timeout=None)
+    try:
+        for tenant_id in await tenant_ids(owner):
+            print(json.dumps(await make_safe(app, audit, tenant_id, now=datetime.now(UTC)), sort_keys=True))
+    finally:
+        await owner.dispose()
+        await app.dispose()
+
+
+def cmd_after_restore(args: argparse.Namespace) -> None:
+    asyncio.run(_after_restore(args.database))
 
 
 async def _reset_password(tenant_id: uuid.UUID, email: str, password: str) -> dict[str, object] | None:
@@ -348,7 +520,10 @@ async def _allow_passwords(tenant_id: uuid.UUID) -> dict[str, object]:
         async with db.tenant_tx(tenant_id) as tx:
             provider = await current_provider(tx)
             if provider is None or provider.passwords_allowed:
-                return {"changed": False, "reason": "this tenant accepts passwords, or there is no such tenant"}
+                return {
+                    "changed": False,
+                    "reason": "this tenant accepts passwords, or there is no such tenant",
+                }
             await set_passwords_allowed(tx, provider, True, by="system:cli", subject=None, now=now)
             await audit.append(
                 tx,
@@ -397,6 +572,7 @@ def main(argv: list[str] | None = None) -> None:
     p.set_defaults(func=cmd_serve)
 
     p = sub.add_parser("migrate", help="apply database migrations")
+    p.add_argument("--database", help="another database on the same server, e.g. one restored from a backup")
     p.set_defaults(func=cmd_migrate)
 
     p = sub.add_parser("create-tenant", help="provision a tenant and its first administrator")
@@ -420,7 +596,31 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--tenant-id", help="only this tenant (default: every tenant)")
     p.add_argument("--limit", type=int, default=50_000, help="most rows of each kind per tenant and run")
     p.add_argument("--dry-run", action="store_true", help="count what would be deleted, delete nothing")
+    p.add_argument("--every-hours", type=int, metavar="N", help="go on for ever, with a run every N hours")
+    p.add_argument(
+        "--retry-seconds", type=float, default=600, help="with --every-hours: the pause after a failed run"
+    )
     p.set_defaults(func=cmd_prune)
+
+    p = sub.add_parser(
+        "check-rollback",
+        help="say which protections an older version would ignore; exit status 2 if it would open a door",
+    )
+    p.add_argument("--to", required=True, metavar="SCHEMA", help="the schema of that version, e.g. 0015")
+    p.set_defaults(func=cmd_check_rollback)
+
+    p = sub.add_parser("verify-restore", help="say whether a database restored from a backup is whole")
+    p.add_argument("--database", help="its name, on the server in use (default: the database in use)")
+    p.add_argument("--made-safe", action="store_true", help="and whether after-restore has been run")
+    p.set_defaults(func=cmd_verify_restore)
+
+    p = sub.add_parser(
+        "after-restore",
+        help="make a restored database safe to use: stop EVERY agent of every tenant, end every session, "
+        "cancel every open approval",
+    )
+    p.add_argument("--database", required=True, help="its name, on the server in use")
+    p.set_defaults(func=cmd_after_restore)
 
     p = sub.add_parser("reset-password", help="give a dashboard user a temporary password (break-glass)")
     p.add_argument("--tenant-id", required=True)
@@ -435,7 +635,7 @@ def main(argv: list[str] | None = None) -> None:
 
     p = sub.add_parser(
         "allow-passwords",
-        help="accept passwords again in a tenant that only lets its identity provider sign people in (break-glass)",
+        help="accept passwords again where only an identity provider signs people in (break-glass)",
     )
     p.add_argument("--tenant-id", required=True)
     p.set_defaults(func=cmd_allow_passwords)

@@ -96,6 +96,7 @@ def find_refs(root: Path = ROOT) -> list[Ref]:
 
 def static_problems(refs: Iterable[Ref]) -> list[tuple[Ref, str]]:
     problems = []
+    deployed: dict[str, Ref] = {}  # where each image is named first in the Compose files
     for ref in refs:
         if ref.text.startswith(OWN_IMAGES):
             continue
@@ -103,6 +104,11 @@ def static_problems(refs: Iterable[Ref]) -> list[tuple[Ref, str]]:
             problems.append((ref, f"{ref.text}: write the pinned reference itself, not a variable"))
         elif ref.pin is None:
             problems.append((ref, f"{ref.text}: not pinned; write name:tag@sha256:<digest of the index>"))
+        elif ref.path.suffix == ".yaml":
+            # The backup overlay names the database's image again: the tools have to be of its version.
+            first = deployed.setdefault(ref.pin.group("name"), ref)
+            if ref.text != first.text:
+                problems.append((ref, f"{ref.text}: another pin than {first.where} has; use one everywhere"))
     return problems
 
 

@@ -416,6 +416,8 @@ tests:
     values: 0+60x20 1200x30
   - series: honeybee_worker_last_pass_timestamp_seconds{job="honeybee", instance="api-gateway:8000", worker="open-calls"}
     values: 0+60x50
+  - series: honeybee_worker_last_pass_timestamp_seconds{job="honeybee", instance="api-gateway:8000", worker="maintenance"}
+    values: 0+60x50
   # The only process that ran this job restarts at 30m with its background tasks switched off.
   - series: honeybee_worker_last_pass_timestamp_seconds{job="honeybee", instance="api-gateway:8000", worker="webhooks"}
     values: 0+60x30 _x20
@@ -433,8 +435,9 @@ tests:
         summary: No API process gets the event-outbox job done
         description: 'It has not finished for five minutes: it hangs, it fails every time (see the API logs), or HONEYBEE_BACKGROUND_TASKS_ENABLED
           is off in every process. Decisions still hold. Meanwhile events that a consumer missed get no automated response
-          (event-outbox, RR-11), calls of unknown outcome stay unsettled (open-calls, RR-25) or nobody is notified (webhooks,
-          RR-12), and the gauges and alerts that this job feeds show nothing.'
+          (event-outbox, RR-11), calls of unknown outcome stay unsettled (open-calls, RR-25), nobody is notified (webhooks,
+          RR-12) or nobody would notice that backups have stopped (maintenance, RR-33), and the gauges and alerts that
+          this job feeds show nothing.'
   - eval_time: 45m
     alertname: HoneybeeBackgroundJobStopped
     exp_alerts:
@@ -449,8 +452,49 @@ tests:
         summary: No API process gets the webhooks job done
         description: 'It has not finished for five minutes: it hangs, it fails every time (see the API logs), or HONEYBEE_BACKGROUND_TASKS_ENABLED
           is off in every process. Decisions still hold. Meanwhile events that a consumer missed get no automated response
-          (event-outbox, RR-11), calls of unknown outcome stay unsettled (open-calls, RR-25) or nobody is notified (webhooks,
-          RR-12), and the gauges and alerts that this job feeds show nothing.'
+          (event-outbox, RR-11), calls of unknown outcome stay unsettled (open-calls, RR-25), nobody is notified (webhooks,
+          RR-12) or nobody would notice that backups have stopped (maintenance, RR-33), and the gauges and alerts that
+          this job feeds show nothing.'
+- interval: 1m
+  input_series:
+  # Never at first. The first backup is made after an hour and the second a day later, and then no more.
+  - series: honeybee_maintenance_last_success_timestamp_seconds{job="honeybee", instance="api-gateway:8000", task="backup"}
+    values: 0x59 3600x1439 90000x2000
+  # A process that was stopped for a while says what it read last.
+  - series: honeybee_maintenance_last_success_timestamp_seconds{job="honeybee", instance="api-admin:8000", task="backup"}
+    values: 0x59 3600x3440
+  alert_rule_test:
+  - eval_time: 50h
+    alertname: HoneybeeBackupOverdue
+    exp_alerts: []
+  - eval_time: 52h
+    alertname: HoneybeeBackupOverdue
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+      exp_annotations:
+        summary: No backup of the database has been made for 26 hours
+        description: 'The service "backup" makes one a day (deploy/compose.backup.yaml, RR-33): its log says why it does
+          not, for example because the disk is full. If it was never set up, there is no backup: docs/recovery.md. If
+          something else backs up your database, that has to be watched instead: take this rule out.'
+- interval: 1m
+  input_series:
+  # Never: where the service was not set up, that is what the API reads.
+  - series: honeybee_maintenance_last_success_timestamp_seconds{job="honeybee", instance="api-gateway:8000", task="prune"}
+    values: 0x3200
+  alert_rule_test:
+  - eval_time: 50h
+    alertname: HoneybeePruneOverdue
+    exp_alerts: []
+  - eval_time: 51h
+    alertname: HoneybeePruneOverdue
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+      exp_annotations:
+        summary: Records past their retention have not been deleted for two days
+        description: 'The service "retention" does it once a day (honeybee prune, RR-36): its log says why it does not.
+          Until it does, records are kept for longer than the tenants have decided, and the database grows.'
 - interval: 1m
   input_series:
   - series: honeybee_security_events_total{job="honeybee", instance="api-gateway:8000", category="honeytoken_use",

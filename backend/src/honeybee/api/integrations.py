@@ -44,7 +44,7 @@ from honeybee.api.errors import ApiError
 from honeybee.auth.users import UserPrincipal
 from honeybee.db.models import Agent, ConnectorSecret, Tool, ToolCall
 from honeybee.detection.dlp import redact_value
-from honeybee.gateway.credentials import secret_resolver
+from honeybee.gateway.credentials import secret_context, secret_resolver
 from honeybee.gateway.lookups import Lookup, ask_all, trusted_facts
 from honeybee.gateway.toolschema import definition_hash
 from honeybee.gateway.trusted import RECORDS
@@ -122,9 +122,7 @@ async def _credentials(
     found = {}
     for row in rows:
         try:
-            value = services.keyring.decrypt(
-                row.secret_enc, context=f"tenant:{p.tenant_id}:connector-secret:{row.name}"
-            )
+            value = services.keyring.decrypt(row.secret_enc, context=secret_context(p.tenant_id, row.name))
         except DecryptionError:
             value = None
         found[row.name] = Credential(row.hint, tuple(row.hosts or ()), value)

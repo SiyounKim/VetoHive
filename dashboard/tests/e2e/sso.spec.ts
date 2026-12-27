@@ -98,8 +98,9 @@ test("an administrator says who signs people in", async ({ page }) => {
   const sent: Record<string, unknown>[] = [];
   await page.route("**/v1/admin/sso", async (route) => {
     if (route.request().method() === "PUT") {
-      const { client_secret: _, ...body } = route.request().postDataJSON() as Record<string, unknown>;
-      sent.push(route.request().postDataJSON() as Record<string, unknown>);
+      const body = route.request().postDataJSON() as Record<string, unknown>;
+      sent.push({ ...body });
+      delete body.client_secret; // as the API: nobody gets it back
       shown = { ...shown, provider: { ...body, passwords_allowed: true, updated_at: "2026-12-26T12:00:00Z", updated_by: "user:1" } };
     }
     await route.fulfill({ json: shown });

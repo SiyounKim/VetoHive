@@ -93,8 +93,9 @@ def test_the_servers_are_those_of_the_compose_file() -> None:
     services = yaml.safe_load((REPO / "deploy" / "compose.yaml").read_text(encoding="utf-8"))["services"]
     limits = [
         s["deploy"]["resources"]["limits"]
-        for s in services.values()
-        if s.get("restart", "no") != "no"  # not the ones that prepare the database and end
+        for name, s in services.items()
+        # Neither those that prepare the database and end, nor the one that sleeps until the next day.
+        if s.get("restart", "no") != "no" and name != "retention"
     ]
     assert len(limits) == 5
     assert sum(float(x["cpus"]) for x in limits) == _of("vcpus")["value"]

@@ -105,6 +105,10 @@ those caps, all month (730 hours), for one copy:
   memory](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/fargate-tasks-services.html)). At the
   time of writing, the smallest memory was 1 GB for 0.5 vCPU and 2 GB for 1 vCPU. At those sizes one copy of
   the core stack comes to about USD 162 a month, or USD 216 with the overlay.
+- **Two services are not in the table, because they sleep** but for a minute or so a day: `retention` (0.5 vCPU,
+  256 MiB) and, where backups are set up, `backup` (1 vCPU, 512 MiB). On one machine they cost nothing extra.
+  Where every container is paid for, run them as scheduled tasks. At ten minutes a day that comes to about
+  USD 0.11 and 0.22 a month.
 - **A managed database has its own price,** which is not estimated here.
 - **On a single virtual machine,** the core stack fits in 4.5 vCPU and 3.25 GiB under these caps; add 1.5 vCPU
   and 1.5 GiB for the overlay. Price a machine of that size from your provider.

@@ -1,0 +1,68 @@
+# Backup overlay: encrypted backups of the database, and what restores them. docs/recovery.md. From deploy/,
+# once the deployment runs:
+#
+#   export COMPOSE_FILE=compose.yaml:compose.backup.yaml   # with the other overlays you use
+#   backup/setup.sh                                        # once: keys, database role, directory
+#   docker compose up -d --wait backup                     # makes the first one, then one a day
+#   backup/restore.sh --key FILE BACKUP                    # into a database of its own, and checks it
+#
+# The files go to HONEYBEE_BACKUP_DIR (./backups). A backup on the machine it was made of does not survive that
+# machine: copy them elsewhere. Any storage will do, because they can be read with the recovery key only.
+
+# The database's own image, which has pg_dump, pg_restore and GnuPG.
+x-tools: &tools
+  image: postgres:16-trixie@sha256:ecbbbb0453093dc78b6b392958709fe7a7c631c1e860f0123ef4938c2c5246ea
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging: { driver: json-file, options: { max-size: "10m", max-file: "3" } }
+  # The image declares a volume for a data directory, and nobody needs one here.
+  tmpfs: ["/tmp:size=16m,mode=1777", "/var/lib/postgresql/data:size=1m"]
+
+services:
+  backup:
+    <<: *tools
+    user: "999:999"
+    restart: unless-stopped
+    entrypoint: ["/etc/honeybee/backup/backup.sh"]
+    command: ["--every-hours", "${HONEYBEE_BACKUP_EVERY_HOURS:-24}"]
+    environment:
+      PGHOST: postgres
+      PGDATABASE: honeybee
+      PGUSER: honeybee_backup
+      PGSSLMODE: verify-full  # only to a server that data_ca.crt vouches for
+      PGSSLROOTCERT: /run/secrets/data_ca.crt
+      HONEYBEE_BACKUP_PASSWORD_FILE: /run/secrets/db_backup_password
+      HONEYBEE_BACKUP_RECIPIENT_FILE: /run/secrets/backup_recipient.asc
+      HONEYBEE_BACKUP_SIGNING_KEY_FILE: /run/secrets/backup_signing_key.asc
+      HONEYBEE_BACKUP_DIR: /backups
+      HONEYBEE_BACKUP_KEEP: ${HONEYBEE_BACKUP_KEEP:-14}
+    secrets: [db_backup_password, data_ca.crt, backup_recipient.asc, backup_signing_key.asc]
+    volumes:
+      - ./backup:/etc/honeybee/backup:ro
+      - ${HONEYBEE_BACKUP_DIR:-./backups}:/backups
+    networks: [data]
+    healthcheck:
+      test: ["CMD", "/etc/honeybee/backup/backup.sh", "--fresh", "${HONEYBEE_BACKUP_EVERY_HOURS:-24}"]
+      interval: 15s
+      timeout: 10s
+      retries: 3
+      start_period: 900s  # while the first backup is being made
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    deploy: { resources: { limits: { memory: 512m, cpus: "1.0", pids: 64 } } }
+
+  # Keys, encrypting and decrypting for setup.sh and restore.sh, in a container without any network.
+  backup-tools:
+    <<: *tools
+    profiles: [backup-tools]
+    network_mode: none
+    entrypoint: ["/etc/honeybee/backup/crypt.sh"]
+    command: ["--help"]
+    volumes: ["./backup:/etc/honeybee/backup:ro"]
+
+secrets:
+  db_backup_password: { file: ./secrets/db_backup_password }
+  backup_recipient.asc: { file: ./secrets/backup_recipient.asc }
+  backup_signing_key.asc: { file: ./secrets/backup_signing_key.asc }

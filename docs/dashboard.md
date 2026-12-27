@@ -192,7 +192,7 @@ The end-to-end suite needs the API, the demo services and a production build of 
 all running. It also needs a tenant seeded by `python -m honeybee_demo seed` and run through
 the scenario once, so that the detail pages have an incident, approvals and events to open.
 `SMOKE_E2E=1 deploy/smoke-test.sh` does all of this against the Compose stack, and CI runs it
-on every push ([deployment.md](deployment.md#smoke-test-and-ci)). The suite reads:
+on every push ([deployment.md](deployment.md#smoke-test-recovery-test-and-ci)). The suite reads:
 
 | Variable | Meaning |
 |---|---|

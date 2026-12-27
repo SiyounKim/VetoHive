@@ -76,6 +76,8 @@ The tests read these variables:
 
 The suite sets `HONEYBEE_ENV=test` unless the variable is already set. Unset it if your shell exports another value.
 
+`tests/integration/test_backup.py` starts a PostgreSQL server of its own, because it restores, renames and damages databases. It needs PostgreSQL's server programs (on Ubuntu the package `postgresql-16`) and `gpg`, and skips without them, or fails with `HONEYBEE_REQUIRE_DB_TESTS=1`.
+
 ### Tests
 
 Unit and integration tests. Integration tests skip when the database is unreachable:
@@ -148,8 +150,15 @@ npm test
 
 - Build the images from the repository root with `docker build -t honeybee-api:local backend` and `docker build -t honeybee-dashboard:local dashboard`.
 - [deployment.md](deployment.md#quick-start) starts the stack.
-- `deploy/smoke-test.sh` builds, starts and checks the whole stack, including the dashboard's browser tests. CI runs it on every push ([deployment.md](deployment.md#smoke-test-and-ci)).
+- `deploy/smoke-test.sh` builds, starts and checks the whole stack, including the dashboard's browser tests. CI runs it on every push ([deployment.md](deployment.md#smoke-test-recovery-test-and-ci)).
+- `deploy/recovery-test.sh` makes a backup, loses the machine, gets it back, updates and goes back. CI runs it on every push too.
 - `python3 .github/ci/image_pins.py` checks that every third-party image is pinned by digest. CI runs it too.
+
+## A new migration
+
+- Give it the next number, and write it so that the version before can work with the database afterwards: add tables and columns that may be empty or have a default, and leave out nothing that is there. Then `REVISION` in `honeybee/db/schema.py` is its number.
+- If it brings a protection that an older version would ignore, add to `honeybee/rollback.py` what finds it in use. `tests/unit/test_schema_version.py` asks for a decision about every migration.
+- A migration that older versions cannot live with begins a new generation (`1001`), and `update.sh` then tells operators that going back takes a restore.
 
 ## Evaluation
 

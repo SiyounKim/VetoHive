@@ -202,6 +202,7 @@ groups:
             or absent(honeybee_worker_last_pass_timestamp_seconds{worker="event-outbox"})
             or absent(honeybee_worker_last_pass_timestamp_seconds{worker="open-calls"})
             or absent(honeybee_worker_last_pass_timestamp_seconds{worker="webhooks"})
+            or absent(honeybee_worker_last_pass_timestamp_seconds{worker="maintenance"})
         for: 2m
         labels:
           severity: critical
@@ -211,8 +212,36 @@ groups:
             It has not finished for five minutes: it hangs, it fails every time (see the API logs), or
             HONEYBEE_BACKGROUND_TASKS_ENABLED is off in every process. Decisions still hold. Meanwhile
             events that a consumer missed get no automated response (event-outbox, RR-11), calls of
-            unknown outcome stay unsettled (open-calls, RR-25) or nobody is notified (webhooks, RR-12),
-            and the gauges and alerts that this job feeds show nothing.
+            unknown outcome stay unsettled (open-calls, RR-25), nobody is notified (webhooks, RR-12) or
+            nobody would notice that backups have stopped (maintenance, RR-33), and the gauges and alerts
+            that this job feeds show nothing.
+
+  - name: honeybee-maintenance
+    rules:
+      - alert: HoneybeeBackupOverdue
+        expr: time() - max(honeybee_maintenance_last_success_timestamp_seconds{task="backup"}) > 26 * 3600
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: No backup of the database has been made for 26 hours
+          description: >-
+            The service "backup" makes one a day (deploy/compose.backup.yaml, RR-33): its log says why it
+            does not, for example because the disk is full. If it was never set up, there is no backup:
+            docs/recovery.md. If something else backs up your database, that has to be watched instead:
+            take this rule out.
+
+      - alert: HoneybeePruneOverdue
+        expr: time() - max(honeybee_maintenance_last_success_timestamp_seconds{task="prune"}) > 50 * 3600
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: Records past their retention have not been deleted for two days
+          description: >-
+            The service "retention" does it once a day (honeybee prune, RR-36): its log says why it does
+            not. Until it does, records are kept for longer than the tenants have decided, and the
+            database grows.
 
   - name: honeybee-security
     rules:

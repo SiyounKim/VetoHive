@@ -61,6 +61,7 @@ class Services:
     webhooks: Any = None  # honeybee.webhooks.WebhookDispatcher
     outbox: Any = None  # honeybee.outbox.EventOutbox: delivers committed events to the bus
     open_calls: Any = None  # honeybee.gateway.outcomes.OpenCalls
+    maintenance: Any = None  # honeybee.maintenance.MaintenanceWatch: whether backups are made
     llm: ProviderRegistry = field(default_factory=ProviderRegistry)  # configured LLM providers
     # Tracing: a no-op unless otel_endpoint is set (honeybee.telemetry); flushed in aclose().
     tracer: Tracer = field(default_factory=NoOpTracer)
@@ -172,6 +173,7 @@ class Services:
         Committed events reach them through the transactional outbox (RR-11).
         """
         from honeybee.gateway.outcomes import OpenCalls
+        from honeybee.maintenance import MaintenanceWatch
         from honeybee.outbox import EventOutbox
         from honeybee.plugins import enabled_modules
         from honeybee.response import CONSUMER, ResponseEngine
@@ -195,15 +197,18 @@ class Services:
         self.outbox = EventOutbox(self)
         self.db.on_committed_events = self.outbox.deliver
         self.open_calls = OpenCalls(self)
+        self.maintenance = MaintenanceWatch(self.db, self.metrics)
 
     @property
     def api_key_pepper(self) -> str:
         return self.settings.api_key_pepper.get_secret_value()
 
     def delegation_secret_context(self, tenant_id: object) -> str:
-        return f"tenant:{tenant_id}:delegation"
+        return delegation_secret_context(tenant_id)
 
     async def aclose(self) -> None:
+        if self.maintenance is not None:
+            await self.maintenance.aclose()
         if self.open_calls is not None:
             await self.open_calls.aclose()
         if self.outbox is not None:
@@ -219,6 +224,11 @@ class Services:
         if self.tracer_shutdown is not None:
             shutdown, self.tracer_shutdown = self.tracer_shutdown, None
             await asyncio.to_thread(shutdown)  # flushes queued spans; blocks up to the export timeout
+
+
+def delegation_secret_context(tenant_id: object) -> str:
+    """Binds a tenant's encrypted delegation secret to it."""
+    return f"tenant:{tenant_id}:delegation"
 
 
 def _receipt_signer(settings: Settings) -> ReceiptSigner:
