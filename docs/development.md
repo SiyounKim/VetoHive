@@ -78,6 +78,8 @@ The suite sets `HONEYBEE_ENV=test` unless the variable is already set. Unset it 
 
 `tests/integration/test_backup.py` starts a PostgreSQL server of its own, because it restores, renames and damages databases. It needs PostgreSQL's server programs (on Ubuntu the package `postgresql-16`) and `gpg`, and skips without them, or fails with `HONEYBEE_REQUIRE_DB_TESTS=1`.
 
+`tests/integration/test_sso_keycloak.py` signs people in at a real identity provider. It skips unless `HONEYBEE_KEYCLOAK_HOME` names an unpacked release of [Keycloak](https://github.com/keycloak/keycloak/releases) (Apache-2.0; for tests only, no part of the product), which needs Java 21. CI fetches the version and checks the digest that are at the top of `.github/workflows/ci.yml`.
+
 ### Tests
 
 Unit and integration tests. Integration tests skip when the database is unreachable:

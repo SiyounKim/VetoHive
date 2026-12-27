@@ -22,6 +22,12 @@ def get_services(request: Request) -> Services:
     return services
 
 
+def cookie_name(services: Services, name: str) -> str:
+    """Browsers take a ``__Host-`` cookie from this very host only, over HTTPS. Without the prefix, whoever
+    controls another name of the domain could put people into a session of theirs, or a sign-in."""
+    return f"__Host-{name}" if services.settings.cookie_secure else name
+
+
 def client_ip(request: Request) -> str | None:
     """Client address; X-Forwarded-For is honoured only behind the configured number of proxies."""
     services = get_services(request)
@@ -68,7 +74,7 @@ def agent_scope(scope: str) -> Callable[..., Coroutine[Any, Any, AgentPrincipal]
 
 async def user_principal(request: Request) -> UserPrincipal:
     services = get_services(request)
-    token = request.cookies.get(SESSION_COOKIE, "")
+    token = request.cookies.get(cookie_name(services, SESSION_COOKIE), "")
     principal = await resolve_session(services, token)
     if principal is None:
         raise ApiError(401, "unauthorized", "Login required")

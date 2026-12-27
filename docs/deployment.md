@@ -238,7 +238,7 @@ over HTTPS.
 | Microsoft Entra ID | `https://login.microsoftonline.com/<tenant id>/v2.0`, with your directory's id, not `common` | App roles, in the claim `roles`. The claim `groups` holds ids, and is missing for somebody in more than 200 groups | Its tokens do not say that an address is verified. Create accounts from app roles, or let users connect their own | `mfa` is in `amr` once you have added that optional claim to the application. Or tick that the provider asks everybody, if one of your access policies does |
 | Okta | `https://<your domain>`, the organization's authorization server | A groups claim for the application, with a filter, and the scope `groups` | Connected by verified address, created from groups, or by the users themselves | `mfa` is in `amr` |
 | Google Workspace | `https://accounts.google.com` | Google's tokens name no groups: give roles here | Connected by verified address | Nothing in the token says so. Tick it if your organization enforces two-step verification; otherwise users keep a code of Honeybee's |
-| Keycloak | `https://<host>/realms/<realm>` | The mapper "Group Membership" writes a claim. Switch off "Full group path", or map the whole path | Connected by verified address, or created from groups | The mapper "Authentication Method Reference (AMR)", or tick it |
+| Keycloak | `https://<host>/realms/<realm>` | The mapper "Group Membership" writes a claim. Switch off "Full group path", or map the whole path | Connected by verified address, or created from groups | The mapper "Authentication Method Reference (AMR)" writes what you have named the steps of your login flow. Give the step that asks for the code the reference `mfa`, and a maximum age as long as a session there: without one, it counts in that second only. Or tick that it asks everybody |
 
 - **Google signs for everybody who has an account with it.** Honeybee therefore asks for the claim `hd` with your
   organization's domain, and refuses to save the set-up without.
@@ -264,8 +264,10 @@ The table says what the providers' documents say, as of 2026-12-26: Microsoft's 
 [optional claims](https://learn.microsoft.com/en-us/entra/identity-platform/optional-claims-reference), Okta's on
 [groups](https://developer.okta.com/docs/guides/customize-tokens-groups-claim/main/), Google's on
 [OpenID Connect](https://developers.google.com/identity/openid-connect/openid-connect), Keycloak's
-[Server Administration Guide](https://www.keycloak.org/docs/latest/server_admin/index.html). None of them has been
-tried with a real account.
+[Server Administration Guide](https://www.keycloak.org/docs/latest/server_admin/index.html). **Keycloak has been
+tried**: CI starts one (26.8.4) for every change and signs people in at it who do not exist, by group, by verified
+address and with a second factor, with keys that change, a wrong client secret and a disabled account
+(`backend/tests/integration/test_sso_keycloak.py`). None of the others has been tried with a real account.
 
 ### Registering agents and resources
 

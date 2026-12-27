@@ -92,7 +92,9 @@ flowchart LR
   - It sets a Content-Security-Policy with a fresh nonce on every page request.
 - **The session cookie stays first-party.** The API sets it with these attributes:
   - `HttpOnly` and `SameSite=Strict`;
-  - `Secure` when `HONEYBEE_COOKIE_SECURE=true` (production mode refuses to start without it);
+  - `Secure` when `HONEYBEE_COOKIE_SECURE=true` (production mode refuses to start without it). Its name
+    then begins with `__Host-`: browsers take such a cookie from this very host only, so whoever controls
+    another name of your domain cannot put people into a session of theirs;
   - a 12-hour absolute limit and a 30-minute idle limit.
 
   Because the browser only ever talks to the dashboard origin, no CORS is involved.

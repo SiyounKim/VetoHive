@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from honeybee.api.auth import TENANT, limit, set_session_cookie
 from honeybee.api.definitions import audit, iso
-from honeybee.api.deps import client_ip, get_services, require, user_principal
+from honeybee.api.deps import client_ip, cookie_name, get_services, require, user_principal
 from honeybee.api.errors import ApiError
 from honeybee.auth import sso
 from honeybee.auth.credentials import CredentialError, revoke_sessions, weakened_event
@@ -35,6 +35,8 @@ from honeybee.services import Services
 auth_router = APIRouter(prefix="/v1/auth/sso", tags=["auth"])
 admin_router = APIRouter(prefix="/v1/admin", tags=["admin"])
 
+SIGN_IN_COOKIE = "hb_sso"  # a sign-in in progress
+
 DOMAIN = re.compile(r"(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}")
 SCOPE = re.compile(r"[\x21\x23-\x5b\x5d-\x7e]{1,200}")  # RFC 6749, section 3.3
 
@@ -46,15 +48,9 @@ class _In(BaseModel):
 # --- Signing in -----------------------------------------------------------------------
 
 
-def _cookie_name(services: Services) -> str:
-    """Browsers take ``__Host-`` cookies only from this very host, over HTTPS. So nobody who controls another
-    name of the domain can plant a sign-in of theirs."""
-    return "__Host-hb_sso" if services.settings.cookie_secure else "hb_sso"
-
-
 def _begin(services: Services, response: Response, begun: sso.Begun) -> dict[str, Any]:
     response.set_cookie(
-        _cookie_name(services),
+        cookie_name(services, SIGN_IN_COOKIE),
         begun.cookie,
         httponly=True,
         secure=services.settings.cookie_secure,
@@ -108,7 +104,7 @@ async def callback(tenant: str, request: Request) -> RedirectResponse:
     """Where the provider sends the browser back to. Always answers with a redirect into the console."""
     services = get_services(request)
     ip = client_ip(request) or "unknown"
-    cookie = _cookie_name(services)
+    cookie = cookie_name(services, SIGN_IN_COOKIE)
     try:
         await limit(services, ((f"sso:ip:{ip}", 60),), "Too many sign-in attempts")
         finished = await sso.finish(

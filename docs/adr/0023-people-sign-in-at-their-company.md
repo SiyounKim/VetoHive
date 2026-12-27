@@ -92,5 +92,8 @@ sign in.
   administrator has given it one.
 - The console's session cookie stays `SameSite=Strict`. The cookie of a sign-in in progress has to be `Lax`,
   because the browser comes back from another site. It is good for ten minutes, and for nothing else.
+- In production, both cookies have names that begin with `__Host-`, so that no other name of the domain can
+  set them. The session's got its new name with this decision: whoever is signed in during the update
+  signs in once more.
 - Tests run every row of the table above against a provider of their own that is as strict as a real one
   should be (`tests/integration/test_sso.py`).

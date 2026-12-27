@@ -15,7 +15,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from honeybee.api.deps import client_ip, get_services, user_principal
+from honeybee.api.deps import client_ip, cookie_name, get_services, user_principal
 from honeybee.api.errors import ApiError
 from honeybee.auth import mfa
 from honeybee.auth.credentials import CredentialError
@@ -101,7 +101,7 @@ async def limit(services: Services, keys: tuple[tuple[str, int], ...], message: 
 def set_session_cookie(services: Services, response: Response, result: LoginResult) -> None:
     settings = services.settings
     response.set_cookie(
-        SESSION_COOKIE,
+        cookie_name(services, SESSION_COOKIE),
         result.session_token,
         httponly=True,
         secure=settings.cookie_secure,
@@ -185,15 +185,23 @@ async def do_login_code(body: CodeLoginBody, request: Request, response: Respons
 async def do_logout(
     request: Request, response: Response, principal: UserPrincipal = Depends(user_principal)
 ) -> dict[str, str]:
-    await logout(get_services(request), principal)
-    response.delete_cookie(SESSION_COOKIE, path="/")
+    services = get_services(request)
+    await logout(services, principal)
+    response.delete_cookie(
+        cookie_name(services, SESSION_COOKIE),
+        path="/",
+        secure=services.settings.cookie_secure,
+        httponly=True,
+        samesite="strict",
+    )
     return {"status": "logged_out"}
 
 
 @router.get("/me")
 async def me(request: Request, principal: UserPrincipal = Depends(user_principal)) -> dict[str, Any]:
-    token = request.cookies.get(SESSION_COOKIE, "")
-    return {"csrf_token": csrf_token_for(get_services(request), token), "user": _me(principal)}
+    services = get_services(request)
+    token = request.cookies.get(cookie_name(services, SESSION_COOKIE), "")
+    return {"csrf_token": csrf_token_for(services, token), "user": _me(principal)}
 
 
 @router.post("/password")

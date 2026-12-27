@@ -9,7 +9,8 @@
 # and Node (from nodejs.org) are pinned versions checked against pinned SHA-256 digests; uv
 # installs Python from its checksummed builds and every package from uv.lock or
 # package-lock.json, with npm install scripts disabled. Playwright downloads the Chromium build
-# its locked version names. Every third-party container image is pinned by digest, in the
+# its locked version names. Keycloak, which the tests of single sign-on sign in at, is a pinned
+# release with a pinned SHA-256 digest. Every third-party container image is pinned by digest, in the
 # Dockerfiles and the Compose files alike (the pins job checks this; image-pins.yml re-checks the
 # pins weekly). The workflow token is read-only and is never written to the checkout.
 name: CI
@@ -33,6 +34,8 @@ env:
   PYTHON_VERSION: "3.13"
   NODE_VERSION: v22.24.0
   NODE_SHA256: d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2  # linux-x64.tar.xz
+  KEYCLOAK_VERSION: 26.8.4  # an identity provider, for tests only
+  KEYCLOAK_SHA256: 2668ac3b86df262d3ee1356ab90610606d2648ef7f0cce7b718d62be52e9f9cd  # .tar.gz
   UV_FROZEN: "1"  # uv uses uv.lock exactly as committed
   NEXT_TELEMETRY_DISABLED: "1"
 
@@ -102,6 +105,16 @@ jobs:
           done
           docker logs ci-postgres
           exit 1
+
+      - name: Fetch an identity provider to sign in at (Keycloak)
+        run: |
+          archive="$RUNNER_TEMP/keycloak.tar.gz"
+          curl -fsSL --retry 3 -o "$archive" \
+            "https://github.com/keycloak/keycloak/releases/download/$KEYCLOAK_VERSION/keycloak-$KEYCLOAK_VERSION.tar.gz"
+          echo "$KEYCLOAK_SHA256  $archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$RUNNER_TEMP"
+          echo "HONEYBEE_KEYCLOAK_HOME=$RUNNER_TEMP/keycloak-$KEYCLOAK_VERSION" >> "$GITHUB_ENV"
+          echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"  # the runner's
 
       - name: Tests (database tests required)
         working-directory: backend

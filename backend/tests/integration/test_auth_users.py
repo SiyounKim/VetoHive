@@ -5,7 +5,9 @@ from __future__ import annotations
 import httpx
 import pytest
 
+from honeybee.app import create_app
 from honeybee.clock import FixedClock
+from honeybee.services import Services
 from tests.integration.conftest import (
     ADMIN_PASSWORD,
     USER_PASSWORD,
@@ -64,6 +66,31 @@ async def test_csrf_and_session_are_required(client: httpx.AsyncClient, admin: S
     assert r.json()["error"]["code"] == "csrf_failed"
     r = await admin.client.post("/v1/admin/agents", json=body, headers={"X-CSRF-Token": "forged"})
     assert r.status_code == 403
+
+
+async def test_over_https_nobody_else_can_plant_a_session(services: Services, tenant: TenantInfo) -> None:
+    """A browser takes a ``__Host-`` cookie from this very host only, if it is Secure, for "/" and without a
+    domain, and forgets it if told so in the same way. Whoever controls another name of the domain could
+    otherwise put an administrator into a session of theirs, who would then enter the company's secrets."""
+    services.settings = services.settings.model_copy(update={"cookie_secure": True})
+    transport = httpx.ASGITransport(app=create_app(services.settings, services))
+    async with httpx.AsyncClient(transport=transport, base_url="https://testserver") as browser:
+        body = {"tenant": tenant.slug, "email": tenant.admin_email, "password": ADMIN_PASSWORD}
+        answers = [await browser.post("/v1/auth/login", json=body)]
+        csrf = {"X-CSRF-Token": answers[0].json()["csrf_token"]}
+        assert (await browser.get("/v1/auth/me")).json()["csrf_token"] == csrf["X-CSRF-Token"]
+        token = browser.cookies["__Host-hb_session"]
+        async with httpx.AsyncClient(transport=transport, base_url="https://testserver") as other:
+            planted = await other.get("/v1/auth/me", headers={"Cookie": f"hb_session={token}"})
+        assert planted.status_code == 401
+        answers.append(await browser.post("/v1/auth/logout", headers=csrf))
+        assert not browser.cookies
+    for answer in answers:
+        assert answer.status_code == 200
+        cookie, *attributes = answer.headers["set-cookie"].lower().split("; ")
+        assert cookie.startswith("__host-hb_session=")
+        assert {"secure", "httponly", "samesite=strict", "path=/"} <= set(attributes)
+        assert not any(a.startswith("domain") for a in attributes)
 
 
 async def test_session_idle_timeout(admin: Session, clock: FixedClock) -> None:
