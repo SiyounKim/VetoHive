@@ -25,7 +25,7 @@ test("the sign-in page sends people to their organization's identity provider, a
   const env = configured();
   const context = await browser.newContext({ storageState: { cookies: [], origins: [] } });
   const page = await context.newPage();
-  const alert = page.getByRole("alert").filter({ hasText: /./ });
+  const alert = page.locator("#login-error"); // Next.js has an alert of its own, which reads out new pages
   try {
     await page.goto("/login?next=%2Fapprovals%3Fstatus%3Dpending");
     const button = page.getByRole("button", { name: "Use single sign-on" });

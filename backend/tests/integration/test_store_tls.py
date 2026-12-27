@@ -267,9 +267,9 @@ async def test_a_service_can_keep_its_used_receipts_in_a_verified_database(
     """The reference verifier's memory (ADR-0020) takes the driver's own settings, in the URL."""
     pki, other = make_pki(tmp_path / "a", "localhost"), make_pki(tmp_path / "b", "localhost")
     async with tls_front("postgresql", server_of(migrated_db, 5432), pki) as front:
-        url = (
-            by_way_of(front, TEST_DB_OWNER_URL).replace("+asyncpg", "") + "?sslmode=verify-full&sslrootcert="
-        )
+        # The table is a temporary one: Honeybee's own database is no place for it.
+        settings = "?search_path=pg_temp&sslmode=verify-full&sslrootcert="
+        url = by_way_of(front, TEST_DB_OWNER_URL).replace("+asyncpg", "") + settings
         with pytest.raises(MemoryUnavailableError, match="SSLCertVerificationError"):
             await InPostgres(url + str(other.ca_file)).create_table()
         assert not front.encrypted

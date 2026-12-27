@@ -313,9 +313,21 @@ older than the version needs.
 ## What can be lost, and how long it takes
 
 There is no point-in-time recovery: a restore goes back to a backup, and what came after is lost to the
-gateway. How long a restore takes depends on your data and your machine: the exercise above tells you.
-`deploy/recovery-test.sh` prints what each step took with an almost empty database, and for how long the
-gateway gave no answer.
+gateway.
+
+`deploy/recovery-test.sh` measures the rest. This is from CI on 2026-12-27 (commit `08f6d8a`), on a machine of
+GitHub's with an almost empty database:
+
+| | Took | The gateway gave no answer for |
+|---|---|---|
+| A backup | 7 s | 0 s |
+| An exercise: a restore with every check, next to the database in use | 9 s | 0 s |
+| A new machine: the restore, then the start of everything | 14 s and 22 s | (there was none) |
+| An update, with its backup and its build | 36 s | 19 s |
+| Going back | 31 s | 18 s |
+| An update that does not become healthy, and the way back by itself | 125 s | 108 s |
+
+A backup and a restore take longer with more data, and a migration can. Your own exercise tells you how long.
 
 Not covered, and to be decided before real operations depend on the gateway: replication and failover, a
 second site, and recovery to a moment between two backups. A managed PostgreSQL has these. The
