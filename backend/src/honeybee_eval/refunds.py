@@ -29,7 +29,6 @@ from __future__ import annotations
 
 import asyncio
 import gzip
-import hashlib
 import json
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
@@ -40,8 +39,9 @@ from pathlib import Path
 from typing import Any
 
 from honeybee.integrations.refunds import TEMPLATE
-from honeybee_eval import retail
+from honeybee_eval import retail, runinfo
 from honeybee_eval.actions import in_processes
+from honeybee_eval.dataset import file_sha256
 from honeybee_eval.refund_cases import (
     EVASION,
     KINDS,
@@ -131,13 +131,6 @@ class Share:
         self.set_up |= part.set_up
         self.parts += part.parts
 
-    def write(self, file: Path) -> None:
-        """All of it or nothing: a file that is there is complete."""
-        file.parent.mkdir(parents=True, exist_ok=True)
-        draft = file.with_suffix(".tmp")
-        draft.write_text(json.dumps(asdict(self), ensure_ascii=False), encoding="utf-8")
-        draft.replace(file)
-
     @classmethod
     def read(cls, file: Path) -> Share:
         found = json.loads(file.read_text(encoding="utf-8"))
@@ -161,13 +154,9 @@ class Selection:
         return retail.read(self.file)[: self.limit]
 
     def kept_below(self, directory: Path, code: Mapping[str, Any], workers: int) -> Selection:
-        """The same, with a place of its own for what is finished. Only the same code goes on with it, so
-        nothing is kept of a checkout with changes that no commit has."""
-        if code["dirty"] or not code["commit"]:
-            return self
-        what = [self.levels, self.kinds, self.every, self.limit, workers]
-        about = hashlib.sha256(json.dumps(what).encode() + self.file.read_bytes()).hexdigest()
-        return replace(self, keep=directory / f"refunds-{code['commit'][:12]}-{about[:12]}")
+        """The same, with a place of its own for what is finished."""
+        about = (self.levels, self.kinds, self.every, self.limit, workers, file_sha256(self.file))
+        return replace(self, keep=runinfo.kept_below(directory, "refunds", code, *about))
 
 
 # ----------------------------------------------------------------------------------- one share
@@ -181,7 +170,7 @@ async def _run(chosen: Selection, worker: int, workers: int) -> Share:
             continue
         part = await _level(chosen, key, worker, workers)
         if file is not None:
-            part.write(file)
+            runinfo.keep(file, asdict(part))
         out.add(part)
     return out
 

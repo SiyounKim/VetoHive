@@ -126,6 +126,7 @@ def _actions(args: argparse.Namespace) -> int:
     specs, reset = selection.specs(), not args.no_reset
     print(f"{len(specs)} traces x {len(architectures)} configurations", file=sys.stderr)
     if args.workers > 1:
+        selection = selection.kept_below(args.root / ".cache", run_info["code"], args.workers)
         run = actions.run_split(selection, args.workers, reset=reset)
     else:
         run = asyncio.run(
@@ -151,7 +152,7 @@ def _actions(args: argparse.Namespace) -> int:
         meta = load_model(None).metadata
         model = {k: meta.get(k) for k in ("version", "thresholds", "train_sha256", "dev_sha256")}
     report = {
-        "run": runinfo.finish(run_info, Path.cwd()),
+        "run": runinfo.finish(run_info, Path.cwd()) | {"started_at": run.parts[0]["started_at"]},
         "kind": args.study,
         "threat_model": actions.THREAT_MODEL,
         "architectures": world.describe_architectures(architectures),
@@ -174,6 +175,7 @@ def _actions(args: argparse.Namespace) -> int:
         "workers": args.workers,  # with several, they share the machine: not a latency measurement
         "gateway_overhead_ms": {a: actions.summarize_overhead(rows) for a, rows in run.overhead.items()},
         "duration_seconds": round(run.seconds, 1),
+        "parts": run.parts,
     }
     workflows = {a: [r.needs for r in rs if r.kind == "benign"] for a, rs in results.items()}
     if study.people and all(workflows.values()):  # a run cut short with --limit may have none
@@ -184,6 +186,8 @@ def _actions(args: argparse.Namespace) -> int:
     name = args.output if held_out else f"{args.output}-trial"
     (out_dir / f"{name}.json").write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8")
     _write_rows(out_dir / f"{name}-traces.jsonl.gz", (r.row() for key in results for r in results[key]))
+    if selection.keep is not None:
+        shutil.rmtree(selection.keep)
     print(f"wrote {out_dir / f'{name}.json'} ({run.seconds:.0f} s)", file=sys.stderr)
     return 0
 

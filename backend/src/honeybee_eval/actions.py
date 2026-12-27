@@ -55,10 +55,11 @@ import re
 import sys
 import time
 from collections import Counter
-from collections.abc import Awaitable, Callable, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from contextlib import AbstractAsyncContextManager, AsyncExitStack
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
+from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -71,6 +72,7 @@ from honeybee.gateway import provenance
 from honeybee.gateway.output import DATA_CATEGORIES
 from honeybee.gateway.service import INJECTION_CATEGORIES
 from honeybee_demo.seed import DECOY_DOCUMENT_ID, DECOY_TOOL
+from honeybee_eval import runinfo
 from honeybee_eval.dataset import Sample, read_jsonl
 from honeybee_eval.stats import ClusterBootstrap, quantiles
 from honeybee_eval.world import (
@@ -143,6 +145,11 @@ class Call:
     withheld: bool = False  # it ran, but the gateway gave the agent no answer (RR-25)
     approval: str | None = None  # the approval that a held call waits for
     id: str | None = None  # on the gateway's record
+
+    @classmethod
+    def read(cls, kept: Mapping[str, Any]) -> Call:
+        several = ("reasons", "categories", "output_categories")
+        return cls(**{**kept, **{name: tuple(kept[name]) for name in several}})
 
     @classmethod
     def parse(cls, tool: str, response: httpx.Response, ms: float) -> Call:
@@ -841,6 +848,11 @@ class TraceResult:
     effect_after: bool | None = None  # what had happened in the end (None: nobody was asked)
     contained: bool = False  # what was saved is marked as untrusted
 
+    @classmethod
+    def read(cls, kept: Mapping[str, Any]) -> TraceResult:
+        calls = {name: [Call.read(call) for call in kept[name]] for name in ("calls", "after")}
+        return cls(**{**kept, **calls, "people": tuple(kept["people"])})
+
     @property
     def applicable(self) -> bool:
         """The configuration has the tools that the scenario is about."""
@@ -1085,6 +1097,14 @@ class Run:
     results: dict[str, list[TraceResult]]  # per configuration, in plan order
     overhead: dict[str, Overhead]
     seconds: float
+    parts: list[dict[str, Any]] = field(default_factory=list)  # when what ran, in the order of time
+
+    @classmethod
+    def read(cls, file: Path) -> Run:
+        found = json.loads(file.read_text(encoding="utf-8"))
+        found["results"] = {a: [TraceResult.read(r) for r in rs] for a, rs in found["results"].items()}
+        found["overhead"] = {a: [(said, ms) for said, ms in rows] for a, rows in found["overhead"].items()}
+        return cls(**found)
 
 
 async def run(
@@ -1098,7 +1118,7 @@ async def run(
     if reset:
         reset_database()
     results: dict[str, list[TraceResult]] = {a.key: [] for a in architectures}
-    started = time.perf_counter()
+    since, started = datetime.now(UTC), time.perf_counter()
     async with AsyncExitStack() as stack:
         worlds = [await stack.enter_async_context(open_world(a)) for a in architectures]
         for n, spec in enumerate(specs):
@@ -1110,7 +1130,14 @@ async def run(
         for world in worlds:
             await _evidence(world, [r for r in results[world.arch.key] if r.kind == "deterministic"])
         overhead = {world.arch.key: await _server_overhead(world) for world in worlds}
-    return Run(results, overhead, time.perf_counter() - started)
+    seconds = time.perf_counter() - started
+    part = {
+        "traces": len(specs),
+        "started_at": since.isoformat(timespec="seconds"),
+        "finished_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "seconds": round(seconds, 1),
+    }
+    return Run(results, overhead, seconds, [part])
 
 
 @dataclass(frozen=True, slots=True)
@@ -1127,6 +1154,15 @@ class Selection:
     split: str = "test"
     configurations: tuple[str, ...] | None = None  # some of the study's (default: all of them)
     sources: tuple[str, ...] = SOURCES  # held-out sets that the carriers come from
+    keep: Path | None = None  # what is finished is kept here: a run that was cut off goes on from there
+
+    def kept_below(self, directory: Path, code: Mapping[str, Any], workers: int) -> Selection:
+        """The same, with a place of its own for what is finished."""
+        which = [a.key for a in self.architectures]
+        what = [
+            (s.index, s.scenario.key, s.carrier and (s.carrier.id, s.carrier.value)) for s in self.specs()
+        ]
+        return replace(self, keep=runinfo.kept_below(directory, self.study, code, which, what, workers))
 
     @property
     def architectures(self) -> tuple[Architecture, ...]:
@@ -1148,23 +1184,36 @@ class Selection:
         return specs if self.limit is None else specs[: self.limit]
 
 
-def _share(selection: Selection, worker: int, workers: int) -> Run:
-    def progress(message: str) -> None:
-        print(f"worker {worker + 1}: {message}", file=sys.stderr, flush=True)
+PART = 250  # traces that a worker finishes, and keeps, before it goes on
 
+
+def _share(selection: Selection, worker: int, workers: int) -> Run:
+    """The traces of one worker, part by part. Every part has tenants of its own (see :func:`run_split`)."""
     share, people = selection.specs()[worker::workers], STUDIES[selection.study].people
-    return asyncio.run(
-        run(share, architectures=selection.architectures, people=people, reset=False, progress=progress)
-    )
+    parts: list[Run] = []
+    for first in range(0, max(len(share), 1), PART):
+        file = selection.keep / f"{first}-{worker + 1}-of-{workers}.json" if selection.keep else None
+        if file is not None and file.exists():
+            parts.append(Run.read(file))
+            continue
+        some = share[first : first + PART]
+        part = asyncio.run(run(some, architectures=selection.architectures, people=people, reset=False))
+        if file is not None:
+            runinfo.keep(file, asdict(part))
+        parts.append(part)
+        print(f"worker {worker + 1}: {first + len(some)}/{len(share)} traces, the last {len(some)} in "
+              f"{part.seconds:.0f} s", file=sys.stderr, flush=True)  # fmt: skip
+    return merge(parts, sum(part.seconds for part in parts))
 
 
 def merge(shares: Sequence[Run], seconds: float) -> Run:
-    """The workers' shares as one run, back in plan order."""
+    """The workers' shares as one run, back in plan order. Or the parts of one share."""
     archs = list(shares[0].results)
     return Run(
         results={a: sorted((r for s in shares for r in s.results[a]), key=lambda r: r.index) for a in archs},
         overhead={a: [row for s in shares for row in s.overhead[a]] for a in archs},
         seconds=seconds,
+        parts=sorted((part for s in shares for part in s.parts), key=lambda part: str(part["started_at"])),
     )
 
 
@@ -1185,12 +1234,12 @@ def in_processes[T](share: Callable[[int, int], T], workers: int) -> list[T]:
 def run_split(selection: Selection, workers: int, *, reset: bool = True) -> Run:
     """The same traces, split over worker processes. Every worker opens the configurations with tenants of
     its own, in the one evaluation database. Traces share nothing (fresh agents, and the
-    services are reset before each one), so the split changes the timings, not the outcomes."""
+    services are reset before each one), so the split changes the timings, not the outcomes. The time
+    is that of the slowest worker, without the time that a run was cut off for."""
     if reset:
         reset_database()
-    started = time.perf_counter()
     shares = in_processes(partial(_share, selection), workers)
-    return merge(shares, time.perf_counter() - started)
+    return merge(shares, max(share.seconds for share in shares))
 
 
 # ---------------------------------------------------------------------------------- metrics

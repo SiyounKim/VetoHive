@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
+import json
 import os
 import platform
 import shutil
@@ -10,6 +12,7 @@ import shutil
 # only `git`, on Honeybee's own checkout
 import subprocess  # nosec B404
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +47,25 @@ def cpu_model() -> str:
     except OSError:
         pass
     return platform.processor() or "unknown"
+
+
+def kept_below(directory: Path, study: str, code: Mapping[str, Any], *about: Any) -> Path | None:
+    """Where a long study keeps what it has finished, so that a run which was cut off goes on from there.
+    Only the same code goes on with it, and with the same of everything that ``about`` names: the
+    selection, the data, the number of workers. Nothing is kept of a checkout with changes that no commit
+    has."""
+    if code["dirty"] or not code["commit"]:
+        return None
+    told = hashlib.sha256(json.dumps(about).encode()).hexdigest()
+    return directory / f"{study}-{code['commit'][:12]}-{told[:12]}"
+
+
+def keep(file: Path, what: Any) -> None:
+    """All of it or nothing: a file that is there is complete."""
+    file.parent.mkdir(parents=True, exist_ok=True)
+    draft = file.with_suffix(".tmp")
+    draft.write_text(json.dumps(what, ensure_ascii=False), encoding="utf-8")
+    draft.replace(file)
 
 
 def _now() -> str:

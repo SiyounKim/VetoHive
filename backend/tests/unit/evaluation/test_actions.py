@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import pickle
 import re
@@ -501,6 +502,51 @@ def test_worker_processes_share_the_whole_plan_and_merge_in_plan_order(
     assert [r.index for r in merged.results["full"]] == everything
     assert len(merged.overhead["full"]) == len(everything) and merged.seconds == 2.5
     assert actions.summarize_overhead(merged.overhead["full"])["executed"]["calls"] == len(everything)
+
+
+def test_a_run_that_was_cut_off_goes_on_where_it_stopped(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Every trace runs once, whether or not the machine was restarted meanwhile, and what is read back is
+    what was found."""
+    sources = {"synthetic-v1": [_sample(i, f"c{i}", label=i % 2) for i in range(10)]}
+    monkeypatch.setattr(actions, "load_sources", lambda path, split, names: sources)
+    monkeypatch.setattr(actions, "PART", 4)
+    ran: list[int | str] = []
+
+    async def some(specs: list[actions.TraceSpec], **_: Any) -> Run:
+        if len(ran) == 4:
+            ran.append("cut off")
+            raise KeyboardInterrupt
+        ran.extend(s.index for s in specs)
+        held = _call("email.send", "held", "untrusted_egress")
+        trace = replace(_trace("attack", [READ, held], False), after=[held], evidence={"incidents": 1})
+        found = [replace(_then(trace, 2, 1), index=s.index) for s in specs]
+        when = {"traces": len(specs), "started_at": f"2026-01-01T00:00:{len(ran):02}", "seconds": 1.5}
+        return Run({"full": found}, {"full": [("held", 1.25)] * len(specs)}, 1.5, [when])
+
+    monkeypatch.setattr(actions, "run", some)
+    clean, changed = {"commit": "a" * 40, "dirty": False}, {"commit": "a" * 40, "dirty": True}
+    chosen = actions.Selection(tmp_path, attacks_per_source=3, benign_per_source=2, limit=20)
+    assert chosen.kept_below(tmp_path, changed, 2).keep is None  # what ran is not what the commit says
+    others = (replace(chosen, limit=19), replace(chosen, configurations=("strict",)))
+    places = {other.kept_below(tmp_path, clean, 2).keep for other in others}
+    places |= {
+        chosen.kept_below(tmp_path, clean, 3).keep,
+        chosen.kept_below(tmp_path, clean | {"commit": "b" * 40}, 2).keep,
+    }
+    chosen = chosen.kept_below(tmp_path, clean, 2)
+    sources["synthetic-v1"][1] = replace(sources["synthetic-v1"][1], value="another text")
+    places.add(chosen.kept_below(tmp_path, clean, 2).keep)
+    assert len(places) == 5 and chosen.keep not in places
+
+    with pytest.raises(KeyboardInterrupt):
+        actions._share(chosen, 1, 2)
+    again = actions._share(chosen, 1, 2)
+    assert ran == [1, 3, 5, 7, "cut off", 9, 11, 13, 15, 17, 19]
+    assert again.seconds == 4.5 and [p["traces"] for p in again.parts] == [4, 4, 2]
+    at_once = asyncio.run(some([s for s in chosen.specs() if s.index % 2]))
+    assert again.results == at_once.results and again.overhead == at_once.overhead
 
 
 def test_the_carriers_can_come_from_the_sets_that_are_newer_than_the_detectors(tmp_path: Path) -> None:
