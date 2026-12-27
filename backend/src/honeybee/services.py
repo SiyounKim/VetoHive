@@ -51,7 +51,7 @@ class Services:
     limiter: RateLimiter
     connectors: ConnectorRegistry
     receipts: ReceiptSigner
-    issuers: Issuers  # the published keys of those who sign the tokens of agents
+    issuers: Issuers  # those who sign the tokens of agents and people
     clock: Clock = field(default_factory=SystemClock)
     metrics: Metrics = field(default_factory=Metrics)
     redis: Any = None

@@ -1,8 +1,8 @@
 """Tokens that somebody else signs: the issuer's published keys, and whether a token is genuine and in time.
 
 Agents can sign in with the tokens of the platform that they run on (``honeybee.auth.agents``, ADR-0022),
-and people with those of their company's identity provider. Both are JSON Web Tokens signed with a private
-key that only the issuer has, and checked with public keys that it publishes.
+and people with those of their company's identity provider (``honeybee.auth.sso``, ADR-0023). Both are JSON
+Web Tokens signed with a private key that only the issuer has, and checked with public keys that it publishes.
 
 * **What a token says of itself decides nothing** until its signature is verified. Before that it is only
   read to know whose keys to ask for (``read``).
@@ -23,11 +23,12 @@ import base64
 import binascii
 import logging
 import math
+import re
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import quote_plus, urlencode, urlsplit
 
 import httpx
 import jwt
@@ -53,7 +54,10 @@ FRESH_SECONDS = 600.0
 KEPT_SECONDS = 3600.0
 ASK_AGAIN_SECONDS = 30.0
 ANSWER_SECONDS = 3.0
+REDEEM_SECONDS = 10.0  # somebody is waiting to be signed in, and it happens once
 MAX_ISSUERS = 1000
+
+_ERROR_CODE = re.compile(r"[a-z_]{1,64}")
 
 PublicKey = rsa.RSAPublicKey | ec.EllipticCurvePublicKey | ed25519.Ed25519PublicKey
 
@@ -242,6 +246,27 @@ def check_url(url: str) -> str:
     return url
 
 
+def _egress(exc: EgressError) -> IssuerError:
+    refused = exc.code == "destination_not_allowed"
+    return IssuerError("address_not_allowed" if refused else "issuer_unreachable", exc.detail or exc.code)
+
+
+def _json(raw: bytes) -> Any:
+    try:
+        return parse_json_strict(raw, max_bytes=MAX_DOCUMENT_BYTES, max_depth=16)
+    except (ValueError, CanonicalizationError) as exc:
+        raise IssuerError("issuer_unreadable", "its answer is not JSON") from exc
+
+
+def _oauth_error(raw: bytes) -> str | None:
+    try:
+        said = _json(raw)
+    except IssuerError:
+        return None
+    error = said.get("error") if isinstance(said, dict) else None
+    return error if isinstance(error, str) and _ERROR_CODE.fullmatch(error) else None
+
+
 @dataclass
 class _Kept:
     keys: KeySet | None = None
@@ -303,30 +328,72 @@ class Issuers:
 
     async def document(self, url: str) -> Any:
         """The JSON document at ``url``."""
+        status, raw = await self._ask("GET", url, seconds=ANSWER_SECONDS)
+        if status != 200:
+            raise IssuerError("issuer_refused", f"it answers {status}")
+        return _json(raw)
+
+    async def redeem(
+        self, url: str, form: Mapping[str, str], client: tuple[str, str] | None = None
+    ) -> dict[str, Any]:
+        """What a token endpoint gives for a code (RFC 6749). ``client`` goes into the header: id and secret.
+
+        ``issuer_refused`` means that it is there and does not take the code or the client. Its ``detail`` is
+        then one of the codes of RFC 6749, section 5.2, and never a text of the provider's.
+        """
+        headers = {"Content-Type": "application/x-www-form-urlencoded"}
+        if client is not None:
+            pair = ":".join(quote_plus(part) for part in client)  # section 2.3.1
+            headers["Authorization"] = "Basic " + base64.b64encode(pair.encode()).decode()
+        status, raw = await self._ask(
+            "POST", url, seconds=REDEEM_SECONDS, headers=headers, content=urlencode(form).encode()
+        )
+        if status >= 500 or status == 429:
+            raise IssuerError("issuer_unreachable", f"it answers {status}")
+        if status != 200:
+            raise IssuerError("issuer_refused", _oauth_error(raw) or f"it answers {status}")
+        said = _json(raw)
+        if not isinstance(said, dict):
+            raise IssuerError("issuer_unreadable", "its answer is not an object")
+        return said
+
+    async def check(self, url: str) -> None:
+        """Refuses an address that nothing would be sent to."""
+        try:
+            async with asyncio.timeout(ANSWER_SECONDS):
+                await self._guard.pin(check_url(url))
+        except EgressError as exc:
+            raise _egress(exc) from exc
+        except TimeoutError as exc:
+            raise IssuerError("issuer_unreachable", "TimeoutError") from exc
+
+    async def _ask(
+        self,
+        method: str,
+        url: str,
+        *,
+        seconds: float,
+        headers: Mapping[str, str] | None = None,
+        content: bytes | None = None,
+    ) -> tuple[int, bytes]:
         check_url(url)
         raw = b""
         try:
-            async with asyncio.timeout(ANSWER_SECONDS):
+            async with asyncio.timeout(seconds):  # name resolution and everything else
                 target = await self._guard.pin(url)
                 async with self._client.stream(
-                    "GET", target.url, headers={"Accept": "application/json", **target.headers()},
-                    extensions=target.extensions, timeout=ANSWER_SECONDS,
+                    method, target.url, content=content, extensions=target.extensions, timeout=seconds,
+                    headers={"Accept": "application/json", **(headers or {}), **target.headers()},
                 ) as response:  # fmt: skip
-                    if response.status_code != 200:
-                        raise IssuerError("issuer_refused", f"it answers {response.status_code}")
                     async for chunk in response.aiter_bytes():
                         raw += chunk
                         if len(raw) > MAX_DOCUMENT_BYTES:
                             raise IssuerError("issuer_unreadable", "its answer is too long")
-            return parse_json_strict(raw, max_bytes=MAX_DOCUMENT_BYTES, max_depth=16)
+                    return response.status_code, raw
         except EgressError as exc:
-            refused = exc.code == "destination_not_allowed"
-            code = "address_not_allowed" if refused else "issuer_unreachable"
-            raise IssuerError(code, exc.detail or exc.code) from exc
+            raise _egress(exc) from exc
         except (httpx.HTTPError, httpx.InvalidURL, TimeoutError, OSError) as exc:
             raise IssuerError("issuer_unreachable", type(exc).__name__) from exc
-        except (ValueError, CanonicalizationError) as exc:
-            raise IssuerError("issuer_unreadable", "its answer is not JSON") from exc
 
     async def describe(self, issuer: str) -> dict[str, Any]:
         """What an issuer says of itself (OpenID Connect Discovery), among it where its keys are."""

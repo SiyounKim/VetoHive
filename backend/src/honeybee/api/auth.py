@@ -4,6 +4,8 @@ one), sign-out, the current user, and the user's own password and second factor.
 These routes take ``user_principal``, not ``require``, so a session that is held back, by a
 password that someone else chose or by the tenant's MFA requirement, can still reach them to
 choose a password or set up a second factor.
+
+Those for signing in at the company's identity provider are in ``honeybee.api.sso``.
 """
 
 from __future__ import annotations
@@ -77,6 +79,9 @@ def _me(p: UserPrincipal) -> dict[str, Any]:
         "display_name": p.display_name,
         "roles": sorted(p.roles),
         "permissions": sorted(permissions_for(p.roles)),
+        "signed_in_with": p.signed_in_with,
+        "has_password": p.has_password,
+        "sso": {"available": p.sso_available, "connected": p.sso_connected},
         "password_change_required": p.password_change_required,
         "mfa": {
             "enabled": p.mfa_enabled,
@@ -87,13 +92,13 @@ def _me(p: UserPrincipal) -> dict[str, Any]:
     }
 
 
-async def _limit(services: Services, keys: tuple[tuple[str, int], ...], message: str) -> None:
+async def limit(services: Services, keys: tuple[tuple[str, int], ...], message: str) -> None:
     for key, per_minute in keys:
         if not (await services.limiter.hit(key, per_minute=per_minute)).allowed:
             raise ApiError(429, "rate_limited", message, headers={"Retry-After": "60"})
 
 
-def _signed_in(services: Services, response: Response, result: LoginResult) -> dict[str, Any]:
+def set_session_cookie(services: Services, response: Response, result: LoginResult) -> None:
     settings = services.settings
     response.set_cookie(
         SESSION_COOKIE,
@@ -104,6 +109,10 @@ def _signed_in(services: Services, response: Response, result: LoginResult) -> d
         max_age=settings.session_absolute_hours * 3600,
         path="/",
     )
+
+
+def _signed_in(services: Services, response: Response, result: LoginResult) -> dict[str, Any]:
+    set_session_cookie(services, response, result)
     return {"csrf_token": result.csrf_token, "user": _me(result.principal)}
 
 
@@ -113,7 +122,7 @@ async def do_login(body: LoginBody, request: Request, response: Response) -> dic
     ``/v1/auth/login/code``, not a session."""
     services = get_services(request)
     ip = client_ip(request) or "unknown"
-    await _limit(
+    await limit(
         services,
         ((f"login:ip:{ip}", 30), (f"login:acct:{body.tenant}:{body.email.lower()}", 10)),
         "Too many login attempts",
@@ -147,11 +156,11 @@ async def do_login(body: LoginBody, request: Request, response: Response) -> dic
 
 @router.post("/login/code")
 async def do_login_code(body: CodeLoginBody, request: Request, response: Response) -> dict[str, Any]:
-    """Second step: the challenge from the password step and a code from the user's
-    authenticator app. Wrong codes count toward the account's lockout."""
+    """Second step: the challenge from the password step, or from the identity provider's answer, and a
+    code from the user's authenticator app. Wrong codes count toward the account's lockout."""
     services = get_services(request)
     ip = client_ip(request) or "unknown"
-    await _limit(
+    await limit(
         services,
         ((f"login:ip:{ip}", 30), (f"login:code:{sha256_hex(body.challenge)[:24]}", 10)),
         "Too many login attempts",
@@ -194,7 +203,7 @@ async def do_change_password(
     """Replaces the user's own password, after checking the current one, and ends their other
     sessions."""
     services = get_services(request)
-    await _limit(services, ((f"password:user:{principal.user_id}", 10),), "Too many attempts")
+    await limit(services, ((f"password:user:{principal.user_id}", 10),), "Too many attempts")
     try:
         revoked = await change_password(
             services, principal, current=body.current_password, new=body.new_password, ip=client_ip(request)
@@ -205,7 +214,7 @@ async def do_change_password(
 
 
 async def _mfa_limit(services: Services, principal: UserPrincipal) -> None:
-    await _limit(services, ((f"mfa:user:{principal.user_id}", 10),), "Too many attempts")
+    await limit(services, ((f"mfa:user:{principal.user_id}", 10),), "Too many attempts")
 
 
 @router.post("/mfa/setup")

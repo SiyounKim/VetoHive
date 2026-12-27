@@ -6,6 +6,7 @@ import { useAuth } from "@/components/auth";
 import { useShell } from "@/components/shell";
 import { StatusBadge } from "@/components/badges";
 import { ConfirmDialog } from "@/components/dialog";
+import { SsoSettingsCard } from "@/components/sso-settings";
 import { Button, Card, ErrorBanner, Input, KeyValues, Loading, Notice, PageHeader, Table, Td, TextLink } from "@/components/ui";
 import { api } from "@/lib/api";
 import { useApi } from "@/lib/use-api";
@@ -254,6 +255,7 @@ export default function TenantPage() {
             reload();
           }}
         />
+        <SsoSettingsCard onChanged={setNotice} />
         <AgentSignIn
           tenant={data}
           onChanged={(message) => {

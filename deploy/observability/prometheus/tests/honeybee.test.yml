@@ -599,3 +599,30 @@ tests:
   - eval_time: 25m
     alertname: HoneybeeTokenIssuerUnavailable
     exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: honeybee_auth_failures_total{job="honeybee", instance="api-admin:8000", kind="user_issuer_unavailable"}
+    values: 0x9 1x9 2 3 3x40
+  - series: honeybee_auth_failures_total{job="honeybee", instance="api-admin:8000", kind="user_sso"}
+    values: 0+2x61
+  - series: honeybee_auth_failures_total{job="honeybee", instance="api-gateway:8000", kind="agent_issuer_unavailable"}
+    values: 0+1x61
+  alert_rule_test:
+  - eval_time: 15m
+    alertname: HoneybeeIdentityProviderUnavailable
+    exp_alerts: []
+  - eval_time: 22m
+    alertname: HoneybeeIdentityProviderUnavailable
+    exp_alerts:
+    - exp_labels:
+        instance: api-admin:8000
+        severity: warning
+      exp_annotations:
+        summary: People cannot sign in to api-admin:8000 through their identity provider
+        description: At least two people, or one twice, came back from the identity provider in the last 15 minutes,
+          and it did not answer when their sign-in was to be completed (T122). Nobody was let in unchecked. Whoever
+          is signed in stays so. Until it answers, approvals wait for those who are, or who can use a password.
+          Where the organization refuses passwords, `honeybee allow-passwords` lets them in again.
+  - eval_time: 45m
+    alertname: HoneybeeIdentityProviderUnavailable
+    exp_alerts: []

@@ -45,8 +45,7 @@ What matters most now, in this order:
    customer records, and tried on past cases before anything is activated
    ([integrations.md](integrations.md)). The adapters were written from published descriptions. Their test
    modes come next: that needs accounts there, and somebody's go-ahead (RR-41).
-4. **What a pilot with real data needs first:** single sign-on (RR-7), and backups that have been restored in a
-   test (RR-33).
+4. **What a pilot with real data needs first:** backups that have been restored in a test (RR-33).
 5. **Python from upstream in the API image** (RR-29), instead of Debian's 3.13.5, so its security fixes arrive
    when Python releases them.
 
@@ -88,11 +87,12 @@ What matters most now, in this order:
 
 | Priority | Item | Addresses |
 |---|---|---|
-| Then | Single sign-on through the customer's identity provider (OIDC, then SAML) | RR-7 |
+| Next | Try single sign-on with accounts at the usual providers | RR-7, [deployment.md](deployment.md#single-sign-on) |
+| Then | SCIM, so that Honeybee hears at once when somebody leaves, and logout that starts at the provider | RR-7 |
+| Later | SAML, for providers without OpenID Connect | RR-7 |
 | Then | WebAuthn and passkeys, a second factor that a phishing proxy cannot relay | RR-7 |
 | Then | A hard cap on consecutive second-factor failures that keeps the account locked until an administrator acts, as NIST SP 800-63B asks (at most 100) | RR-7 |
 | Then | Risk-based sign-in throttling that does not depend on a trusted proxy | RR-22 |
-| Later | SCIM provisioning | [requirements.md](requirements.md) |
 
 ## Data protection and compliance
 

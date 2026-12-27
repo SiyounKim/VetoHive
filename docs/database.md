@@ -31,7 +31,7 @@ application never connects as a superuser or as the schema owner.
 | Role | Login | Used by | Can |
 |---|---|---|---|
 | `honeybee_owner` | yes | `migrate` and the `ops` commands (`create-tenant`, `prune`) | Owns the schema and runs migrations. Creates and deletes tenants. Deletes records past their retention windows, audit entries included ([Retention](#retention)) |
-| `honeybee_app` | yes | the API processes | `SELECT`, `INSERT`, `UPDATE`, `DELETE` on tenant data, **except** `audit_log` (`INSERT` and `SELECT` only: the database enforces the append-only log), `tenant_retention`, `agent_exposures`, `identity_issuers` and `agent_workloads` (no `DELETE`). `SELECT` and `UPDATE` on `tenants`, never `INSERT` or `DELETE`. `NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS`, owns nothing, so row-level security always applies to it |
+| `honeybee_app` | yes | the API processes | `SELECT`, `INSERT`, `UPDATE`, `DELETE` on tenant data, **except** `audit_log` (`INSERT` and `SELECT` only: the database enforces the append-only log), `tenant_retention`, `agent_exposures`, `sso_providers`, `identity_issuers` and `agent_workloads` (no `DELETE`). `SELECT` and `UPDATE` on `tenants`, never `INSERT` or `DELETE`. `NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS`, owns nothing, so row-level security always applies to it |
 | `honeybee_auth` | no | owner of the sign-in and outbox lookup functions | Column-level `SELECT` on `tenants (id, slug, status)`, `agent_api_keys (key_id, tenant_id)`, `user_sessions (token_hash, tenant_id)` and `event_outbox (tenant_id, next_attempt_at, created_at)`, nothing else |
 
 The migrations read the role names from `HONEYBEE_DB_APP_ROLE` and `HONEYBEE_DB_AUTH_ROLE`
@@ -122,6 +122,7 @@ erDiagram
     tenants ||--o{ tools : registers
     tenants ||--o{ policy_versions : versions
     users ||--o{ user_sessions : "signs in"
+    tenants ||--o| sso_providers : "signs people in"
     agents ||--o{ agent_api_keys : holds
     agents ||--o{ agent_workloads : "is run as"
     identity_issuers ||--o{ agent_workloads : "vouches for"
@@ -276,7 +277,7 @@ Dashboard users: the tenant's security team, not the end users agents act for.
 | `tenant_id` | uuid | no | → `tenants.id` |
 | `email` | varchar(320) | no |  |
 | `display_name` | varchar(200) | no |  |
-| `password_hash` | text | no | Argon2id |
+| `password_hash` | text | yes | Argon2id. Null for somebody who only comes through the identity provider: no password opens the account |
 | `password_change_required` | boolean | no | Someone other than the user chose the password: the API refuses every admin route until the user replaces it ([ADR-0012](adr/0012-temporary-passwords.md)). Defaults to true |
 | `password_expires_at` | timestamptz | yes | When a temporary password stops working; null for the user's own, and for the passwords from before migration 0011 |
 | `roles` | text[] | no | Dashboard roles ([api.md](api.md#role-permissions)) |
@@ -288,12 +289,15 @@ Dashboard users: the tenant's security team, not the end users agents act for.
 | `totp_secret_enc` | text | yes | AES-256-GCM ciphertext of the TOTP secret, bound to the tenant and user. Set while the user is setting it up; it counts only once `totp_enabled_at` is set |
 | `totp_enabled_at` | timestamptz | yes | When the second factor was turned on; null means the user has none |
 | `totp_last_step` | bigint | yes | The 30-second step of the last accepted code. A code for this step or an earlier one is refused, so each code works once |
-| `mfa_challenge_hash` | varchar(64) | yes | SHA-256 of the one-time challenge issued after a correct password, for the code step. Cleared when it is used or the account locks |
-| `mfa_challenge_expires_at` | timestamptz | yes | Five minutes after the password step |
+| `mfa_challenge_hash` | varchar(64) | yes | SHA-256 of the one-time challenge issued after a correct password or the provider's sign-in, for the code step. Cleared when it is used or the account locks |
+| `mfa_challenge_expires_at` | timestamptz | yes | Five minutes after that step |
+| `mfa_challenge_method` | varchar(16) | yes | How this sign-in began: `password` or `sso` |
+| `sso_issuer` | varchar(512) | yes | The identity provider's issuer, for a user who is connected with an identity there ([ADR-0023](adr/0023-people-sign-in-at-their-company.md)) |
+| `sso_subject` | varchar(512) | yes | And their subject there, which is never given to anybody else. Both or neither |
 | `created_at` | timestamptz | no |  |
 | `updated_at` | timestamptz | no |  |
 
-Constraints: unique (tenant_id, email).
+Constraints: unique (tenant_id, email); unique (tenant_id, sso_issuer, sso_subject).
 
 ### `user_sessions`
 
@@ -310,9 +314,40 @@ Server-side dashboard sessions. The cookie holds a random token; only its hash i
 | `last_seen_at` | timestamptz | no | For the idle timeout |
 | `expires_at` | timestamptz | no | Absolute timeout |
 | `revoked_at` | timestamptz | yes | Set at sign-out |
-| `mfa_verified` | boolean | no | The session was opened with a code, or the user turned the second factor on in it. Counts only while the user still has one |
+| `mfa_verified` | boolean | no | The session was opened with a second factor, or the user turned theirs on in it |
+| `factor` | varchar(16) | yes | Which one: `totp`, the user's own, counts only while they still have it; `provider` is the one that the identity provider asked for |
+| `method` | varchar(16) | no | How the session began: `password` or `sso`. It is good for as long as the tenant lets this user in that way. Defaults to `password` |
 | `ip` | varchar(64) | yes |  |
 | `user_agent` | varchar(256) | yes |  |
+
+### `sso_providers`
+
+Who signs a tenant's people in, at most one per tenant ([ADR-0023](adr/0023-people-sign-in-at-their-company.md)). The application role creates and updates it, and never deletes it: a provider is switched off.
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `id` | uuid | no | PK |
+| `tenant_id` | uuid | no | → `tenants.id`; unique |
+| `name` | varchar(100) | no |  |
+| `issuer` | varchar(512) | no | Exactly what its ID tokens say in `iss` |
+| `client_id` | varchar(512) | no |  |
+| `client_secret_enc` | text | no | AES-256-GCM ciphertext, bound to the tenant |
+| `authorization_endpoint` | varchar(2048) | no | Where people sign in. This and the next three: what the provider said of itself when it was set up |
+| `token_endpoint` | varchar(2048) | no |  |
+| `jwks_url` | varchar(2048) | no | Where it publishes its public keys |
+| `client_authentication` | varchar(32) | no | `client_secret_basic` or `client_secret_post` |
+| `scopes` | text[] | no | Asked for besides `openid`, `email` and `profile` |
+| `email_domains` | text[] | no | Where a verified address connects an account |
+| `required_claims` | jsonb | no | Claims that every ID token has to have, with exactly this value |
+| `role_claim` | varchar(200) | yes | The claim that brings the roles; null: roles are given here |
+| `roles` | jsonb | no | The roles for each value of the claim |
+| `create_users` | boolean | no | Create accounts at the first sign-in; only with a `role_claim` |
+| `asks_second_factor` | boolean | no | The administrator's word that the provider asks everybody for one |
+| `passwords_allowed` | boolean | no | Whether people can also sign in with a password. Defaults to true; never false while `enabled` is false |
+| `enabled` | boolean | no | While false, nobody signs in through it |
+| `created_at` | timestamptz | no |  |
+| `updated_at` | timestamptz | no |  |
+| `updated_by` | varchar(128) | no |  |
 
 ## Agents and credentials
 

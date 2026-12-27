@@ -1,4 +1,5 @@
-"""Dashboard user authentication: password login, server-side sessions, CSRF, lockout.
+"""Dashboard user authentication: password login, server-side sessions, CSRF, lockout. People can also come
+through their company's identity provider (``honeybee.auth.sso``); their sessions are made here as well.
 
 * Passwords: Argon2id. Unknown tenants/users still run a dummy verification (timing). One that
   someone other than its owner chose signs in to a session that can only replace it, until it
@@ -14,6 +15,8 @@
   yields a five-minute challenge instead of a session. The password does not reset the failure
   count then: only a correct code does, so codes cannot be guessed past the lockout by
   re-entering the password.
+* The way in (``way_in_open``): a session says whether it began with a password or at the provider, and
+  is good for as long as the tenant lets this user in that way.
 """
 
 from __future__ import annotations
@@ -23,10 +26,10 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import any_, func, literal, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from honeybee.db.models import Tenant, User, UserSession
+from honeybee.db.models import SsoProvider, Tenant, User, UserSession
 from honeybee.domain import Severity
 from honeybee.events import EventContext, make_event, store
 from honeybee.security.passwords import needs_rehash, rehash_password, verify_password
@@ -36,6 +39,11 @@ from honeybee.services import Services
 SESSION_COOKIE = "hb_session"
 CSRF_HEADER = "X-CSRF-Token"
 MFA_CHALLENGE_SECONDS = 300
+# How a session began.
+BY_PASSWORD = "password"  # noqa: S105 - the name of a way in
+BY_SSO = "sso"
+# The second factor that the identity provider has asked for. The user's own is ``honeybee.auth.mfa.FACTOR``.
+FACTOR_OF_PROVIDER = "provider"
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,6 +63,10 @@ class UserPrincipal:
     mfa_verified: bool = False
     # The tenant requires a second factor for every session.
     mfa_required: bool = False
+    signed_in_with: str = BY_PASSWORD
+    has_password: bool = True
+    sso_available: bool = False  # the tenant has an identity provider
+    sso_connected: bool = False  # and this user is known there
 
     @property
     def actor_id(self) -> str:
@@ -93,6 +105,30 @@ class PasswordExpiredError(LoginFailedError):
     more, so saying so gives nothing away."""
 
 
+async def current_provider(tx: AsyncSession, *, hold: bool = False) -> SsoProvider | None:
+    """The tenant's identity provider. ``hold``: whoever wants to change it waits for this transaction."""
+    query = select(SsoProvider)
+    return (await tx.execute(query.with_for_update(read=True) if hold else query)).scalar_one_or_none()
+
+
+def connected(user: User, provider: SsoProvider | None) -> bool:
+    return provider is not None and provider.enabled and user.sso_issuer == provider.issuer
+
+
+async def an_admin_is_left(tx: AsyncSession) -> bool:
+    """Whether somebody can still administer the tenant. To be asked after the audit entry of a change: that
+    entry waits for every other change in progress, so nothing can happen between this and the commit."""
+    admins = select(User.id).where(User.status == "active", literal("admin") == any_(User.roles))
+    return (await tx.execute(admins.limit(1))).first() is not None
+
+
+def way_in_open(method: str, user: User, provider: SsoProvider | None) -> bool:
+    """Whether the tenant still lets this user in the way that they came."""
+    if method == BY_SSO:
+        return connected(user, provider)
+    return provider is None or provider.passwords_allowed
+
+
 def csrf_token_for(services: Services, session_token: str) -> str:
     """Synchronizer token bound to the session; recomputable server-side, unguessable without
     the session cookie (which scripts cannot read: HttpOnly)."""
@@ -114,10 +150,11 @@ async def login(
     result: LoginResult | CodeChallenge | None = None
     expired = False
     async with services.db.tenant_tx(tenant_id) as tx:
+        provider = await current_provider(tx, hold=True)
         user = (
             await tx.execute(select(User).where(User.email == email.strip().lower()).with_for_update())
         ).scalar_one_or_none()
-        if user is None or user.status != "active":
+        if user is None or user.status != "active" or not way_in_open(BY_PASSWORD, user, provider):
             verify_password(None, password)
             raise LoginFailedError
         locked = user.locked_until is not None and user.locked_until > now
@@ -137,16 +174,16 @@ async def login(
                 details={"ip": ip, "reason": "password_expired"},
             )
         else:
-            if needs_rehash(user.password_hash):
+            if user.password_hash is not None and needs_rehash(user.password_hash):
                 user.password_hash = rehash_password(password)
             if user.totp_enabled_at is not None:
-                result = await _issue_challenge(services, tx, user, now=now, ip=ip)
+                result = await issue_challenge(services, tx, user, method=BY_PASSWORD, now=now, ip=ip)
             else:
                 tenant = await tx.get(Tenant, tenant_id)
                 assert tenant is not None
                 result = await start_session(
-                    services, tx, user, mfa_required=tenant.mfa_required, factor=None, now=now, ip=ip,
-                    user_agent=user_agent,
+                    services, tx, user, provider=provider, mfa_required=tenant.mfa_required,
+                    method=BY_PASSWORD, factor=None, now=now, ip=ip, user_agent=user_agent,
                 )  # fmt: skip
     if result is None:  # failure state was committed above; report a generic failure
         services.metrics.auth_failures.labels("user_login").inc()
@@ -154,19 +191,20 @@ async def login(
     return result
 
 
-async def _issue_challenge(
-    services: Services, tx: AsyncSession, user: User, *, now: datetime, ip: str | None
+async def issue_challenge(
+    services: Services, tx: AsyncSession, user: User, *, method: str, now: datetime, ip: str | None
 ) -> CodeChallenge:
     """One challenge per user: a new one replaces the last. Only its SHA-256 is stored."""
     challenge = generate_session_token()
     user.mfa_challenge_hash = sha256_hex(challenge)
     user.mfa_challenge_expires_at = now + timedelta(seconds=MFA_CHALLENGE_SECONDS)
+    user.mfa_challenge_method = method
     await services.audit.append(
         tx,
         tenant_id=user.tenant_id,
         actor_type="user",
         actor_id=f"user:{user.id}",
-        action="auth.login.password",
+        action=f"auth.login.{method}",
         occurred_at=now,
         details={"ip": ip, "next": "totp"},
     )
@@ -223,7 +261,7 @@ async def record_failure(
                 ],
             )
     if user.locked_until is not None and user.locked_until > now:
-        # A locked account keeps no pending sign-in: the password step must be passed again.
+        # A locked account keeps no pending sign-in: the first step must be passed again.
         user.mfa_challenge_hash = None
         user.mfa_challenge_expires_at = None
     details: dict[str, object] = {"ip": ip, "locked": locked}
@@ -246,7 +284,9 @@ async def start_session(
     tx: AsyncSession,
     user: User,
     *,
+    provider: SsoProvider | None,
     mfa_required: bool,
+    method: str,
     factor: str | None,
     now: datetime,
     ip: str | None,
@@ -271,10 +311,12 @@ async def start_session(
         expires_at=now + timedelta(hours=services.settings.session_absolute_hours),
         ip=(ip or "")[:64] or None,
         user_agent=(user_agent or "")[:256] or None,
+        method=method,
         mfa_verified=factor is not None,
+        factor=factor,
     )
     tx.add(session)
-    details: dict[str, object] = {"ip": ip, "session": str(session.id)}
+    details: dict[str, object] = {"ip": ip, "session": str(session.id), "method": method}
     if factor is not None:
         details["factor"] = factor
     await services.audit.append(
@@ -286,7 +328,13 @@ async def start_session(
         occurred_at=now,
         details=details,
     )
-    principal = UserPrincipal(
+    return LoginResult(token, csrf, _principal(session, user, provider, mfa_required=mfa_required))
+
+
+def _principal(
+    session: UserSession, user: User, provider: SsoProvider | None, *, mfa_required: bool
+) -> UserPrincipal:
+    return UserPrincipal(
         tenant_id=user.tenant_id,
         user_id=user.id,
         email=user.email,
@@ -295,12 +343,18 @@ async def start_session(
         external_subject=user.external_subject,
         session_id=session.id,
         csrf_hash=session.csrf_token_hash,
-        password_change_required=user.password_change_required,
+        # Whoever knows the password has not come with it if this session began at the provider.
+        password_change_required=user.password_change_required and session.method == BY_PASSWORD,
         mfa_enabled=user.totp_enabled_at is not None,
-        mfa_verified=factor is not None,
+        # A factor reset by an administrator stops counting even if a session was missed.
+        mfa_verified=session.mfa_verified
+        and (session.factor == FACTOR_OF_PROVIDER or user.totp_enabled_at is not None),
         mfa_required=mfa_required,
+        signed_in_with=session.method,
+        has_password=user.password_hash is not None,
+        sso_available=provider is not None and provider.enabled,
+        sso_connected=connected(user, provider),
     )
-    return LoginResult(token, csrf, principal)
 
 
 async def resolve_session(services: Services, token: str) -> UserPrincipal | None:
@@ -316,40 +370,28 @@ async def resolve_session(services: Services, token: str) -> UserPrincipal | Non
     async with services.db.tenant_tx(tenant_id) as tx:
         row = (
             await tx.execute(
-                select(UserSession, User, Tenant)
+                select(UserSession, User, Tenant, SsoProvider)
                 .join(User, User.id == UserSession.user_id)
                 .join(Tenant, Tenant.id == UserSession.tenant_id)
+                .outerjoin(SsoProvider, SsoProvider.tenant_id == UserSession.tenant_id)
                 .where(UserSession.token_hash == token_hash)
             )
         ).one_or_none()
         if row is None:
             return None
-        session, user, tenant = row
+        session, user, tenant, provider = row
         if (
             session.revoked_at is not None
             or session.expires_at <= now
             or now - session.last_seen_at > idle
             or user.status != "active"
             or tenant.status != "active"
+            or not way_in_open(session.method, user, provider)
         ):
             return None
         if now - session.last_seen_at > timedelta(seconds=60):
             session.last_seen_at = now
-        return UserPrincipal(
-            tenant_id=tenant_id,
-            user_id=user.id,
-            email=user.email,
-            display_name=user.display_name,
-            roles=frozenset(user.roles),
-            external_subject=user.external_subject,
-            session_id=session.id,
-            csrf_hash=session.csrf_token_hash,
-            password_change_required=user.password_change_required,
-            mfa_enabled=user.totp_enabled_at is not None,
-            # A factor reset by an administrator stops counting even if a session was missed.
-            mfa_verified=session.mfa_verified and user.totp_enabled_at is not None,
-            mfa_required=tenant.mfa_required,
-        )
+        return _principal(session, user, provider, mfa_required=tenant.mfa_required)
 
 
 async def logout(services: Services, principal: UserPrincipal) -> None:

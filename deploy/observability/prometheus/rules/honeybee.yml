@@ -258,3 +258,16 @@ groups:
             that sign in with its tokens are answered 503 and nothing of theirs is executed (T121). The
             log of the process says why ("the keys of an issuer could not be read"). Agents with API
             keys are not affected.
+
+      - alert: HoneybeeIdentityProviderUnavailable
+        expr: sum by (instance) (increase(honeybee_auth_failures_total{kind="user_issuer_unavailable"}[15m])) >= 2
+        labels:
+          severity: warning
+        annotations:
+          summary: "People cannot sign in to {{ $labels.instance }} through their identity provider"
+          description: >-
+            At least two people, or one twice, came back from the identity provider in the last 15
+            minutes, and it did not answer when their sign-in was to be completed (T122). Nobody was let
+            in unchecked. Whoever is signed in stays so. Until it answers, approvals wait for those who
+            are, or who can use a password. Where the organization refuses passwords, `honeybee
+            allow-passwords` lets them in again.

@@ -416,8 +416,11 @@ JSON-RPC 2.0 over the MCP Streamable HTTP transport, with JSON responses (no eve
 |---|---|---|
 | `POST /v1/auth/login` | public | `{"tenant", "email", "password"}`. For a user without a second factor, sets the `hb_session` cookie and returns `csrf_token` and the user. For a user with one, sets no cookie and returns `{"code_required": true, "factor": "totp", "challenge", "expires_in": 300}` for the next route. Five failures lock the account for 15 minutes; sign-ins are also limited per client address (T29, T65). A temporary password that was not replaced in time is `401 password_expired`; anything else that is wrong is `401 invalid_credentials` |
 | `POST /v1/auth/login/code` | public | `{"tenant", "challenge", "code"}`: the challenge from the password step and a code from the user's authenticator app. Signs in like a password-only sign-in. A wrong code counts toward the same lockout as a wrong password (`401 invalid_credentials`), and five wrong codes raise a high-severity event. An unknown, expired or used challenge, or one for another tenant, is `401 challenge_invalid`: start again with the password. Limited per client address and per challenge |
+| `POST /v1/auth/sso/start` | public | `{"tenant", "next"}`: begins a sign-in at the organization's identity provider ([Single sign-on](#single-sign-on)). Returns the `url` to send the browser to, and sets a cookie that this one sign-in needs. `404 sso_unavailable` without a provider, for an organization that does not exist as well |
+| `GET /v1/auth/sso/{tenant}/callback` | public | Where the provider sends the browser back to. Always answers `303` with a page of the console, and with the `hb_session` cookie if the sign-in succeeded |
+| `POST /v1/auth/sso/connect` | session | `{"password"}`: like `start`, for a signed-in user who connects their account with their identity at the provider. A wrong password is `403 reauthentication_failed` and counts toward the lockout |
 | `POST /v1/auth/logout` | session | Revokes the session server-side and clears the cookie |
-| `GET /v1/auth/me` | session | The signed-in user, with `password_change_required` and `mfa` (`enabled`, `verified`, `required`, `setup_required`), and a fresh `csrf_token` |
+| `GET /v1/auth/me` | session | The signed-in user, with `password_change_required`, `mfa` (`enabled`, `verified`, `required`, `setup_required`), `signed_in_with` (`password` or `sso`), `has_password` and `sso` (`available`, `connected`), and a fresh `csrf_token` |
 | `POST /v1/auth/password` | session | `{"current_password", "new_password"}`: replaces the user's own password and signs out their other sessions (`sessions_revoked`). A wrong current password is `403 reauthentication_failed` and counts toward the lockout. The new one is refused if it is easy to guess (`422 weak_password`, with the reason) or the same as the current one (`422 password_unchanged`). At most 10 calls a minute per user |
 | `POST /v1/auth/mfa/setup` | session | A new TOTP secret for the signed-in user: `secret` (base32), `otpauth_uri` and `qr_svg` (an SVG data URI). Shown once, and nothing changes until `/v1/auth/mfa/enable`; calling again replaces it. `409 mfa_already_enabled` if the user already has a second factor |
 | `POST /v1/auth/mfa/enable` | session | `{"password", "code"}`: turns the second factor on when the password and a code from the new secret match. The current session counts as verified and the user's other sessions are signed out (`sessions_revoked`). A wrong password is `403 reauthentication_failed` and counts toward the lockout; a wrong code is `422 invalid_code` |
@@ -442,6 +445,69 @@ verified one reaches only the `/v1/auth/*` routes: every `/v1/admin/*` route ans
 `403 mfa_required` until the user sets one up and turns it on. Design and residual risks:
 [ADR-0010](adr/0010-totp-second-factor.md).
 
+A user who has no password here, because they come through the identity provider, gets `409 no_password`
+from the routes that ask for it (`/v1/auth/password`, `/v1/auth/mfa/setup`, `/v1/auth/mfa/enable`,
+`/v1/auth/sso/connect`).
+
+### Single sign-on
+
+People can sign in at their organization's identity provider (OpenID Connect, authorization code with PKCE,
+[ADR-0023](adr/0023-people-sign-in-at-their-company.md)). How to set up the usual ones is in
+[deployment.md](deployment.md#single-sign-on).
+
+`PUT /v1/admin/sso` says who that is. It replaces the whole set-up:
+
+```json
+{
+  "name": "Acme SSO", "issuer": "https://login.acme.example", "client_id": "honeybee", "client_secret": "…",
+  "email_domains": ["acme.example"], "scopes": ["groups"], "required_claims": {},
+  "role_claim": "groups", "roles": {"secops": ["security_analyst", "approver"], "platform": ["admin"]},
+  "create_users": true, "asks_second_factor": false, "enabled": true
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `issuer`, `client_id`, `client_secret` | As registered at the provider. The secret is stored encrypted and never returned. Leave it out to keep the stored one, for the same issuer and client only (`422 client_secret_required`) |
+| `email_domains` | A user whose address is in one of these domains, and verified by the provider (`email_verified`), is connected at the first sign-in. Without it, users connect their accounts themselves |
+| `required_claims` | Claims that every ID token has to have, with exactly this value. Google signs for everybody, so for `https://accounts.google.com` the claim `hd` is demanded here |
+| `role_claim`, `roles` | The claim that brings the roles, and the roles for each of its values. They are set at every sign-in; somebody without any does not get in. While they come from there, a connected user's roles cannot be changed here (`409 roles_from_provider`) |
+| `create_users` | People whom the claim gives a role get an account at their first sign-in |
+| `asks_second_factor` | The administrator's word that the provider asks everybody for a second factor. Otherwise it counts if the token says so (`mfa` in `amr`), and if not, the user's own is asked for |
+
+The provider is asked before anything is saved. If it cannot be used, the `422` says why: one of the codes
+[below](#agents-that-prove-who-they-are) for its address, description and keys, or
+
+| Code | What is wrong |
+|---|---|
+| `client_refused` | It does not take this client id and secret |
+| `client_secret_not_supported` | It accepts neither `client_secret_basic` nor `client_secret_post` |
+| `pkce_not_supported` | It lists methods for PKCE, and S256 is not among them |
+
+**What came of a sign-in** is in the address of the page that the browser is sent to. `/login?sso=<word>`, or
+`/settings/account?sso=<word>` for somebody who was connecting their account:
+
+| Word | What happened | In the tenant's events |
+|---|---|---|
+| `expired` | More than ten minutes ago, begun in another browser, or the provider was changed meanwhile | |
+| `refused` | The provider did not sign the person in | |
+| `unavailable` | The provider does not answer | (metric and alert) |
+| `rejected` | What it answered does not verify | Medium |
+| `account_exists` | The address belongs to an account that is not connected with this identity | Medium |
+| `last_admin` | The claim would take the role from the last administrator. Nothing was changed | Medium |
+| `no_account`, `no_role`, `disabled` | Nobody has let this person in, or not any more | Low |
+| `second_factor` | The tenant requires one, and the provider did not say that it asked for one | Low |
+| `too_many` | More than 60 of these requests in a minute from one address | |
+| `connected` | The account is connected with this identity | (audit log) |
+
+If the user's own code is still missing, the address is `/login#tenant=…&challenge=…&next=…`, and
+`POST /v1/auth/login/code` goes on from there. The part after `#` stays in the browser.
+
+**A session is good for as long as its way in is open.** One that came through the provider ends when the
+provider is switched off or replaced, or the account disconnected. One that began with a password ends when
+the tenant refuses passwords. Nobody hears from the provider when somebody leaves the company: until the
+session ends, or the user is disabled here, it goes on (RR-7).
+
 ## Administration
 
 Tenant configuration: agents, how they sign in, grants, tools, connector secrets, policies, users.
@@ -454,11 +520,15 @@ Tenant configuration: agents, how they sign in, grants, tools, connector secrets
 | `POST /v1/admin/tenant/delegation-secret` | `tenant:manage` | Create or rotate the HS256 secret the customer's backend signs user-context tokens with. Shown once; tokens signed with the previous secret stop working |
 | `GET /v1/admin/retention` | `audit:read` | How many days each kind of record is kept (`windows`), the `defaults` and `bounds`, who changed them last, and what the last pruning run deleted (`last_pruned`) ([database.md](database.md#retention)) |
 | `PUT /v1/admin/retention` | `tenant:manage` | Set every window at once (`decisions_days`, `events_days`, `incidents_days`, `llm_requests_days`, `usage_days`, `audit_days`, `sign_ins_days`). A window outside its bounds is a 422. Audited with the old and new windows and which ones got shorter. Records are deleted later, by `honeybee prune` |
-| `GET /v1/admin/users` | `users:manage` | Dashboard users, with whether each has a second factor (`mfa_enabled`) and whether they still have to replace their password (`password_change_required`, `password_expires_at`) |
-| `POST /v1/admin/users` | `users:manage` | Create a user with roles and a temporary password, which expires (`password_expires_at`) and which the user has to replace at the first sign-in. `422 weak_password` if it is easy to guess |
-| `PATCH /v1/admin/users/{user_id}` | `users:manage` | Change roles, name, status or `external_subject`, the name that your user tokens have for this person (an empty string removes it; without one, only the address tells that they would approve their own request). A disabled user's sessions stop working at once. Administrators cannot disable themselves or drop their own `admin` role |
+| `GET /v1/admin/users` | `users:manage` | Dashboard users, with whether each has a second factor (`mfa_enabled`), a password (`has_password`) and an identity at the provider (`sso_connected`), and whether they still have to replace their password (`password_change_required`, `password_expires_at`) |
+| `POST /v1/admin/users` | `users:manage` | Create a user with roles and a temporary password, which expires (`password_expires_at`) and which the user has to replace at the first sign-in. `422 weak_password` if it is easy to guess. Without a password only where there is an identity provider (`422 password_required`), and with one only where passwords are accepted (`409 passwords_refused`) |
+| `PATCH /v1/admin/users/{user_id}` | `users:manage` | Change roles, name, status or `external_subject`, the name that your user tokens have for this person (an empty string removes it; without one, only the address tells that they would approve their own request). A disabled user's sessions stop working at once. Administrators cannot disable themselves or drop their own `admin` role, and somebody always stays one (`409 last_admin`) |
 | `POST /v1/admin/users/{user_id}/password/reset` | `users:manage` | `{"password"}`: give a user another temporary password, for a forgotten one; returns the user. Signs out their sessions and lifts a lockout; a second factor stays on. Not for one's own account (`409 self_reset`). Raises a medium `authentication_weakened` event. Audited, with how many sessions ended |
 | `POST /v1/admin/users/{user_id}/mfa/reset` | `users:manage` | Remove a user's second factor, for a lost device, and sign out their sessions; returns the user. Until they set one up again the password alone signs them in, so confirm who is asking first. Not for one's own account (`409 self_reset`); `409 mfa_not_enabled` if there is nothing to remove. Raises a medium `authentication_weakened` event if the factor was on (not for an unfinished set-up). Audited, with how many sessions ended |
+| `POST /v1/admin/users/{user_id}/sso/disconnect` | `users:manage` | The account no longer belongs to the identity that it is connected with, and its sessions end. For an address that somebody else has now. Not for one's own account (`409 self_lockout`) |
+| `GET /v1/admin/sso` | `users:manage` | Who signs people in (`provider`, null if nobody), the `redirect_uri` to register there (null while `HONEYBEE_CONSOLE_URL` is not set), and how many active users are connected and are not |
+| `PUT /v1/admin/sso` | `identity:write` | Say who signs people in ([Single sign-on](#single-sign-on)). The provider is asked first. Another provider ends the sessions of the last one, and raises a medium `authentication_weakened` event |
+| `PUT /v1/admin/sso/passwords` | `identity:write` | `{"allowed"}`: whether people can also sign in with a password. If not, sessions that began with one end at once (`sessions_revoked`). Only somebody who has come through the provider can refuse passwords (`409 sign_in_through_it_first`). Accepting them again raises a medium `authentication_weakened` event; the operator can do it as well (`honeybee allow-passwords`) |
 | `GET /v1/admin/agents` | `agents:read` | Agents |
 | `POST /v1/admin/agents` | `agents:write` | Register an agent: slug, roles, environment, labels, limits, and whether an API key alone is enough for it (`static_keys_allowed`, true unless set) |
 | `GET /v1/admin/agents/{agent_id}` | `agents:read` | One agent, its keys (never the secrets), workloads and grants |

@@ -33,6 +33,16 @@ async def own_user(tx: AsyncSession, principal: UserPrincipal) -> User:
     return user
 
 
+def require_password(user: User) -> None:
+    """Changes to an account take its password. Somebody who signs in elsewhere has none."""
+    if user.password_hash is None:
+        raise CredentialError(
+            409,
+            "no_password",
+            "You sign in at your organization's identity provider and have no password here",
+        )
+
+
 async def revoke_sessions(
     tx: AsyncSession, user_id: uuid.UUID, *, now: datetime, keep: uuid.UUID | None = None
 ) -> int:
@@ -49,7 +59,13 @@ async def revoke_sessions(
 
 
 async def weakened_event(
-    tx: AsyncSession, *, tenant_id: uuid.UUID, now: datetime, subject: str, title: str, description: str
+    tx: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    now: datetime,
+    subject: str | None,
+    title: str,
+    description: str,
 ) -> None:
     ctx = EventContext(tenant_id=tenant_id, occurred_at=now, user_subject=subject)
     await store(

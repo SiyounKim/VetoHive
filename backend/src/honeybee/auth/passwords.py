@@ -26,6 +26,7 @@ from honeybee.auth.credentials import (
     CredentialError,
     audit_own_change,
     own_user,
+    require_password,
     revoke_sessions,
     weakened_event,
 )
@@ -59,6 +60,7 @@ async def change_password(
     password_hash = await hash_new_password(new, context=(principal.email, principal.display_name))
     async with services.db.tenant_tx(principal.tenant_id) as tx:
         user = await own_user(tx, principal)
+        require_password(user)
         locked = user.locked_until is not None and user.locked_until > now
         verified = not locked and verify_password(user.password_hash, current)
         if not verified:

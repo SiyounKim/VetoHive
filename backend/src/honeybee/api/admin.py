@@ -42,7 +42,7 @@ from honeybee.auth.credentials import CredentialError, revoke_sessions, weakened
 from honeybee.auth.mfa import clear_factor
 from honeybee.auth.passwords import hash_new_password, set_temporary_password
 from honeybee.auth.rbac import ALL_ROLES
-from honeybee.auth.users import UserPrincipal
+from honeybee.auth.users import UserPrincipal, an_admin_is_left, connected, current_provider
 from honeybee.db.models import (
     RETENTION_BOUNDS,
     Agent,
@@ -320,6 +320,8 @@ def _user_view(u: User, now: datetime) -> dict[str, Any]:
         # Someone else chose the password, and it stops working at password_expires_at.
         "password_change_required": u.password_change_required,
         "password_expires_at": _iso(u.password_expires_at),
+        "has_password": u.password_hash is not None,
+        "sso_connected": u.sso_subject is not None,
         "mfa_enabled": u.totp_enabled_at is not None,
         "created_at": _iso(u.created_at),
     }
@@ -328,7 +330,8 @@ def _user_view(u: User, now: datetime) -> dict[str, Any]:
 class UserCreate(_In):
     email: str = Field(min_length=3, max_length=320, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
     display_name: str = Field(min_length=1, max_length=200)
-    password: str = Field(min_length=12, max_length=1024)
+    # Left out for somebody who signs in at the identity provider only.
+    password: str | None = Field(default=None, min_length=12, max_length=1024)
     roles: list[str] = Field(min_length=1, max_length=10)
     external_subject: str | None = Field(default=None, max_length=256)
 
@@ -349,6 +352,14 @@ async def _temporary_hash(password: str, email: str, display_name: str) -> str:
         return await hash_new_password(password, context=(email, display_name))
     except CredentialError as exc:
         raise ApiError(exc.status, exc.code, exc.message) from exc
+
+
+async def _check_passwords_allowed(tx: AsyncSession) -> None:
+    provider = await current_provider(tx)
+    if provider is not None and not provider.passwords_allowed:
+        raise ApiError(
+            409, "passwords_refused", "Your organization does not accept passwords: this one would not work"
+        )
 
 
 def _check_roles(roles: list[str]) -> list[str]:
@@ -372,24 +383,30 @@ async def create_user(
     body: UserCreate, request: Request, p: UserPrincipal = Depends(require("users:manage"))
 ) -> dict[str, Any]:
     """The password is temporary: the user has to choose their own at the first sign-in, within
-    ``HONEYBEE_TEMPORARY_PASSWORD_HOURS``."""
+    ``HONEYBEE_TEMPORARY_PASSWORD_HOURS``. Without one, they can only come through the identity provider."""
     services = get_services(request)
     roles = _check_roles(body.roles)
-    password_hash = await _temporary_hash(body.password, body.email, body.display_name)
-    valid_for = timedelta(hours=services.settings.temporary_password_hours)
+    password_hash = expires_at = None
+    if body.password is not None:
+        password_hash = await _temporary_hash(body.password, body.email, body.display_name)
+        expires_at = services.clock.now() + timedelta(hours=services.settings.temporary_password_hours)
+    elif not p.sso_available:
+        raise ApiError(422, "password_required", "Without single sign-on, a new user needs a password")
     user = User(
         id=uuid.uuid4(),
         tenant_id=p.tenant_id,
         email=body.email.strip().lower(),
         display_name=body.display_name,
         password_hash=password_hash,
-        password_change_required=True,
-        password_expires_at=services.clock.now() + valid_for,
+        password_change_required=password_hash is not None,
+        password_expires_at=expires_at,
         roles=roles,
         external_subject=body.external_subject,
     )
     try:
         async with services.db.tenant_tx(p.tenant_id) as tx:
+            if password_hash is not None:
+                await _check_passwords_allowed(tx)
             tx.add(user)
             await tx.flush()
             await _audit(services, tx, p, "user.create", target_type="user", target_id=str(user.id),
@@ -417,6 +434,12 @@ async def update_user(
             roles = _check_roles(body.roles)
             if user.id == p.user_id and "admin" not in roles:
                 raise ApiError(409, "self_lockout", "You cannot remove your own admin role")
+            provider = await current_provider(tx)
+            if provider is not None and provider.role_claim is not None and connected(user, provider):
+                raise ApiError(
+                    409, "roles_from_provider",
+                    "This user's roles come from the identity provider, at every sign-in: change them there",
+                )  # fmt: skip
             changes["roles"] = (list(user.roles), roles)
             user.roles = roles
         if body.status is not None:
@@ -432,6 +455,8 @@ async def update_user(
         await _audit(
             services, tx, p, "user.update", target_type="user", target_id=str(user.id), details=changes
         )
+        if not await an_admin_is_left(tx):  # two administrators, each changing the other at the same moment
+            raise ApiError(409, "last_admin", "Somebody has to stay an administrator")
     return _user_view(user, services.clock.now())
 
 
@@ -452,6 +477,7 @@ async def reset_user_password(
         user = await tx.get(User, user_id, with_for_update=True)
         if user is None:
             raise ApiError(404, "not_found", "User not found")
+        await _check_passwords_allowed(tx)
         password_hash = await _temporary_hash(body.password, user.email, user.display_name)
         revoked = await set_temporary_password(
             tx, user, password_hash, now=now, hours=services.settings.temporary_password_hours,

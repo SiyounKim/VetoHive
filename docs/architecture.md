@@ -111,7 +111,7 @@ Shared pieces:
 
 | Package | What it holds |
 |---|---|
-| `honeybee/auth/` | Agents and how they sign in (`agents.py`: API keys, workload tokens, certificates, [ADR-0022](adr/0022-agents-prove-who-they-are.md)), dashboard users and sessions, their passwords (`passwords.py`, [ADR-0012](adr/0012-temporary-passwords.md)) and the TOTP second factor (`mfa.py`, [ADR-0010](adr/0010-totp-second-factor.md)), role-based access control |
+| `honeybee/auth/` | Agents and how they sign in (`agents.py`: API keys, workload tokens, certificates, [ADR-0022](adr/0022-agents-prove-who-they-are.md)), dashboard users and sessions, their passwords (`passwords.py`, [ADR-0012](adr/0012-temporary-passwords.md)), the TOTP second factor (`mfa.py`, [ADR-0010](adr/0010-totp-second-factor.md)) and sign-in through the tenant's identity provider (`sso.py`, [ADR-0023](adr/0023-people-sign-in-at-their-company.md)), role-based access control |
 | `honeybee/records/` | Records of payments, tickets and customers in one form, whoever keeps them, and an adapter per provider (`stripe.py`, `intercom.py`, `generic.py`). `gateway/lookups.py` asks the systems at the same time ([ADR-0019](adr/0019-evidence-from-several-systems.md)) |
 | `honeybee/integrations/` | The ready-made workflow for customer refunds: what to ask a company, the tool and the policy that come out, and what is wrong or risky with the choices ([integrations.md](integrations.md)). Nothing in it runs when a call is decided |
 | `honeybee/replay.py`, `honeybee/policy/snapshot.py` | Past calls and cases against another policy, as functions of data that is already here; and what the record of a decision keeps for that |
@@ -121,7 +121,7 @@ Shared pieces:
 | `honeybee/ratelimit.py` | Rate limits in Valkey, with an in-process fallback |
 | `honeybee/egress.py` | Outbound HTTP pinned to a checked address, for connectors, webhooks and token issuers |
 | `honeybee/telemetry.py`, `metrics.py`, `logs.py` | Traces, Prometheus metrics and logs, all without content |
-| `honeybee/cli.py` | `serve`, `migrate`, `create-tenant`, `verify-audit`, `prune`, `reset-password`, `reset-mfa`, `gen-secrets` |
+| `honeybee/cli.py` | `serve`, `migrate`, `create-tenant`, `verify-audit`, `prune`, `reset-password`, `reset-mfa`, `allow-passwords`, `gen-secrets` |
 | `honeybee/retention.py` | Retention windows and the pruning run |
 | `honeybee/canonical.py` | Canonical arguments, the operation hash, and RFC 8785 JSON for the digests that others recompute |
 | `honeybee/worker.py` | The loop that background jobs run in: the event outbox and the calls of unknown outcome |
@@ -495,7 +495,7 @@ arguments or outputs. The details are in [observability.md](observability.md):
 
 - `/metrics` needs a token;
 - incoming trace context is ignored unless trusted;
-- 21 alert rules have `promtool` tests, both firing and silent.
+- 22 alert rules have `promtool` tests, both firing and silent.
 
 ## Technology
 
@@ -538,3 +538,4 @@ Licences of the runtime dependencies and images are listed in
 | [ADR-0020](adr/0020-copies-share-the-memory-of-used-receipts.md) | Copies of a protected service share one memory of used receipts | Accepted |
 | [ADR-0021](adr/0021-stores-are-verified-or-not-used.md) | PostgreSQL and Valkey show who they are, or are not used | Accepted |
 | [ADR-0022](adr/0022-agents-prove-who-they-are.md) | An agent can prove who it is without a stored secret | Accepted |
+| [ADR-0023](adr/0023-people-sign-in-at-their-company.md) | People can sign in at their company's identity provider | Accepted |

@@ -4,7 +4,8 @@
   user) and returns it once, with an ``otpauth://`` URI and a QR code. It does not count until
   ``enable`` checks the user's password and a code from it. Enabling marks the current session
   as verified and ends the user's other sessions.
-* Sign-in: a correct password yields a challenge (``honeybee.auth.users.login``);
+* Sign-in: a correct password yields a challenge (``honeybee.auth.users.login``), and so does an
+  identity provider that did not ask for a second factor (``honeybee.auth.sso``);
   ``complete_login`` turns the challenge and a valid code into a session. Wrong codes count
   toward the same lockout as wrong passwords.
 * Each time step is accepted once per user, so an observed code cannot be used again.
@@ -28,10 +29,21 @@ from honeybee.auth.credentials import (
     CredentialError,
     audit_own_change,
     own_user,
+    require_password,
     revoke_sessions,
     weakened_event,
 )
-from honeybee.auth.users import LoginFailedError, LoginResult, UserPrincipal, record_failure, start_session
+from honeybee.auth.users import (
+    BY_PASSWORD,
+    FACTOR_OF_PROVIDER,
+    LoginFailedError,
+    LoginResult,
+    UserPrincipal,
+    current_provider,
+    record_failure,
+    start_session,
+    way_in_open,
+)
 from honeybee.db.models import Tenant, User, UserSession
 from honeybee.security import totp
 from honeybee.security.passwords import verify_password
@@ -93,17 +105,20 @@ async def complete_login(
         raise ChallengeInvalidError
     result: LoginResult | None = None
     async with services.db.tenant_tx(tenant_id) as tx:
+        provider = await current_provider(tx, hold=True)
         user = (
             await tx.execute(
                 select(User).where(User.mfa_challenge_hash == sha256_hex(challenge)).with_for_update()
             )
         ).scalar_one_or_none()
+        method = (user.mfa_challenge_method if user else None) or BY_PASSWORD
         if (
             user is None
             or user.mfa_challenge_expires_at is None
             or user.mfa_challenge_expires_at <= now
             or user.status != "active"
             or user.totp_enabled_at is None
+            or not way_in_open(method, user, provider)
         ):
             raise ChallengeInvalidError
         locked = user.locked_until is not None and user.locked_until > now
@@ -111,8 +126,8 @@ async def complete_login(
             tenant = await tx.get(Tenant, tenant_id)
             assert tenant is not None
             result = await start_session(
-                services, tx, user, mfa_required=tenant.mfa_required, factor=FACTOR, now=now, ip=ip,
-                user_agent=user_agent,
+                services, tx, user, provider=provider, mfa_required=tenant.mfa_required, method=method,
+                factor=FACTOR, now=now, ip=ip, user_agent=user_agent,
             )  # fmt: skip
         else:
             await record_failure(services, tx, user, now=now, ip=ip, locked=locked, factor=FACTOR)
@@ -128,6 +143,7 @@ async def begin_setup(services: Services, principal: UserPrincipal) -> Enrolment
     secret = totp.new_secret()
     async with services.db.tenant_tx(principal.tenant_id) as tx:
         user = await own_user(tx, principal)
+        require_password(user)  # turning it on takes one
         if user.totp_enabled_at is not None:
             raise CredentialError(409, "mfa_already_enabled", "Two-factor authentication is already on")
         tenant = await tx.get(Tenant, principal.tenant_id)
@@ -151,6 +167,7 @@ async def enable(
     revoked = 0
     async with services.db.tenant_tx(principal.tenant_id) as tx:
         user = await own_user(tx, principal)
+        require_password(user)
         if user.totp_enabled_at is not None:
             raise CredentialError(409, "mfa_already_enabled", "Two-factor authentication is already on")
         if user.totp_secret_enc is None:
@@ -168,6 +185,7 @@ async def enable(
             session = await tx.get(UserSession, principal.session_id, with_for_update=True)
             assert session is not None
             session.mfa_verified = True
+            session.factor = FACTOR
             revoked = await revoke_sessions(tx, user.id, now=now, keep=principal.session_id)
             await audit_own_change(services, tx, principal, "auth.mfa.enable", now=now,
                          details={"factor": FACTOR, "sessions_revoked": revoked})  # fmt: skip
@@ -205,8 +223,12 @@ async def disable(
             failed = True
         else:
             clear_factor(user)
-            await tx.execute(
-                update(UserSession).where(UserSession.user_id == user.id).values(mfa_verified=False)
+            await tx.execute(  # what the identity provider has asked for is still there
+                update(UserSession)
+                .where(
+                    UserSession.user_id == user.id, UserSession.factor.is_distinct_from(FACTOR_OF_PROVIDER)
+                )
+                .values(mfa_verified=False)
             )
             await audit_own_change(
                 services, tx, principal, "auth.mfa.disable", now=now, details={"factor": FACTOR}

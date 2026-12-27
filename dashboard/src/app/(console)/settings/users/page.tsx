@@ -89,7 +89,9 @@ function TokenSubject({ value, onChange }: { value: string; onChange: (subject: 
   );
 }
 
-function CreateUser({ onCreated }: { onCreated: (u: User, password: string) => void }) {
+function CreateUser({ onCreated }: { onCreated: (u: User, password: string | null) => void }) {
+  const { user: me } = useAuth();
+  const [throughProvider, setThroughProvider] = useState(me.sso.available && me.signed_in_with === "sso");
   const [email, setEmail] = useState("");
   const [name, setName] = useState("");
   const [subject, setSubject] = useState("");
@@ -106,7 +108,7 @@ function CreateUser({ onCreated }: { onCreated: (u: User, password: string) => v
       const user = await api.post<User>("/v1/admin/users", {
         email,
         display_name: name,
-        password,
+        ...(throughProvider ? {} : { password }),
         roles,
         external_subject: subject.trim() || null,
       });
@@ -115,7 +117,7 @@ function CreateUser({ onCreated }: { onCreated: (u: User, password: string) => v
       setSubject("");
       setPassword("");
       setRoles(["viewer"]);
-      onCreated(user, password);
+      onCreated(user, throughProvider ? null : password);
     } catch (err) {
       setError(err);
     } finally {
@@ -133,7 +135,18 @@ function CreateUser({ onCreated }: { onCreated: (u: User, password: string) => v
           <Input required maxLength={200} value={name} onChange={(e) => setName(e.target.value)} autoComplete="off" />
         </Field>
         <TokenSubject value={subject} onChange={setSubject} />
-        <TemporaryPassword value={password} onChange={setPassword} />
+        {me.sso.available && (
+          <label className="flex items-start gap-2 text-sm">
+            <input type="checkbox" className="mt-1" checked={throughProvider} onChange={(e) => setThroughProvider(e.target.checked)} />
+            <span>
+              <span className="font-medium text-ink">Signs in through the identity provider only</span>
+              <span className="block text-xs text-ink-2">
+                Without a password here. The account is connected at the first sign-in, if the provider vouches for this address.
+              </span>
+            </span>
+          </label>
+        )}
+        {!throughProvider && <TemporaryPassword value={password} onChange={setPassword} />}
         <RolePicker value={roles} onChange={setRoles} />
         <ErrorBanner error={error} title="Could not add the user" />
         <Button type="submit" variant="primary" disabled={busy || roles.length === 0}>
@@ -149,6 +162,7 @@ type Pending =
   | { kind: "subject"; user: User }
   | { kind: "status"; user: User; to: "active" | "disabled" }
   | { kind: "password_reset"; user: User }
+  | { kind: "sso_disconnect"; user: User }
   | { kind: "mfa_reset"; user: User };
 
 interface Done {
@@ -185,6 +199,9 @@ export default function UsersPage() {
       const user = await api.post<User>(apiPath`/v1/admin/users/${pending.user.id}/password/reset`, { password });
       setNotice(handedOver(user, password));
       setPassword("");
+    } else if (pending.kind === "sso_disconnect") {
+      await api.post(apiPath`/v1/admin/users/${pending.user.id}/sso/disconnect`);
+      setNotice({ text: `${pending.user.email} is no longer connected with the identity provider and was signed out.` });
     } else {
       await api.post(apiPath`/v1/admin/users/${pending.user.id}/mfa/reset`);
       setNotice({ text: `${pending.user.email} has no second factor now and was signed out.` });
@@ -224,6 +241,12 @@ export default function UsersPage() {
                         <div className="font-medium">{u.display_name}</div>
                         <div className="text-xs text-ink-2">{u.email}</div>
                         {u.external_subject && <div className="text-xs text-ink-2">In user tokens: {u.external_subject}</div>}
+                        {(u.sso_connected || !u.has_password) && (
+                          <div className="text-xs text-ink-2">
+                            {u.sso_connected ? "Single sign-on" : "Single sign-on, not used yet"}
+                            {!u.has_password && ", no password"}
+                          </div>
+                        )}
                       </Td>
                       <Td>
                         <Chips items={u.roles} />
@@ -277,8 +300,13 @@ export default function UsersPage() {
                                   setPending({ kind: "password_reset", user: u });
                                 }}
                               >
-                                Reset password…
+                                {u.has_password ? "Reset password…" : "Give a password…"}
                               </Button>
+                              {u.sso_connected && (
+                                <Button size="sm" onClick={() => setPending({ kind: "sso_disconnect", user: u })}>
+                                  Disconnect…
+                                </Button>
+                              )}
                               {u.mfa_enabled && (
                                 <Button size="sm" onClick={() => setPending({ kind: "mfa_reset", user: u })}>
                                   Reset two-factor…
@@ -297,7 +325,11 @@ export default function UsersPage() {
         </div>
         <CreateUser
           onCreated={(u, temporary) => {
-            setNotice(handedOver(u, temporary));
+            setNotice(
+              temporary === null
+                ? { text: `${u.email} can sign in through the identity provider, if it vouches for that address.` }
+                : handedOver(u, temporary),
+            );
             reload();
           }}
         />
@@ -312,10 +344,12 @@ export default function UsersPage() {
               : pending?.kind === "status"
                 ? `${pending.to === "disabled" ? "Disable" : "Enable"} ${pending.user.email}?`
                 : pending?.kind === "password_reset"
-                  ? `Reset the password of ${pending.user.email}?`
-                  : pending?.kind === "mfa_reset"
-                    ? `Reset two-factor authentication for ${pending.user.email}?`
-                    : ""
+                  ? `${pending.user.has_password ? "Reset the password of" : "Give a password to"} ${pending.user.email}?`
+                  : pending?.kind === "sso_disconnect"
+                    ? `Disconnect ${pending.user.email} from the identity provider?`
+                    : pending?.kind === "mfa_reset"
+                      ? `Reset two-factor authentication for ${pending.user.email}?`
+                      : ""
         }
         confirmLabel={
           pending?.kind === "roles"
@@ -324,9 +358,11 @@ export default function UsersPage() {
               ? "Save subject"
               : pending?.kind === "password_reset" || pending?.kind === "mfa_reset"
                 ? "Reset"
-                : pending?.kind === "status" && pending.to === "disabled"
-                  ? "Disable"
-                  : "Enable"
+                : pending?.kind === "sso_disconnect"
+                  ? "Disconnect"
+                  : pending?.kind === "status" && pending.to === "disabled"
+                    ? "Disable"
+                    : "Enable"
         }
         variant={
           pending?.kind === "roles" || pending?.kind === "subject" || (pending?.kind === "status" && pending.to === "active")
@@ -348,6 +384,8 @@ export default function UsersPage() {
             <TemporaryPassword value={password} onChange={setPassword} />
           </div>
         )}
+        {pending?.kind === "sso_disconnect" &&
+          `The user is signed out. Whoever has this address at the provider next is connected with this account, if the provider vouches for the address${pending.user.has_password ? ", or the user connects it again" : ""}. Disable the account first if its user has left.`}
         {pending?.kind === "mfa_reset" &&
           "For a lost device. The user is signed out, signs in next time with their password alone and, if the tenant requires it, sets up a new second factor. Confirm who is asking before you reset: anyone who knows the password can then sign in. Security analysts see an event."}
       </ConfirmDialog>

@@ -358,7 +358,8 @@ class Metrics:
             self.memory_entries.labels(trust)
         for reason in DROPPED_REASONS:
             self.webhook_dropped.labels(reason)
-        self.auth_failures.labels("agent_issuer_unavailable")
+        for kind in ("agent_issuer_unavailable", "user_issuer_unavailable"):
+            self.auth_failures.labels(kind)
 
     def watch_pool(self, pool: Any, capacity: int) -> None:
         """Expose a SQLAlchemy connection pool's occupancy, read at scrape time."""

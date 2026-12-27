@@ -28,6 +28,8 @@ from sqlalchemy import select
 import honeybee.api.integrations as integrations
 import honeybee.api.ops as ops
 import honeybee.auth.agents as agents
+import honeybee.auth.sso as sso
+import honeybee.auth.users as users
 import honeybee.detection.dlp as dlp
 import honeybee.detection.engine as detection
 import honeybee.detection.excerpts as excerpts
@@ -720,6 +722,65 @@ def _() -> None:
 def _() -> None:
     before = replay.record_before
     replay.record_before = lambda configured, name, payload, at: before(configured, name, payload, 10**11)
+
+
+# --- RR-7: people sign in at their company's identity provider ---
+
+
+@without(
+    "T122", "a provider's answer counts in any browser that has begun a sign-in",
+    "integration/test_sso.py::test_a_sign_in_belongs_to_the_browser_that_began_it",
+)  # fmt: skip
+def _() -> None:
+    finish = sso.finish
+
+    async def whichever(services: Any, *, cookie: str, answer: Any, **rest: Any) -> Any:
+        state = sso.Transaction.unseal(services, cookie).state
+        return await finish(services, cookie=cookie, answer={**answer, "state": state}, **rest)
+
+    sso.finish = whichever
+
+
+@without(
+    "T122", "a genuine token counts, whichever sign-in it was made for",
+    "unit/test_sso.py::test_an_id_token_is_for_this_sign_in",
+    "integration/test_sso.py::test_a_token_that_was_not_made_for_this_sign_in_is_refused",
+    "integration/test_sso.py::test_a_code_from_another_sign_in_is_of_no_use",
+)  # fmt: skip
+def _() -> None:
+    sso.check_id_token = lambda claims, **expected: None
+
+
+@without(
+    "T122", "an e-mail address opens the account with that address, whoever vouches for it",
+    "unit/test_sso.py::test_an_address_counts_only_if_the_provider_vouches_for_it_in_a_named_domain",
+    "integration/test_sso.py::test_an_address_that_nobody_vouches_for_opens_no_account",
+    "integration/test_sso.py::test_an_address_in_a_domain_that_was_not_named_opens_no_account",
+)  # fmt: skip
+def _() -> None:
+    sso.verified_address = lambda provider, claims: True
+
+
+@without(
+    "T122", "a session outlives the way in that it began with",
+    "unit/test_sso.py::test_a_session_is_good_for_as_long_as_its_way_in_is_open",
+    "integration/test_sso.py::test_without_passwords_the_provider_is_the_only_way_in",
+    "integration/test_sso.py::test_another_provider_starts_without_the_sessions_of_the_last",
+)  # fmt: skip
+def _() -> None:
+    users.way_in_open = lambda method, user, provider: True
+
+
+@without(
+    "T122", "the provider can take the role from the last administrator",
+    "integration/test_sso.py::test_a_mistake_in_the_mapping_leaves_the_last_administrator",
+    "integration/test_sso.py::test_of_two_administrators_who_lose_the_role_together_one_keeps_it",
+)  # fmt: skip
+def _() -> None:
+    async def surely(tx: Any) -> bool:
+        return True
+
+    sso.an_admin_is_left = surely
 
 
 # --- Running them ---

@@ -23,9 +23,9 @@ permission on every request, so a hand-crafted request gets the same answer as a
 | | Audit log | The hash-chained audit trail, with on-demand chain verification | `audit:read` |
 | Analyze | Usage and cost | Tool calls and LLM tokens per UTC day, estimated LLM cost by agent and by model | `metrics:read` |
 | | Detection | Findings by source (detectors and deterministic controls), why tool calls were denied, LLM proxy outcomes, and the share of analyst-labelled findings that were confirmed, with a 95% Wilson interval | `metrics:read` |
-| Administer | Users | Create users with a temporary password, change roles, enter the name that user tokens have for a person (so that nobody approves their own request), disable or enable accounts, reset a forgotten password, see who has a second factor and reset a lost one | `users:manage` |
-| | Tenant | Organization details, the tenant-wide kill switch, the two-factor requirement, how agents may sign in (whether an API key alone is enough, whose tokens are accepted, switching an issuer off), and how long each kind of record is kept (retention windows) | `metrics:read`, `tenant:kill_switch`, `tenant:manage`; `agents:read` to see the issuers and `identity:write` to switch them; `audit:read` to see the retention windows |
-| | Account security | Change the user's own password; turn their second factor on (QR code or key, then the password and a code) or off | any signed-in user |
+| Administer | Users | Create users with a temporary password, change roles, enter the name that user tokens have for a person (so that nobody approves their own request), disable or enable accounts, reset a forgotten password, see who has a second factor and reset a lost one, see who comes through the identity provider and disconnect an account | `users:manage` |
+| | Tenant | Organization details, the tenant-wide kill switch, the two-factor requirement, how agents may sign in (whether an API key alone is enough, whose tokens are accepted, switching an issuer off), who signs people in (single sign-on, and whether passwords are still accepted), and how long each kind of record is kept (retention windows) | `metrics:read`, `tenant:kill_switch`, `tenant:manage`; `agents:read` to see the issuers and `identity:write` to switch them; `users:manage` to see the identity provider and `identity:write` to change it; `audit:read` to see the retention windows |
+| | Account security | Change the user's own password; turn their second factor on (QR code or key, then the password and a code) or off; connect the account with the user's identity at the provider | any signed-in user |
 
 While the kill switch is engaged, every page shows a banner with the reason.
 
@@ -64,6 +64,12 @@ authenticator app after the password. While the tenant requires a second factor,
 without one sees only Account security, with a banner, until they turn one on; the API refuses
 every other admin route to such a session (`403 mfa_required`), so the dashboard's hold is a
 convenience, not the control ([ADR-0010](adr/0010-totp-second-factor.md)).
+
+**Single sign-on.** The user enters the organization and chooses "Use single sign-on". The browser goes to the
+organization's identity provider and comes back with the session, on the page that the user wanted to see. If
+the user still has to enter a code of their own, the sign-in page asks for it. If it did not work, the page
+says why, and what to do. The answers, the checks and the wording of the addresses are the API's
+([api.md](api.md#single-sign-on), [ADR-0023](adr/0023-people-sign-in-at-their-company.md)).
 
 ## Architecture
 
@@ -106,6 +112,7 @@ flowchart LR
 | Approver manipulation | The approval header shows the risk level and the number of manipulation signals the detectors found in the justification, so pressure ("CEO says skip review") is flagged next to the request |
 | Temporary passwords | A new user's password can be generated: 20 random characters (99 bits) from the browser's cryptographic generator, without look-alikes. It is readable while the administrator sets it and once afterwards, because they have to pass it on, and it is kept only in the page's memory. Fields for one's own password are masked and marked for password managers |
 | Second factor | The secret is shown once, as a QR code drawn on the server (an SVG data URI, allowed by `img-src data:`) and as a key, and kept only in the page's memory. The sign-in challenge is held in memory too, never stored. Codes are typed with `autocomplete="one-time-code"` |
+| Single sign-on | What belongs to a sign-in is in a sealed, HttpOnly cookie, which no script reads. If a code is still needed, its challenge comes after the `#` of the address, which browsers do not send to servers, and the page removes it from the address at once. What went wrong is one word in the address, shown only if it is one that the page knows |
 | CSRF | State-changing requests carry `X-CSRF-Token`. The token comes from `/v1/auth/me` and is held in memory only, never in storage or cookies. The cookie is `SameSite=Strict` |
 | Open redirect | The `next` parameter on the sign-in page accepts same-origin paths only. Absolute URLs, `//host`, backslashes, control characters, `/login` and `/v1/…` all fall back to `/` |
 | Clickjacking | `frame-ancestors 'none'` and `X-Frame-Options: DENY` |
@@ -211,6 +218,8 @@ It checks:
   listing) and reactivating it restores access;
 - audit chain verification, the kill switch banner, the sign-in page's headers and error
   wording, and the post-login redirect;
+- single sign-on, with a provider played by the test: what the sign-in page says to each outcome, a code that is
+  still needed, a set-up in the form with an answer that refuses it, connecting an account;
 - two-factor sign-in, end to end: a new user turns it on from the QR code's key, signs in with
   a code (a wrong code is refused), and an administrator's reset signs them out;
 - a first sign-in, end to end: an administrator creates a user with a generated password, the user
@@ -263,8 +272,8 @@ repository's own code, and is not part of the built server.
 
 ## Known limitations
 
-- No single sign-on, no WebAuthn and no recovery codes (RR-7). Sign-in is tenant slug, e-mail
-  and password, with lockout and throttling, then a TOTP code where the user has one.
+- No WebAuthn and no recovery codes (RR-7). Sign-in is through the organization's identity provider, or with
+  tenant slug, e-mail and password, with lockout and throttling, then a TOTP code where the user has one.
 - No reset link for a forgotten password: Honeybee sends no e-mail, so an administrator sets a
   temporary one.
 - English only. Times are shown in UTC only.

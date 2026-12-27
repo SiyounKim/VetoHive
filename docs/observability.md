@@ -78,7 +78,7 @@ reveals nothing about a single tenant.
 | `honeybee_detector_errors_total` | `detector` | Detector failures |
 | `honeybee_rate_limited_total` | `scope` | Requests refused by rate limits |
 | `honeybee_rate_limit_fallback_total` | | Checks answered per process because Valkey was unreachable |
-| `honeybee_auth_failures_total` | `kind` | Failed authentications. For agents: `agent_malformed`, `agent_unknown`, `agent_rejected`, and `agent_issuer_unavailable` for a token that nobody can check, because its issuer's keys cannot be read |
+| `honeybee_auth_failures_total` | `kind` | Failed authentications. For agents: `agent_malformed`, `agent_unknown`, `agent_rejected`, and `agent_issuer_unavailable` for a token that nobody can check, because its issuer's keys cannot be read. For people: `user_login` (a password or a code), `user_sso` (a sign-in through the identity provider that did not succeed), and `user_issuer_unavailable` while that provider does not answer |
 | `honeybee_approvals_total` | `event` | Approval lifecycle events: `requested`, `partly_approved` (more people have to), `approved`, `denied`, `cancelled`, `consumed`, `replaced` (the record or the number of approvers changed, so a new approval took its place) |
 | `honeybee_security_events_total` | `category`, `severity` | Committed security events |
 | `honeybee_event_consumer_failures_total` | `consumer` | Event batches a consumer failed to process; the outbox delivers them again |
@@ -132,7 +132,7 @@ they fail.
 
 ## Alerts
 
-`deploy/observability/prometheus/rules/honeybee.yml` holds 21 rules. Severity `critical`
+`deploy/observability/prometheus/rules/honeybee.yml` holds 22 rules. Severity `critical`
 means act now; `warning` means a control is degraded or a limit is close. The RR references
 point to the residual risks in the [threat model](threat-model.md) that an alert watches.
 
@@ -159,6 +159,7 @@ point to the residual risks in the [threat model](threat-model.md) that an alert
 | `HoneybeeResourceRefusedGateway` | warning | In the last 10 minutes, a protected resource refused the gateway's authorization (401 or 403): usually a signing key or credential out of step after a rotation, or a request altered on its way | RR-24, T70 |
 | `HoneybeeAuthenticationFailuresHigh` | warning | More than one failed authentication per second, for 10 minutes | Credential guessing |
 | `HoneybeeTokenIssuerUnavailable` | critical | In the last 5 minutes, an agent was turned away because the keys of its token's issuer could not be read, for an hour or since the process started | Availability (T121) |
+| `HoneybeeIdentityProviderUnavailable` | warning | In the last 15 minutes, at least two people could not sign in to the console, because the identity provider did not answer | Availability (T122) |
 
 Each alert's description says what the condition means for enforcement and what to do.
 
@@ -166,8 +167,8 @@ The Compose stack has no Alertmanager. Firing alerts show in Prometheus and in G
 "Firing alerts" tile, which counts the firing `Honeybee*` alerts. To send notifications, add Alertmanager and an `alerting` section to
 `prometheus.yml`.
 
-**Rule tests.** `deploy/observability/prometheus/tests/honeybee.test.yml` holds 25 `promtool`
-test groups that cover all 21 alerts. Each alert is tested both firing and staying silent.
+**Rule tests.** `deploy/observability/prometheus/tests/honeybee.test.yml` holds 26 `promtool`
+test groups that cover all 22 alerts. Each alert is tested both firing and staying silent.
 One group shows the zero-start problem: a counter first scraped at 1 raises no alert. Run the
 tests from `deploy/`, with the observability overlay in `COMPOSE_FILE`:
 

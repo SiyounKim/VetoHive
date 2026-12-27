@@ -43,7 +43,10 @@ async def test_an_agents_key_opens_nothing_but_the_agents_endpoints(
     await standard_setup(admin)
     agent = await create_agent(admin, ["support"])
     own = ("/v1/gateway/", "/v1/llm/", "/v1/mcp")
-    sign_in = ("/v1/auth/login", "/v1/auth/login/code")  # they take a password and a code, no key
+    # They take a password, a code, or what an identity provider has sent the browser back with. No key.
+    sign_in = (
+        "/v1/auth/login", "/v1/auth/login/code", "/v1/auth/sso/start", "/v1/auth/sso/{tenant}/callback"
+    )  # fmt: skip
     tried = 0
     for path, operations in create_app(services.settings, services).openapi()["paths"].items():
         if path.startswith(own) or path in sign_in:

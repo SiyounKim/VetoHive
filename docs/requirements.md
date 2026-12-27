@@ -21,7 +21,7 @@ and names how it is verified. Status values come from actual test runs recorded 
 | F10 | Provider-independent LLM proxy (OpenAI, Anthropic, Gemini, OpenAI-compatible local, mock) | Yes (live providers not exercised in CI) |
 | F11 | Incident response playbooks, webhooks | Yes |
 | F12 | Deception module (honeytokens, decoy tools) | Yes, optional |
-| — | Multi-agent orchestration security, large-scale deception, custom model training, SSO/SCIM, SIEM-specific connectors | Deferred ([roadmap.md](roadmap.md)) |
+| — | Multi-agent orchestration security, large-scale deception, custom model training, SCIM, SIEM-specific connectors | Deferred ([roadmap.md](roadmap.md)) |
 
 ## Security requirements
 
@@ -129,6 +129,7 @@ and names how it is verified. Status values come from actual test runs recorded 
 | SR-59 | In production, Honeybee uses a PostgreSQL or Valkey server only after that server has shown a valid certificate for its name from the CA that the operator names, whichever Honeybee process or command connects. Before that it sends no user name, password or query. No setting asks for encryption without verification, and contradictory settings stop the process at its start. In the reference deployment both servers refuse connections without TLS | T120, T81, RR-35 | `test_store_tls.py`, `test_tls.py`, `test_gen_secrets.py`; smoke test; `promtool` rule tests |
 | SR-60 | An agent can sign in with a short-lived token of the platform that it runs on, and stores no secret. The token counts only if an issuer that the tenant's administrator has named signed it with a public-key algorithm, if it was issued for this tenant, within its times and with a short life, and if its subject is registered for exactly one agent. While nobody can tell whether it is genuine, it is not accepted | T121, RR-30 | `test_issuers.py`, `test_agent_identity.py`; demo scenario |
 | SR-61 | An API key or workload can be bound to a client certificate. It is then refused on every connection whose client has not proven to hold the certificate's private key, and the attempt is a high event. A tenant can refuse keys that are bound to none, for one agent or for all | T01, T121, RR-30 | `test_client_certificates.py`, `test_agent_identity.py` (real connections to `honeybee serve`), `test_gen_secrets.py`; demo scenario; smoke test |
+| SR-62 | A tenant's people can sign in at the identity provider that its administrator has named. It counts only in the browser that began the sign-in, with a token that this provider has signed for Honeybee and for this very sign-in. An account belongs to the provider's lasting name for a person, not to an e-mail address. What somebody may do stays the decision of Honeybee's roles. A tenant can refuse passwords, and a session ends when the way it came in through is closed | T122, RR-7 | `tests/unit/test_sso.py`, `tests/integration/test_sso.py`, `dashboard/tests/unit/sso.test.ts`, `dashboard/tests/e2e/sso.spec.ts` |
 
 ### Evaluation
 

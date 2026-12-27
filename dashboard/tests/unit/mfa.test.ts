@@ -17,6 +17,9 @@ describe("sign-in responses", () => {
         permissions: [],
         password_change_required: false,
         mfa: { enabled: false, verified: false, required: false, setup_required: false },
+        signed_in_with: "password",
+        has_password: true,
+        sso: { available: false, connected: false },
       },
     } satisfies LoginResponse;
     expect(isCodeChallenge(challenge)).toBe(true);

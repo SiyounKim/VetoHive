@@ -108,6 +108,9 @@ class Settings(StoreSettings):
     receipt_signing_key: SecretStr | None = None
 
     # --- Dashboard sessions -----------------------------------------------------------
+    # Where people open the console, e.g. https://console.example.com. Identity providers send them back
+    # there, so single sign-on needs it (ADR-0023).
+    console_url: str | None = None
     cookie_secure: bool = False
     session_idle_minutes: int = 30
     session_absolute_hours: int = 12
@@ -218,6 +221,18 @@ class Settings(StoreSettings):
     def _upper_level(cls, v: object) -> object:
         return v.upper() if isinstance(v, str) else v
 
+    @field_validator("console_url")
+    @classmethod
+    def _origin(cls, v: str | None) -> str | None:
+        if not v:  # unset or empty (HONEYBEE_CONSOLE_URL= in a Compose file): no single sign-on
+            return None
+        parts = urlsplit(v)
+        if parts.scheme not in ("http", "https") or v.rstrip("/") != f"{parts.scheme}://{parts.netloc}":
+            raise ValueError("console_url is an address without a path, e.g. https://console.example.com")
+        if not parts.hostname or parts.username is not None:
+            raise ValueError("console_url needs a host name, and no user name")
+        return v.rstrip("/")
+
     @field_validator("otel_endpoint")
     @classmethod
     def _otel_url(cls, v: str | None) -> str | None:
@@ -277,6 +292,8 @@ class Settings(StoreSettings):
             problems.append("encryption_keys uses the development key")
         if not self.cookie_secure:
             problems.append("cookie_secure must be true in production")
+        if self.console_url is not None and not self.console_url.startswith("https://"):
+            problems.append("console_url must use https in production")
         if "honeybee_app:honeybee_app@" in self.database_url.get_secret_value():
             problems.append("database_url uses the development password")
         for name in ("openai_base_url", "anthropic_base_url", "gemini_base_url"):

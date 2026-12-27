@@ -210,6 +210,8 @@ services:
       <<: *honeybee-env
       # The same as the gateway's: an integration may name a private host only if the operator allows it.
       HONEYBEE_CONNECTOR_PRIVATE_HOSTS: ${HONEYBEE_CONNECTOR_PRIVATE_HOSTS:-}
+      # Where people open the console, e.g. https://console.example.com. Single sign-on needs it.
+      HONEYBEE_CONSOLE_URL: ${HONEYBEE_CONSOLE_URL:-}
     secrets:
       - database_url
       - redis_url

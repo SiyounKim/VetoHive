@@ -36,6 +36,7 @@ from honeybee.api import (
     mcp,
     ops,
     replay,
+    sso,
     webhooks,
 )
 from honeybee.api.errors import INTERNAL_ERROR_MESSAGE, error_body, install_error_handlers, log
@@ -256,8 +257,10 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
         app.include_router(mcp.router)
     if surface in ("all", "admin"):
         app.include_router(auth.router)
+        app.include_router(sso.auth_router)
         app.include_router(admin.router)
         app.include_router(identity.router)
+        app.include_router(sso.admin_router)
         app.include_router(ops.router)
         app.include_router(incidents.router)
         app.include_router(webhooks.router)

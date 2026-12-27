@@ -122,6 +122,8 @@ class User(Base):
     __tablename__ = "users"
     __table_args__ = (
         UniqueConstraint("tenant_id", "email", name="uq_users_tenant_email"),
+        UniqueConstraint("tenant_id", "sso_issuer", "sso_subject", name="uq_users_sso_identity"),
+        CheckConstraint("(sso_issuer IS NULL) = (sso_subject IS NULL)", name="sso_identity"),
         _check_in("status", ("active", "disabled"), "status"),
     )
 
@@ -129,7 +131,8 @@ class User(Base):
     tenant_id: Mapped[uuid.UUID] = _tenant_fk()
     email: Mapped[str] = mapped_column(String(320))
     display_name: Mapped[str] = mapped_column(String(200))
-    password_hash: Mapped[str] = mapped_column(Text)
+    # None: this person signs in at the identity provider and has no password here (ADR-0023).
+    password_hash: Mapped[str | None] = mapped_column(Text)
     # Someone else chose the password, whoever created the account or reset it, and so knows it. Its
     # owner has to choose another before the API lets them do anything else, and before it expires.
     password_change_required: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
@@ -146,15 +149,21 @@ class User(Base):
     totp_secret_enc: Mapped[str | None] = mapped_column(Text)
     totp_enabled_at: Mapped[datetime | None]
     totp_last_step: Mapped[int | None] = mapped_column(BigInteger)
-    # Between a correct password and the code: SHA-256 of the one-time challenge, and its expiry.
+    # Between the first step (a correct password, or the identity provider) and the code: SHA-256 of the
+    # one-time challenge, its expiry, and which first step it was.
     mfa_challenge_hash: Mapped[str | None] = mapped_column(String(64))
     mfa_challenge_expires_at: Mapped[datetime | None]
+    mfa_challenge_method: Mapped[str | None] = mapped_column(String(16))
+    # Who this is at the identity provider: the "iss" and "sub" of its ID tokens (ADR-0023).
+    sso_issuer: Mapped[str | None] = mapped_column(String(512))
+    sso_subject: Mapped[str | None] = mapped_column(String(512))
     created_at: Mapped[datetime] = _created()
     updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=_utcnow)
 
 
 class UserSession(Base):
     __tablename__ = "user_sessions"
+    __table_args__ = (_check_in("method", ("password", "sso"), "method"),)
 
     id: Mapped[uuid.UUID] = _uuid_pk()
     tenant_id: Mapped[uuid.UUID] = _tenant_fk()
@@ -165,9 +174,50 @@ class UserSession(Base):
     last_seen_at: Mapped[datetime] = mapped_column(server_default=func.now())
     expires_at: Mapped[datetime]
     revoked_at: Mapped[datetime | None]
+    method: Mapped[str] = mapped_column(String(16), default="password", server_default="password")
     mfa_verified: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    factor: Mapped[str | None] = mapped_column(String(16))  # which second factor: "totp" or "provider"
     ip: Mapped[str | None] = mapped_column(String(64))
     user_agent: Mapped[str | None] = mapped_column(String(256))
+
+
+class SsoProvider(Base):
+    """Who signs a tenant's people in (OpenID Connect, ADR-0023). Whoever controls it can be every user who is
+    connected with it."""
+
+    __tablename__ = "sso_providers"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", name="uq_sso_providers_tenant"),  # one address for its answers
+        _check_in(
+            "client_authentication", ("client_secret_basic", "client_secret_post"), "client_authentication"
+        ),
+        CheckConstraint("enabled OR passwords_allowed", name="a_way_in"),
+        CheckConstraint("role_claim IS NOT NULL OR NOT create_users", name="roles_of_new_users"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    tenant_id: Mapped[uuid.UUID] = _tenant_fk()
+    name: Mapped[str] = mapped_column(String(100))
+    issuer: Mapped[str] = mapped_column(String(512))  # exactly the "iss" of its ID tokens
+    client_id: Mapped[str] = mapped_column(String(512))
+    client_secret_enc: Mapped[str] = mapped_column(Text)  # AES-GCM, bound to the tenant
+    # What it said of itself when it was set up.
+    authorization_endpoint: Mapped[str] = mapped_column(String(2048))
+    token_endpoint: Mapped[str] = mapped_column(String(2048))
+    jwks_url: Mapped[str] = mapped_column(String(2048))
+    client_authentication: Mapped[str] = mapped_column(String(32))
+    scopes: Mapped[list[str]] = mapped_column(default=list)  # besides openid, email and profile
+    email_domains: Mapped[list[str]] = mapped_column(default=list)
+    required_claims: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    role_claim: Mapped[str | None] = mapped_column(String(200))
+    roles: Mapped[dict[str, Any]] = mapped_column(default=dict)  # value of the claim -> roles
+    create_users: Mapped[bool] = mapped_column(Boolean, default=False)
+    asks_second_factor: Mapped[bool] = mapped_column(Boolean, default=False)
+    passwords_allowed: Mapped[bool] = mapped_column(Boolean, default=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = _created()
+    updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=_utcnow)
+    updated_by: Mapped[str] = mapped_column(String(128))
 
 
 class Agent(Base):

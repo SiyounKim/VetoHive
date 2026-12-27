@@ -67,6 +67,7 @@ production secrets; `deploy/gen-secrets.sh` writes them as files for Compose.
 
 | Variable | Default | Meaning |
 |---|---|---|
+| `HONEYBEE_CONSOLE_URL` | none | Where people open the console, for example `https://console.example.com`. Single sign-on needs it, for the address that identity providers send people back to, and is not available without it. HTTPS in production |
 | `HONEYBEE_COOKIE_SECURE` | `false` | Send the session cookie over HTTPS only. Must be true in production |
 | `HONEYBEE_SESSION_IDLE_MINUTES` | `30` | Session ends after this much inactivity |
 | `HONEYBEE_SESSION_ABSOLUTE_HOURS` | `12` | Session ends this long after sign-in, whatever the activity |
@@ -91,7 +92,7 @@ production secrets; `deploy/gen-secrets.sh` writes them as files for Compose.
 | `HONEYBEE_MCP_ALLOWED_ORIGINS` | none | Browser origins allowed to call `/v1/mcp`. Requests with any other `Origin` are refused (T56) |
 | `HONEYBEE_OUTBOUND_CA_FILE` | none | PEM file of extra CA certificates trusted for the HTTPS of connectors, webhooks and token issuers, alongside the public roots. Verification cannot be turned off |
 | `HONEYBEE_AGENT_TOKEN_AUDIENCE` | `honeybee` | What the workload tokens of agents have to be issued for: `<this>/<tenant slug>` ([ADR-0022](adr/0022-agents-prove-who-they-are.md)). Give each installation a name of its own, so that a token for one is of no use at another |
-| `HONEYBEE_ISSUER_PRIVATE_HOSTS` | none | Host names on private networks where token issuers may publish their keys, such as your cluster's API server. Give both API surfaces the same list: the admin API reads the keys when an issuer is added, the gateway when an agent signs in |
+| `HONEYBEE_ISSUER_PRIVATE_HOSTS` | none | Host names on private networks where token issuers may publish their keys, such as your cluster's API server or an identity provider in your own network. Give both API surfaces the same list: the admin API asks when an issuer is added and when people sign in, the gateway when an agent does |
 
 ## Detection
 

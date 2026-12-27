@@ -1,12 +1,14 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useAuth } from "@/components/auth";
 import { StatusBadge } from "@/components/badges";
 import { Button, Card, ErrorBanner, Field, Input, KeyValues, Mono, Notice, PageHeader } from "@/components/ui";
-import { requiredStep } from "@/lib/account";
+import { ACCOUNT_PATH, requiredStep } from "@/lib/account";
 import { api } from "@/lib/api";
 import { formatSecret, isCompleteCode, normalizeCode } from "@/lib/mfa";
+import { goTo, ssoProblem } from "@/lib/sso";
 import type { MfaEnrolment } from "@/lib/types";
 
 function CodeField({ value, onChange }: { value: string; onChange: (v: string) => void }) {
@@ -223,9 +225,73 @@ function TurnOff({ onDone }: { onDone: (message: string) => void }) {
   );
 }
 
+/** The account here and the one at the organization's identity provider belong to the same person. */
+function SingleSignOn() {
+  const { user } = useAuth();
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+
+  async function connect(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      goTo((await api.post<{ url: string }>("/v1/auth/sso/connect", { password })).url);
+    } catch (err) {
+      setPassword("");
+      setBusy(false);
+      setError(err);
+    }
+  }
+
+  return (
+    <Card
+      title="Single sign-on"
+      actions={user.sso.connected ? <StatusBadge tone="good" label="Connected" /> : <StatusBadge tone="neutral" label="Not connected" />}
+    >
+      {user.sso.connected ? (
+        <p className="text-sm text-ink-2">
+          You can sign in at your organization&rsquo;s identity provider. If this account should belong to another identity, an
+          administrator can disconnect it from Users.
+        </p>
+      ) : (
+        <form onSubmit={connect} className="flex flex-col gap-4">
+          <p className="text-sm text-ink-2">
+            Sign in at your organization&rsquo;s identity provider once from here, and from then on it signs you in to this account.
+          </p>
+          <PasswordField value={password} onChange={setPassword} />
+          <ErrorBanner error={error} title="Not connected" />
+          <div>
+            <Button type="submit" variant="primary" disabled={busy || !password}>
+              {busy ? "Going there…" : "Connect my account"}
+            </Button>
+          </div>
+        </form>
+      )}
+    </Card>
+  );
+}
+
 function SecondFactor({ onDone }: { onDone: (message: string) => void }) {
   const { user } = useAuth();
-  const { enabled, required } = user.mfa;
+  const { enabled, required, verified } = user.mfa;
+  if (!user.has_password) {
+    return (
+      <Card
+        title="Two-factor authentication"
+        actions={<StatusBadge tone={verified ? "good" : required ? "warning" : "neutral"} label={verified ? "Asked for by the provider" : "Not seen"} />}
+      >
+        <p className="text-sm text-ink-2">
+          Your second factor is with your identity provider.
+          {!verified &&
+            (required
+              ? " Your organization requires one, and this sign-in came without. Sign out, and sign in again with it."
+              : " It did not say that it asked for one when you signed in.")}
+        </p>
+      </Card>
+    );
+  }
   return (
     <Card
       title="Two-factor authentication"
@@ -248,17 +314,35 @@ function SecondFactor({ onDone }: { onDone: (message: string) => void }) {
 
 export default function AccountPage() {
   const { user } = useAuth();
-  const [notice, setNotice] = useState<string | null>(null);
+  const router = useRouter();
+  const outcome = useSearchParams().get("sso"); // back from the identity provider
+  const [notice, setNotice] = useState<string | null>(outcome === "connected" ? "Your account is connected with your identity provider." : null);
+  const [problem] = useState<string | null>(() => ssoProblem(outcome, true));
+
+  useEffect(() => {
+    if (outcome !== null) router.replace(ACCOUNT_PATH); // said once, and not again when the page is reloaded
+  }, [outcome, router]);
 
   return (
     <>
       <PageHeader title="Account security" description="How you sign in to this console." />
       {notice && <Notice tone="success">{notice}</Notice>}
+      {problem && (
+        <div role="alert" className="mb-4 rounded-md border border-line bg-danger-wash px-3 py-2 text-sm text-ink">
+          <strong className="font-semibold text-danger">Not connected: </strong>
+          {problem}
+        </div>
+      )}
       <div className="grid items-start gap-4 xl:grid-cols-2">
         <Card title="Password">
-          <ChangePassword onDone={setNotice} />
+          {user.has_password ? (
+            <ChangePassword onDone={setNotice} />
+          ) : (
+            <p className="text-sm text-ink-2">You have none here: you sign in at your organization&rsquo;s identity provider.</p>
+          )}
         </Card>
         {requiredStep(user) !== "password" && <SecondFactor onDone={setNotice} />}
+        {requiredStep(user) === null && user.sso.available && user.has_password && <SingleSignOn />}
         <Card title="Signed in as">
           <KeyValues
             items={[

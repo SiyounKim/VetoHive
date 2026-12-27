@@ -14,6 +14,8 @@ import pytest
 from sqlalchemy import text
 
 from honeybee.db.session import Database
+from honeybee.security.passwords import verify_password
+from honeybee.services import Services
 from tests.conftest import BACKEND_DIR, TEST_DB_OWNER_URL
 from tests.integration.conftest import Session, TenantInfo, call, create_agent, publish_policy, tool_def
 
@@ -121,3 +123,47 @@ async def test_0012_failed_calls_that_may_have_run_become_unknown(
         expected = "failed" if case[3] == "unknown" else case[3]
         assert before[call_id].status == expected, case
     assert await forced()
+
+
+async def test_0017_sessions_say_how_they_began_and_nobody_gets_in_without_a_password(
+    services: Services, admin: Session, tenant: TenantInfo, owner_database: Database, back_to_head: None
+) -> None:
+    """The version before knows passwords only: there, somebody who has none must not get in with any."""
+
+    async def sql(statement: str, **params: Any) -> list[Any]:
+        await owner_database.dispose()  # its prepared statements know the tables as they were
+        async with owner_database.tenant_tx(tenant.id) as tx:
+            result = await tx.execute(text(statement), params)
+            return list(result.all()) if result.returns_rows else []
+
+    await sql("UPDATE user_sessions SET mfa_verified = true WHERE tenant_id = :tenant", tenant=tenant.id)
+    await sql(
+        "INSERT INTO users (id, tenant_id, email, display_name, password_hash, roles, status, "
+        "failed_login_count, sso_issuer, sso_subject) VALUES (:id, :tenant, 'r@a.example', 'R', NULL, "
+        "'{viewer}', 'active', 0, 'https://login.example', 'r-1')",
+        id=uuid.uuid4(), tenant=tenant.id,
+    )  # fmt: skip
+    await sql(
+        "INSERT INTO user_sessions (id, tenant_id, user_id, token_hash, csrf_token_hash, expires_at, method) "
+        "SELECT :id, tenant_id, id, :hash, :hash, now() + interval '1 hour', 'sso' FROM users "
+        "WHERE sso_subject = 'r-1'",
+        id=uuid.uuid4(), hash=uuid.uuid4().hex,
+    )  # fmt: skip
+
+    await alembic("downgrade", "0016")
+    [(kept,)] = await sql("SELECT password_hash FROM users WHERE email = 'r@a.example'")
+    assert not any(verify_password(kept, guess) for guess in ("", "!", kept))
+    ended = await sql("SELECT s.revoked_at IS NOT NULL, u.email FROM user_sessions s JOIN users u "
+                      "ON u.id = s.user_id ORDER BY 1")  # fmt: skip
+    assert [tuple(row) for row in ended] == [(False, tenant.admin_email), (True, "r@a.example")]
+
+    await alembic("upgrade", "0017")
+    # The owner of the tables sees the sessions of every tenant.
+    of_tenant = "SELECT method, factor FROM user_sessions WHERE revoked_at IS NULL AND tenant_id = :tenant"
+    rows = await sql(of_tenant, tenant=tenant.id)
+    assert [tuple(row) for row in rows] == [("password", "totp")]
+    forced = await sql(
+        "SELECT relname FROM pg_class WHERE relrowsecurity AND relforcerowsecurity "
+        "AND relname IN ('users', 'user_sessions', 'sso_providers')"
+    )
+    assert len(forced) == 3  # the updates lifted it, and it is back

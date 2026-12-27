@@ -332,6 +332,46 @@ def cmd_reset_mfa(args: argparse.Namespace) -> None:
     print(json.dumps(result, sort_keys=True))
 
 
+async def _allow_passwords(tenant_id: uuid.UUID) -> dict[str, object]:
+    from datetime import UTC, datetime
+
+    from honeybee.audit import AuditLogger
+    from honeybee.auth.sso import set_passwords_allowed
+    from honeybee.auth.users import current_provider
+
+    settings = get_settings()
+    # The application role is enough: row-level security confines the change to this tenant.
+    db = _database(settings.database_url.get_secret_value())
+    audit = AuditLogger({1: settings.audit_hmac_key.get_secret_value().encode()})
+    now = datetime.now(UTC)
+    try:
+        async with db.tenant_tx(tenant_id) as tx:
+            provider = await current_provider(tx)
+            if provider is None or provider.passwords_allowed:
+                return {"changed": False, "reason": "this tenant accepts passwords, or there is no such tenant"}
+            await set_passwords_allowed(tx, provider, True, by="system:cli", subject=None, now=now)
+            await audit.append(
+                tx,
+                tenant_id=tenant_id,
+                actor_type="system",
+                actor_id="system:cli",
+                action="sso.passwords.update",
+                target_type="tenant",
+                target_id=str(tenant_id),
+                occurred_at=now,
+                details={"allowed": True},
+            )
+            return {"changed": True}
+    finally:
+        await db.dispose()
+
+
+def cmd_allow_passwords(args: argparse.Namespace) -> None:
+    import json
+
+    print(json.dumps(asyncio.run(_allow_passwords(uuid.UUID(args.tenant_id))), sort_keys=True))
+
+
 def cmd_gen_secrets(_: argparse.Namespace) -> None:
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
@@ -392,6 +432,13 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--tenant-id", required=True)
     p.add_argument("--email", required=True)
     p.set_defaults(func=cmd_reset_mfa)
+
+    p = sub.add_parser(
+        "allow-passwords",
+        help="accept passwords again in a tenant that only lets its identity provider sign people in (break-glass)",
+    )
+    p.add_argument("--tenant-id", required=True)
+    p.set_defaults(func=cmd_allow_passwords)
 
     p = sub.add_parser("gen-secrets", help="print fresh production secrets")
     p.set_defaults(func=cmd_gen_secrets)

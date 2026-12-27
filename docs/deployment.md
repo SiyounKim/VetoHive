@@ -67,7 +67,7 @@ Variables override the defaults:
 - the two images built here: `HONEYBEE_API_IMAGE`, `HONEYBEE_DASHBOARD_IMAGE`. Third-party
   images are pinned by digest in the Compose files; to pull them from a mirror, set `image:`
   in a `compose.override.yaml`;
-- `HONEYBEE_LOG_LEVEL` and `HONEYBEE_CONNECTOR_PRIVATE_HOSTS` (below).
+- `HONEYBEE_LOG_LEVEL`, `HONEYBEE_CONNECTOR_PRIVATE_HOSTS` and `HONEYBEE_CONSOLE_URL` (below).
 
 ## Quick start
 
@@ -194,6 +194,59 @@ docker compose run --rm ops reset-mfa --tenant-id <tenant id> --email admin@acme
 - It connects as the application role, so row-level security confines it to that tenant.
 - The tenant's requirement stays on: the user is asked to set up a new factor at the next
   sign-in.
+
+### Single sign-on
+
+People can sign in to the console at your identity provider, instead of with a password of their own here
+([ADR-0023](adr/0023-people-sign-in-at-their-company.md), RR-7). What you need is OpenID Connect, an
+application with a client secret at the provider, and an address of the console that people's browsers reach
+over HTTPS.
+
+1. **Say where the console is**: `HONEYBEE_CONSOLE_URL=https://console.example.com`, and recreate `api-admin`.
+   Identity providers send people back to this address. The dashboard itself is published over plain HTTP on
+   127.0.0.1, so put your TLS proxy in front of it.
+2. **Register Honeybee at the provider** as a web application with a client secret, for the authorization code
+   flow. The redirect address is shown on the Tenant page, for example
+   `https://console.example.com/v1/auth/sso/acme/callback`. Every tenant has its own.
+3. **Enter it on the Tenant page**, as an administrator. Honeybee asks the provider before it saves anything
+   ([api.md](api.md#single-sign-on)).
+4. **Connect your own account** on the Account page, sign out, and come back through the provider.
+5. **Then refuse passwords**, if you want the provider to be the only way in. The button is there for
+   somebody who has come through the provider.
+
+| | Issuer | Roles | Accounts | Second factor |
+|---|---|---|---|---|
+| Microsoft Entra ID | `https://login.microsoftonline.com/<tenant id>/v2.0`, with your directory's id, not `common` | App roles, in the claim `roles`. The claim `groups` holds ids, and is missing for somebody in more than 200 groups | Its tokens do not say that an address is verified. Create accounts from app roles, or let users connect their own | `mfa` is in `amr` once you have added that optional claim to the application. Or tick that the provider asks everybody, if one of your access policies does |
+| Okta | `https://<your domain>`, the organization's authorization server | A groups claim for the application, with a filter, and the scope `groups` | Connected by verified address, created from groups, or by the users themselves | `mfa` is in `amr` |
+| Google Workspace | `https://accounts.google.com` | Google's tokens name no groups: give roles here | Connected by verified address | Nothing in the token says so. Tick it if your organization enforces two-step verification; otherwise users keep a code of Honeybee's |
+| Keycloak | `https://<host>/realms/<realm>` | The mapper "Group Membership" writes a claim. Switch off "Full group path", or map the whole path | Connected by verified address, or created from groups | The mapper "Authentication Method Reference (AMR)", or tick it |
+
+- **Google signs for everybody who has an account with it.** Honeybee therefore asks for the claim `hd` with your
+  organization's domain, and refuses to save the set-up without.
+- **An identity provider in your own network**: add its host name to `HONEYBEE_ISSUER_PRIVATE_HOSTS`, and its
+  CA to `HONEYBEE_OUTBOUND_CA_FILE`. `api-admin` is what asks it.
+- **Change the client secret** at the provider and here on the same day: until both agree, nobody signs in
+  through it. Honeybee tells you while you save if it is not accepted.
+- **Somebody leaves**: disable them at the provider, and they cannot sign in again. The session that they have
+  goes on for up to 12 hours, or half an hour without activity. Disable the user here as well to end it.
+- **The provider fails**, and passwords are refused: let them in again from the `ops` container, until it is
+  back.
+
+  ```bash
+  docker compose run --rm ops allow-passwords --tenant-id <tenant id>
+  ```
+
+  It prints `{"changed": true}`, raises an `authentication_weakened` event, and writes the audit entry
+  `sso.passwords.update` with the actor `system:cli`. Somebody who has no password needs one first
+  (`reset-password`, above).
+
+The table says what the providers' documents say, as of 2026-12-26: Microsoft's on
+[ID tokens](https://learn.microsoft.com/en-us/entra/identity-platform/id-token-claims-reference) and
+[optional claims](https://learn.microsoft.com/en-us/entra/identity-platform/optional-claims-reference), Okta's on
+[groups](https://developer.okta.com/docs/guides/customize-tokens-groups-claim/main/), Google's on
+[OpenID Connect](https://developers.google.com/identity/openid-connect/openid-connect), Keycloak's
+[Server Administration Guide](https://www.keycloak.org/docs/latest/server_admin/index.html). None of them has been
+tried with a real account.
 
 ### Registering agents and resources
 

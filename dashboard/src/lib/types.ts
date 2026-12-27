@@ -30,6 +30,11 @@ export interface Me {
   /** Someone else chose the password: the API answers 403 to all but the auth routes until it is changed. */
   password_change_required: boolean;
   mfa: MfaState;
+  signed_in_with: "password" | "sso";
+  /** Somebody who comes through the identity provider need not have one. */
+  has_password: boolean;
+  /** The tenant has an identity provider, and this user is known there. */
+  sso: { available: boolean; connected: boolean };
 }
 
 export interface Session {
@@ -518,8 +523,40 @@ export interface User {
   password_change_required: boolean;
   /** When a temporary password stops working; null for one that does not expire. */
   password_expires_at: string | null;
+  has_password: boolean;
+  /** Connected with an identity of the organization's identity provider. */
+  sso_connected: boolean;
   mfa_enabled: boolean;
   created_at: string;
 }
 
 export const ROLES = ["admin", "security_analyst", "approver", "policy_author", "agent_manager", "viewer"] as const;
+
+/** Who signs people in for the organization (ADR-0023). */
+export interface SsoProvider {
+  name: string;
+  issuer: string;
+  client_id: string;
+  enabled: boolean;
+  /** Asked for besides openid, email and profile. */
+  scopes: string[];
+  /** A verified address in one of these connects an account at the first sign-in. */
+  email_domains: string[];
+  required_claims: Record<string, string>;
+  /** The claim that brings the roles; null: roles are given here. */
+  role_claim: string | null;
+  roles: Record<string, string[]>;
+  create_users: boolean;
+  asks_second_factor: boolean;
+  passwords_allowed: boolean;
+  updated_at: string;
+  updated_by: string;
+}
+
+export interface SsoSettings {
+  /** To register at the provider; null: the operator has not said where the console is. */
+  redirect_uri: string | null;
+  provider: SsoProvider | null;
+  users_connected: number;
+  users_not_connected: number;
+}

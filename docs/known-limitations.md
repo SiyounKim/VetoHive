@@ -117,7 +117,10 @@ Honeybee bounds what an agent can do; it does not make a manipulated agent safe.
 
 ## Identity and access
 
-- **No single sign-on** for the dashboard. Sign-in is tenant, e-mail and password, with lockout and throttling, plus a TOTP second factor where the user has one or the tenant requires it (RR-7).
+- **Single sign-on does not end sessions at the provider's word** ([ADR-0023](adr/0023-people-sign-in-at-their-company.md), RR-7).
+  - Somebody who is disabled there cannot sign in again, but the session that they have goes on for up to 12 hours, or half an hour without activity. Disable them here as well.
+  - Accounts are created and get their roles at sign-in only: no SCIM. OpenID Connect only: no SAML. One provider per tenant, with a client secret.
+  - Tried with a stand-in for a provider only, not with a real one.
 - **The second factor has limits** ([ADR-0010](adr/0010-totp-second-factor.md), RR-7).
   - TOTP can be phished: a proxy that relays the password and the code in real time gets a session. WebAuthn, which would prevent this, is not supported.
   - Someone who knows the password can guess codes at about 480 a day, roughly a 0.14 % chance a day. Every five wrong codes lock the account and raise a high-severity event, but nothing caps consecutive failures.
