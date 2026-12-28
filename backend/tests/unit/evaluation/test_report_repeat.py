@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gzip
+import inspect
 import json
 from collections import Counter
 from pathlib import Path
@@ -11,11 +12,14 @@ from typing import Any
 import pytest
 
 from honeybee_eval import report
+from honeybee_eval.refund_cases import AT_ONCE, KINDS
 from honeybee_eval.report_repeat import (
     MOST,
     Compared,
+    hardened_section,
     one_by_one,
     policy_verdicts,
+    refunds_compared,
     repeat_section,
     task_verdicts,
     text_verdicts,
@@ -146,8 +150,8 @@ def _refunds_run(limit: int | None) -> dict[str, Any]:
     return {"kind": "refunds", "selection": {"limit": limit}}
 
 
-def _refund(number: int, *answers: str, outcome: str = "alone") -> dict[str, Any]:
-    return {"level": "complete", "kind": "in_order", "refund": f"test-{number}", "outcome": outcome,
+def _refund(number: int, *answers: str, outcome: str = "alone", kind: str = "in_order") -> dict[str, Any]:
+    return {"level": "complete", "kind": kind, "refund": f"test-{number}", "outcome": outcome,
             "answers": answers}  # fmt: skip
 
 
@@ -166,7 +170,7 @@ def test_later_code_is_held_against_the_benchmark_one_by_one(tmp_path: Path) -> 
         _write(tmp_path, report.FILES[key].removesuffix(".json"), run, commit, rows)
         results[key] = json.loads((tmp_path / report.FILES[key]).read_text())
     text = "\n".join(report._hardened(tmp_path, results))
-    title = "The refund study: its first 2 refunds in every case, at every level"
+    title = "The refund study: its first 2 refunds, in every case and at every level"
     assert f"| {title} | `bbbbbbb` | `ccccccc` | 2 | 1 | 0 | 0 |" in text
     assert (
         f"| {title} | complete / in_order / test-2 | alone, after: executed | after_approval, after: held | 1 |"
@@ -174,6 +178,41 @@ def test_later_code_is_held_against_the_benchmark_one_by_one(tmp_path: Path) -> 
     )
     assert "| Refunds that several calls made twice, under failures | 0 of 10 | 1 of 10 |" in text
     assert "**Speed.**" not in text  # that comparison did not run
+    assert "at the same moment" not in text  # nor any workflow of that kind
+
+
+def test_requests_at_the_same_moment_are_compared_by_the_refunds_they_make() -> None:
+    """Which of them comes first is a matter of timing. That it is one refund, and not two, is not."""
+    first, second = "all_at_once", "below_the_limit_at_once"
+    approved = ("| approved:", "executed", "executed")
+    was = [
+        _refund(1, "held [x]"),
+        _refund(1, "executed", "blocked [in_doubt]", kind=first),
+        _refund(2, "executed", "blocked [in_doubt]", kind=first),
+        _refund(3, "executed", "held [repeated]", *approved, kind=second),
+        _refund(4, "executed", kind=second),  # the later run did not play this one
+    ]
+    is_ = [
+        _refund(1, "held [x]"),
+        _refund(1, "blocked [in_doubt]", "executed", kind=first),
+        _refund(2, "executed", "executed", kind=first),
+        _refund(3, "executed", "blocked [in_doubt]", kind=second),
+    ]
+    in_turn, at_once = refunds_compared("The refunds", THEN, NOW, was, is_)
+    assert (in_turn.title, in_turn.number, in_turn.changes, in_turn.note) == ("The refunds", 1, Counter(), "")
+    assert at_once.number == 3
+    assert at_once.changes == {("complete / all_at_once / test-2", "1 made", "2 made"): 1}
+    assert at_once.note.endswith("The answers, or their order, differ in 3 of those 3 workflows.")
+
+
+def test_every_case_that_sends_requests_at_the_same_moment_is_known() -> None:
+    assert {k.key for k in KINDS if "gather(" in inspect.getsource(k.steps)} == AT_ONCE
+
+
+def test_a_vertical_bar_in_a_verdict_does_not_break_the_table() -> None:
+    was, is_ = [_refund(1, "held", "| approved:", "executed")], [_refund(1, "executed")]
+    text = "\n".join(hardened_section(refunds_compared("The refunds", THEN, NOW, was, is_), (), None))
+    assert r"| alone, after: held \| approved: executed | alone, after: executed | 1 |" in text
 
 
 def test_the_studies_on_later_code_are_compared_and_reported_nowhere_else() -> None:

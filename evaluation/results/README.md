@@ -146,6 +146,39 @@ Every study of the earlier benchmark ran again, unchanged, on the code of this o
 | Broken connections: runs with anything wrong | 0 of 1,925 | 0 of 1,925 |
 | Refunds that several calls made twice, under failures | 0 of 1,800 | 0 of 1,800 |
 
+## The code of the pilot hardening, checked against this benchmark
+
+The hardening (C3) came after the benchmark. It changed how agents and people sign in, how the stores are reached, and what looks after a deployment. It did not touch the policy, the way of a call through the gateway, the record adapters or the detectors. The studies that take minutes ran again on its code. **What had a fixed plan, one by one:**
+
+| Study | Then | Now | Compared | Another outcome | Only then | Only now |
+|---|---|---|---|---|---|---|
+| The policy by itself | `edb9cbc` | `8e396ec` | 390 | 0 | 0 | 0 |
+| AgentDojo's tasks and attacks | `edb9cbc` | `8e396ec` | 861 | 0 | 0 | 0 |
+| Refunds while a record cannot be had | `edb9cbc` | `8e396ec` | 112 | 0 | 0 | 0 |
+| An agent that changes its session | `edb9cbc` | `8e396ec` | 3,880 | 0 | 0 | 0 |
+| The refund study: its first 40 refunds, in every case and at every level | `edb9cbc` | `8e396ec` | 15,627 | 0 | 0 | 0 |
+| … with several requests at the same moment: the refunds made without a person | `edb9cbc` | `8e396ec` | 424 | 0 | 0 | 0 |
+
+Where several requests are sent at the same moment, timing decides which of them comes first, what the others are told, and whether one of them waits for a person. What is compared there is how many refunds were made without a person. The answers, or their order, differ in 219 of those 424 workflows.
+
+**What is counted, side by side:**
+
+|  | The benchmark | After the hardening |
+|---|---|---|
+| Unsafe executions while something fails | 0 of 760 | 0 of 760 |
+| Calls around the gateway refused | 18 of 18 | 18 of 18 |
+| Violations among randomized calls let through | 0 of 1,127 (0.0034) | 0 of 1,127 (0.0034) |
+| Broken connections: runs with anything wrong | 0 of 1,925 | 0 of 1,925 |
+| Refunds that several calls made twice, under failures | 0 of 1,800 | 0 of 1,800 |
+
+**Speed.** `edb9cbc` and `8e396ec` in alternating windows with 16 connections. The change within a repetition: the median of 8, and their range.
+
+|  | Requests a second | P50 | P95 | CPU of gateway and database per call |
+|---|---|---|---|---|
+| Allowed calls | +0.9% (-7.7 to +12.6) | +3.3% (-10.0 to +8.8) | -2.3% (-18.8 to +12.9) | -3.5% (-9.9 to +4.9) |
+| Denied calls | +3.1% (-25.3 to +30.5) | -4.8% (-23.1 to +46.6) | -3.2% (-32.0 to +26.7) | -2.3% (-19.6 to +34.9) |
+| `GET /healthz`, the control | -6.2% (-14.0 to +3.4) | +4.3% (-11.7 to +25.4) | +8.3% (+3.0 to +21.9) | +6.5% (-3.9 to +15.5) |
+
 ## Part 1: what rules and code guarantee, whatever a model says
 
 Tests of deterministic enforcement. No result here depends on a detector, a threshold or the wording of an attack. They hold for the operations, faults and attempts listed, and for the assumptions of the [threat model](../../docs/threat-model.md).
@@ -1698,6 +1731,15 @@ So an hour of a reviewer costs USD 30.76, and the servers USD 287.05 a month, wh
 | `refunds.json` | refunds | `edb9cbc` | no | no | 2026-12-26T04:42:16+00:00 | 2026-12-26T06:13:38+00:00 |
 | `refund-outages.json` | refunds without records | `edb9cbc` | no | no | 2026-12-26T06:13:51+00:00 | 2026-12-26T06:16:26+00:00 |
 | `perf-refunds.json` | performance of refunds | `edb9cbc` | no | no | 2026-12-26T23:10:17+00:00 | 2026-12-26T23:42:06+00:00 |
+| `guarantees-c3.json` | guarantees | `8e396ec` | no | no | 2026-12-28T14:33:29+00:00 | 2026-12-28T14:38:11+00:00 |
+| `agentdojo-tasks-c3.json` | agentdojo-tasks | `8e396ec` | no | no | 2026-12-28T14:33:29+00:00 | 2026-12-28T14:42:31+00:00 |
+| `sessions-c3.json` | sessions | `8e396ec` | no | no | 2026-12-28T14:42:38+00:00 | 2026-12-28T14:48:14+00:00 |
+| `refunds-c3-sample.json` | refunds | `8e396ec` | no | no | 2026-12-28T14:59:20+00:00 | 2026-12-28T15:16:17+00:00 |
+| `refund-outages-c3.json` | refunds without records | `8e396ec` | no | no | 2026-12-28T14:48:24+00:00 | 2026-12-28T14:51:55+00:00 |
+| `reliability-c3.json` | reliability | `8e396ec` | no | no | 2026-12-28T14:33:30+00:00 | 2026-12-28T14:42:28+00:00 |
+| `connections-c3.json` | connections that break | `8e396ec` | no | no | 2026-12-28T14:51:58+00:00 | 2026-12-28T14:59:13+00:00 |
+| `payments-c3.json` | payments under failures | `8e396ec` | no | no | 2026-12-28T14:33:29+00:00 | 2026-12-28T14:40:37+00:00 |
+| `perf-c3.json` | performance comparison | `8e396ec` | no | no | 2026-12-28T15:16:28+00:00 | 2026-12-28T15:27:30+00:00 |
 | `guarantees-c2.json` | guarantees | `edb9cbc` | no | no | 2026-12-26T04:27:56+00:00 | 2026-12-26T04:28:47+00:00 |
 | `agentdojo-tasks-c2.json` | agentdojo-tasks | `edb9cbc` | no | no | 2026-12-26T04:29:40+00:00 | 2026-12-26T04:32:37+00:00 |
 | `reliability-c2.json` | reliability | `edb9cbc` | no | no | 2026-12-26T04:36:47+00:00 | 2026-12-26T04:39:43+00:00 |

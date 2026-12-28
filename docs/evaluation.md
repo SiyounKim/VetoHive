@@ -15,7 +15,11 @@ company's own records, with customer refunds at every level from no integration 
 - **What was interrupted.** The machine restarted five times during the main study, each time before a result was
   written or read. After the third time the harness learned to keep what it has finished, and after the last two
   it went on from there.
-- **What came later.** The pilot hardening (C3) reached the branch after `edb9cbc` and is not in these numbers.
+- **What came later.** The pilot hardening (C3) reached the branch after `edb9cbc` and is not in these numbers. It
+  changed neither the policy nor the record adapters nor the detectors. To make sure, the studies that take minutes
+  ran again on its code (`8e396ec`), and so did the first 40 of the held-out refunds. None of 20,870 verdicts is
+  different, and the studies of failures have the same counts ([side by side](../evaluation/results/README.md#the-code-of-the-pilot-hardening-checked-against-this-benchmark)).
+  The main study (6.2) and the other refunds did not run again.
 - **Where the numbers are.** Every number here comes from a run.
   [evaluation/results/README.md](../evaluation/results/README.md) has the complete tables. `python -m
   honeybee_eval report` generates them from the result files beside them. Each file records its commit,
@@ -1617,6 +1621,10 @@ uv run python -m honeybee_eval report
 - **C2's run** wrote every study that had run before into a file of its own with `--output`, for example
   `content-c2` and `configurations-c2`; `perf-compare` had a checkout of `04efb80` beside it and wrote `perf-c2`.
   `actions` and `sessions` used `--workers 3`, `refunds` used `--workers 4`.
+- **On the hardened code** (`8e396ec`), `guarantees`, `agentdojo`, `sessions`, `reliability`, `connections`, `payments`
+  and `refund-outages` wrote files that end in `-c3`. `refunds --workers 4 --sample 40 --output refunds-c3` plays the
+  first 40 refunds and writes `refunds-c3-sample`. `perf-compare` had a checkout of `edb9cbc` beside it and wrote
+  `perf-c3`.
 - **After an interruption,** the same command goes on with `refunds` and, since `3007bbe`, with `actions`. What is
   finished lies in `evaluation/.cache`, and counts only for the same commit and the same options.
 - **P5's run** adds `--output` where a file of an earlier run exists: `content-p5`, `guarantees-p5`,

@@ -2,7 +2,7 @@
 
 Every number here comes from running the full backend suite (`uv run pytest -q`, unit tests
 plus integration tests against PostgreSQL 16 and Redis) at the named commit. Counts for M1–M3
-were re-run on 2026-12-15 in clean worktrees of those commits; M4 to M11, H1 to H3, P1 to P6 and C1 to C3 were
+were re-run on 2026-12-15 in clean worktrees of those commits; M4 to M11, H1 to H3, P1 to P6 and C1 to C4 were
 run when the milestone was completed. From M8 on, the dashboard's own checks are listed in each
 milestone's contents. Nothing here is a benchmark: latency and detection-quality numbers
 belong to the evaluation ([evaluation.md](evaluation.md)) and are reported only from real
@@ -34,6 +34,7 @@ runs.
 | C1 | `7d77396` | Commercial integration: refunds decided on payment, ticket and customer records of other companies' systems, a guided set-up, and a replay of past work | 2,342 passed |
 | C2 | `edb9cbc` | Evaluation: what each integration is worth on refunds that other people wrote, records that are missing or old, set-up, speed, and the full benchmark again | 2,448 passed |
 | C3 | `83a83df` | Hardening for a pilot: used receipts that all copies of a service share, verified connections to the database and Valkey, short-lived identities for agents, single sign-on, encrypted backups with a tested restore, updates that go back by themselves | 2,804 passed |
+| C4 | `8e396ec` | Dependencies and vulnerabilities: every accepted flaw, every severe finding and every open update judged, and the remedies tried on branches of their own | 2,810 passed |
 
 P1 to P6 are the priorities of the milestone "security hardening and benchmark improvement". The entries of
 P1 to P5 have eight parts each: changes, test results, measurements before and after, remaining risks,
@@ -42,6 +43,73 @@ trade-offs, threat model, evaluation report and what comes next.
 C1 to C5 are the phases of the milestone "commercial integration and pilot readiness", which starts from
 `04efb80`: integrations (C1), what they are worth (C2), hardening for a pilot (C3), dependencies and
 vulnerabilities (C4), and the product's identity (C5).
+
+## C4 contents
+
+**Every accepted flaw, every severe finding of the image scan and every open update has been read and judged. Where
+there is a remedy, it was tried on a branch of its own, with the whole CI.** What to do about them is the owner's
+decision, and [vulnerability-review.md](vulnerability-review.md) has a recommendation for each. **Nothing was merged, no
+exception was added, and no date was extended.** The review describes `83a83df`; what it added is in `8e396ec`.
+
+### What was found
+
+| Asked for | Result |
+|---|---|
+| The six exceptions | For each: what is affected, how far it is exposed, the remedy, what limits it meanwhile, and its date. One can go, if Grafana's image changes. Five can stay until the dates they have: a release that should fix them is planned before each |
+| The image scan's severe findings | 157 without a fix from their publisher, in seven images, many of them the same flaw in several. None is known to be exploited, and none can be reached the way the images run |
+| Updates [#3](https://github.com/SiyounKim/VetoHive/pull/3), [#6](https://github.com/SiyounKim/VetoHive/pull/6), [#7](https://github.com/SiyounKim/VetoHive/pull/7), [#8](https://github.com/SiyounKim/VetoHive/pull/8) | Dependabot has replaced #6 with [#9](https://github.com/SiyounKim/VetoHive/pull/9) and #7 with [#10](https://github.com/SiyounKim/VetoHive/pull/10). Merge #9 first, then #8, then #10 with a fix. Close #3: it could only be installed by force |
+| Found beside it | #9 contains eight security fixes of Next.js that no scan and no public database reported, 13 days after their release. None of the flaws can be reached in the console |
+
+### What changed
+
+- **What the judgement rests on is now tested.** A unit test fails if importing the product loads one of the parts of Python that
+  the review rules out, and the end-to-end test of the deployment fails if a running API has loaded a library that it rules out.
+- **Four branches** wait for a decision. All seven jobs of CI passed on each:
+
+| Branch | What it has |
+|---|---|
+| `claude/updates-together` (`d668bb2`) | Everything recommended, in one: #9, #8, #10 with its fix, and Grafana's image. Merging it does the same as the steps one by one |
+| `claude/pr-10-python-updates` (`9c5107a`) | #10 with the fix for the type checker |
+| `claude/grafana-distroless` (`9773474`) | Grafana 13.4.1 without Alpine: its severe findings go from 34 to 4, and one exception is gone |
+| `claude/python-upstream` (`eeff001`) | The prototype for [ADR-0025](adr/0025-the-python-in-the-api-image.md): the API image's severe findings go from 42 to 9 |
+
+- **The guides** say what a green scan does not prove, and what to read each week instead.
+- **PostgreSQL's pin** names the tag's current index again. The weekly check had failed for it. The images for amd64 and arm64 are
+  the ones that ran before; only the one for riscv64 is new.
+
+### Test results
+
+- **Backend:** 2,810 passed at `8e396ec` in CI, none skipped (C3: 2,804). `ruff`, `mypy --strict` and `bandit -ll` clean.
+- **Unchanged:** 68 safeguards removed one at a time and all of them noticed, 170 unit and 36 browser tests of the dashboard, and 45
+  of 45 steps of the demo.
+- **What the review rules out, in the running deployment:** after the demo and the browser tests, each of the two APIs had 56
+  libraries loaded, and none of those that the review calls unused.
+- **In CI** all seven jobs passed at `8e396ec`.
+
+### Defects found on the way
+
+Both are in the tests. The product's behaviour is not affected.
+
+| Defect | What it meant | Now |
+|---|---|---|
+| The tests of the evaluation harness never asked for the current database schema | They passed because another test had migrated the database before them. Alone, on a database of an older version, 13 of them failed | Every test of the database gets the current schema |
+| Twice, a sign-in in the tests that break connections answered 503 although nothing was broken there | A full garbage collection took 0.4 s and longer on a busy machine. Those tests let the database end a transaction that is idle for 0.6 s, the product does after 10 s | One collection before such a test begins, and later ones leave out what was alive by then |
+
+### Remaining risks
+
+- **The severe findings stay until their publishers fix them.** That none can be reached is a judgement, by reading, about this
+  deployment. Nobody has tried to attack it.
+- **Fixes that only a project itself announces go unnoticed** by CI. Somebody has to follow the few packages that face the network.
+- **Four exceptions end between 31 January and 28 February 2027.** If the releases that they wait for do not come, the weekly scan
+  fails. Then the services concerned should be left out, not the dates extended.
+
+### How to repeat it
+
+The scan as CI runs it is in [deployment.md](deployment.md#vulnerability-scans). From `backend/`:
+
+```bash
+uv run pytest -q tests/unit/test_module_isolation.py tests/unit/test_image_scan.py
+```
 
 ## C3 contents
 
@@ -84,6 +152,10 @@ outcome it does not know, and settles it from the provider's records or by a per
   to it 41 s, and the migration from C2's schema 2 s.
 - **An older version on the newer schema** (once): all 516 integration tests of C2's code (`edb9cbc`), except those of
   its own migrations, passed on the schema of `83a83df`.
+- **Against the benchmark of C2:** the studies that take minutes ran again on this code (at `8e396ec`), and so did the first 40 of
+  the held-out refunds. None of 20,870 verdicts is different. Under failures again nothing was done twice, and nothing without
+  permission. The speed did not change by an amount that shows: allowed calls a second +0.9% (-7.7 to +12.6)
+  ([side by side](../evaluation/results/README.md#the-code-of-the-pilot-hardening-checked-against-this-benchmark)).
 - **In CI** all seven jobs passed at `83a83df`. The recovery test is the seventh.
 
 ### Defects found on the way
