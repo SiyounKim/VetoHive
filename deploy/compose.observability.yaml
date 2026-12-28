@@ -57,9 +57,9 @@ services:
 
   grafana:
     <<: *hardened
-    # distroless: no shell, no package manager, no libraries besides the program itself. slim: without the
-    # bundled plugins, which are programs of their own and which nothing here uses.
-    image: grafana/grafana:13.4.1-distroless-slim@sha256:abde81c094a37378d47156f47adf24136474622a7797bf5a18bf4aaf9d1b40c2
+    # distroless: no shell, no package manager, no libraries besides the programs themselves. Not the slim
+    # one: it leaves out the bundled plugins, and the Prometheus data source is one of them.
+    image: grafana/grafana:13.4.1-distroless@sha256:f7c88e29d25c4fa73c4fdce494830fa7141a7ade75d1afcb03df277590eddf4c
     environment:
       GF_LOG_MODE: console  # the root filesystem is read-only: no log files
       GF_SECURITY_ADMIN_PASSWORD: $$__file{/run/secrets/grafana_admin_password}  # Grafana reads the file
