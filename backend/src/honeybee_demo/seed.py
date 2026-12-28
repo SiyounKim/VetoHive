@@ -77,7 +77,8 @@ class SeededTenant:
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> SeededTenant:
         agents = {name: AgentCredentials(**value) for name, value in data["agents"].items()}
-        return cls(**(data | {"agents": agents}))
+        fields: dict[str, Any] = {**data, "agents": agents}
+        return cls(**fields)
 
 
 # ---------------------------------------------------------------------------------- tools
