@@ -12,7 +12,7 @@
 # publishes the three UIs on 127.0.0.1. Spans carry identifiers, decisions and timings, never
 # prompts, arguments or outputs (docs/observability.md lists the attributes).
 #
-# Images are the releases current in December 2026 (Prometheus 3.17.0, Grafana 13.4.0, Jaeger
+# Images are the releases current in December 2026 (Prometheus 3.17.0, Grafana 13.4.1, Jaeger
 # 2.23.0), pinned by digest like every third-party image here: the tag says which release is
 # meant, the digest which image is pulled. .github/ci/image_pins.py checks the pins and
 # Dependabot proposes updates (docs/deployment.md, "Image updates"). CI pulls and runs them.
@@ -57,10 +57,12 @@ services:
 
   grafana:
     <<: *hardened
-    image: grafana/grafana:13.4.0@sha256:0dcf4655bb133fe9f477dadc16c89b28d3da234b4598221ea693c391ac0d68b2
+    # distroless: no shell, no package manager, no libraries besides the program itself. slim: without the
+    # bundled plugins, which are programs of their own and which nothing here uses.
+    image: grafana/grafana:13.4.1-distroless-slim@sha256:abde81c094a37378d47156f47adf24136474622a7797bf5a18bf4aaf9d1b40c2
     environment:
       GF_LOG_MODE: console  # the root filesystem is read-only: no log files
-      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana_admin_password
+      GF_SECURITY_ADMIN_PASSWORD: $$__file{/run/secrets/grafana_admin_password}  # Grafana reads the file
       GF_SECURITY_COOKIE_SAMESITE: strict
       GF_SECURITY_DISABLE_GRAVATAR: "true"
       GF_USERS_ALLOW_SIGN_UP: "false"
