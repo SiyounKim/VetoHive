@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import ipaddress
 import json
 import time
 import uuid
@@ -113,6 +114,28 @@ async def test_allowlisted_internal_host_is_permitted_but_metadata_never_is() ->
         await reg.execute(
             {"type": "http", "method": "GET", "url": "http://meta.internal/x"}, {}, CTX, _no_secrets
         )
+
+
+async def test_an_allowed_host_may_have_an_ipv6_loopback_address_too() -> None:
+    """Many machines answer ``localhost`` with both. The second one was refused whatever was allowed."""
+    seen: list[httpx.Request] = []
+    dns = {
+        "sidecar.internal": ["127.0.0.1", "::1"], "v6.internal": ["::1"], "mapped.internal": ["::ffff:127.0.0.1"],
+        "odd.internal": ["::1", "fe80::1"], "any.internal": ["::1", "::"], "nat64.internal": ["64:ff9b::a9fe:a9fe"],
+    }  # fmt: skip
+    reg = _registry(dns, seen, private_host_allowlist=frozenset(dns))
+
+    async def call(host: str) -> None:
+        await reg.execute({"type": "http", "method": "GET", "url": f"http://{host}/x"}, {}, CTX, _no_secrets)
+
+    for host in ("sidecar.internal", "v6.internal", "mapped.internal"):
+        await call(host)
+    reached = [ipaddress.ip_address(request.url.host) for request in seen]
+    assert reached == [ipaddress.ip_address(a) for a in ("127.0.0.1", "::1", "::ffff:127.0.0.1")]
+    for host in ("odd.internal", "any.internal", "nat64.internal"):  # allowed, and still not those
+        with pytest.raises(ConnectorError, match="non-public"):
+            await call(host)
+    assert len(seen) == 3
 
 
 ACCOUNT = "https://billing.internal/accounts/{account_id}/close"

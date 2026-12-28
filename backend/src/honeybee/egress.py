@@ -63,6 +63,8 @@ def is_blocked_ip(ip: IPAddress) -> tuple[bool, bool]:
     """Return (always_blocked, non_public). Link-local covers cloud metadata (169.254.169.254)."""
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
         return is_blocked_ip(ip.ipv4_mapped)
+    if ip.is_loopback:  # asked first: Python counts ::1 among the reserved addresses too
+        return False, True
     if ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified:
         return True, True
     return False, not ip.is_global
