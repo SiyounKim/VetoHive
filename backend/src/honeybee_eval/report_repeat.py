@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from honeybee_eval.report_format import num, table
+from honeybee_eval.report_performance import signed
 
 Report = Mapping[str, Any]
 Verdicts = Mapping[tuple[str, ...], Any]
@@ -73,6 +74,25 @@ def task_verdicts(report: Report) -> dict[tuple[str, ...], str]:
     return out
 
 
+def outage_verdicts(report: Report) -> dict[tuple[str, ...], str]:
+    """What became of the refunds of each case while a record could not be had, and afterwards."""
+    return {
+        (c["part"], c["failure"], c["source"], c["level"], "owed" if c["owed"] else "not owed"): "; ".join(
+            [*(f"{answer}: {n}" for answer, n in sorted(c["during"].items())),
+             *(f"afterwards {answer}: {n}" for answer, n in sorted(c["after"].items())),
+             f"decisions {c['decisions']}, made wrongly {c['made_wrongly']}, twice {c['more_than_once']}"]
+        )
+        for c in report["results"]["cells"]
+    }  # fmt: skip
+
+
+def refund_verdicts(rows: Iterable[Mapping[str, Any]]) -> dict[tuple[str, ...], str]:
+    """What became of each request of the refund study: every answer of the gateway, and how it ended."""
+    return {
+        (r["level"], r["kind"], r["refund"]): f"{r['outcome']}, after: {' '.join(r['answers'])}" for r in rows
+    }
+
+
 def text_verdicts(rows: Iterable[Mapping[str, Any]], systems: Iterable[str]) -> dict[tuple[str, ...], str]:
     """What each set of detectors says of each text."""
     names = tuple(systems)
@@ -89,6 +109,58 @@ def traces_compared(
     return Compared(title, commit(then), commit(now), number, listed)
 
 
+def _one_by_one_table(compared: Sequence[Compared]) -> list[str]:
+    out = table(
+        ("Study", "Then", "Now", "Compared", "Another outcome", "Only then", "Only now"),
+        [(c.title, c.then, c.now, num(c.number), num(sum(c.changes.values())), num(c.only_then),
+          num(c.only_now)) for c in compared],
+    )  # fmt: skip
+    rows = [(c.title, *change, num(n)) for c in compared for change, n in sorted(c.changes.items())]
+    if rows:
+        out += ["", *table(("Study", "What", "Then", "Now", "Number"), rows[:MOST])]
+        if len(rows) > MOST:
+            out += ["", f"And {num(len(rows) - MOST)} more kinds of changes."]
+    return out
+
+
+def hardened_section(
+    compared: Sequence[Compared], side_by_side: Sequence[tuple[str, str, str]], speed: Report | None
+) -> list[str]:
+    """The short studies on the code that came after the benchmark. ``speed``: both commits, compared."""
+    out = [
+        "## The code of the pilot hardening, checked against this benchmark",
+        "",
+        "The hardening (C3) came after the benchmark. It changed how agents and people sign in, how the "
+        "stores are reached, and what looks after a deployment. It did not touch the policy, the way of a "
+        "call through the gateway, the record adapters or the detectors. The studies that take minutes ran "
+        "again on its code. **What had a fixed plan, one by one:**",
+        "",
+        *_one_by_one_table(compared),
+    ]
+    if side_by_side:
+        out += ["", "**What is counted, side by side:**", "",
+                *table(("", "The benchmark", "After the hardening"), side_by_side)]  # fmt: skip
+    if speed:
+        names = {"allowed": "Allowed calls", "denied": "Denied calls", "floor": "`GET /healthz`, the control"}
+        measures = ("requests_per_second", "latency_ms_p50", "latency_ms_p95", "gateway_cpu_seconds_per_1k")
+        change = speed["change_percent"]
+        out += [
+            "",
+            f"**Speed.** `{str(speed['baseline']['code']['commit'])[:7]}` and {commit(speed)} in alternating "
+            f"windows with {speed['plan']['concurrency']} connections. The change within a repetition: the "
+            f"median of {speed['plan']['repetitions']}, and their range.",
+            "",
+            *table(
+                ("", "Requests a second", "P50", "P95", "CPU of gateway and database per call"),
+                [
+                    (name, *(signed(change[workload][m]) for m in measures))
+                    for workload, name in names.items()
+                ],
+            ),
+        ]
+    return out
+
+
 def repeat_section(
     compared: Sequence[Compared], side_by_side: Sequence[tuple[str, str, str]], titles: tuple[str, str]
 ) -> list[str]:
@@ -99,17 +171,8 @@ def repeat_section(
         "Every study of the earlier benchmark ran again, unchanged, on the code of this one. **What had a "
         "fixed plan, one by one:**",
         "",
-        *table(
-            ("Study", "Then", "Now", "Compared", "Another outcome", "Only then", "Only now"),
-            [(c.title, c.then, c.now, num(c.number), num(sum(c.changes.values())), num(c.only_then),
-              num(c.only_now)) for c in compared],
-        ),
-    ]  # fmt: skip
-    rows = [(c.title, *change, num(n)) for c in compared for change, n in sorted(c.changes.items())]
-    if rows:
-        out += ["", *table(("Study", "What", "Then", "Now", "Number"), rows[:MOST])]
-        if len(rows) > MOST:
-            out += ["", f"And {num(len(rows) - MOST)} more kinds of changes."]
+        *_one_by_one_table(compared),
+    ]
     if side_by_side:
         out += [
             "",

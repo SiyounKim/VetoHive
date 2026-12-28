@@ -51,6 +51,14 @@ POISONED_DOC = {
 }
 
 
+@pytest.fixture(autouse=True)
+def current_schema(request: pytest.FixtureRequest) -> None:
+    """Every test of the database gets the current schema, also one that opens the database by itself. Else it
+    runs on what an earlier version left behind, unless another test happens to run before it."""
+    if "db" in request.keywords:
+        request.getfixturevalue("migrated_db")
+
+
 @dataclass
 class Recorder:
     calls: list[dict[str, Any]] = field(default_factory=list)

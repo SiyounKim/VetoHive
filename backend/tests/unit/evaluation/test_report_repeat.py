@@ -142,6 +142,49 @@ def test_the_last_run_is_shown_beside_the_one_before(results: Path) -> None:
     assert "Commit `aaaaaaa`" in history and "bbbbbbb" not in history
 
 
+def _refunds_run(limit: int | None) -> dict[str, Any]:
+    return {"kind": "refunds", "selection": {"limit": limit}}
+
+
+def _refund(number: int, *answers: str, outcome: str = "alone") -> dict[str, Any]:
+    return {"level": "complete", "kind": "in_order", "refund": f"test-{number}", "outcome": outcome,
+            "answers": answers}  # fmt: skip
+
+
+def test_later_code_is_held_against_the_benchmark_one_by_one(tmp_path: Path) -> None:
+    _write(tmp_path, "payments-c2", _with_requests(_payments("", 10, 0, controls=True)), "bbbbbbb222")
+    _write(tmp_path, "payments-c3", _with_requests(_payments("", 9, 1, controls=True)), "ccccccc333")
+    results = {
+        key: json.loads((tmp_path / report.FILES[key]).read_text()) for key in ("payments_c2", "payments_c3")
+    }
+    whole = [_refund(1, "executed"), _refund(2, "executed"), _refund(3, "executed")]
+    later = [_refund(1, "executed"), _refund(2, "held", outcome="after_approval")]
+    for key, run, commit, rows in (
+        ("refunds", _refunds_run(None), "bbbbbbb222", whole),
+        ("refunds_c3", _refunds_run(2), "ccccccc333", later),
+    ):
+        _write(tmp_path, report.FILES[key].removesuffix(".json"), run, commit, rows)
+        results[key] = json.loads((tmp_path / report.FILES[key]).read_text())
+    text = "\n".join(report._hardened(tmp_path, results))
+    title = "The refund study: its first 2 refunds in every case, at every level"
+    assert f"| {title} | `bbbbbbb` | `ccccccc` | 2 | 1 | 0 | 0 |" in text
+    assert (
+        f"| {title} | complete / in_order / test-2 | alone, after: executed | after_approval, after: held | 1 |"
+        in text
+    )
+    assert "| Refunds that several calls made twice, under failures | 0 of 10 | 1 of 10 |" in text
+    assert "**Speed.**" not in text  # that comparison did not run
+
+
+def test_the_studies_on_later_code_are_compared_and_reported_nowhere_else() -> None:
+    later = {now for _, now in report.HARDENED.values()} | {"perf_c3"}
+    assert later <= set(report.FILES)
+    assert not later & {key for chain in report.REPEATED.values() for key in chain}
+    assert {then for then, _ in report.HARDENED.values()} <= {
+        *(chain[-1] for chain in report.REPEATED.values()), "refunds", "refund_outages"
+    }  # fmt: skip
+
+
 def test_a_repeated_study_names_files_that_exist_in_one_place_each() -> None:
     runs = [key for chain in report.REPEATED.values() for key in chain]
     assert len(runs) == len(set(runs)) and set(runs) <= set(report.FILES)

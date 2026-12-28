@@ -7,6 +7,7 @@ single request of nine operations; the cases here are those that once went wrong
 
 from __future__ import annotations
 
+import gc
 import time
 import uuid
 from collections.abc import AsyncIterator
@@ -198,6 +199,14 @@ async def test_callers_are_told_that_it_is_temporary(
 
 
 # ------------------------------------------------------------------ through the whole gateway
+
+
+async def test_no_garbage_collection_stops_a_world_with_quick_limits() -> None:
+    """A full one takes 0.4 s in a process with many apps, and longer on a busy machine: the database then ends
+    an idle transaction, and a sign-in or a call that nothing has cut off answers 503."""
+    async with open_networked_world(for_traces(FULL), db_url=TEST_DB_URL, owner_url=TEST_DB_OWNER_URL):
+        assert gc.get_freeze_count() > 100_000
+    assert gc.get_freeze_count() == 0
 
 
 async def probe(operation: str, *breaks: str, every: int = 1) -> dict[str, Any]:

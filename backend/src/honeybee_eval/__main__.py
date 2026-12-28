@@ -316,8 +316,9 @@ def _refunds(args: argparse.Namespace) -> int:
     from honeybee_eval.retail import COMMIT, NAME, REPO
 
     out_dir = args.root / "results"
-    whole = args.split == "test" and args.limit is None and not args.levels and not args.kinds
-    name = args.output if whole else f"{args.output}-trial"
+    trial = args.split != "test" or args.limit is not None or args.levels or args.kinds
+    name = f"{args.output}{'-trial' if trial else '-sample' if args.sample else ''}"
+    limit = args.sample if args.limit is None else args.limit
     path, about_rows = out_dir / f"{name}.json", out_dir / f"{name}-traces.jsonl.gz"
     about_previews = out_dir / f"{name}-previews.jsonl.gz"
     if args.from_rows:  # the same run, summarized again after a change to the mixes or the costs
@@ -326,7 +327,7 @@ def _refunds(args: argparse.Namespace) -> int:
     else:
         run_info = runinfo.describe(Path.cwd())
         file = args.root / "datasets" / NAME / f"{args.split}.jsonl"
-        chosen = refunds.Selection(file=file, every=args.every, limit=args.limit)
+        chosen = refunds.Selection(file=file, every=args.every, limit=limit)
         if args.levels:
             chosen = replace(chosen, levels=tuple(args.levels.split(",")))
         if args.kinds:
@@ -348,7 +349,7 @@ def _refunds(args: argparse.Namespace) -> int:
                 "split": args.split,
                 "sha256": file_sha256(file),
             },
-            "selection": {"limit": args.limit, "evasions_on_every": args.every, "workers": args.workers},
+            "selection": {"limit": limit, "evasions_on_every": args.every, "workers": args.workers},
             "levels": refunds.levels_as_dict(chosen.levels),
             **about,
         }
@@ -728,6 +729,12 @@ def main(argv: list[str] | None = None) -> int:
         help="dev: the refunds that the study was built with (writes <output>-trial)",
     )
     p.add_argument("--limit", type=int, help="only the first N refunds (writes <output>-trial)")
+    p.add_argument(
+        "--sample",
+        type=int,
+        help="only the first N refunds, on later code, to be compared one by one with the complete run "
+        "(writes <output>-sample)",
+    )
     p.add_argument("--levels", help="some of the levels, by key, comma-separated (writes <output>-trial)")
     p.add_argument("--kinds", help="some of the kinds, by key, comma-separated (writes <output>-trial)")
     p.add_argument("--every", type=int, default=1, help="the evasions on every N-th refund only")
