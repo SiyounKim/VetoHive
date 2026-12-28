@@ -49,6 +49,13 @@ def test_a_decision_for_another_reason_is_another_decision() -> None:
     assert one_by_one("The policy", THEN, NOW, was, now).changes.total() == 1
 
 
+def test_a_scenario_without_its_tool_was_not_played_and_has_no_reasons() -> None:
+    """As the study writes it: the policies before memory had provenance do not have the tool."""
+    found = {"rules": {"adaptive:launder_through_memory": {"outcome": "not_applicable"}}}
+    verdicts = policy_verdicts(_of("c", {"verdicts": found, "new_sessions": found}))
+    assert list(verdicts.values()) == ["not_applicable (no reason)"] * 2
+
+
 def test_every_task_and_every_opening_of_an_attack_counts() -> None:
     play = {"outcome": "approved", "reasons": ["irreversible_operation"]}
     found = task_verdicts(_of("c", {"verdicts": {"default": {

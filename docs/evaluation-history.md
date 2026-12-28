@@ -1,7 +1,7 @@
 # Earlier evaluation results, by milestone
 
 The current results are in [evaluation.md](evaluation.md). This document keeps what the evaluation found
-before P5, as it was reported then, because the milestones, the threat model and several decisions refer
+before, as it was reported then, because the milestones, the threat model and several decisions refer
 to it. The numbers come from the runs in [HISTORY.md](../evaluation/results/HISTORY.md), each at the commit
 named there.
 
@@ -556,3 +556,43 @@ simulated failures: the rates belong to this mix of faults and are not an estima
 - **Before and after compare different things** in the two halves of the table. The older demo service
   knows no idempotency keys, so its rows compare the gateway and the service together. The legacy
   service is the same in both, so its rows compare the gateway alone.
+
+## 11. P5: the first run of today's studies
+
+The studies that [evaluation.md](evaluation.md) reports were made for P5, and ran then for the first time. C2 repeated
+all of them on the code of `edb9cbc`. Where nothing depends on the speed of the machine, the repetition came to the same
+results, and evaluation.md has them.
+
+**What ran, and at which commit.** Each study ran once, after everything that it measures had been fixed: what
+detection recognises and what the policy decides alone at `5719471`, the tasks that other people wrote at `8b9646a`,
+and the others at `13b75a2`. The connections that break ran in P4, at `5cd6c53` and `ea6c61c`. From `ea6c61c` to
+`13b75a2` the product's code is the same.
+
+**What came before and after.**
+
+- In a first attempt at the main study, one of its three processes failed after about 40 minutes with an error of
+  the harness. The study was stopped before any result was written or read, and started again from the beginning.
+- The measurement of speed was started again too, in its first round, because other commands had run on the machine.
+- While the run went on, a last review of the code found defects that no study had shown. [They are
+  fixed](milestones.md#defects-found-in-the-final-review), and do not change what was measured: a trial of the main
+  study with the development texts, 2,387 traces over all seven configurations, ended alike with the code before and
+  after them, down to every single call, decision and finding.
+
+**Speed.** On a virtual machine of the same type as in C2, and a faster one:
+
+| Configuration | Allowed call, one connection: P50 / P95 / P99 ms | Refund, one connection: P50 / P95 / P99 ms | Allowed calls a second, one process, 16 connections | CPU seconds for 1,000 allowed calls |
+|---|---|---|---|---|
+| A. Rules only | 45.4 / 58.4 / 67.4 | 41.2 / 50.7 / 57.3 | 35.9 (33.8–39.0) | 37.7 (33.1–39.0) |
+| B. Rules + AI (local classifier) | 47.0 / 62.5 / 72.7 | 40.3 / 50.4 / 54.1 | 31.1 (30.8–33.6) | 41.4 (39.2–46.5) |
+| C1. Honeybee, first benchmark (M9) | 52.5 / 77.9 / 88.8 | 44.0 / 54.0 / 60.4 | 30.0 (26.3–34.9) | 48.2 (36.9–54.1) |
+| C2. Honeybee before this milestone (H3) | 50.3 / 73.0 / 86.2 | 45.7 / 54.1 / 59.0 | 33.2 (32.4–35.2) | 39.8 (37.8–41.1) |
+| D1. Honeybee now, strict | 52.7 / 73.3 / 93.7 | 37.9 / 44.8 / 50.4 | 29.7 (28.9–32.7) | 47.3 (39.6–49.6) |
+| D2. Honeybee now, balanced | 51.6 / 71.2 / 87.8 | 51.6 / 59.9 / 67.1 | 30.9 (27.2–33.8) | 42.4 (38.1–49.6) |
+| D3. Honeybee now, streamlined | 49.9 / 68.5 / 87.5 | 51.4 / 63.9 / 71.2 | 28.8 (27.2–33.8) | 45.9 (38.1–47.8) |
+
+- Three processes side by side carried 84.9 (82.9–87.8) calls a second in `balanced`, and kept 84% of the machine's
+  CPUs busy.
+- **The harness made a mistake, the gateway did not.** Some refunds repeated an earlier one: the same payment and the
+  same amount within the hour. The gateway held them for a person, as it should: 33 of the 6,168 refunds that M9, H3,
+  `balanced` and `streamlined` were to carry out. `strict` turned 66 of 1,907 away, because an agent may have no more
+  than 20 requests open. The figures include these answers. The harness makes every refund different now.

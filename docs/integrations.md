@@ -132,6 +132,13 @@ exporting them is up to you.
 | Making refunds at Stripe | *Charges and Refunds*: Write (it includes Read) | Anything else |
 | Reading tickets at Intercom | *Read tickets* | *Write tickets*, or anything else |
 
+**Let Stripe confirm the names before you create the keys.** Stripe's command line tool lists the permissions
+that a request needs. It asks Stripe with a secret key of yours, so take one of a test environment:
+
+```bash
+stripe keys permissions "GET /v1/charges/:id" "GET /v1/payment_intents/:id" "POST /v1/refunds"
+```
+
 **No agent may hold a credential that can write what the evidence rests on.** With Intercom, a program that
 may write tickets can name one of your teammates as the author of a change. Whoever has such a token can
 approve refunds up to your limit. The preview warns when another tool of the gateway writes to one of the
@@ -232,7 +239,7 @@ it and against local stand-ins (`honeybee_demo.providers`).
 
 | | Read directly | Known only from search results |
 |---|---|---|
-| Stripe | The OpenAPI description, [`stripe/openapi`](https://github.com/stripe/openapi) at `2b75040` (2026-12-24), API version `2026-09-30.endive`: the requests, the objects, the error types, and that a refund of more than is left is refused | The names of the permissions of restricted keys ([docs](https://docs.stripe.com/keys/restricted-api-keys)), that a missing one is answered with 403, and how idempotency keys behave ([docs](https://docs.stripe.com/api/idempotent_requests)) |
+| Stripe | The OpenAPI description, [`stripe/openapi`](https://github.com/stripe/openapi) at `2b75040` (2026-12-24), API version `2026-09-30.endive`: the requests, the objects, the error types, and that a refund of more than is left is refused. The permissions that an app can ask for, [`stripe/stripe-apps`](https://github.com/stripe/stripe-apps/blob/32405661ab087ccf268bfbf47e0f73f534edf641/schema/stripe-app.schema.yaml) at `3240566`: `charge_read`, `charge_write` and `payment_intent_read`, and none for refunds. The command above, [`stripe/stripe-cli`](https://github.com/stripe/stripe-cli/blob/9d968107d5076530d2c7d50587b96f657323e29a/pkg/cmd/resource/keys_permissions.go) at `9d96810` (its code was read, it was not run) | That restricted keys have the same permissions, with refunds under *Charges and Refunds* ([docs](https://docs.stripe.com/keys/restricted-api-keys)), that a missing one is answered with 403, and how idempotency keys behave ([docs](https://docs.stripe.com/api/idempotent_requests)) |
 | Intercom | The OpenAPI description, [`intercom/intercom-openapi`](https://github.com/intercom/intercom-openapi) at `5b91090` (2026-12-23), version 2.19: the request, the ticket, its history, and that `PUT /tickets/{id}` accepts an `admin_id` | That reading takes the scope *Read tickets* ([docs](https://developers.intercom.com/docs/build-an-integration/learn-more/authentication/oauth-scopes)) |
 
 The providers' documentation sites could not be opened from the environment this was built in.

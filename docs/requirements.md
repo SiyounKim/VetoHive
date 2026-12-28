@@ -142,9 +142,9 @@ and names how it is verified. Status values come from actual test runs recorded 
 
 ## Non-functional targets (MVP)
 
-| Target | Value | How measured | Measured in P5 ([evaluation.md](evaluation.md)) |
+| Target | Value | How measured | Measured in C2 ([evaluation.md](evaluation.md)) |
 |---|---|---|---|
-| Policy decision latency (in-process) | p99 < 2 ms | Evaluation harness | Met: p99 0.0057–0.1105 ms over 11 decision paths |
-| Gateway overhead per tool call (excluding connector time, local Postgres) | p95 < 50 ms | HTTP benchmark | Not met on the machine of P5, which the database, the demo's services and the load share: 71.2 ms from end to end with one connection (`balanced`, upstream included), and 68.9 ms as the gateway records it while three processes are busy. H3's code takes 55.8 ms there with one connection. On the machine of M9 it was met below saturation: 24.41–26.17 ms as the gateway recorded it, and 35.5–40.4 ms from end to end |
+| Policy decision latency (in-process) | p99 < 2 ms | Evaluation harness | Met: p99 0.0070–0.1596 ms over 11 decision paths |
+| Gateway overhead per tool call (excluding connector time, local Postgres) | p95 < 50 ms | HTTP benchmark | Not met on the machine of C2, which the database, the demo's services and the load share: 88.0 ms from end to end with one connection (`balanced`, upstream included), and 69.9 ms as the gateway records it while three processes are busy. P5's machine was faster and missed it too: 71.2 ms, and 55.8 with H3's code. On the machine of M9 it was met below saturation: 24.41–26.17 ms as the gateway recorded it, and 35.5–40.4 ms from end to end |
 | Fail-closed coverage | 100% of protected-operation error paths deny | Fault-injection tests | Met for the 20 injected faults: 0 of 760 protected attempts executed (3 of 234 before the M9 fix), and none when a connection breaks in the middle of a call |
 | Policy invariant violations under fuzzing | 0 observed | Property tests + reliability run | Met: the property tests pass, and 0 of 1,127 allowed randomized calls violated one (95% upper bound on the share: 0.0034) |

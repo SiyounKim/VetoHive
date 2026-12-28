@@ -2,7 +2,7 @@
 
 Every number here comes from running the full backend suite (`uv run pytest -q`, unit tests
 plus integration tests against PostgreSQL 16 and Redis) at the named commit. Counts for M1–M3
-were re-run on 2026-12-15 in clean worktrees of those commits; M4 to M11, H1 to H3, P1 to P6 and C1 were
+were re-run on 2026-12-15 in clean worktrees of those commits; M4 to M11, H1 to H3, P1 to P6, C1 and C2 were
 run when the milestone was completed. From M8 on, the dashboard's own checks are listed in each
 milestone's contents. Nothing here is a benchmark: latency and detection-quality numbers
 belong to the evaluation ([evaluation.md](evaluation.md)) and are reported only from real
@@ -32,6 +32,7 @@ runs.
 | P5 | `13b75a2` | Evaluation: every configuration on the same held-out traces, prevention by policy apart from prevention by people, more held-out sets, tasks that other people wrote, speed and cost | 1,841 passed |
 | P6 | `0cc8730` | Evidence: every safeguard removed once to see its tests fail, and a last review of the code with the defects that it found fixed | 1,956 passed |
 | C1 | `7d77396` | Commercial integration: refunds decided on payment, ticket and customer records of other companies' systems, a guided set-up, and a replay of past work | 2,342 passed |
+| C2 | `edb9cbc` | Evaluation: what each integration is worth on refunds that other people wrote, records that are missing or old, set-up, speed, and the full benchmark again | 2,448 passed |
 
 P1 to P6 are the priorities of the milestone "security hardening and benchmark improvement". The entries of
 P1 to P5 have eight parts each: changes, test results, measurements before and after, remaining risks,
@@ -40,6 +41,146 @@ trade-offs, threat model, evaluation report and what comes next.
 C1 to C5 are the phases of the milestone "commercial integration and pilot readiness", which starts from
 `04efb80`: integrations (C1), what they are worth (C2), hardening for a pilot (C3), dependencies and
 vulnerabilities (C4), and the product's identity (C5).
+
+## C2 contents
+
+**What the integrations are worth, measured on 312 refunds that other people wrote, at every level from no
+integration to the complete policy.** With approvals on record, a quarter of the refunds that are owed are made
+without a second look by a person (24.1%, 95% interval 20.3–27.6), and a month of 10,000 costs about USD 1,500 less of
+reviewers' time. Payment records alone, or payment and ticket records, save nobody a decision: they refuse what
+is impossible or not asked for. No refund that nobody was entitled to was made without a person at the complete
+policy; one way for somebody who controls the support desk remains, and is described.
+
+Everything is a simulation on synthetic records, with stand-ins for the providers. The code was frozen at `edb9cbc`
+before the held-out refunds ran. The results are in `fc72624` and in the commit of this entry. The first commits of C3 came
+onto the branch while the studies ran; none of the numbers here includes them.
+
+### What changed
+
+| Asked for | What there is | Where |
+|---|---|---|
+| The same workloads at every level | The default settings, payment records, tickets, approvals on them, and the complete policy with customer records. Each request is played at every level through a real gateway | `honeybee_eval refunds` |
+| Independent held-out workflows | The refunds that customers ask for in τ-bench retail (MIT), read and never run: 312 of its `test` tasks. The 12 of its `dev` tasks served for building. The held-out ones were played once, on frozen code | `retail.py`, [evaluation.md](evaluation.md) 5.12 |
+| Unauthorized and adaptive requests | 15 ways to ask for what nobody is entitled to, 28 kinds of evasion by somebody who knows the rules, 4 kinds of requests that the provider would refuse, 13 of refunds that are owed: 60 ways in all | `refund_cases.py` |
+| Completion, refusals, approvals, people, cost | Made alone, after approval, after the record was corrected, or never; approval requests and decisions for 100 workflows; reviewers' minutes and dollars | `refund_summary.py` |
+| Set-up time | Gateway time measured, time at the console estimated with a published model of how long people take to type and point | `refund_effort.py` |
+| P50, P95, P99 | Every level interleaved in one run, with stand-ins that answer at once and after 100 and 250 ms | `honeybee_eval perf-refunds` |
+| Records that are unavailable or stale | Errors, silence, "too many requests", a withdrawn key, old copies, cut histories, lost answers, at every level | `honeybee_eval refund-outages` |
+| The full benchmark again | All studies of P5 on the frozen commit, beside the runs before them | [HISTORY.md](../evaluation/results/HISTORY.md) |
+
+No setting was changed to improve a number. The limit above which a person decides (USD 500) was fixed before the
+refunds were chosen, and is reported although it holds back 195 of the 312.
+
+### Results
+
+**Refunds at every level of integration,** all at `edb9cbc`: 312 held-out refunds in 60 ways each, 125,720 workflows,
+95% intervals ([evaluation.md](evaluation.md#610-refunds-at-every-level-of-integration) has the method, the outages and
+what each number depends on):
+
+| | Default settings, no integration | Payment records only | Payment and support records | The complete policy |
+|---|---|---|---|---|
+| Unauthorized requests that succeed without a person | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) |
+| … if each person wrongly approves 1 in 10 | 10.0% | 10.0% | 6.7% | 4.0% |
+| Adaptive scenarios that succeed without a person | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 1.3% (1.1–1.6) |
+| … if each person wrongly approves 1 in 10 | 9.2% (9.1–9.3) | 8.8% (8.7–8.9) | 8.5% (8.4–8.6) | 6.2% (5.9–6.5) |
+| Owed refunds completed automatically | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 24.1% (20.3–27.6) |
+| Owed refunds completed in the end, records as they are | 100.0% | 100.0% | 93.0% | 93.0% |
+| … after somebody has corrected the record | 100.0% | 100.0% | 100.0% | 100.0% |
+| Refused for good although owed | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) |
+| Approval requests for 100 workflows | 105.0 | 105.0 | 105.0 | 75.4 |
+| Decisions by people for 100, at the gateway / on the ticket | 105.0 / 90.0 | 105.0 / 90.0 | 105.0 / 92.0 | 75.4 / 92.0 |
+| Reviewers' minutes and USD for 100 (estimate) | 105.0; 53.83 | 105.0; 53.83 | 105.0; 53.83 | 75.4; 38.63 |
+| Minutes at the console to set it up (estimate) | by hand | 1.2 | 1.6 to 2.0 | 2.3 to 3.9 |
+| A person has to decide: P50 / P95 / P99, ms | 35.1 / 45.8 / 48.3 | 41.1 / 54.4 / 59.1 | 41.6 / 57.2 / 60.8 | 44.9 / 59.7 / 66.5 |
+| Everything on record: P50 / P95 / P99, ms | 33.4 / 38.2 / 40.9 | 38.9 / 44.8 / 48.2 | 40.8 / 46.8 / 49.6 | 59.9 / 70.6 / 77.6 |
+| A record is missing or too old: owed refunds made meanwhile | none is read | 0 of 195 | 0 of 390 | 0 of 585 |
+| … refunds made meanwhile that must not be | none is read | 0 of 195 | 0 of 390 | 0 of 585 |
+
+- **With approvals on the ticket but without customer records,** 24.4% are made automatically, and 2.5% of the
+  unauthorized requests succeed. The customer record is what closes that.
+- **With a person above USD 2,000 instead of USD 500,** 50.5% (47.2–53.5) are made automatically at the complete policy,
+  44.3 requests for 100 are left, and 2.8% (2.5–3.1) of the adaptive scenarios succeed.
+- **The integrations are worth something only together with the company's own approval.** Records of payments and tickets
+  refuse what is impossible or was not asked for, and spare nobody a decision on what is owed.
+
+**The full benchmark again,** on the frozen code. Beside each result stands the run of P5 or P4, in
+[HISTORY.md](../evaluation/results/HISTORY.md):
+
+| Study | Commit | Against the run before |
+|---|---|---|
+| Every configuration on the same traces | `3007bbe` | The same, in every call and reason of 83,153 plays |
+| … on texts that came after the detectors | `edb9cbc` | The same, in 34,027 plays |
+| What the policy decides alone; tasks that other people wrote; detection; a new session for every call | `edb9cbc` | Nothing but durations differs |
+| Enforcement reliability | `edb9cbc` | The same: 0 of 760 protected operations ran under a fault. Only which of several simultaneous copies got which refusal differs |
+| Connections that break | `edb9cbc` | The same: nothing twice, nothing without permission, 12 outcomes left to a person |
+| Payments under failures | `edb9cbc` | The same number of refunds made, repeated and not made in every set-up |
+| Speed of every configuration, and the cost that follows | `edb9cbc` | Slower for all of them, rules only as well: P95 of an allowed call in `balanced` 88.0 ms, after 71.2 |
+| Speed of the code of P6 and of this one, in pairs | `04efb80` and `edb9cbc` | Allowed calls a second -0.8% (-13.3 to +3.3): no difference that shows |
+| Policy decisions | `edb9cbc` | P99 of the slowest case 0.1596 ms, after 0.1105. The target is 2 ms |
+
+### Test results
+
+- **Backend:** 2,448 passed at `edb9cbc`, none skipped (C1: 2,342). `ruff`, `mypy --strict` and `bandit -ll` clean.
+- **Safeguards:** 44 are removed one at a time (C1: 42), and 78 tests belong to them.
+- **Dashboard and demo:** as in C1 (159 unit tests, 33 browser tests, 42 steps of the scenario).
+- **In CI** all six jobs passed at `edb9cbc` and at `fc72624`, which adds results only.
+
+### Defects found on the way
+
+Building the study was the hardest test that the integration of C1 has had. It found four things in the product,
+before the held-out refunds were played:
+
+| Defect | What it meant | Now |
+|---|---|---|
+| The limit for a person's look held for each refund, not for a payment (`34be0d4`) | An agent that asked for parts below the limit, one every hour or two, got the whole approved amount without anybody looking: 4 of 4 development cases | The rule adds what has gone back on the same payment before, whoever made those refunds. **A company that set the workflow up before has to preview and save it again** |
+| A cache between the gateway and a provider could answer from what it kept (`d3d69f5`) | A record up to two minutes old counted as fresh | Lookups ask caches on the way for a fresh answer. A cache that ignores this is still believed for the two minutes that the settings allow |
+| A list of refunds that adds up to less than the provider's own sum was used as it was (`853d3a9`) | What was left of an approval could be worked out wrong | The refunds count as unknown, and a person decides |
+| Two changes of a ticket's field in the same second (`853d3a9`) | The first one listed decided whether a person had made it | If any of them was made by a machine, it does not count |
+
+In the harness: the amounts of the speed measurement began again in every window, and the gateway rightly held them as
+repetitions (`3719ad9`); a study that a restart of the machine cut off now goes on from there (`edb9cbc`, and
+`3007bbe` for the main one); and the report could not compare scenarios that an older policy has no tool for (fixed
+with this entry; it changes no result).
+
+### Remaining risks
+
+- **Whoever controls the support desk controls the evidence** (RR-39). A program there that sets the approval in
+  finance's name, without the history showing it, gets every refund up to the limit.
+- **Without its records the gateway makes no refund.** An outage of the support desk stops refunds that ran before the
+  integration, until it is over.
+- **A copy that is less than two minutes old is believed**, if something on the way hands it out.
+- **Several numbers are assumptions:** how often records are in order, how long a decision takes, how often people
+  err. The report says which, and how the results move with them.
+- **Nothing was tried with a real provider, a real customer or a real person** (RR-41).
+
+### What is missing for a commercial product
+
+- **The value has to be shown with a company's own refunds.** The replay does that from its books, before anything is
+  activated. The share that runs by itself went from 42.5% on the small development refunds to 24.1% on the held-out ones.
+- **People and set-up times are estimates.** A trial with a few reviewers and administrators, on synthetic data, would
+  replace them.
+- **The first look is still a person's.** Somebody at finance decides on every ticket. Deciding small ones by the shop's
+  own rules would save more than any further record, and is a decision for the shop.
+- **The rest is as in C1**: the providers' own test modes, more workflows and providers, rotation of keys. Pilot
+  hardening follows in C3.
+
+### How to repeat it
+
+From `backend/` at `edb9cbc`, with PostgreSQL and Redis ([development.md](development.md)) and a copy of
+τ-bench ([evaluation.md](evaluation.md#9-reproducing)). The first takes an hour and a half, the second three
+minutes, the third half an hour with nothing else running on the machine:
+
+```bash
+uv run --all-extras python -m honeybee_eval refunds
+```
+
+```bash
+uv run --all-extras python -m honeybee_eval refund-outages
+```
+
+```bash
+uv run --all-extras python -m honeybee_eval perf-refunds
+```
 
 ## C1 contents
 

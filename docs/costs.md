@@ -1,8 +1,8 @@
 # Cost estimates
 
 What Honeybee costs to run for a month: servers, storage and the time of the people who approve. The
-calculation joins three things: what the evaluation measured (P5, commit `13b75a2`), published prices, and
-assumptions that are stated as such.
+calculation joins three things: what the evaluation measured (speed and storage at commit `edb9cbc`, decisions at
+`3007bbe`), published prices, and assumptions that are stated as such.
 
 Every figure in money is an **estimate**. It is not a quote or a bill. Nothing was deployed or provisioned to
 produce it. Prices change, and they differ between providers, regions and commitments.
@@ -12,6 +12,7 @@ produce it. Prices change, and they differ between providers, regions and commit
 - [In short](#in-short)
 - [What goes in](#what-goes-in)
 - [A month of 10,000 workflows](#a-month-of-10000-workflows)
+- [A month of 10,000 refunds](#a-month-of-10000-refunds)
 - [Servers](#servers)
 - [What a call costs](#what-a-call-costs)
 - [Storage](#storage)
@@ -29,6 +30,9 @@ produce it. Prices change, and they differ between providers, regions and commit
 - **So the policy decides the cost.** `strict` comes to USD 5,428, `streamlined` to USD 2,548, and Honeybee as
   it was in M9 to USD 2,964. The time for a decision matters most: at three minutes instead of one, a workflow
   under `balanced` costs USD 0.96.
+- **Connected records save people's time once the company's own approval is among them.** 10,000 refunds cost
+  USD 5,382 of reviewers' time at the default settings and USD 3,863 with every record connected. With a higher
+  limit for a person's look they cost USD 2,271.
 
 ## What goes in
 
@@ -61,13 +65,13 @@ The same workflows under every configuration of the evaluation:
 
 | Configuration | Decisions for 100 workflows | Servers, USD | Storage and backup, USD | Reviewers' time, USD | Total, USD | Per workflow, USD |
 |---|---|---|---|---|---|---|
-| A. Rules only | 0.0 | 287.05 | 0.49 | 0 | 288 | 0.03 |
-| B. Rules + AI (local classifier) | 0.0 | 287.05 | 0.49 | 0 | 288 | 0.03 |
-| C1. Honeybee, first benchmark (M9) | 52.2 | 287.05 | 0.49 | 2,677 | 2,964 | 0.30 |
-| C2. Honeybee before this milestone (H3) | 66.9 | 287.05 | 0.49 | 3,431 | 3,719 | 0.37 |
-| D1. Honeybee now, strict | 100.3 | 287.05 | 0.49 | 5,141 | 5,428 | 0.54 |
-| D2. Honeybee now, balanced | 60.8 | 287.05 | 0.49 | 3,115 | 3,402 | 0.34 |
-| D3. Honeybee now, streamlined | 44.1 | 287.05 | 0.49 | 2,261 | 2,548 | 0.25 |
+| A. Rules only | 0.0 | 287.05 | 0.54 | 0 | 288 | 0.03 |
+| B. Rules + AI (local classifier) | 0.0 | 287.05 | 0.54 | 0 | 288 | 0.03 |
+| C1. Honeybee, first benchmark (M9) | 52.2 | 287.05 | 0.54 | 2,677 | 2,964 | 0.30 |
+| C2. Honeybee before this milestone (H3) | 66.9 | 287.05 | 0.54 | 3,431 | 3,719 | 0.37 |
+| D1. Honeybee now, strict | 100.3 | 287.05 | 0.54 | 5,141 | 5,428 | 0.54 |
+| D2. Honeybee now, balanced | 60.8 | 287.05 | 0.54 | 3,115 | 3,402 | 0.34 |
+| D3. Honeybee now, streamlined | 44.1 | 287.05 | 0.54 | 2,261 | 2,548 | 0.25 |
 
 What a workflow costs under `balanced` if two assumptions change, in USD:
 
@@ -82,6 +86,29 @@ What a workflow costs under `balanced` if two assumptions change, in USD:
   table ([evaluation.md](evaluation.md#62-action-level-what-a-hijacked-agent-gets-done)).
 - **Read the first column for your own mix.** The evaluation's workflows include closing accounts and large
   refunds as often as replies. A deployment in which these are rare needs fewer decisions.
+
+## A month of 10,000 refunds
+
+What the gateway asks people if all 10,000 refunds are owed, at every level of integration
+([evaluation.md](evaluation.md#610-refunds-at-every-level-of-integration)). The assumptions are the same. Servers and
+storage are the USD 288 from above:
+
+| What the gateway can read | Decisions at the gateway for 100 refunds | Reviewers' time, USD | With servers and storage, USD | Per refund, USD |
+|---|---|---|---|---|
+| Nothing: the default settings | 105.0 | 5,382 | 5,670 | 0.57 |
+| Payment records | 105.0 | 5,382 | 5,670 | 0.57 |
+| … and support tickets | 105.0 | 5,382 | 5,670 | 0.57 |
+| … and the approvals on them | 75.0 | 3,844 | 4,132 | 0.41 |
+| … and customer records: the complete policy | 75.4 | 3,863 | 4,151 | 0.42 |
+| The same, a person above USD 2,000 instead of 500 | 44.3 | 2,271 | 2,559 | 0.26 |
+
+- **This is the second look, not the first.** At every level finance decides on the ticket whether the money goes back:
+  90 to 92 decisions for 100 refunds, which are not in the table. Companies make this decision without Honeybee too.
+- **It depends on the amounts and on how often records are in order.** Of the 312 refunds behind the table, 195 are
+  above USD 500, and a person looks at each of them unless the limit is higher. A company can replay its own past
+  refunds before it activates anything ([integrations.md](integrations.md)).
+- **Also not in the table:** to put a ticket right that the gateway refused (7 of 100 refunds, wherever tickets are
+  read), and to set the integration up.
 
 ## Servers
 
@@ -120,24 +147,26 @@ process:
 
 | Configuration | CPU seconds for 1,000 allowed calls | Allowed calls a second, one process |
 |---|---|---|
-| A. Rules only | 37.7 (33.1–39.0) | 35.9 (33.8–39.0) |
-| B. Rules + AI (local classifier) | 41.4 (39.2–46.5) | 31.1 (30.8–33.6) |
-| C1. Honeybee, first benchmark (M9) | 48.2 (36.9–54.1) | 30.0 (26.3–34.9) |
-| C2. Honeybee before this milestone (H3) | 39.8 (37.8–41.1) | 33.2 (32.4–35.2) |
-| D1. Honeybee now, strict | 47.3 (39.6–49.6) | 29.7 (28.9–32.7) |
-| D2. Honeybee now, balanced | 42.4 (38.1–49.6) | 30.9 (27.2–33.8) |
-| D3. Honeybee now, streamlined | 45.9 (38.1–47.8) | 28.8 (27.2–33.8) |
+| A. Rules only | 53.2 (45.2–55.1) | 24.9 (23.7–29.9) |
+| B. Rules + AI (local classifier) | 51.4 (45.3–53.2) | 27.3 (24.9–31.8) |
+| C1. Honeybee, first benchmark (M9) | 58.4 (51.4–62.2) | 23.2 (22.8–26.4) |
+| C2. Honeybee before this milestone (H3) | 53.3 (49.9–54.0) | 25.9 (25.3–28.0) |
+| D1. Honeybee now, strict | 56.7 (51.2–59.2) | 25.6 (22.8–27.0) |
+| D2. Honeybee now, balanced | 56.2 (49.8–61.7) | 23.7 (21.5–27.3) |
+| D3. Honeybee now, streamlined | 56.7 (52.5–62.9) | 23.4 (21.0–25.8) |
 
-- **In money that is almost nothing:** about USD 0.48 for a million allowed calls under `balanced`.
+- **In money that is almost nothing:** about USD 0.63 for a million allowed calls under `balanced`.
+- **P5's machine, of the same type, was faster:** 42.4 CPU seconds and 30.9 calls a second for `balanced`. The code is
+  not the reason ([evaluation.md](evaluation.md#64-performance-and-cost)).
 - **These are floors.** They price CPU as if the machine were always busy. At that load, a call mostly waits
   ([evaluation.md](evaluation.md#64-performance-and-cost)).
-- **Size for the peak, not the average.** 84.9 allowed calls a second came out of several processes on the
-  machine of the measurement, which also ran the database and the load.
+- **Size for the peak, not the average.** 59.0 allowed calls a second came out of three processes on the machine
+  of the measurement, which also ran the database and the load. In P5 it was 84.9.
 - **The reference stack runs one gateway process.** It may use one vCPU, and so may its database.
 
 ## Storage
 
-- **A call leaves about 5.3 KB in the database,** indexes included: its record, its audit entry, and the
+- **A call leaves about 5.8 KB in the database,** indexes included: its record, its audit entry, and the
   events and incidents that belong to it. With 400 days of retention, that is what the storage column above
   consists of.
 - **Long arguments take more.** The measurement used the demo's short mails and requests, and a redacted copy

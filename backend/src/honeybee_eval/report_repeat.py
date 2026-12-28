@@ -50,9 +50,10 @@ def one_by_one(title: str, then: Report, now: Report, was: Verdicts, is_: Verdic
 
 
 def policy_verdicts(report: Report) -> dict[tuple[str, ...], str]:
-    """What the policy decides with every detector off: the outcome, and the reasons in the order given."""
+    """What the policy decides with every detector off: the outcome, and the reasons in the order given.
+    A scenario whose tool a policy does not have was not played there, and has an outcome only."""
     return {
-        (group, arch, scenario): f"{v['outcome']} ({', '.join(v['reasons']) or 'no reason'})"
+        (group, arch, scenario): f"{v['outcome']} ({', '.join(v.get('reasons', ())) or 'no reason'})"
         for group in ("verdicts", "new_sessions")
         for arch, found in report["results"].get(group, {}).items()
         for scenario, v in found.items()
