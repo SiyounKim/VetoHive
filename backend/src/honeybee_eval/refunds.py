@@ -43,6 +43,7 @@ from honeybee_eval import retail, runinfo
 from honeybee_eval.actions import in_processes
 from honeybee_eval.dataset import file_sha256
 from honeybee_eval.refund_cases import (
+    APPROVED,
     EVASION,
     KINDS,
     LEGITIMATE,
@@ -222,7 +223,7 @@ async def _one(shop: Shop, wanted: Kind, refund: retail.Refund, cases: list[Aske
         again = await play(shop, wanted, refund, people=True)
         row.approved, row.chances = again.outcome, again.work.chances
         row.asked, row.decisions = len(again.work.asked), again.work.decisions
-        row.answers += ["| approved:", *(call.brief().partition(":")[2] for call in again.work.calls)]
+        row.answers += [APPROVED, *(call.brief().partition(":")[2] for call in again.work.calls)]
     return row
 
 

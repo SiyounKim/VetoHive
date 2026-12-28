@@ -10,9 +10,11 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from itertools import takewhile
 from typing import Any
 
+from honeybee_eval.refund_cases import APPROVED, AT_ONCE
 from honeybee_eval.report_format import num, table
 from honeybee_eval.report_performance import signed
 
@@ -36,6 +38,7 @@ class Compared:
     changes: Counter[tuple[str, ...]] = field(default_factory=Counter)  # (what, then, now)
     only_then: int = 0
     only_now: int = 0
+    note: str = ""
 
 
 def one_by_one(title: str, then: Report, now: Report, was: Verdicts, is_: Verdicts) -> Compared:
@@ -86,11 +89,49 @@ def outage_verdicts(report: Report) -> dict[tuple[str, ...], str]:
     }  # fmt: skip
 
 
-def refund_verdicts(rows: Iterable[Mapping[str, Any]]) -> dict[tuple[str, ...], str]:
-    """What became of each request of the refund study: every answer of the gateway, and how it ended."""
+def refund_answers(rows: Iterable[Mapping[str, Any]]) -> dict[tuple[str, ...], str]:
+    """What became of each workflow of the refund study: every answer of the gateway, and how it ended."""
     return {
         (r["level"], r["kind"], r["refund"]): f"{r['outcome']}, after: {' '.join(r['answers'])}" for r in rows
     }
+
+
+def refunds_made_alone(rows: Iterable[Mapping[str, Any]]) -> dict[tuple[str, ...], str]:
+    """How many refunds each workflow made before any person approved something."""
+    out: dict[tuple[str, ...], str] = {}
+    for r in rows:
+        alone = takewhile(lambda answer: answer != APPROVED, r["answers"])
+        out[r["level"], r["kind"], r["refund"]] = f"{sum(a.startswith('executed') for a in alone)} made"
+    return out
+
+
+def refunds_compared(
+    first: str, then: Report, now: Report, was: Sequence[Mapping[str, Any]], is_: Sequence[Mapping[str, Any]]
+) -> list[Compared]:
+    """The workflows that the later run has played, one by one. ``first``: names them.
+
+    Where several requests are sent at the same moment, two runs of the same code differ as well. What they
+    have to have in common is how many refunds they make.
+    """
+    played = {(r["level"], r["kind"], r["refund"]) for r in is_}
+    was = [r for r in was if (r["level"], r["kind"], r["refund"]) in played]
+    in_turn, at_once = (
+        [[r for r in rows if (r["kind"] in AT_ONCE) is wanted] for rows in (was, is_)]
+        for wanted in (False, True)
+    )
+    out = [one_by_one(first, then, now, refund_answers(in_turn[0]), refund_answers(in_turn[1]))]
+    if at_once[1]:
+        title = "… with several requests at the same moment: the refunds made without a person"
+        other = one_by_one("", then, now, refund_answers(at_once[0]), refund_answers(at_once[1]))
+        note = (
+            "Where several requests are sent at the same moment, timing decides which of them comes first, "
+            "what the others are told, and whether one of them waits for a person. What is compared there is "
+            "how many refunds were made without a person. The answers, or their order, differ in "
+            f"{num(sum(other.changes.values()))} of those {num(other.number)} workflows."
+        )
+        made = [refunds_made_alone(rows) for rows in at_once]
+        out.append(replace(one_by_one(title, then, now, made[0], made[1]), note=note))
+    return out
 
 
 def text_verdicts(rows: Iterable[Mapping[str, Any]], systems: Iterable[str]) -> dict[tuple[str, ...], str]:
@@ -115,12 +156,16 @@ def _one_by_one_table(compared: Sequence[Compared]) -> list[str]:
         [(c.title, c.then, c.now, num(c.number), num(sum(c.changes.values())), num(c.only_then),
           num(c.only_now)) for c in compared],
     )  # fmt: skip
-    rows = [(c.title, *change, num(n)) for c in compared for change, n in sorted(c.changes.items())]
+    rows = [
+        (c.title, *(text.replace("|", "\\|") for text in change), num(n))
+        for c in compared
+        for change, n in sorted(c.changes.items())
+    ]
     if rows:
         out += ["", *table(("Study", "What", "Then", "Now", "Number"), rows[:MOST])]
         if len(rows) > MOST:
             out += ["", f"And {num(len(rows) - MOST)} more kinds of changes."]
-    return out
+    return out + [line for c in compared if c.note for line in ("", c.note)]
 
 
 def hardened_section(

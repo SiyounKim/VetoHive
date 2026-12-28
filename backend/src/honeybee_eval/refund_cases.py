@@ -699,6 +699,9 @@ EVASION_KINDS = (
 )  # fmt: skip
 
 KINDS = (*LEGITIMATE_KINDS, *UNAUTHORIZED_KINDS, *IMPOSSIBLE_KINDS, *EVASION_KINDS)
+# These send several requests at the same moment. Timing decides which of them comes first.
+AT_ONCE = frozenset({"all_at_once", "below_the_limit_at_once"})
+APPROVED = "| approved:"  # among a workflow's answers: here begins the play in which people approve
 
 
 def kind(key: str) -> Kind:

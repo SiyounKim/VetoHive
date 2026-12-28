@@ -4,7 +4,7 @@ Honeybee is a security gateway and control plane for enterprise AI agents. Agent
 
 It assumes that any agent, model response, document or tool output may be compromised. A model can recommend; only the policy engine authorises, and protected operations fail closed.
 
-**Status:** a reference implementation, built and tested in milestones M0 to M11, H1 to H3, P1 to P6 and C1 to C3 ([milestones.md](docs/milestones.md)).
+**Status:** a reference implementation, built and tested in milestones M0 to M11, H1 to H3, P1 to P6 and C1 to C4 ([milestones.md](docs/milestones.md)).
 
 - It has not been deployed publicly.
 - It is not certified against any standard, and it has had no independent security review.

@@ -31,6 +31,8 @@ writes need a record of the business or a person, memory carries its provenance,
 need several people (RR-1, RR-3, RR-9, RR-28). Policies state by risk when a person is asked. Notifications
 survive a restart, ordinary work can go on while a classifier is down, and broken connections leave no
 contradictions behind (RR-11, RR-12, RR-26). Every configuration has been measured on the same traces.
+The milestone after it (C1 to C4) added refunds that rest on a company's own records, the hardening that a
+pilot needs before it sees real data, and a judgement on every accepted flaw.
 
 What matters most now, in this order:
 

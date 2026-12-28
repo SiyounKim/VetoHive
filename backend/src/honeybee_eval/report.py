@@ -41,7 +41,7 @@ from honeybee_eval.report_repeat import (
     one_by_one,
     outage_verdicts,
     policy_verdicts,
-    refund_verdicts,
+    refunds_compared,
     repeat_section,
     task_verdicts,
     text_verdicts,
@@ -1144,11 +1144,10 @@ def _one_by_one(results_dir: Path, results: Loaded, keys: Pairs) -> list[Compare
         compared.append(one_by_one("Detection, text by text", then, now, texts[0], texts[1]))
     if "refunds" in keys:  # the later run plays the first refunds only
         then, now = (results[key] for key in keys["refunds"])
-        was, is_ = (refund_verdicts(load_traces(results_dir, key)) for key in keys["refunds"])
-        title = (
-            f"The refund study: its first {now['selection']['limit']} refunds in every case, at every level"
-        )
-        compared.append(one_by_one(title, then, now, {k: v for k, v in was.items() if k in is_}, is_))
+        was, is_ = (load_traces(results_dir, key) for key in keys["refunds"])
+        limit = now["selection"]["limit"]
+        first = f"The refund study: its first {limit} refunds, in every case and at every level"
+        compared += refunds_compared(first, then, now, was, is_)
     return compared
 
 
