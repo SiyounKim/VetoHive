@@ -286,7 +286,9 @@ If the trouble shows only later:
 **Going back does not touch the database.** The versions of the schema are numbered, and the first of the four
 digits is their *generation*. Within a generation a migration only adds what an older version can do without,
 so an older version works with a newer schema, `migrate` leaves that alone, and `/readyz` calls it `ahead`.
-Two tests hold every new migration to that rule. A migration that cannot keep to it begins a new generation.
+Two tests hold every new migration to that rule, and it was tried as a whole: the 516 integration tests of the
+version before C3 (`edb9cbc`), all but those of its own migrations, passed on C3's schema on 2026-12-28. A
+migration that cannot keep to the rule begins a new generation.
 Going back over that takes the backup from before the update, and `update.sh` says so before it begins.
 
 **An older version does not know the protections that came after it.** It does not refuse to run without
@@ -327,7 +329,11 @@ GitHub's with an almost empty database:
 | Going back | 31 s | 18 s |
 | An update that does not become healthy, and the way back by itself | 125 s | 108 s |
 
-A backup and a restore take longer with more data, and a migration can. Your own exercise tells you how long.
+A backup and a restore take longer with more data, and a migration can. This is with the database that a study
+of the evaluation had left behind (95,000 tool calls, 280,000 audit entries, 554 MB), on the development machine and
+without containers, at commit `83a83df`: a backup 7 s and 67 MB, a restore with every check 59 s, the switch to it
+41 s, and the migration from C2's schema 2 s. Most of the restore and nearly all of the switch goes into recomputing
+every audit entry, and nothing is stopped while that runs. Your own exercise tells you how long yours take.
 
 Not covered, and to be decided before real operations depend on the gateway: replication and failover, a
 second site, and recovery to a moment between two backups. A managed PostgreSQL has these. The

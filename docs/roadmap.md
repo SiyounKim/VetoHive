@@ -48,8 +48,9 @@ What matters most now, in this order:
 4. **What the first pilot has to try in its own surroundings:** a restore with the real recovery key (RR-33),
    sign-in at the company's identity provider (RR-7), and its agents' platform as an issuer of tokens (RR-30).
    All three have been tested against stand-ins of our own.
-5. **Python from upstream in the API image** (RR-29), instead of Debian's 3.13.5, so its security fixes arrive
-   when Python releases them.
+5. **A current Python in the API image** (RR-29) instead of Debian's 3.13.5, so that its security fixes arrive
+   when Python releases them. [ADR-0025](adr/0025-the-python-in-the-api-image.md) proposes how, and a prototype
+   has passed CI. It waits for a decision.
 
 ## Enforcement
 
@@ -128,6 +129,8 @@ None of this is certification. Honeybee makes no compliance claim until an accre
 | Then | TLS for the admin API behind the dashboard and for the telemetry links, for deployments on several hosts | RR-35 |
 | Then | Replicated PostgreSQL with point-in-time recovery, for a deployment without a managed database, and persistent trace storage | RR-33, [recovery.md](recovery.md#what-can-be-lost-and-how-long-it-takes) |
 | Then | Certificates from the organisation's PKI or ACME, with automatic renewal | RR-34 |
+| Then | Node.js 24 in the dashboard image, before 22 stops getting fixes at the end of April 2027 | RR-29 |
+| Then | A weekly look at what the projects themselves announce, for the few packages that face the network: the databases that CI asks can be weeks behind | RR-29, [vulnerability-review.md](vulnerability-review.md#advisories-that-no-scan-reported) |
 | Later | Sign-in for Prometheus and Jaeger, or no published ports | RR-32 |
 
 ## Dashboard

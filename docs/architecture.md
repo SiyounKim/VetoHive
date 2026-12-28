@@ -149,7 +149,7 @@ sequenceDiagram
   participant RS as Protected resource
   participant EV as Response and webhooks
 
-  AG->>GW: tool, arguments, session id, user token, approval id (API key)
+  AG->>GW: tool, arguments, session id, user token, approval id (API key or workload token)
   GW->>GW: rate limits per agent and tenant
   GW->>DB: A. canonicalise and validate arguments, load tenant, agent, tool, session labels, verify user token
   par B. at the same time
@@ -549,3 +549,4 @@ Licences of the runtime dependencies and images are listed in
 | [ADR-0022](adr/0022-agents-prove-who-they-are.md) | An agent can prove who it is without a stored secret | Accepted |
 | [ADR-0023](adr/0023-people-sign-in-at-their-company.md) | People can sign in at their company's identity provider | Accepted |
 | [ADR-0024](adr/0024-a-backup-is-a-program-that-runs-as-superuser.md) | A backup is a program that runs as superuser | Accepted |
+| [ADR-0025](adr/0025-the-python-in-the-api-image.md) | The Python in the API image | Proposed |

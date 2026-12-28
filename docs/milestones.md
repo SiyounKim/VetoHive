@@ -2,7 +2,7 @@
 
 Every number here comes from running the full backend suite (`uv run pytest -q`, unit tests
 plus integration tests against PostgreSQL 16 and Redis) at the named commit. Counts for M1–M3
-were re-run on 2026-12-15 in clean worktrees of those commits; M4 to M11, H1 to H3, P1 to P6, C1 and C2 were
+were re-run on 2026-12-15 in clean worktrees of those commits; M4 to M11, H1 to H3, P1 to P6 and C1 to C3 were
 run when the milestone was completed. From M8 on, the dashboard's own checks are listed in each
 milestone's contents. Nothing here is a benchmark: latency and detection-quality numbers
 belong to the evaluation ([evaluation.md](evaluation.md)) and are reported only from real
@@ -33,6 +33,7 @@ runs.
 | P6 | `0cc8730` | Evidence: every safeguard removed once to see its tests fail, and a last review of the code with the defects that it found fixed | 1,956 passed |
 | C1 | `7d77396` | Commercial integration: refunds decided on payment, ticket and customer records of other companies' systems, a guided set-up, and a replay of past work | 2,342 passed |
 | C2 | `edb9cbc` | Evaluation: what each integration is worth on refunds that other people wrote, records that are missing or old, set-up, speed, and the full benchmark again | 2,448 passed |
+| C3 | `83a83df` | Hardening for a pilot: used receipts that all copies of a service share, verified connections to the database and Valkey, short-lived identities for agents, single sign-on, encrypted backups with a tested restore, updates that go back by themselves | 2,804 passed |
 
 P1 to P6 are the priorities of the milestone "security hardening and benchmark improvement". The entries of
 P1 to P5 have eight parts each: changes, test results, measurements before and after, remaining risks,
@@ -41,6 +42,97 @@ trade-offs, threat model, evaluation report and what comes next.
 C1 to C5 are the phases of the milestone "commercial integration and pilot readiness", which starts from
 `04efb80`: integrations (C1), what they are worth (C2), hardening for a pilot (C3), dependencies and
 vulnerabilities (C4), and the product's identity (C5).
+
+## C3 contents
+
+**What a pilot needs before it may see real data: identities that cannot simply be copied, stores that prove who they
+are, a memory of used receipts that all copies of a service share, sign-in at the company's own provider, and
+backups that have been restored.** In seven commits: `b8f898a`, `69242ee`, `4d6d04b`, `c039845`, `08f6d8a`, `09dd130`
+and `83a83df` (`b36f052` corrects two tests). **Nothing was deployed.** Everything ran in tests and in throwaway containers, with synthetic data.
+
+### What changed
+
+| Asked for | What there is | Shown by (`backend/tests/`) |
+|---|---|---|
+| RR-21: used receipts, shared and durable | A service keeps them in its own PostgreSQL, and all its copies ask there before they act. A service that cannot ask does nothing and says so ([ADR-0020](adr/0020-copies-share-the-memory-of-used-receipts.md)) | `integration/test_used_receipts.py`, `unit/demo/test_used_receipts.py`: many at once, processes that are killed, a database that goes silent |
+| RR-35: verified TLS to PostgreSQL and Valkey | On in production without being told. Until a store has shown a valid certificate for its name, it gets nothing, not even a user name ([ADR-0021](adr/0021-stores-are-verified-or-not-used.md)) | `integration/test_store_tls.py`: another CA, another name, expired, no TLS, a CA that only the machine trusts |
+| RR-30: stronger identity for agents | Short-lived tokens of the platform that an agent runs on, keys and tokens bound to a client certificate, and a switch that refuses keys alone ([ADR-0022](adr/0022-agents-prove-who-they-are.md)) | `integration/test_agent_identity.py`, `unit/test_issuers.py` |
+| RR-7: single sign-on (OpenID Connect) | One provider for each tenant, roles from its groups at every sign-in, accounts connected by verified address or by their owner, and passwords refused if the company wants that ([ADR-0023](adr/0023-people-sign-in-at-their-company.md)) | `integration/test_sso.py`, `unit/test_sso.py`, `integration/test_sso_keycloak.py` at a real Keycloak, `dashboard/tests/e2e/` |
+| RR-33: encrypted backups, tested restore | Encrypted for a key that the server does not have, signed by the server, read whole before the restore begins. A restored database is checked and stopped before it goes into use ([ADR-0024](adr/0024-a-backup-is-a-program-that-runs-as-superuser.md)) | `integration/test_backup.py`, `unit/test_backup_encryption.py`, `deploy/recovery-test.sh` |
+| RR-29: Python from upstream, investigated | Debian has fixed 30 of the 52 published flaws of its version, the Python project all of them. A prototype with a current Python passes CI and takes the API image's severe findings from 42 to 9. Whether to switch is [proposed](adr/0025-the-python-in-the-api-image.md), not done | Branch `claude/python-upstream` (`eeff001`) |
+| Health checks | `/readyz` answers 200 only with a database, a schema and a Valkey that this version can work with | `integration/test_app_hardening.py` |
+| Safe rollback | `update.sh` makes a backup, updates, and goes back by itself if the new version does not become healthy. Before going back it says which protections the older version would ignore | `unit/test_update_script.py`, `integration/test_rollback.py`, `deploy/recovery-test.sh` |
+| Data retention on a schedule | A service of its own deletes daily what is past its time, keeps a record of every run, and an alert says when one is overdue | `integration/test_retention.py`, `deploy/observability/prometheus/tests/` |
+| Recovery documentation | [recovery.md](recovery.md): what to do when, which key opens what, what a restored gateway does not know, and how long it took | The commands are those of the recovery test |
+
+**No promise of exactly-once.** A receipt is accepted once by a service that asks the shared memory. A payment provider
+does not check receipts. There the protection is what it was: the gateway does not repeat an operation whose
+outcome it does not know, and settles it from the provider's records or by a person
+([ADR-0014](adr/0014-unknown-outcomes-are-reconciled.md)). Idempotency keys and that reconciliation are unchanged.
+
+### Test results
+
+- **Backend:** 2,804 passed at `83a83df` in CI, none skipped (C2: 2,448). `ruff`, `mypy --strict` and `bandit -ll` clean.
+- **Safeguards:** 68 are removed one at a time (C2: 44), and 115 tests belong to them. All 68 removals were noticed.
+- **Dashboard:** 170 unit tests (159) and 36 browser tests (33).
+- **Demo:** 45 of 45 steps, in a deployment that CI builds from the images. Three steps are new: a token, a forged token, and a
+  copied key without its certificate.
+- **Recovery test in CI:** a backup 7 s, a restore with all checks 9 s, a new machine 36 s, an update 36 s (19 s without an answer),
+  the way back 31 s (18 s). With an almost empty database.
+- **With a large database** (once, on the development machine, without containers): what a study had left behind, with
+  94,929 tool calls, 279,499 audit entries and 554 MB. A backup took 7 s, a restore with every check 59 s, the switch
+  to it 41 s, and the migration from C2's schema 2 s.
+- **An older version on the newer schema** (once): all 516 integration tests of C2's code (`edb9cbc`), except those of
+  its own migrations, passed on the schema of `83a83df`.
+- **In CI** all seven jobs passed at `83a83df`. The recovery test is the seventh.
+
+### Defects found on the way
+
+| Defect | What it meant | Now |
+|---|---|---|
+| Several genuine calls that reached a service right after its start: all but the first were refused (since H1, `b8f898a`) | The gateway's public key was still on its way. Nothing wrong was done, and the calls had to be repeated | They wait for the key |
+| The PostgreSQL driver encrypted if it was offered, and asked nobody who was answering (since M10, `69242ee`) | Whoever could take the database's place on its network would have been told the password | The first question is for TLS, and the certificate decides |
+| The session cookie could be set from another name of the same domain (since M8, `09dd130`) | Whoever controlled one could have put people into a session of theirs | A `__Host-` cookie in production. **Everybody signs in once more after the update** |
+| Two administrators who lost the role at the same moment at the provider (`c039845`, before it was committed) | The organization could have been left without any | They are asked one after the other, and the last one keeps it |
+| An allowed host whose name also answers with the IPv6 loopback address was refused (since M5, `83a83df`) | Nothing opened. A stand-in on the same machine could not be reached | It counts as loopback, and needs the operator's permission like the other |
+
+### Remaining risks
+
+- **One machine, one backup a day** (RR-33). What was decided since the last backup is lost with the machine, and with it the knowledge
+  of which operations were made. There is no failover.
+- **The strong ways have to be switched on.** An API key alone is enough for an agent until somebody says otherwise (RR-30), and
+  passwords work beside single sign-on until they are refused (RR-7).
+- **Somebody who is disabled at the provider keeps the session that they have** for up to 12 hours (RR-7).
+- **The audit key cannot be changed** without giving up the verification of older entries (RR-43).
+- **Python's fixes still arrive late** in the API image, until ADR-0025 is decided (RR-29).
+
+### What is missing for a commercial product
+
+- **Never tried with a hosted provider** (Entra ID, Okta, Google), a real Kubernetes cluster, SPIRE or a cloud's
+  tokens. Each needs an account or a cluster.
+- **No SAML, no SCIM,** no sign-out that begins at the provider. Larger customers ask for these.
+- **No high availability:** no replication, no recovery to a moment between two backups. A managed PostgreSQL has both, and
+  the gateway has not been tried with one.
+- **Nobody outside this team has restored a backup** from the guide.
+- **No outside review:** neither a penetration test nor an audit.
+
+### How to repeat it
+
+From `backend/` at `83a83df`, with PostgreSQL and Redis ([development.md](development.md)):
+
+```bash
+uv run pytest -q
+```
+
+```bash
+uv run python -m tests.without_safeguards
+```
+
+The recovery test needs Docker, and a machine without a Honeybee deployment. From `deploy/`:
+
+```bash
+./recovery-test.sh
+```
 
 ## C2 contents
 

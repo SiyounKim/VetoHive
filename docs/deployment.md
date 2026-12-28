@@ -908,10 +908,14 @@ What a scan does not show:
 
 - It finds known vulnerabilities in packages that the scanner recognises. Code compiled into a
   binary without package data can go unnoticed.
-- It says nothing about whether the vulnerable code can be reached. Checking that takes a person.
-  A good start is which libraries the running process has loaded (`/proc/<pid>/maps` on the host):
-  of the 39 severe findings without a fix that the API image had on 2026-12-22, 14 were in
-  libraries it never loads.
+- It says nothing about whether the vulnerable code can be reached. That has to be read, finding by
+  finding: [vulnerability-review.md](vulnerability-review.md) does so for 2026-12-28. A good start is
+  which libraries the running process has loaded (`/proc/<pid>/maps` on the host): of the 42 severe
+  findings without a fix in the API image, 16 were in libraries it never loads. The smoke test checks
+  that this stays so.
+- It knows what the public databases know. A project can publish a security fix that none of them lists
+  yet, and Dependabot then proposes it as an ordinary update, a week later. Read the release notes of
+  its weekly proposals, and merge security fixes first.
 - "No fix" means that the package's publisher has none. The API image takes Python from Debian,
   which ships some of Python's own security fixes late or not at all. Those findings are listed
   and do not fail the run, so read them (RR-29).
@@ -925,7 +929,9 @@ What a scan does not show:
 | Both images build (amd64) | Here, Docker 29.9.3 | Passed (M10; in H1, from the base images pinned by digest in the `FROM` lines; in H2) |
 | Smoke test with `SMOKE_E2E=1`, Grafana checks skipped | Here, with local stand-ins for the Docker Hub images | H1: passed. The gateway answered over HTTPS only, refused plain HTTP and exported its certificate's expiry. Also: 22 of 22 scenario steps in each of two runs, 9 of 9 network checks (raw sockets refused), 11 of 11 alert rules, the Jaeger checks against the stand-in, and 22 of 22 browser tests over HTTPS. M10: passed, with 7 of 7 network checks |
 | The third-party pins are multi-platform indexes (amd64 and arm64), and their tags have not moved | Here, for the 4 gcr.io pins; in CI, for every pin (the pins job; 10 since H2) | Passed (the registry check of `image_pins.py`; in CI at `605b83b`) |
-| Smoke test with the real `postgres`, `valkey`, `prom/prometheus`, `grafana/grafana` and `jaegertracing/jaeger` images | CI only (GitHub-hosted ubuntu-24.04) | H2: passed at `605b83b` on 2026-12-22, every check included ([milestones.md](milestones.md#h2-contents)). H1: passed at `20a71e2` on 2026-12-16, every check included: the pinned images, raw sockets refused, Grafana, Jaeger itself and 22 of 22 browser tests over HTTPS ([milestones.md](milestones.md#h1-contents)). M10: passed at `66085f7`, after two failed runs ([milestones.md](milestones.md#m10-contents)) |
+| Smoke test with the real `postgres`, `valkey`, `prom/prometheus`, `grafana/grafana` and `jaegertracing/jaeger` images | CI only (GitHub-hosted ubuntu-24.04) | C3: passed at `83a83df` on 2026-12-28, every check included: PostgreSQL and Valkey refuse connections without TLS, 45 of 45 scenario steps, used receipts that outlive a container, 24 of 24 alert rules, Grafana, Jaeger, and 36 of 36 browser tests ([milestones.md](milestones.md#c3-contents)). H2: passed at `605b83b` on 2026-12-22, every check included ([milestones.md](milestones.md#h2-contents)). H1: passed at `20a71e2` on 2026-12-16, every check included: the pinned images, raw sockets refused, Grafana, Jaeger itself and 22 of 22 browser tests over HTTPS ([milestones.md](milestones.md#h1-contents)). M10: passed at `66085f7`, after two failed runs ([milestones.md](milestones.md#m10-contents)) |
+| Backup, restore, a new machine, an update, and the way back after one that fails (`recovery-test.sh`) | CI only, with the real images | C3: passed at `83a83df` on 2026-12-28 ([recovery.md](recovery.md) has the times) |
+| Sign-in with OpenID Connect at a real Keycloak 26.8.4 | Here and in CI | C3: passed at `83a83df` |
 
 Docker Hub refused pulls from this development environment (HTTP 429). The local runs
 therefore used stand-ins:

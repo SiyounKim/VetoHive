@@ -514,7 +514,7 @@ class Scenario:
         approval = await self.soc.ok("GET", f"/v1/admin/approvals/{d.approval_id}")
         self.record(
             "AC-05",
-            "The approved refund executes exactly once: the approval is used up, and so is the request",
+            "An approval is good for one execution: it is used up by it, and so is the request",
             "executed; then 409 deny [duplicate_operation], approval consumed",
             f"{ok.summary()}; {replay.summary()}, approval {approval['status']}",
             ok.status == "executed"

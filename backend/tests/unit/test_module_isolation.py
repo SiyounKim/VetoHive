@@ -3,12 +3,20 @@
 * The core never imports the module; only ``honeybee.plugins`` loads it, by name.
 * The module cannot reach the outside world or the places where real secrets live: no network
   libraries, no connectors, no egress, no webhooks, no keyring or stored connector secrets.
+
+And what the vulnerability review relies on (docs/vulnerability-review.md): the parts of Python with known
+flaws that nothing here uses.
 """
 
 from __future__ import annotations
 
 import ast
+import json
 import pathlib
+import subprocess
+import sys
+
+import pytest
 
 SRC = pathlib.Path(__file__).resolve().parents[2] / "src" / "honeybee"
 DECEPTION = SRC / "deception"
@@ -111,3 +119,61 @@ def test_demo_services_use_no_honeybee_internals() -> None:
         imported = _imports(files[name])
         internal = {i for i in imported if i == "honeybee" or i.startswith("honeybee.")}
         assert not internal, f"{name} imports {sorted(internal)}"
+
+
+# ---------------------------------------------------------------------------------------
+# The base image has known vulnerabilities without a fix. The review calls most of them irrelevant because
+# the gateway does not load the code they are in. That is a statement about today: it is checked here, and
+# in the running containers by deploy/smoke-test.sh.
+# ---------------------------------------------------------------------------------------
+
+NOT_LOADED = {
+    "curses": "ncurses",
+    "gssapi": "Kerberos",
+    "html.parser": "Python's HTML parser",
+    "pyexpat": "expat, and the entropy of Python's XML parsers",
+    "readline": "ncurses",
+    "sqlite3": "SQLite",
+    "tarfile": "Python's tar archives",
+}
+SERVERS = (
+    "alembic.command",
+    "asyncpg",
+    "opentelemetry.exporter.otlp.proto.http.trace_exporter",
+    "opentelemetry.sdk.trace",
+    "redis.asyncio",
+    "uvicorn.lifespan.on",
+    "uvicorn.protocols.http.auto",
+    "uvloop",
+)
+IMPORT_EVERYTHING = """
+import importlib, json, pkgutil, sys
+import honeybee
+for module in pkgutil.walk_packages(honeybee.__path__, "honeybee."):
+    if not module.name.endswith("__main__"):
+        importlib.import_module(module.name)
+for name in {servers!r}:
+    importlib.import_module(name)
+print(json.dumps(sorted(sys.modules)))
+"""
+
+
+@pytest.fixture(scope="module")
+def loaded() -> set[str]:
+    """The modules of a fresh interpreter that has imported the whole product and its servers."""
+    pytest.importorskip("opentelemetry.sdk")
+    command = [sys.executable, "-c", IMPORT_EVERYTHING.format(servers=SERVERS)]
+    done = subprocess.run(command, capture_output=True, text=True, timeout=120, check=True)  # noqa: S603
+    return set(json.loads(done.stdout))
+
+
+def test_what_the_vulnerability_review_rules_out_is_not_loaded(loaded: set[str]) -> None:
+    assert {"honeybee.cli", "honeybee.gateway.service", "ssl", "uvicorn"} <= loaded  # it did import them
+    assert {name: NOT_LOADED[name] for name in NOT_LOADED if name in loaded} == {}
+
+
+def test_no_tls_server_chooses_its_certificate_by_the_name_the_client_asks_for() -> None:
+    """CVE-2026-19445 needs an ``sni_callback``, CVE-2026-19553 a ``wrap_bio`` without the server's name."""
+    for p in SRC.rglob("*.py"):
+        names = {node.attr for node in ast.walk(ast.parse(p.read_text())) if isinstance(node, ast.Attribute)}
+        assert not names & {"sni_callback", "set_servername_callback", "wrap_bio", "wrap_socket"}, p

@@ -4,7 +4,7 @@ Honeybee is a security gateway and control plane for enterprise AI agents. Agent
 
 It assumes that any agent, model response, document or tool output may be compromised. A model can recommend; only the policy engine authorises, and protected operations fail closed.
 
-**Status:** a reference implementation, built and tested in milestones M0 to M11, H1 to H3, P1 to P6, C1 and C2 ([milestones.md](docs/milestones.md)).
+**Status:** a reference implementation, built and tested in milestones M0 to M11, H1 to H3, P1 to P6 and C1 to C3 ([milestones.md](docs/milestones.md)).
 
 - It has not been deployed publicly.
 - It is not certified against any standard, and it has had no independent security review.
@@ -102,6 +102,7 @@ Then sign in at <http://127.0.0.1:3000> with organisation `acme`, that e-mail ad
 | [evaluation-history.md](docs/evaluation-history.md) | What earlier runs of the evaluation found |
 | [costs.md](docs/costs.md) | Estimated running costs |
 | [dependencies.md](docs/dependencies.md) | What the images contain, and the licences |
+| [vulnerability-review.md](docs/vulnerability-review.md) | The accepted exceptions, the severe findings of the image scan and the open updates, each with a recommendation |
 | [known-limitations.md](docs/known-limitations.md) | What Honeybee does not do yet |
 | [roadmap.md](docs/roadmap.md) | Planned work, by priority |
 | [development.md](docs/development.md) | Setting up, testing and changing the code |

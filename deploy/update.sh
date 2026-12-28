@@ -119,10 +119,10 @@ backup from before the update, without what happened since. If that is understoo
 }
 
 back() {
-  local to now then
+  local to here there
   to=$(git rev-parse --verify --quiet refs/honeybee/previous) || die "there is no update on record here"
-  now=$(generation_of HEAD) then=$(generation_of "$to")
-  if [ "$now" != "$then" ]; then
+  here=$(generation_of HEAD) there=$(generation_of "$to")
+  if [ "$here" != "$there" ]; then
     die "${to:0:12} cannot work with this database. Restore the backup from before the update: docs/recovery.md"
   fi
   ask_what_opens "$to"
