@@ -57,7 +57,7 @@ def test_the_two_kinds_of_refunds_are_on_either_side_of_the_limit() -> None:
     held = {found.key: found.status("held") for found in SERVED}
     made = [found.key for found in SERVED if found.status("in_order") == 200]
     assert set(held.values()) == {202}  # the same answer everywhere
-    assert made == ["approvals", "complete", "complete+100ms", "complete+250ms"]
+    assert made == ["authorizations", "complete", "complete+100ms", "complete+250ms"]
     assert [found.level for found in SERVED[: len(LEVELS)]] == [found.key for found in LEVELS]
 
 

@@ -1,6 +1,6 @@
 """How long a refund takes at every level of integration (``python -m honeybee_eval perf-refunds``).
 
-Before it decides, the gateway reads no record, one, two or three, each at another company. Here equal
+Before it decides, the gateway reads no record, or one to four, each at another company. Here equal
 refunds go to a gateway at every level (:mod:`honeybee_eval.refund_shop`) over real HTTP. As in
 :mod:`honeybee_eval.perf_configurations`, every level is served at the same time by a process of its own, only
 one of them has work at any moment, and the one that goes first changes from step to step. A change
@@ -11,15 +11,16 @@ no agent asks for more than 20, as many as may wait for people. Two kinds of ref
 
 * ``held``: above the limit for a person's look. Every level answers alike that somebody has to decide, so
   the difference between two levels is what reading and checking the records costs.
-* ``in_order``: below the limit, with everything on record. Without approvals on record somebody has to
-  decide on these too. With them the gateway makes the refund, and the time includes the payment
-  provider's answer to it.
+* ``in_order``: below the limit, with everything on record. Without the financial authority somebody has to
+  decide on these too. With it the gateway makes the refund, and the time includes the payment provider's
+  answer to it.
 
-The stand-ins of the payment provider, the support desk and the CRM answer at once, in the gateway's own
-process. So none of the time is a network's, and their computing time counts as the gateway's. Real ones are
-as far away as the internet makes them. The complete policy is therefore served twice more, with every answer
-of another company held back by a fixed time (``DELAYS_MS``). The gateway reads the records at the same time:
-three of them should cost one wait, and the refund another.
+The stand-ins of the payment provider, the support desk, the financial authority and the CRM answer at once,
+in the gateway's own process. So none of the time is a network's, and their computing time, with the
+authority's signature, counts as the gateway's. Real ones are as far away as the internet makes them. The
+complete policy is therefore served twice more, with every answer of another company held back by a fixed time
+(``DELAYS_MS``). The gateway reads the records at the same time: all of them should cost one wait, and the
+refund another.
 """
 
 from __future__ import annotations
@@ -41,7 +42,7 @@ AMOUNTS = {"held": 123_450, "in_order": 12_345}  # cents, on either side of the 
 PER_AGENT = 20
 DELAYS_MS = (100, 250)
 REFERENCE = LEVELS[0].key
-EXECUTED_FROM = "approvals"  # the first level at which a refund in order needs no person
+EXECUTED_FROM = "authorizations"  # the first level at which a refund in order needs no person
 
 
 @dataclass(frozen=True, slots=True)

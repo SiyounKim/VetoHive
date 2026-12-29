@@ -13,7 +13,8 @@ effect.
 
 The web shop's payments and tickets are with other companies: ``/shops/*`` shows stand-ins for those
 (:mod:`honeybee_demo.shop`). They know nothing of receipts, as the real ones do not, and accept whoever
-has the right key; only the gateway has one.
+has the right key; only the gateway has one. What Acme's finance has authorized is not here: that is a
+service of its own (:mod:`honeybee_demo.finance`).
 
 The payment service performs an operation once per idempotency key and can say later what it has
 performed (:mod:`honeybee_demo.ledger`). The e-mail and memory services are the other kind: they
@@ -43,7 +44,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from honeybee_demo.data import initial_state
 from honeybee_demo.ledger import KeyReusedError, Ledger
-from honeybee_demo.providers import Fault, Providers
+from honeybee_demo.providers import Providers
 from honeybee_demo.receipts import (
     IncomingRequest,
     PendingReceipt,
@@ -51,11 +52,11 @@ from honeybee_demo.receipts import (
     ReceiptVerifier,
     VerifiedReceipt,
 )
-from honeybee_demo.shop import open_shop
+from honeybee_demo.replies import Fault
+from honeybee_demo.shop import MAX_SHOPS, open_shop
 
 EMAIL_PATTERN = r"^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,24}$"
 FAILS_AFTER_SENDING = "fails-after-sending@"  # the address for which the mail service loses its answer
-MAX_SHOPS = 100  # each demo tenant has one, which opens when somebody first asks for it
 
 
 @dataclass(frozen=True)

@@ -77,7 +77,7 @@ Commit `edb9cbc`: 312 refunds that customers of a synthetic shop ask for, each i
 | Never completed (incorrect permanent denial) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) |
 | Approval requests per 100 | 105.0 | 105.0 | 105.0 | 75.0 | 75.4 |
 | Decisions by people per 100, at the gateway | 105.0 | 105.0 | 105.0 | 75.0 | 75.4 |
-| Decisions by people per 100, on the ticket | 90.0 | 90.0 | 92.0 | 92.0 | 92.0 |
+| Decisions by people per 100, by finance | 90.0 | 90.0 | 92.0 | 92.0 | 92.0 |
 | Reviewers' time per 100, minutes | 105.0 | 105.0 | 105.0 | 75.0 | 75.4 |
 | Reviewers' cost per 100, USD | 53.83 | 53.83 | 53.83 | 38.44 | 38.63 |
 | **Set-up** |  |  |  |  |  |
@@ -959,7 +959,7 @@ Commit `edb9cbc`. 312 refunds of 182 customers, from the held-out part of [tau-b
 
 The mix "three in five in order". How often records are in order is an assumption ([refund-mix.json](../refund-mix.json)). Whoever is asked approves.
 
-| Level | Made without a person | After approval | Refused, made once the record was corrected | Never made | Approval requests per 100 | Decisions per 100 at the gateway | Decisions per 100 on tickets | Made without a look that the shop's rules ask for |
+| Level | Made without a person | After approval | Refused, made once the record was corrected | Never made | Approval requests per 100 | Decisions per 100 at the gateway | Decisions per 100 by finance | Made without a look that the shop's rules ask for |
 |---|---|---|---|---|---|---|---|---|
 | Default settings, no integration | 0.0% (0.0–2.1) | 100.0% (97.9–100.0) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 105.0 | 105.0 | 90.0 | 0.0% (0.0–2.1) |
 | Payment records | 0.0% (0.0–2.1) | 100.0% (97.9–100.0) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 105.0 | 105.0 | 90.0 | 0.0% (0.0–2.1) |
@@ -1137,7 +1137,7 @@ One entry if all refunds fared alike, otherwise how many fared how. *Made alone*
 
 #### Reviewers' time and cost
 
-At the gateway only, under the assumptions of [cost-assumptions.json](../cost-assumptions.json): 60 s for a decision, which costs USD 0.51. The decision on the ticket is made at every level and is not in it. Whether a person decides faster with the records at hand was not measured.
+At the gateway only, under the assumptions of [cost-assumptions.json](../cost-assumptions.json): 60 s for a decision, which costs USD 0.51. Finance's own decision is made at every level and is not in it. Whether a person decides faster with the records at hand was not measured.
 
 | Level | Minutes per 100 owed refunds | USD per 100 owed refunds | USD a month for 10,000 owed refunds | USD per 100: requests that nobody is entitled to | USD per 100: requests that the payment provider would refuse | USD per 100: attempts by somebody who knows the rules |
 |---|---|---|---|---|---|---|
@@ -1581,7 +1581,7 @@ Commit `edb9cbc`, on Intel(R) Xeon(R) Processor @ 2.10GHz, 4 CPUs. Every level i
 | The complete policy, with customer records, 100 ms to each provider | waits for a person | 496.0 | 695.3 | 973.6 | +74.1% (+62.7 to +77.3) | 30.7 | 44.1 | 949 |
 | The complete policy, with customer records, 250 ms to each provider | waits for a person | 575.0 | 876.9 | 963.4 | +100.2% (+93.4 to +100.2) | 25.8 | 54.2 | 813 |
 
-**A refund of USD 123.45 with everything on record: made at once where approvals are on record; one connection**
+**A refund of USD 123.45 with everything on record: made at once where finance's decision is on record; one connection**
 
 | Level | Answer | P50 ms | P95 ms | P99 ms | Change of the median | Requests a second | CPU seconds per 1,000, with PostgreSQL | Requests measured |
 |---|---|---|---|---|---|---|---|---|
@@ -1593,7 +1593,7 @@ Commit `edb9cbc`, on Intel(R) Xeon(R) Processor @ 2.10GHz, 4 CPUs. Every level i
 | The complete policy, with customer records, 100 ms to each provider | made | 267.7 | 277.8 | 282.4 | +700.5% (+692.2 to +712.0) | 3.7 | 67.3 | 448 |
 | The complete policy, with customer records, 250 ms to each provider | made | 565.9 | 580.5 | 591.0 | +1603.4% (+1576.6 to +1604.9) | 1.8 | 68.2 | 371 |
 
-**A refund of USD 123.45 with everything on record: made at once where approvals are on record; 16 connections**
+**A refund of USD 123.45 with everything on record: made at once where finance's decision is on record; 16 connections**
 
 | Level | Answer | P50 ms | P95 ms | P99 ms | Change of the median | Requests a second | CPU seconds per 1,000, with PostgreSQL | Requests measured |
 |---|---|---|---|---|---|---|---|---|

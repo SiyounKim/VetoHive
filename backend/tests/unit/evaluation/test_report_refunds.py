@@ -5,11 +5,14 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from honeybee_eval import costs, refund_outages, refunds, report
+from honeybee_eval import costs, refund_effort, refund_outages, refunds, report
 from honeybee_eval.refund_shop import LEVELS
 from honeybee_eval.refund_summary import MIX_FILE, read_mixes, summarize
 from honeybee_eval.report_refunds import (
     EVERY,
+    NOTED,
+    ORDER,
+    TITLES,
     merged,
     outages_section,
     refund_latency_section,
@@ -41,6 +44,7 @@ def study() -> dict[str, Any]:
         "kind": "refunds",
         "dataset": {"repository": "https://example.org/x", "commit": "59a200c6d5", "split": "test"},
         "levels": refunds.levels_as_dict(USED),
+        "effort": refund_effort.estimate(),
         "set_up": {
             "none": {"credentials": [], "fields": 0} | seconds,
             "defaults": {"credentials": ["a"], "fields": 31} | seconds,
@@ -64,6 +68,11 @@ def test_the_study_says_what_was_made_held_and_refused() -> None:
     assert line(lines, "Finance has said no")[1:] == ["waits for a person", "refused"]
     assert line(lines, "By the customer: sets the approval later")[1:] == ["waits for a person", "refused"]
     assert line(lines, "Paid in another currency")[1:] == ["approved", "made alone"]
+    # What succeeds although nothing on record shows it has a table of its own.
+    hidden = lines[lines.index("### What the gateway cannot tell from a refund in order") :]
+    beyond = line(hidden, "The complete policy, with customer records")
+    assert beyond[1].startswith("100.0%") and "up to the limit 100.0%" in beyond[1]
+    assert float(beyond[3].partition("%")[0]) < float(beyond[4].partition("%")[0])
     # The preview: one of two cases decided otherwise, and that one is named.
     said = line(lines, "The complete policy, with customer records | 2 | 1")
     assert said[3:] == [
@@ -120,9 +129,8 @@ def test_what_holds_for_every_level_is_said_once() -> None:
     assert refused[1:3] == ["payment", EVERY]
     assert refused[3:] == ["refused (`facts_unavailable`)", "refused (`facts_unavailable`)", "0 of 1"]
     assert line(lines, "60 s old")[3:] == ["made alone", "1 of 1"]
-    assert "ticket: finance takes its approval back" in "\n".join(lines) and "up to 120 s old" in "\n".join(
-        lines
-    )
+    text = "\n".join(lines)
+    assert "authorization: finance takes its authorization back" in text and "up to 120 s old" in text
     assert line(lines, "Payment records | 2")[2:] == ["0", "2", "0"]
     release = line(lines, "Answers HTTP 503 |")
     assert release[3:] == ["refused (`facts_unavailable`)", "made, with the same approval", "1.0"]
@@ -132,14 +140,32 @@ def test_what_holds_for_every_level_is_said_once() -> None:
 
 def test_levels_that_differ_have_rows_of_their_own() -> None:
     same, other = ("refused",), ("made",)
-    cells = {("error", s, level): same for s in ("payment", "ticket") for level in ("approvals", "complete")}
+    levels = ("authorizations", "complete")
+    cells = {("error", s, level): same for s in ("payment", "ticket") for level in levels}
     cells |= {("error", "payment", "payments"): other}
     titles = {found.key: found.title for found in LEVELS}
     assert merged(cells) == [
         (("error",), ("payment",), (titles["payments"],), other),
-        (("error",), ("payment",), (titles["approvals"], titles["complete"]), same),
+        (("error",), ("payment",), (titles["authorizations"], titles["complete"]), same),
         (("error",), ("ticket",), (EVERY,), same),
     ]
+
+
+def test_the_results_from_before_the_financial_authority_keep_their_level() -> None:
+    assert [key for key in ORDER if key != NOTED] == [found.key for found in LEVELS]
+    assert ORDER.index("requests") < ORDER.index(NOTED) < ORDER.index("complete") and list(TITLES) == ORDER
+    # Their files have neither the worst cases nor the estimate of the set-up.
+    then = study()
+    del then["effort"]
+    for found in then["results"]["levels"].values():
+        del found["worst"]
+        found.pop("beyond", None)
+        found["owed"]["usual"]["decisions_on_tickets"] = found["owed"]["usual"].pop("decisions_by_finance")
+    lines = refunds_at_a_glance({"refunds": then})
+    assert line(lines, "Minutes at the console, estimated")[2] == "2.3 to 3.9"
+    assert line(lines, "Decisions by people per 100, by finance")[1:] == ["100.0", "100.0"]
+    assert not any("the worst of these cases" in text for text in lines)
+    assert "### What the gateway cannot tell from a refund in order" not in refunds_section(then)
 
 
 def speed(*, as_expected: bool = True) -> dict[str, Any]:
@@ -184,6 +210,11 @@ def test_the_measures_that_were_asked_for_are_at_the_top(tmp_path: Path) -> None
     lines = refunds_at_a_glance(results)
     assert line(lines, "Succeed without a person")[1:] == ["0.0% (0.0–65.8)", "0.0% (0.0–65.8)"]
     assert line(lines, "Completed automatically")[2].startswith("100.0%")
+    worst = [text for text in lines if text.startswith("| …")]
+    named = [[cell.strip() for cell in text.strip("|").split("|")][1:] for text in worst]
+    assert len(named) == 6  # for each of the two groups: of all, up to the limit, and which one
+    assert named[2][0].startswith("none of ") and named[2][1].startswith("none of ")
+    assert named[3][1].startswith("50.0%") and named[5][1] == "writes that finance has approved"
     assert line(lines, "Final completion with the records as they are")[1].startswith("100.0%")
     assert line(lines, "Left to a person all the same")[1:] == ["100.0% (34.2–100.0)", "0.0% (0.0–65.8)"]
     assert line(lines, "Never completed (incorrect permanent denial)")[1].startswith("0.0%")

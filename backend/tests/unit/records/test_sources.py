@@ -93,7 +93,7 @@ def test_three_sources_of_one_tool() -> None:
         ({"payment": STRIPE | {"secret": "RK-1"}}, "never the secret itself"),
         ({"payment": STRIPE | {"id": "$.payment"}}, "records.payment.id"),
         ({"payment": STRIPE | {"customer": "description"}}, "records.payment.customer"),
-        ({"payment": STRIPE | {"max_age_seconds": 301}}, "at most 300 for a payment"),
+        ({"payment": STRIPE | {"max_age_seconds": 301}}, "max_age_seconds: at most 300"),
         ({"payment": STRIPE | {"max_age_seconds": 1}}, "records.payment.max_age_seconds"),
         ({"payment": STRIPE | {"timeout_seconds": 11}}, "records.payment.timeout_seconds"),
         ({"customer": CRM | {"fields": {"status": "s"}}}, "fields.id is required"),

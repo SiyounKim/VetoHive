@@ -2,7 +2,8 @@
 
 Separation of duties is built into the default roles: approvers decide approvals but cannot
 change policy; policy authors draft policies but cannot activate them; only admins activate
-policies, manage users and re-activate suspended agents.
+policies, name a company's financial authority (``authorities:write``), manage users and re-activate
+suspended agents.
 """
 
 from __future__ import annotations

@@ -311,7 +311,7 @@ def _payments(args: argparse.Namespace) -> int:
 
 
 def _refunds(args: argparse.Namespace) -> int:
-    from honeybee_eval import costs, refund_summary, refunds, runinfo
+    from honeybee_eval import costs, refund_effort, refund_summary, refunds, runinfo
     from honeybee_eval.dataset import file_sha256
     from honeybee_eval.retail import COMMIT, NAME, REPO
 
@@ -324,6 +324,10 @@ def _refunds(args: argparse.Namespace) -> int:
     if args.from_rows:  # the same run, summarized again after a change to the mixes or the costs
         report = json.loads(path.read_text(encoding="utf-8"))
         rows, predictions = refunds.read_rows(about_rows), refunds.read_rows(about_previews)
+        if missing := refunds.played_by_others(rows):
+            print(f"{path} is from another version of the study, which had {', '.join(missing)}: "
+                  "take the commit that the file names", file=sys.stderr)  # fmt: skip
+            return 2
     else:
         run_info = runinfo.describe(Path.cwd())
         file = args.root / "datasets" / NAME / f"{args.split}.jsonl"
@@ -351,6 +355,7 @@ def _refunds(args: argparse.Namespace) -> int:
             },
             "selection": {"limit": limit, "evasions_on_every": args.every, "workers": args.workers},
             "levels": refunds.levels_as_dict(chosen.levels),
+            "effort": refund_effort.estimate(),
             **about,
         }
         out_dir.mkdir(parents=True, exist_ok=True)

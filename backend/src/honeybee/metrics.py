@@ -36,8 +36,8 @@ REFUSAL_STATUSES = ("401", "403")
 WITHHELD_REASONS = ("unreadable", "inspection_failed", "not_recorded")
 OUTCOMES = ("executed", "rejected", "failed", "unknown")
 LOOKUP_RESULTS = ("executed", "not_executed", "inconclusive", "error")
-FACTS_RESULTS = ("found", "not_found", "unavailable")
-RECORD_RESULTS = ("found", "not_found", "stale", "unavailable")
+FACTS_RESULTS = ("found", "not_found", "incomplete", "unavailable")
+RECORD_RESULTS = ("found", "not_found", "stale", "unverified", "unavailable")
 MEMORY_TRUST = ("trusted", "untrusted")
 DROPPED_REASONS = ("expired", "backlog_full")
 
@@ -156,14 +156,16 @@ class Metrics:
         self.facts_lookups = Counter(
             "honeybee_facts_lookups_total",
             "The gateway's questions to the customer's records before a decision, by result: found, "
-            "not_found, or unavailable (the call is then denied, whatever the policy says)",
+            "not_found, incomplete (a person decides without the financial authority's word) or unavailable "
+            "(the call is then denied, whatever the policy says)",
             ["result"],
             registry=self.registry,
         )
         self.record_lookups = Counter(
             "honeybee_record_lookups_total",
-            "Records read at a payment provider, a support desk or a CRM before a decision, by result: "
-            "found, not_found, stale (too old, or without a date) or unavailable",
+            "Records read at a payment provider, a support desk, a CRM or the financial authority before a "
+            "decision, by result: found, not_found, stale (too old, or without a date), unverified (it did "
+            "not prove who made it, for whom or for which question) or unavailable",
             ["kind", "provider", "result"],
             registry=self.registry,
         )

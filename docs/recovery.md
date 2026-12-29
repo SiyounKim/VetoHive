@@ -277,6 +277,16 @@ with the images that ran. In between, agents get no answer: until the new versio
 case for the 75 seconds more that a long call may take. What each version changes for you is in
 [deployment.md](deployment.md#updating-a-deployment).
 
+**It stops before anything is replaced if the new version takes parts of your policies for nothing.** A version can
+stop honouring something that a policy rests on, because it turned out to be unsafe. Calls that ran by themselves then
+wait for a person, and that should not be found out from the queue. The script lists the policies concerned, and what to
+do. If you accept it for now, tell the people who decide, and say `--anyway` as well. The question can be asked by hand
+too, of the version that runs:
+
+```bash
+docker compose run --rm ops check-policies
+```
+
 If the trouble shows only later:
 
 ```bash

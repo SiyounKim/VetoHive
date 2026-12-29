@@ -10,7 +10,13 @@ import { fmtDuration, fmtInt, fmtRelative, humanize } from "@/lib/format";
 import { credentialState, type Integration, type StoredCredential, type Template } from "@/lib/integrations";
 import { useApi } from "@/lib/use-api";
 
-const ANSWERS: Record<string, string> = { found: "found", not_found: "no such record", unavailable: "no usable answer" };
+const ANSWERS: Record<string, string> = {
+  found: "found",
+  not_found: "no such record",
+  stale: "not from now",
+  unverified: "not proven to be theirs",
+  unavailable: "no usable answer",
+};
 
 function Credential({ credential, host }: { credential: StoredCredential | null; host: string | null }) {
   if (!credential) return <span className="text-ink-2">None</span>;
@@ -24,7 +30,7 @@ function Credential({ credential, host }: { credential: StoredCredential | null;
 }
 
 function IntegrationCard({ integration, onSwitch }: { integration: Integration; onSwitch?: () => void }) {
-  const { tool, enabled, workflows, acts_through, sources, problem } = integration;
+  const { tool, enabled, workflows, outdated, acts_through, sources, problem } = integration;
   return (
     <Card
       title={<span className="font-mono">{tool}</span>}
@@ -44,6 +50,15 @@ function IntegrationCard({ integration, onSwitch }: { integration: Integration; 
           <strong className="font-semibold text-danger">The gateway refuses every call of this tool: </strong>
           {problem}
         </p>
+      )}
+      {outdated.length > 0 && (
+        <div role="alert" className="mb-4 rounded-md border border-line px-3 py-2 text-sm text-ink">
+          <StatusBadge tone="warning" label="A person decides on every call that is not refused" />
+          <p className="mt-1">
+            The workflow <Mono>{outdated.join(", ")}</Mono> takes a support ticket&apos;s word for who authorized it. A ticket authorizes nothing: whoever can
+            write tickets could note an approval on one. Set it up again below with the records of your financial authority.
+          </p>
+        </div>
       )}
       <KeyValues
         items={[
@@ -84,13 +99,18 @@ function IntegrationCard({ integration, onSwitch }: { integration: Integration; 
                 </Td>
                 <Td>
                   {s.credentials.length ? s.credentials.map((c) => <Credential key={c.name} credential={c} host={s.host} />) : "Nothing"}
+                  {s.keys?.map((k) => (
+                    <span key={k.kid} className="mt-1 block text-xs text-ink-2" title={`SHA-256 thumbprint of the key: ${k.thumbprint}`}>
+                      counts if signed with <span className="font-mono text-ink">{k.kid}</span>
+                    </span>
+                  ))}
                 </Td>
                 <Td className="whitespace-nowrap">{fmtDuration(s.max_age_seconds)} old</Td>
                 <Td>
                   {Object.keys(s.last_24h).length === 0
                     ? "Not asked"
                     : Object.entries(s.last_24h).map(([answer, count]) => (
-                        <span key={answer} className={answer === "unavailable" ? "block font-medium text-danger" : "block"}>
+                        <span key={answer} className={answer === "found" || answer === "not_found" ? "block" : "block font-medium text-danger"}>
                           {fmtInt(count)} {ANSWERS[answer] ?? humanize(answer)}
                         </span>
                       ))}
@@ -124,7 +144,7 @@ export default function IntegrationsPage() {
     <>
       <PageHeader
         title="Integrations"
-        description="Tools that are decided on with your own records: what your payment provider, support desk or CRM says, not what an agent says. A record alone never authorizes anything; the policy asks what it takes."
+        description="Tools that are decided on with your own records: what your payment provider, support desk or CRM says, not what an agent says. None of these authorizes anything. Only your financial authority can, in a signed statement, or a person."
       />
       {notice && <Notice tone="success">{notice}</Notice>}
       <ErrorBanner error={error} title="Could not load the integrations" />

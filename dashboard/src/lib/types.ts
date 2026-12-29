@@ -434,6 +434,8 @@ export interface PolicyVersion {
   activated_by: string | null;
   activated_at: string | null;
   document?: Record<string, unknown>;
+  /** What in it does not have the effect that it seems to have, in words. Said of one version, and of the active one. */
+  outdated?: string[];
 }
 
 export interface AuditEntry {

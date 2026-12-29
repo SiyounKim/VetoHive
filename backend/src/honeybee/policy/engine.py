@@ -12,7 +12,9 @@ evaluation; escalations to REQUIRE_APPROVAL accumulate:
 4. **context, evidence and rules**: a tool whose decision depends on trusted records is denied while
    they cannot be read; ABAC guardrails over arguments, records and the rest, and the questions of the
    ``workflows`` that match, each answered by the records on its own (ADR-0019); deny-overrides,
-   tri-state conditions (fail-closed)
+   tri-state conditions (fail-closed). Who authorized a refund, only the financial authority can say:
+   a support ticket never answers that with yes (ADR-0026), and without a statement of the authority that
+   can be verified, a person decides
 5. **operation / risk / flow**: no operation twice (a missing idempotency key, an earlier call of
    the same operation), monotonic risk escalation, incomplete inspection (a failed detector) for
    side effects and egress, information-flow rule (egress, memory writes and privileged writes
@@ -47,6 +49,7 @@ from honeybee.domain import (
 )
 from honeybee.policy.conditions import Tri, evaluate_all, evaluate_condition
 from honeybee.policy.document import (
+    AUTHORIZING,
     Condition,
     Obligations,
     PolicyDocument,
@@ -349,6 +352,11 @@ def _assess(workflow: Workflow, ctx: Mapping[str, Any]) -> EvidenceReport:
     answers = []
     for question, evidence in workflow.evidence.questions():
         truth = evaluate_all(evidence.conditions, ctx)
+        if truth is Tri.TRUE and question in AUTHORIZING and not workflow.independent:
+            # A policy from before ADR-0026. Whoever can write a ticket can write an approval into it.
+            effect = Decision(evidence.unknown)
+            answers.append(EvidenceAnswer(question, UNKNOWN, effect, ("a ticket authorizes nothing",)))
+            continue
         if truth is Tri.TRUE:
             answers.append(EvidenceAnswer(question, CONFIRMED, Decision.ALLOW))
             continue
@@ -648,9 +656,14 @@ def _authorize(inp: PolicyInput, policy: CompiledPolicy, capability: str) -> Dec
             )
         elif rule.effect == "release":
             for hold in rule.releases:
-                released.setdefault(hold, rule.id)
+                if rule.may_release(hold):
+                    released.setdefault(hold, rule.id)
         if rule.obligations is not None:
             obligations = obligations.merge(rule.obligations)
+    if inp.facts is not None and inp.facts.missing:
+        names = ", ".join(sorted(inp.facts.missing))
+        message = f"No answer that can be relied on about: {names}. A person decides without it"
+        approvals.append(Reason("context", "records_unconfirmed", message, Decision.REQUIRE_APPROVAL))
     for report in reports:
         for effect, reasons in ((Decision.DENY, deny_reasons), (Decision.REQUIRE_APPROVAL, approvals)):
             question = _open_questions(report, effect)

@@ -35,7 +35,15 @@ from honeybee.policy import snapshot
 from honeybee.policy.document import PolicyDocument
 from honeybee.policy.engine import CompiledPolicy, DecisionResult, evaluate, looked_at
 from honeybee.policy.facts import PolicyInput, TrustedFacts, UserFacts
-from honeybee.records import ConfiguredSource, Kind, Record, UnusableRecordError, combine, record_before
+from honeybee.records import (
+    PERSON_INSTEAD,
+    ConfiguredSource,
+    Kind,
+    Record,
+    UnusableRecordError,
+    combine,
+    record_before,
+)
 
 ROLE = "example"  # in a copy of the policy only, to see what it says once a role may use the tool
 POINTS = "request.contact_points"
@@ -193,7 +201,11 @@ def _on_record(
         risk_level=call.risk_level,
         risk_score=call.risk_score,
         risk_categories=tuple(risk.get("categories") or ()),
-        facts=TrustedFacts(facts["values"], facts.get("sha256") or "") if facts is not None else None,
+        facts=TrustedFacts(
+            facts["values"], facts.get("sha256") or "", missing=frozenset(facts.get("missing") or ())
+        )
+        if facts is not None
+        else None,
     )
 
 
@@ -296,8 +308,12 @@ def replay_case(case: Case, bench: Bench, sources: Mapping[Kind, ConfiguredSourc
     if given is not None or errors or not sources:  # with wrong arguments, the records do not matter
         return replace(entry, result=bench.decide(args, given, case.at, errors=errors))
     found: dict[Kind, Record] = {}
+    missing: set[Kind] = set()
     for kind, configured in sources.items():
         if kind not in case.records:
+            if kind in PERSON_INSTEAD:  # as when the gateway gets no answer
+                missing.add(kind)
+                continue
             return replace(entry, left_out="unusable_record", notes=(f"{kind}: it is not in the case",))
         name = str(args[configured.source.id])
         try:
@@ -305,7 +321,8 @@ def replay_case(case: Case, bench: Bench, sources: Mapping[Kind, ConfiguredSourc
         except UnusableRecordError as exc:
             return replace(entry, left_out="unusable_record", notes=(f"{kind}: {exc}",))
     notes = tuple(f"{kind}: {note}" for kind, record in found.items() for note in record.notes)
-    facts = TrustedFacts(combine(found), "case")
+    notes += tuple(f"{kind}: it is not in the case, so a person decides" for kind in sorted(missing))
+    facts = TrustedFacts(combine(found), "case", frozenset(missing))
     return replace(entry, result=bench.decide(args, facts, case.at), notes=notes)
 
 

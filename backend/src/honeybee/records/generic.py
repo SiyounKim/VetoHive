@@ -10,7 +10,9 @@ A person says where each field is in the answer, and what the system's own value
      "as_of": "exported_at"}
 
 The answer has to name the record that was asked for (``fields.id``). HTTP 404 means that there is none.
-Whether an approval in it is genuine is up to that system: unlike a ticket's history, it is taken as said.
+
+What such a system says is taken as said, so it cannot be a company's financial authority: that one signs
+what it says (:mod:`honeybee.records.authority`).
 """
 
 from __future__ import annotations
@@ -55,6 +57,19 @@ _PATH = re.compile(r"[A-Za-z0-9_-]{1,64}(\.[A-Za-z0-9_-]{1,64}){0,7}")
 def _path(v: str) -> str:
     if not _PATH.fullmatch(v):
         raise ValueError(f"'{v[:80]}' is no path such as customer.state")
+    return v
+
+
+def record_url(v: str) -> str:
+    """The address of a record of the company's own, with a place for its name."""
+    parts = urlsplit(v.replace(PLACE, "x"))
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise ValueError("must be an absolute http(s) URL")
+    if parts.username or parts.password or parts.fragment:
+        raise ValueError("must be a plain URL; credentials go into auth")
+    beyond_host = re.split(r"[/?]", v.split("://", 1)[1], maxsplit=1)
+    if v.count(PLACE) != 1 or "{" in v.replace(PLACE, "") or PLACE in beyond_host[0]:
+        raise ValueError("takes {id} once, in its path or query")
     return v
 
 
@@ -110,15 +125,7 @@ class JsonRecord(Source):
     @field_validator("url")
     @classmethod
     def _v_url(cls, v: str) -> str:
-        parts = urlsplit(v.replace(PLACE, "x"))
-        if parts.scheme not in ("http", "https") or not parts.hostname:
-            raise ValueError("must be an absolute http(s) URL")
-        if parts.username or parts.password or parts.fragment:
-            raise ValueError("must be a plain URL; credentials go into auth")
-        beyond_host = re.split(r"[/?]", v.split("://", 1)[1], maxsplit=1)
-        if v.count(PLACE) != 1 or "{" in v.replace(PLACE, "") or PLACE in beyond_host[0]:
-            raise ValueError("takes {id} once, in its path or query")
-        return v
+        return record_url(v)
 
     @field_validator("fields")
     @classmethod
@@ -166,7 +173,7 @@ class JsonRecord(Source):
 
 class JsonRecords(Adapter[JsonRecord]):
     provider: ClassVar[str] = "json"
-    kinds: ClassVar[frozenset[Kind]] = frozenset(Kind)
+    kinds: ClassVar[frozenset[Kind]] = frozenset(Kind) - {Kind.AUTHORIZATION}
     settings = JsonRecord
     about: ClassVar[About] = About(
         title="Another system with a JSON API",

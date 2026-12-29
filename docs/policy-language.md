@@ -111,7 +111,7 @@ approval accumulate.
 | 1. Tool | Registered, not a decoy, enabled, arguments valid against the schema | `unknown_tool`, `decoy_tool`, `tool_disabled`, `invalid_arguments` |
 | 2. Capability | An agent role or an unexpired, unrevoked grant covers the tool **and** the resource. **Nothing is allowed by default** | `no_capability` |
 | 3. Delegation | A user-context token, when present, is valid; a tool with `required_user_permission` (or an agent with `requires_user_context`) has a verified user who holds the permission through `user_roles` | `user_context_invalid`, `user_context_required`, `user_not_permitted` |
-| 4. Records, evidence and rules | A tool that names [trusted records](#trusted-records-and-release-rules) is denied while they cannot be read. Every matching rule is evaluated; any `deny` wins (deny-overrides), `require_approval` adds a reason, `release` notes which holds of layer 5 it lifts, obligations are collected. Every question of a matching [workflow](#workflows-that-need-evidence) is answered from the records; one that is not confirmed denies the call or holds it (`evidence_missing`, `evidence_refuted`), as the workflow says | `facts_unavailable`, `policy_rule_deny`, `evidence_refuted`, `evidence_missing` |
+| 4. Records, evidence and rules | A tool that names [trusted records](#trusted-records-and-release-rules) is denied while they cannot be read. Every matching rule is evaluated; any `deny` wins (deny-overrides), `require_approval` adds a reason, `release` notes which holds of layer 5 it lifts, obligations are collected. Every question of a matching [workflow](#workflows-that-need-evidence) is answered from the records; one that is not confirmed denies the call or holds it (`evidence_missing`, `evidence_refuted`), as the workflow says. A record that is missing and that a person can stand in for holds it too (`records_unconfirmed`) | `facts_unavailable`, `policy_rule_deny`, `evidence_refuted`, `evidence_missing` |
 | 5. Repeats, risk, flow, operation | The same operation twice, `deny_at_risk`, `approval_at_risk`, `incomplete_inspection_action`, the information-flow rule, sensitive writes that no trusted record confirms, privileged writes, irreversible operations, restricted mode ([Settings](#settings)) | `idempotency_key_required`, `operation_in_doubt`, `duplicate_operation`, `risk_threshold_deny`, `inspection_incomplete`, `untrusted_egress`, `untrusted_memory_write`, `untrusted_privileged_write`, `unvalidated_write` |
 | 6. Approval | If approval is required, a valid approval for this exact operation hash allows the call once. An approval that does not fit (another operation, already used, denied, expired, cancelled, given before the operation was last carried out, given on records that say something else by now, or by fewer people than the policy asks for) is a `deny` | `approval_operation_mismatch`, `approval_already_used`, `approval_denied`, `approval_expired`, `approval_cancelled`, `approval_outdated`, `approval_context_changed`, `approval_insufficient` |
 
@@ -124,7 +124,8 @@ Consequences worth stating plainly:
   (`unvalidated_write_action`).
 - **One record does not answer for another.** For an operation that a workflow names, a payment on
   record is never a reason to refund it: who asked, and who agreed, have to be on record as well, or
-  a person decides.
+  a person decides. Who agreed is a question for the company's financial authority alone; a ticket on
+  which somebody has noted an approval authorizes nothing.
 - An approval can never override a `deny`, and a person cannot approve their own delegated
   request unless `allow_self_approval` is set.
 - When a rule denies an operation that was carried out a moment ago, or that is still running, the
@@ -376,14 +377,16 @@ that name the record and never sees the answer. The rules then read `facts.reque
 ### Records of several systems
 
 One operation often rests on more than one system: the payment provider knows the payment, the
-support desk knows what the customer asked for and what the company agreed to. The tool then names one
-record in each, and how it is read is the matter of an adapter, not of the policy:
+support desk knows what the customer asked for, and finance knows what it has agreed to. The tool then
+names one record in each, and how it is read is the matter of an adapter, not of the policy:
 
 ```json
 {
   "records": {
     "payment": {"provider": "stripe", "id": "payment_id", "secret": "stripe-read", "mode": "live"},
-    "ticket": {"provider": "intercom", "id": "ticket_id", "secret": "intercom-read", "…": "…"}
+    "ticket": {"provider": "intercom", "id": "ticket_id", "secret": "intercom-read", "…": "…"},
+    "authorization": {"provider": "authority", "id": "payment_id", "issuer": "https://finance.example.com",
+                      "keys": [{"kty": "OKP", "…": "…"}], "…": "…"}
   }
 }
 ```
@@ -397,11 +400,22 @@ in the smallest unit of the currency.
 | `facts.payment` | `found`, `id`, `status` (`paid`, `authorized`, `pending`, `failed`), `captured_amount`, `refunded_amount`, `remaining_amount`, `currency`, `customer`, `disputed`, `created_at`, `live` |
 | `facts.ticket` | `found`, `id`, `status` (`open`, `closed`), `customer`, `created_at`, `request` (`refund`, `other`), `payment`, `approval` (`approved`, `rejected`), `approved_amount`, `currency`, `approved_by`, `approved_at`, `valid_from`, `valid_until`, `open_amount` |
 | `facts.customer` | `found`, `id`, `status` (`active`, `blocked`, `closed`), `email`, `created_at`, `refunds_allowed` |
+| `facts.authorization` | `found`, `id`, `operation` (`refund`, `other`), `status` (`approved`, `pending`, `rejected`, `revoked`), `payment`, `customer`, `approved_amount`, `currency`, `approved_by`, `approved_at`, `valid_from`, `valid_until`, `open_amount`, `uses` |
 
-`facts.ticket.open_amount` is what is left of an authorization: the approved amount without what has
-been refunded since. It is there only when both records are, the currencies are the same and every
-refund is known. A field that a system does not have, or that its adapter cannot tell for certain, is
-missing, and a condition on it is indeterminate.
+- **`facts.authorization` is what your finance has said, and proven**: a statement that it signs for this very
+  question ([financial-authority.md](financial-authority.md)). `open_amount` is what is left of it: the
+  authorized amount without what has been refunded since the approval, by whomever, and nothing once it
+  has been used as often as it may be. It is there only when the payment's record is, the currencies are the
+  same and every refund is known.
+- `facts.ticket.approval` and the fields that go with it are **notes**. They can speak against a refund, and
+  cannot authorize one.
+- A field that a system does not have, or that its adapter cannot tell for certain, is missing, and a
+  condition on it is indeterminate.
+- **A condition names a field, never a whole record.** One on `facts.payment` itself is indeterminate with
+  every operator, `exists` included. That a provider has answered says nothing about the operation.
+- **When finance does not answer, a person can.** Without a usable answer about the authorization, its fields
+  are missing, and the call waits for a person with the reason `records_unconfirmed`. Without one from any
+  other system it is denied (`facts_unavailable`).
 
 ### Release rules
 
@@ -429,7 +443,8 @@ lifts the ones it names when all its conditions are true:
 - A release rule needs at least one condition on `facts.*` or on `user.attributes.*` (what your
   backend signed). A rule that rests on what the agent says is refused when the document is
   validated. So is one that would release `unvalidated_write` on a payment record alone
-  (`facts.payment.*`): that somebody has paid does not say that the money should go back.
+  (`facts.payment.*`): that somebody has paid does not say that the money should go back. So is one that
+  would release it on a ticket's approval: that authorizes nothing.
 - No release rule lifts `unvalidated_write` for an operation that a
   [workflow](#workflows-that-need-evidence) names. Only complete evidence does.
 - It lifts nothing else. Denials, detected risk, incomplete inspection, irreversible operations,
@@ -534,14 +549,18 @@ its own:
       },
       "financial_authorization": {
         "conditions": [
-          {"attr": "facts.ticket.approval", "op": "eq", "value": "approved"},
-          {"attr": "args.amount", "op": "lte", "value_from": "facts.ticket.open_amount"}
+          {"attr": "facts.authorization.operation", "op": "eq", "value": "refund"},
+          {"attr": "facts.authorization.status", "op": "eq", "value": "approved"},
+          {"attr": "facts.authorization.payment", "op": "eq", "value_from": "facts.payment.id"},
+          {"attr": "facts.authorization.customer", "op": "eq", "value_from": "facts.payment.customer"},
+          {"attr": "facts.authorization.currency", "op": "eq", "value_from": "facts.payment.currency"},
+          {"attr": "args.amount", "op": "lte", "value_from": "facts.authorization.open_amount"}
         ]
       },
       "execution_timing": {
         "conditions": [
-          {"attr": "request.time", "op": "gte", "value_from": "facts.ticket.valid_from"},
-          {"attr": "request.time", "op": "lte", "value_from": "facts.ticket.valid_until"}
+          {"attr": "request.time", "op": "gte", "value_from": "facts.authorization.valid_from"},
+          {"attr": "request.time", "op": "lte", "value_from": "facts.authorization.valid_until"}
         ],
         "refuted": "require_approval"
       },
@@ -574,7 +593,7 @@ The questions about a refund, all of them required:
 | `payment_exists`: was this money ever collected? | An agent that says so |
 | `customer_intent`: did the customer who paid ask for it back? | The existence of a payment |
 | `eligibility`: do the company's conditions allow it? | The customer's wish |
-| `financial_authorization`: did somebody who may do so agree to this amount? | The customer's wish, or eligibility |
+| `financial_authorization`: did somebody who may do so agree to this amount? | The customer's wish, eligibility, or a note on the ticket |
 | `execution_timing`: does that agreement hold now? | The agreement itself |
 | `remaining_amount`: is that much left of the payment? | The agreed amount |
 
@@ -584,10 +603,17 @@ The questions about a refund, all of them required:
 - **Neither answer can be configured to let the call run.** `refuted` and `unknown` choose between a
   refusal and a person.
 - **Some conditions cannot be left out**, or a document is refused: that the payment has a certain
-  status, that the request is about this payment and from whoever paid, that the amount is above zero,
-  within what is left and within the authorization, and that the time lies within it. With a
+  status, that the request is about this payment and from whoever paid, that the amount is above zero
+  and within what is left, that the authorization is an approved one for a refund of this payment, for this
+  customer, in this currency and for this much, and that the time lies within it. With a
   `facts.customer` record, that it is the record of whoever paid. Otherwise what is on record about one
   payment, or one customer, would let another be refunded.
+- **Only `facts.authorization.*` can confirm `financial_authorization` and `execution_timing`**
+  ([ADR-0026](adr/0026-only-finance-authorizes.md)). Conditions on a ticket can stand next to it, for example so
+  that a refund that was turned down there is refused.
+- **Policies from before that rule** stay in force, and what they rest on a ticket counts as unknown: a person
+  decides on every such refund. `outdated` at the policy says which parts have no effect any more
+  ([api.md](api.md)), and so does the console. A new policy with such parts is refused (`outdated_policy`).
 - **Conditions on `risk.*` and `session.*` are no evidence** and are refused here. They belong in a rule.
 - A person who approves sees the same table. If a record that the decision rested on changes before the
   call runs, the approval is void (`approval_context_changed`).

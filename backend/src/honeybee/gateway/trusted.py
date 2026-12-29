@@ -25,9 +25,9 @@ somebody does. So a tool can name the record that settles it (``facts`` of the t
   answer must depend on the record only: no timestamps of the question, no counters of reads.
 
 This is for a service of the company's own that already knows what is wanted. Records of a payment
-provider, a support desk or a CRM have another form, ``{"records": {...}}`` (:mod:`honeybee.records`,
-:mod:`honeybee.gateway.lookups`, ADR-0019): several systems, each asked in its own way, and none of them
-knows the whole story.
+provider, a support desk, a CRM or the financial authority have another form, ``{"records": {...}}``
+(:mod:`honeybee.records`, :mod:`honeybee.gateway.lookups`, ADR-0019): several systems, each asked in its own
+way, and none of them knows the whole story.
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ from urllib.parse import urlsplit
 from honeybee.canonical import arguments_sha256
 from honeybee.gateway.connectors import Answer, ConnectorConfigError, check_auth, unusable_in_url
 from honeybee.policy.facts import TrustedFacts
-from honeybee.records import SourceConfigError, is_provider_host, parse_sources
+from honeybee.records import Kind, SourceConfigError, address_of, is_provider_host, parse_sources
 
 UNAVAILABLE = "facts_unavailable"
 RECORDS = "records"
@@ -62,6 +62,20 @@ def arguments_of(config: dict[str, Any]) -> frozenset[str]:
         named = (source.get("id") for source in config[RECORDS].values())
         return frozenset(name for name in named if isinstance(name, str))
     return frozenset(_PLACEHOLDER.findall(str(config.get("url", ""))))
+
+
+def authority_of(config: Mapping[str, Any] | None) -> str | None:
+    """Where the financial authority is that a tool relies on (host and port), if it names one."""
+    source = ((config or {}).get(RECORDS) or {}).get(Kind.AUTHORIZATION.value)
+    return address_of(str(source.get("url", ""))) if isinstance(source, Mapping) else None
+
+
+def changes_at(connector: Mapping[str, Any] | None, side_effect: str) -> str | None:
+    """Where a tool can change something (host and port), as far as its definition shows. No tool may at the
+    address of a financial authority: an agent that could write there would authorize itself."""
+    connector = connector or {}
+    reads = side_effect in ("none", "read") and str(connector.get("method", "POST")).upper() == "GET"
+    return None if reads else address_of(str(connector.get("url", ""))) or None
 
 
 def unusable_arguments(config: dict[str, Any], args: Mapping[str, Any]) -> list[str]:

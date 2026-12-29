@@ -1,4 +1,5 @@
-"""What a record of a payment, a support ticket or a customer says, whichever system keeps it.
+"""What a record of a payment, a support ticket, a customer or an authorization says, whichever system
+keeps it.
 
 An :class:`Adapter` knows one provider's API. It says which request reads a record
 (:class:`RecordRequest`) and turns the answer into a :class:`Record`: the fields of :data:`FIELDS`, which
@@ -10,7 +11,11 @@ Adapters are pure: they get an answer and return a record. The gateway sends the
 
 A field that the provider does not state, or that cannot be read as its type, is left out: a condition
 that needs it is then not met. An answer that is not about the record asked for, or that contradicts
-itself, is no record at all (:class:`UnusableRecordError`), and the call is denied.
+itself, is no record at all (:class:`UnusableRecordError`), and nothing runs on it.
+
+**Who may say what** (ADR-0026). A payment provider knows what was paid, a support desk who asks for what,
+a CRM who a customer is. None of them can say that the company lets the money go: that is an
+*authorization*, and only an adapter that can prove who says it reads one (:mod:`honeybee.records.authority`).
 """
 
 from __future__ import annotations
@@ -31,6 +36,7 @@ class Kind(enum.StrEnum):
     PAYMENT = "payment"
     TICKET = "ticket"
     CUSTOMER = "customer"
+    AUTHORIZATION = "authorization"  # that the company lets the money go, in the word of who may say so
 
 
 class FieldType(enum.StrEnum):
@@ -39,6 +45,7 @@ class FieldType(enum.StrEnum):
     AMOUNT = "amount"  # an integer in the currency's smallest unit
     CURRENCY = "currency"  # three letters, lower case
     TIME = "time"  # seconds since 1970
+    COUNT = "count"  # a whole number
 
 
 FOUND = "found"
@@ -82,6 +89,22 @@ FIELDS: dict[Kind, dict[str, FieldType | tuple[str, ...]]] = {
         "created_at": FieldType.TIME,
         "refunds_allowed": FieldType.FLAG,
     },
+    Kind.AUTHORIZATION: {
+        FOUND: FieldType.FLAG,
+        "id": FieldType.TEXT,
+        "operation": ("refund", "other"),  # what it allows
+        "status": ("approved", "pending", "rejected", "revoked"),
+        "payment": FieldType.TEXT,  # of which payment
+        "customer": FieldType.TEXT,  # to whom, by the name that payment.customer uses
+        "approved_amount": FieldType.AMOUNT,
+        "currency": FieldType.CURRENCY,
+        "approved_by": FieldType.TEXT,
+        "approved_at": FieldType.TIME,
+        "valid_from": FieldType.TIME,
+        "valid_until": FieldType.TIME,
+        "uses": FieldType.COUNT,  # how many refunds it is good for; not stated: any number
+        "open_amount": FieldType.AMOUNT,  # what of it can still be refunded (honeybee.records.combine)
+    },
 }
 
 MAX_TEXT = 300
@@ -99,6 +122,14 @@ class UnusableRecordError(Exception):
         self.detail = detail
 
 
+class UnverifiedRecordError(UnusableRecordError):
+    """An answer that does not prove who made it, for whom, or for which question. ``detail`` names the
+    check that failed. Unlike a system that is down, this can be somebody's doing."""
+
+    def __init__(self, detail: str) -> None:
+        super().__init__("unverified", detail)
+
+
 @dataclass(frozen=True, slots=True)
 class RecordRequest:
     """The GET that reads a record. The path and the query name it; nothing else about the call, the
@@ -108,6 +139,19 @@ class RecordRequest:
     params: tuple[tuple[str, str], ...] = ()
     headers: Mapping[str, str] = field(default_factory=dict)
     auth: Mapping[str, Any] = field(default_factory=lambda: {"type": "none"})
+
+
+# A random value goes along with a question whose answer has to repeat it: such an answer was made after the
+# question, and for it. Nothing else shows that.
+NONCE_HEADER = "Honeybee-Nonce"
+
+
+@dataclass(frozen=True, slots=True)
+class Asked:
+    """One question, as the answer to it is checked."""
+
+    nonce: str
+    at: int  # when it was asked, in seconds since 1970
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,6 +168,7 @@ class Record:
     as_of: int | None = None  # as of when, if the record says so itself
     refunds: tuple[Refund, ...] | None = None  # of a payment; None: not all of them are known
     notes: tuple[str, ...] = ()  # why something is left out, for operators; no values
+    proof: Mapping[str, Any] | None = None  # by which somebody else can check who said it, and when
 
     @staticmethod
     def absent() -> Record:
@@ -172,7 +217,12 @@ Label = Annotated[str, Field(min_length=1, max_length=200), AfterValidator(_labe
 Labels = Annotated[list[Label], Field(min_length=1, max_length=20)]
 
 # How old a record may be at most. A payment that was refunded five minutes ago must not look unrefunded.
-MAX_AGE_SECONDS = {Kind.PAYMENT: 300, Kind.TICKET: 900, Kind.CUSTOMER: 7 * 86_400}
+MAX_AGE_SECONDS = {
+    Kind.PAYMENT: 300,
+    Kind.TICKET: 900,
+    Kind.CUSTOMER: 7 * 86_400,
+    Kind.AUTHORIZATION: 300,
+}
 
 
 class Source(BaseModel):
@@ -230,9 +280,22 @@ class Adapter[S: Source](ABC):
     @abstractmethod
     def request(self, source: S, record_id: str) -> RecordRequest: ...
 
+    def wants_nonce(self, source: S) -> bool:
+        """Whether the answer repeats a value of the question's (:data:`NONCE_HEADER`)."""
+        return False
+
+    def opened(
+        self, source: S, payload: Mapping[str, Any], asked: Asked
+    ) -> tuple[Mapping[str, Any], Mapping[str, Any] | None]:
+        """What the answer to this question says, once it has shown whatever it has to: who made it, and
+        that it was made for this question. Then what proves it to somebody else, if anything does. Raises
+        :class:`UnverifiedRecordError`."""
+        return payload, None
+
     @abstractmethod
     def read(self, source: S, record_id: str, payload: Mapping[str, Any], kind: Kind) -> Record:
-        """The record in a successful answer. Raises :class:`UnusableRecordError`."""
+        """The record in a successful answer, as :meth:`opened` has returned it. Raises
+        :class:`UnusableRecordError`."""
 
     def before(self, source: S, payload: Mapping[str, Any], at: int) -> Mapping[str, Any]:
         """The answer as it would have been right before ``at``, as far as it has its own history (see

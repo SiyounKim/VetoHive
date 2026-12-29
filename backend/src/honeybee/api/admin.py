@@ -25,8 +25,10 @@ from honeybee.api.definitions import (
     chosen_policy,
     definition_of,
     needs_review,
+    outdated_parts,
     parse_policy,
     policy_view,
+    refuse_outdated,
     save_draft,
     scan_description,
     tool_view,
@@ -1147,7 +1149,12 @@ async def list_policies(
         rows = (
             (await tx.execute(select(PolicyVersion).order_by(PolicyVersion.version.desc()))).scalars().all()
         )
-    return {"versions": [policy_view(v) for v in rows]}
+    return {
+        "versions": [
+            policy_view(v) | ({"outdated": outdated_parts(v.document)} if v.status == "active" else {})
+            for v in rows
+        ]
+    }
 
 
 @router.get("/policies/{version}")
@@ -1170,6 +1177,7 @@ async def create_policy(
 ) -> dict[str, Any]:
     services = get_services(request)
     doc = parse_policy(body.document)
+    refuse_outdated(doc)
     async with services.db.tenant_tx(p.tenant_id) as tx:
         row = await save_draft(services, tx, p, doc, body.comment)
     return policy_view(row)
@@ -1198,7 +1206,8 @@ async def activate_policy(
         target.activated_at = now
         await _audit(services, tx, p, "policy.activate", target_type="policy", target_id=str(version),
                      details={"previous": previous, "document_hash": target.document_hash})  # fmt: skip
-    return policy_view(target)
+    # The way back to an earlier version stays open, with what is different about it now.
+    return policy_view(target) | {"outdated": outdated_parts(target.document)}
 
 
 class SimulateBody(_In):

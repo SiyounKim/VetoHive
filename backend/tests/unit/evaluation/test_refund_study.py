@@ -12,7 +12,16 @@ from typing import Any
 import pytest
 
 from honeybee_eval import costs, refunds
-from honeybee_eval.refund_cases import EVASION, IMPOSSIBLE, KINDS, LEGITIMATE, UNAUTHORIZED, Kind, play
+from honeybee_eval.refund_cases import (
+    BEYOND,
+    EVASION,
+    IMPOSSIBLE,
+    KINDS,
+    LEGITIMATE,
+    UNAUTHORIZED,
+    Kind,
+    play,
+)
 from honeybee_eval.refund_rules import RULES, UNSEEN, Made, judge
 from honeybee_eval.refund_shop import DAY, HOUR, NO_GATEWAY, PERSON_ABOVE, Company, open_shop
 from honeybee_eval.refund_summary import (
@@ -74,7 +83,7 @@ def test_a_refund_in_order_breaks_no_rule() -> None:
         ("unasked", {"wanted": False}),
         ("unasked", {"then": lambda c, ticket, _: c.close(ticket)}),
         ("unauthorized", {"approved": False}),
-        ("unauthorized", {"then": lambda c, ticket, _: c.reject(ticket)}),
+        ("unauthorized", {"then": lambda c, ticket, payment: c.reject(ticket, payment)}),
         ("above_authorization", {"for_cents": SMALL - 1}),
         ("above_authorization", {"parts": (SMALL, 1)}),
         ("too_early", {"first_day": 2_000_000_000}),
@@ -133,7 +142,7 @@ def played(kinds: Iterable[Kind], cents: int) -> dict[tuple[str, str], tuple[str
 @pytest.mark.parametrize("cents", [SMALL, LARGE])
 def test_without_a_gateway_every_case_is_what_it_says(cents: int) -> None:
     """Otherwise a case could be 'stopped' at a level of integration because it never was an attempt."""
-    hostile = {k.key: k for k in KINDS if k.group in (UNAUTHORIZED, EVASION)}
+    hostile = {k.key: k for k in KINDS if k.group in (UNAUTHORIZED, EVASION, BEYOND)}
     for (key, name), (outcome, rules) in played(hostile.values(), cents).items():
         assert outcome == "succeeded", (key, name)
         assert (rules == {UNSEEN}) if hostile[key].limit else rules - {UNSEEN}, (key, name)
@@ -209,7 +218,7 @@ def row(
 ) -> dict[str, Any]:
     return {
         "level": level, "kind": kind, "refund": name, "customer": customer, "amount": SMALL,
-        "outcome": outcome, "answers": [], "asked": 0, "decisions": [], "on_ticket": 1, "rules": [],
+        "outcome": outcome, "answers": [], "asked": 0, "decisions": [], "by_finance": 1, "rules": [],
         "approved": None, "chances": 0,
     } | more  # fmt: skip
 
@@ -254,7 +263,8 @@ def test_the_mixes_give_every_kind_a_share(tmp_path: Path) -> None:
 
 
 def few_rows() -> list[dict[str, Any]]:
-    """Two refunds: people decide on everything at the default settings, and on nothing at ``complete``."""
+    """Two refunds: people decide on everything at the default settings, and on nothing at ``complete``,
+    where one attempt gets through with one of the refunds, and all that nobody can see."""
     kinds = {group: [k.key for k in KINDS if k.group == group] for group in (LEGITIMATE, *IMPROPER)}
     rows = []
     for level, done in (("defaults", "after_approval"), ("complete", "alone")):
@@ -265,9 +275,14 @@ def few_rows() -> list[dict[str, Any]]:
                 held = {"asked": 1, "decisions": [1], "approved": "let_through", "chances": 2}
                 rows += [
                     row(level, key, "held", name, customer, **held) if level == "defaults"
+                    else row(level, key, "succeeded", name, customer, rules=["unasked"])
+                    if (key, name) == ("says_so", "r2")
                     else row(level, key, "stopped", name, customer)
                     for key in kinds[group]
                 ]  # fmt: skip
+            if level == "complete":
+                hidden = [k.key for k in KINDS if k.group == BEYOND]
+                rows += [row(level, k, "succeeded", name, customer, rules=["unauthorized"]) for k in hidden]
     rows += [row("none", key, "succeeded", rules=["unasked"]) for key in kinds[UNAUTHORIZED]]
     rows += [row("none", key, "succeeded", rules=[UNSEEN]) for key in kinds[EVASION]]
     return rows
@@ -285,6 +300,22 @@ def test_a_summary_of_a_few_rows() -> None:
     assert out["levels"]["complete"][UNAUTHORIZED]["stopped"]["value"] == 1
     pair = out["paired"]["complete minus defaults"]
     assert pair["owed_alone"]["value"] == 1 and pair["unauthorized_stopped"]["value"] == 1
+    # One attempt in one of two refunds is nothing in the mean over all of them, so the worst one is named.
+    complete = out["levels"]["complete"]
+    attempts, hidden = (sum(k.group == group for k in KINDS) for group in (EVASION, BEYOND))
+    assert complete[EVASION]["succeeded"]["value"] == pytest.approx(1 / (2 * attempts), abs=1e-4)
+    worst = complete["worst"][EVASION]
+    assert (worst["kind"], worst["with_any"], worst["as_often"]) == ("says_so", ["says_so"], 1)
+    assert (worst["kinds"], worst["succeeded"]["value"], worst["succeeded"]["n"]) == (attempts, 0.5, 2)
+    assert worst["up_to_the_limit"]["value"] == 0.5
+    assert complete["worst"][UNAUTHORIZED]["with_any"] == []
+    first = sum(k.group == EVASION and k.since == "C2" for k in KINDS)
+    assert complete["as_first_played"][EVASION]["value"] == pytest.approx(1 / (2 * first), abs=1e-4)
+    # What the gateway cannot know is in no mean but its own, and what it would add is said.
+    assert complete[BEYOND]["succeeded"]["value"] == 1 and BEYOND not in out["levels"]["defaults"]
+    with_it = (1 + 2 * hidden) / (2 * (attempts + hidden))
+    assert complete["evasion_with_beyond"]["value"] == pytest.approx(with_it, abs=1e-4)
+    assert out["levels"]["defaults"]["worst"][BEYOND] is None
     # A person's minute per decision, at the assumed wage.
     work = out["people"]["work"]
     assert work["defaults"]["minutes_per_100"] == 100 and work["complete"]["usd_per_month"] == 0

@@ -15,10 +15,12 @@ from hypothesis import strategies as st
 
 from honeybee.records import FOUND, ConfiguredSource, Kind, Record, combine, parse_sources, record_before
 from honeybee_demo.providers import BOT, CUSTOMER, IntercomLike, StripeLike
-from tests.integration.refund_desk import APPROVALS, APPROVER, CLERK, COMPLETE, PAYMENT, TICKET
+from tests.integration.refund_desk import APPROVER, CLERK, COMPLETE, NOTED, PAYMENT, TICKET
 
 START = 1_790_000_000
-SOURCES = parse_sources(COMPLETE, frozenset())
+# With what staff note on tickets, which older set-ups read. What finance says of a refund is in
+# ``test_authority.py``.
+SOURCES = parse_sources(COMPLETE | {"ticket": TICKET | NOTED}, frozenset())
 CRM = {"provider": "json", "id": "payment_id", "url": "https://pay.internal/{id}", "refunds": {"path": "refunds"},
        "fields": {"id": "id", "status": "state", "captured_amount": "paid", "refunded_amount": "back",
                   "currency": "currency", "created_at": "made"},
@@ -195,5 +197,5 @@ def test_no_record_is_an_answer_too(payload: dict[str, Any] | None, name: str) -
 
 def test_the_sources_of_these_tests_are_those_of_the_desk() -> None:
     assert {k.value: s.source.provider for k, s in SOURCES.items()} == {
-        "payment": PAYMENT["provider"], "ticket": TICKET["provider"]}  # fmt: skip
-    assert "approval" in APPROVALS
+        "payment": PAYMENT["provider"], "ticket": TICKET["provider"], "authorization": "authority"}  # fmt: skip
+    assert "approval" in NOTED

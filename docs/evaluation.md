@@ -1365,7 +1365,8 @@ have every way at every level, and the
 - **In exchange, one way opens that needs nobody's mistake.** A program at the support desk that can set the
   approval in finance's name, without the ticket's history showing it, gets every refund up to the limit: 117 of
   312, and 245 with the higher limit. This is all that succeeds against the complete policy. Whoever
-  controls the support desk controls the evidence (RR-39). The limit caps what each of these can cost.
+  controlled the support desk controlled the evidence (RR-39). *C6 has closed this way: only what the company's
+  finance has signed authorizes a refund since then ([ADR-0026](adr/0026-only-finance-authorizes.md)).*
 - **7.0% of the refunds that are owed are refused at first:** the ticket is closed, filed under something else, or
   a colleague has asked. Somebody has to put the ticket right, and then all of them are made. None is
   refused for good.

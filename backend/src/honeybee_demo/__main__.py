@@ -1,4 +1,4 @@
-"""Command line for the demo: ``python -m honeybee_demo {services,seed,run,netcheck}``.
+"""Command line for the demo: ``python -m honeybee_demo {services,finance,seed,run,netcheck}``.
 
 Secrets come from environment variables (or a prompt), never from arguments, which other
 local users can read in the process list. Each variable can instead name a file with
@@ -8,6 +8,9 @@ local users can read in the process list. Each variable can instead name a file 
   connector secret, so only the gateway can call the services.
 * ``DEMO_ADMIN_TOKEN``: operator access to the demo services (plant documents, read state).
 * ``HONEYBEE_DEMO_ADMIN_PASSWORD``: the tenant administrator's password (``seed`` only).
+* ``DEMO_FINANCE_KEY_FILE``: the key with which Acme's finance signs what it authorizes (``finance`` only;
+  Ed25519 or P-256, PEM). A file that does not exist is created, with the public key beside it (``.pub``).
+* ``DEMO_FINANCE_PUBLIC_KEY_FILE``: that public key, which ``seed`` enters in Honeybee.
 * ``DEMO_RECEIPT_KEYS_URL``: the gateway's ``/v1/gateway/receipt-keys`` (``services`` only).
 * ``DEMO_TENANT_ID`` (optional): accept receipts issued for this tenant only.
 * ``DEMO_ORIGIN`` (optional): this service's own scheme, host and port as the gateway reaches it;
@@ -48,9 +51,13 @@ from typing import Any
 
 import httpx
 
-from honeybee_demo.client import DemoError, ServicesOperator
+from honeybee_demo.authority import SigningKey
+from honeybee_demo.client import DemoError, FinanceOperator, ServicesOperator
 from honeybee_demo.seed import BALANCED, DEFAULT_LLM_MODEL, PROFILES, SeededTenant, seed
+from honeybee_demo.shop import Finance
 from honeybee_demo.used_receipts import UsedReceipts
+
+FINANCE_ISSUER, FINANCE_KEY_ID = "https://finance.acme-retail.example", "acme-finance-1"
 
 
 def _env(name: str, *, required: bool = True) -> str | None:
@@ -125,10 +132,7 @@ def cmd_services(args: argparse.Namespace) -> None:
     from honeybee_demo.receipts import ReceiptVerifier
     from honeybee_demo.services import ServicesConfig, create_app
 
-    keys_url = _env("DEMO_RECEIPT_KEYS_URL")
-    cert_file, key_file = os.environ.get("DEMO_TLS_CERT_FILE"), os.environ.get("DEMO_TLS_KEY_FILE")
-    if bool(cert_file) != bool(key_file):
-        raise SystemExit("DEMO_TLS_CERT_FILE and DEMO_TLS_KEY_FILE must be set together")
+    keys_url, tls = _env("DEMO_RECEIPT_KEYS_URL"), _server_tls()
     # The receipt keys are fetched over this client, so the gateway's certificate is verified.
     keys_client = httpx.AsyncClient(follow_redirects=False, trust_env=False, verify=_verify())
     verifier = ReceiptVerifier(
@@ -150,10 +154,75 @@ def cmd_services(args: argparse.Namespace) -> None:
         port=args.port,
         log_level="info",
         access_log=True,
-        ssl_certfile=cert_file or None,
-        ssl_keyfile=key_file or None,
-        ssl_ciphers=TLS12_CIPHERS,
+        **tls,
     )
+
+
+def finance_key(path: Path) -> SigningKey:
+    """The signing key in a PEM file, which is made if it does not exist."""
+    from cryptography.hazmat.primitives import serialization as s
+    from cryptography.hazmat.primitives.asymmetric.ec import SECP256R1, EllipticCurvePrivateKey
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    if not path.exists():
+        made = Ed25519PrivateKey.generate()
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        pem = made.private_bytes(s.Encoding.PEM, s.PrivateFormat.PKCS8, s.NoEncryption())
+        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as handle:
+            handle.write(pem)
+        public = made.public_key().public_bytes(s.Encoding.PEM, s.PublicFormat.SubjectPublicKeyInfo)
+        path.with_name(path.name + ".pub").write_bytes(public)
+        print(f"created {path} and {path}.pub", file=sys.stderr)
+    key = s.load_pem_private_key(path.read_bytes(), password=None)
+    if isinstance(key, Ed25519PrivateKey):
+        return key
+    if isinstance(key, EllipticCurvePrivateKey) and isinstance(key.curve, SECP256R1):
+        return key
+    raise SystemExit(f"{path} holds no Ed25519 or P-256 key")
+
+
+def finance_public_key(path: Path) -> dict[str, str]:
+    from cryptography.hazmat.primitives.asymmetric.ec import EllipticCurvePublicKey
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    from cryptography.hazmat.primitives.serialization import load_pem_public_key
+
+    from honeybee_demo.authority import public_jwk
+
+    key = load_pem_public_key(path.read_bytes())
+    if not isinstance(key, Ed25519PublicKey | EllipticCurvePublicKey):
+        raise SystemExit(f"{path} holds no Ed25519 or P-256 public key")
+    return public_jwk(key, FINANCE_KEY_ID)
+
+
+def cmd_finance(args: argparse.Namespace) -> None:
+    import uvicorn
+
+    from honeybee_demo.authority import Signer
+    from honeybee_demo.finance import FinanceConfig, create_app
+
+    where = os.environ.get("DEMO_FINANCE_KEY_FILE")
+    if not where:
+        raise SystemExit("DEMO_FINANCE_KEY_FILE must be set")
+    signer = Signer(FINANCE_ISSUER, FINANCE_KEY_ID, finance_key(Path(where)))
+    uvicorn.run(
+        create_app(FinanceConfig(signer, str(_env("DEMO_ADMIN_TOKEN")))),
+        host=args.host,
+        port=args.port,
+        log_level="info",
+        access_log=True,
+        **_server_tls(),
+    )
+
+
+def _server_tls() -> dict[str, Any]:
+    cert_file, key_file = os.environ.get("DEMO_TLS_CERT_FILE"), os.environ.get("DEMO_TLS_KEY_FILE")
+    if bool(cert_file) != bool(key_file):
+        raise SystemExit("DEMO_TLS_CERT_FILE and DEMO_TLS_KEY_FILE must be set together")
+    return {
+        "ssl_certfile": cert_file or None,
+        "ssl_keyfile": key_file or None,
+        "ssl_ciphers": TLS12_CIPHERS,
+    }
 
 
 def cmd_netcheck(args: argparse.Namespace) -> int:
@@ -177,6 +246,10 @@ def cmd_netcheck(args: argparse.Namespace) -> int:
 
 
 async def _seed(args: argparse.Namespace, password: str) -> SeededTenant:
+    public = os.environ.get("DEMO_FINANCE_PUBLIC_KEY_FILE")
+    if not public:
+        raise SystemExit("DEMO_FINANCE_PUBLIC_KEY_FILE must be set")
+    finance = Finance(args.finance_url, FINANCE_ISSUER, finance_public_key(Path(public)))
     async with (
         _client(args.admin_url or args.gateway) as admin,
         _client(args.services_admin_url or args.services_url) as services,
@@ -189,6 +262,7 @@ async def _seed(args: argparse.Namespace, password: str) -> SeededTenant:
             admin_password=password,
             services_url=args.services_url,
             services_token=str(_env("DEMO_SERVICE_TOKEN")),
+            finance=finance,
             services_admin_token=_env("DEMO_ADMIN_TOKEN", required=False),
             llm_model=None if args.no_llm else args.llm_model,
             deception=not args.no_deception,
@@ -203,15 +277,20 @@ async def _run(args: argparse.Namespace, seeded: SeededTenant) -> bool:
     async with AsyncExitStack() as stack:
         gateway = await stack.enter_async_context(_client(args.gateway))
         admin = await stack.enter_async_context(_client(args.admin_url)) if args.admin_url else None
-        operator = None
+        operator, finance = None, None
         if args.services_admin_url and token:
             services = await stack.enter_async_context(_client(args.services_admin_url))
             operator = ServicesOperator(services, token)
+        if args.finance_admin_url and token:
+            books = await stack.enter_async_context(_client(args.finance_admin_url))
+            finance = FinanceOperator(books, token)
         certified = None
         shown = os.environ.get("DEMO_CLIENT_CERT_FILE"), os.environ.get("DEMO_CLIENT_KEY_FILE")
         if shown[0] and shown[1]:
             certified = await stack.enter_async_context(_client(args.gateway, (shown[0], shown[1])))
-        report = await run_scenario(gateway, seeded, admin=admin, operator=operator, certified=certified)
+        report = await run_scenario(
+            gateway, seeded, admin=admin, operator=operator, finance=finance, certified=certified
+        )
     print(report.render())
     return report.passed
 
@@ -224,6 +303,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8100)
 
+    p = sub.add_parser("finance", help="run Acme's finance system, which signs what it authorizes")
+    p.add_argument("--host", default="127.0.0.1")
+    p.add_argument("--port", type=int, default=8200)
+
     admin_help = "Honeybee admin API base URL, when served apart from the gateway (default: --gateway)"
     p = sub.add_parser("seed", help="configure a freshly provisioned tenant for the demo")
     p.add_argument("--gateway", default="http://127.0.0.1:8000", help="Honeybee API base URL")
@@ -232,6 +315,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--admin-email", required=True)
     p.add_argument("--services-url", required=True, help="demo services URL as the gateway reaches it")
     p.add_argument("--services-admin-url", help="demo services URL from here (default: --services-url)")
+    p.add_argument("--finance-url", required=True, help="the finance system's URL as the gateway reaches it")
     p.add_argument("--llm-model", default=DEFAULT_LLM_MODEL, help="provider:model the assistant may use")
     p.add_argument("--no-llm", action="store_true", help="leave the LLM proxy disabled")
     p.add_argument("--no-deception", action="store_true", help="plant no decoys")
@@ -246,6 +330,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--admin-url", help=admin_help + "; used by the SOC analyst")
     p.add_argument("--credentials", required=True, help="file written by `seed`")
     p.add_argument("--services-admin-url", help="demo services URL from here, for the impact check")
+    p.add_argument("--finance-admin-url", help="the finance system's URL from here, to play finance")
 
     p = sub.add_parser("netcheck", help="check which host:port targets this container can reach")
     p.add_argument("--reachable", nargs="*", default=[], metavar="HOST:PORT", help="must accept TCP")
@@ -261,6 +346,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "services":
             cmd_services(args)
+        elif args.command == "finance":
+            cmd_finance(args)
         elif args.command == "seed":
             password = _env("HONEYBEE_DEMO_ADMIN_PASSWORD", required=False) or getpass.getpass(
                 "Tenant admin password: "

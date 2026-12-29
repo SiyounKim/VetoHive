@@ -411,8 +411,13 @@ Providers on the internet are reached over `egress`, from both APIs. The demo ov
 on `resources`, because the stand-ins of its providers are there.
 
 Serve them over HTTPS. The gateway verifies their certificates by name, against the public
-roots plus `HONEYBEE_OUTBOUND_CA_FILE` (the demo overlay sets it to `tls_ca.crt`, because the
-demo services' certificate comes from the deployment's CA).
+roots plus `HONEYBEE_OUTBOUND_CA_FILE` (the demo overlay sets it to `demo_cas.crt`, because the certificate of the
+demo services comes from the deployment's CA, and that of the demo's finance system from one of its own).
+
+**Your financial authority** ([financial-authority.md](financial-authority.md)) is one more system that both APIs have
+to reach, and that no agent may. If it is inside your network, its host name goes into
+`HONEYBEE_CONNECTOR_PRIVATE_HOSTS`. Run it apart from the support desk and from everything that agents use: what
+protects refunds is that nobody gets at both.
 
 What a resource should do, most important first. The demo's payment service does all of it
 ([demo-scenario.md](demo-scenario.md)):
@@ -507,8 +512,9 @@ internal networks (RR-35).
   certificates, valid for 397 days and also good for `localhost` and `127.0.0.1`. Agents, resources and
   Prometheus trust `tls_ca.crt`. Only Honeybee's own processes trust `data_ca.crt`, which vouches for the
   database and Valkey. Each CA's name constraints limit it to its servers' names, so even a leaked CA
-  could not vouch for anyone else's, and its key is deleted once the certificates are issued. A third CA,
-  `demo_agents_ca.crt`, vouches for the client certificate of one agent of the demo, and for no server.
+  could not vouch for anyone else's, and its key is deleted once the certificates are issued. Two more are for the
+  demo: `demo_agents_ca.crt` vouches for the client certificate of one agent, and for no server;
+  `demo_finance_ca.crt` for the server of Acme's finance, which has nothing to do with the deployment.
 
 | File | Used by | Holds |
 |---|---|---|
@@ -516,6 +522,8 @@ internal networks (RR-35).
 | `gateway_tls.crt`, `gateway_tls.key` | `api-gateway` | Its certificate and key |
 | `demo_services_tls.crt`, `demo_services_tls.key` | `demo-services` | Its certificate and key |
 | `demo_agents_ca.crt` | `api-gateway`, in the demo only | The CA certificate for the clients of the demo (public) |
+| `demo_finance_tls.crt`, `demo_finance_tls.key`, `demo_finance_ca.crt` | `demo-finance` | Its certificate and key, and the CA that has issued it |
+| `demo_cas.crt` | both APIs and `demo-run`, in the demo only | `tls_ca.crt` and `demo_finance_ca.crt` together (public) |
 | `demo_agent_tls.crt`, `demo_agent_tls.key` | `demo-run` | The client certificate of the demo's support bot, and its key |
 | `data_ca.crt` | both APIs, `migrate`, `retention`, `ops`, `backup`, `valkey` (its health check) | The CA certificate for the two stores (public) |
 | `postgres_tls.crt`, `postgres_tls.key` | `postgres` | Its certificate and key |
@@ -574,6 +582,7 @@ are close to expiry. To start over, delete `deploy/secrets/` together with the d
 | `db_backup_password` | `backup` | Password of the role that makes the backups |
 | `backup_recipient.asc`, `backup_signing_key.asc`, `backup_signer.asc` | `backup` (the first two) | Public part of the key that reads the backups; the key that signs them, and its public part. Made by `backup/setup.sh`. The key that reads them is not here ([recovery.md](recovery.md#setting-up-backups)) |
 | `demo_service_token`, `demo_operator_token` | the demo only | The demo services' credential, which only the gateway holds, and the demo operator's token |
+| `demo_finance_key.pem`, `demo_finance_key.pem.pub` | `demo-finance` (the key), `demo-seed` (its public half) | The key with which the demo's finance signs what it authorizes. No process of Honeybee gets it |
 | `tls_ca.crt`, `data_ca.crt`, `*_tls.crt`, `*_tls.key` | see [TLS](#tls) | The deployment's CAs and server certificates |
 
 How they are handled:
@@ -618,7 +627,7 @@ urllib for the API (with proxies disabled) and Node's `fetch` for the dashboard.
 | Agent error details | Coarse reason codes | Detailed (RR-14) |
 | Mock LLM provider | Refused at start-up | Allowed (the demo's assistant uses it) |
 | `HONEYBEE_COOKIE_SECURE` | `true` | `false` on the admin API (the scripted analyst signs in over plain HTTP inside the network) |
-| Private hosts the gateway may call | none | `demo-services` |
+| Private hosts the gateway may call | none | `demo-services`, `demo-finance` |
 
 Production mode refuses to start with development keys or passwords, keys shorter than 32
 characters, an insecure cookie, plain-HTTP provider URLs or the mock LLM provider. Never use the
@@ -653,7 +662,7 @@ This publishes Grafana on <http://127.0.0.1:3001> (user `admin`, password in
    - PostgreSQL and Valkey refuse everybody who comes without TLS, every connection to the database
      has it, and Honeybee refuses a database that its CA does not vouch for.
 2. **Demo stack.**
-   - Create a tenant, then seed it and run the scenario: all 45 steps must come out as
+   - Create a tenant, then seed it and run the scenario: all 48 steps must come out as
      expected. The gateway and the demo services talk HTTPS, and the services check every
      receipt against the request it came with. One agent's key works only with its client certificate.
    - Replace the demo services' container: the receipts that they had used are still on record.
@@ -821,6 +830,23 @@ Changes of the milestone "pilot hardening" (C3):
 - **`/readyz` answers 503 while the database's schema is older than the version needs**, not only while the
   database is away ([observability.md](observability.md)). An orchestrator then waits for the migrations by
   itself.
+
+Changes of the milestone "controlled pilot" (C6 and later):
+
+- **An approval on a support ticket no longer authorizes a refund** (C6,
+  [ADR-0026](adr/0026-only-finance-authorizes.md)), in every tenant, whenever its policy was written. **Refunds that ran
+  by themselves on such an approval wait for a person from this update on**, until the company connects its
+  financial authority ([financial-authority.md](financial-authority.md)). Nothing else changes for them. Tell the
+  people who decide in the console before you update. Which policies it concerns:
+
+  ```bash
+  docker compose run --rm ops check-policies
+  ```
+
+  `migrate` prints the same when it has run, the console says it at the policy and at the tool, and from this version on
+  `update.sh` asks before it replaces anything ([recovery.md](recovery.md#updating-and-going-back)).
+- **Whoever sets up such tools needs a new permission** for the part about finance, `authorities:write`, which only
+  administrators have.
 
 ## Image updates
 

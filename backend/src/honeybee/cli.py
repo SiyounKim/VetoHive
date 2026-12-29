@@ -2,6 +2,7 @@
 
 * ``serve``          run the API (uvicorn)
 * ``migrate``        apply database migrations as the schema owner
+* ``check-policies`` say what this version takes for nothing in the active policies, before you update to it
 * ``check-rollback`` say what an older version would not keep to, before you go back to it
 * ``create-tenant``  provision a tenant and its first administrator
 * ``verify-audit``   recompute a tenant's audit HMAC chain
@@ -143,6 +144,8 @@ def cmd_migrate(args: argparse.Namespace) -> None:
     ini = os.environ.get("HONEYBEE_ALEMBIC_INI") or os.path.join(here, "..", "..", "alembic.ini")
     command.upgrade(Config(ini), "head")
     print("migrations applied")
+    if not asyncio.run(_check_policies(os.environ["HONEYBEE_DATABASE_OWNER_URL"], StoreSettings())):
+        print("These policies are in force and have parts without effect: docs/recovery.md, Updating")
 
 
 def _new_password(path: str | None, *, prompt: str, option: str) -> str:
@@ -304,6 +307,25 @@ def cmd_prune(args: argparse.Namespace) -> None:
     if args.every_hours < 1 or args.tenant_id or args.dry_run:
         sys.exit("--every-hours takes a number above 0, and goes with neither --tenant-id nor --dry-run")
     asyncio.run(_prune_again_and_again(args, settings))
+
+
+async def _check_policies(url: str, settings: StoreSettings | None = None) -> bool:
+    import json
+
+    from honeybee.outdated import outdated
+
+    owner = _database(url, settings)
+    try:
+        found = await outdated(owner)
+    finally:
+        await owner.dispose()
+    for policy in found:
+        print(json.dumps(policy, sort_keys=True))
+    return not found
+
+
+def cmd_check_policies(args: argparse.Namespace) -> None:
+    sys.exit(0 if asyncio.run(_check_policies(_owner_url())) else 2)
 
 
 async def _check_rollback(to: str) -> bool:
@@ -601,6 +623,12 @@ def main(argv: list[str] | None = None) -> None:
         "--retry-seconds", type=float, default=600, help="with --every-hours: the pause after a failed run"
     )
     p.set_defaults(func=cmd_prune)
+
+    p = sub.add_parser(
+        "check-policies",
+        help="say what in the active policies has no effect in this version; exit status 2 if there is any",
+    )
+    p.set_defaults(func=cmd_check_policies)
 
     p = sub.add_parser(
         "check-rollback",

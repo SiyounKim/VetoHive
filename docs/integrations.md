@@ -1,10 +1,12 @@
 # Connecting your systems
 
 How to let agents make customer refunds that rest on your own records: what your payment provider, your
-support desk and your CRM have on file, and what your company has approved there. Why it is built this
-way: [ADR-0019](adr/0019-evidence-from-several-systems.md). The routes:
+support desk and your CRM have on file, and what your finance has authorized. Why it is built this
+way: [ADR-0019](adr/0019-evidence-from-several-systems.md) and
+[ADR-0026](adr/0026-only-finance-authorizes.md). The routes:
 [api.md](api.md#setting-up-a-workflow). The policy behind it:
-[policy-language.md](policy-language.md#workflows-that-need-evidence).
+[policy-language.md](policy-language.md#workflows-that-need-evidence). What your finance system has to
+answer: [financial-authority.md](financial-authority.md).
 
 ## Contents
 
@@ -26,13 +28,17 @@ each is answered on its own:
 | Is there such a payment, and was it collected? | The provider has it, and the money was captured | Refused |
 | Did the customer who paid ask for this refund? | The ticket asks for a refund, names this payment, and its customer is the one who paid | Refused if there is no such ticket or it says something else; a person decides if it leaves this open, or if you have not connected tickets |
 | Is the payment one that you refund? | It is young enough, not disputed, in your currency, and the customer is not blocked | A person decides |
-| Has somebody authorized this amount? | One of your approvers has approved it on the ticket, and enough of it is left | Refused above the approved amount or after a rejection; a person decides if nobody has decided yet |
-| May it be made now? | The first day has come, and the approval has not run out | Refused before the first day; a person decides after the last |
+| Has your financial authority authorized it, for this much? | Your finance system has signed that it approved a refund of this payment, for this customer, in this currency, and enough of the amount is left | Refused when it says something else, or has rejected or revoked it; a person decides if it has not decided yet, or does not answer, or if you have not connected it |
+| May it be made now? | The first day has come, and the authorization has not run out | Refused before the first day; a person decides after the last |
 | Is enough of the payment left? | The provider says so, all earlier refunds counted | Refused |
 
 A refund with six confirmed answers is made at once, as long as no more goes back on the payment than the
-limit that you set. Above it, in one refund or in several, a person decides in the console in any case. If a system does not answer, nothing is refunded, and the agent can
-try again.
+limit that you set. Above it, in one refund or in several, a person decides in the console in any case. If the
+payment provider, the support desk or the CRM does not answer, nothing is refunded, and the agent can try again.
+If only your finance system does not answer, a person decides.
+
+**An approval that somebody has noted on a ticket authorizes nothing.** Whoever can write tickets could set it, in
+anybody's name. It is shown to the person who decides, and a refund that was turned down there is refused.
 
 What you get from each further system:
 
@@ -40,7 +46,7 @@ What you get from each further system:
 |---|---|---|
 | Payment records | Existence, eligibility, remaining amount | Decides on every possible refund. Impossible ones never reach them |
 | … and support tickets | Also the customer's intent | Authorizes every refund that a customer has asked for |
-| … with your approvals on them | All six | Approves on the ticket, as before. Decides here on what is open, and above the limit |
+| … and your financial authority | All six | Approves in your finance system. Decides here on what is open, and above the limit |
 | … and customer records | All six, with your CRM's block list | The same, and on blocked customers |
 
 ## Setting it up
@@ -48,7 +54,8 @@ What you get from each further system:
 In the console: **Integrations**. You need an administrator, or an agent manager and a policy author.
 
 1. **Choose** a starting point and fill in the settings. For the ticket fields, use the names exactly as
-   your support desk shows them.
+   your support desk shows them. For the financial authority, enter the public key that your finance has given
+   you, and compare its thumbprint with them over a second way.
 2. **Store the credentials** ([below](#credentials)), each with the host it is for.
 3. **Look at the preview.** It lists problems that have to be solved, risks to know about, who answers
    each question, and what the policy decides on about twenty examples. Nothing is sent.
@@ -95,13 +102,16 @@ There are two kinds of past work:
   {"id": "case-17", "at": "2026-11-03T14:05:00Z", "outcome": "approved",
    "arguments": {"payment_id": "pi_…", "ticket_id": "631", "amount": 4900},
    "records": {"payment": {"id": "pi_…", "object": "payment_intent", "…": "…"},
-               "ticket": {"id": "631", "type": "ticket", "…": "…"}}}
+               "ticket": {"id": "631", "type": "ticket", "…": "…"},
+               "authorization": {"payment": "pi_…", "authorization": {"id": "RA-1029", "…": "…"}}}}
   ```
 
   The console shows an example for your own set-up under "What a case looks like". Take the answers of the
   requests that [Providers](#providers) names, unchanged. Do include the refund
   itself: the replay takes the records back to the moment of the case. `null` instead of a record says
-  that there was none.
+  that there was none. What your finance decided goes in as a statement without its signature
+  ([financial-authority.md](financial-authority.md#the-statement)): the replay believes it, since you say it about
+  your own past. Leave it out if you do not know. Then a person decides on the case, as they would have.
 - **Calls on record.** What your agents asked the gateway for. Connect the systems first and leave the old
   policy in place, so that every refund still waits for a person. The gateway then looks up the records,
   and after a week you can replay the new policy on real requests.
@@ -131,6 +141,7 @@ exporting them is up to you.
 | Reading payments at Stripe | *Charges and Refunds*: Read; *PaymentIntents*: Read | Any Write permission |
 | Making refunds at Stripe | *Charges and Refunds*: Write (it includes Read) | Anything else |
 | Reading tickets at Intercom | *Read tickets* | *Write tickets*, or anything else |
+| Reading the statements of your financial authority | Whatever your finance system calls it: reading them | Approving, or anything else |
 
 **Let Stripe confirm the names before you create the keys.** Stripe's command line tool lists the permissions
 that a request needs. It asks Stripe with a secret key of yours, so take one of a test environment:
@@ -140,14 +151,16 @@ stripe keys permissions "GET /v1/charges/:id" "GET /v1/payment_intents/:id" "POS
 ```
 
 **No agent may hold a credential that can write what the evidence rests on.** With Intercom, a program that
-may write tickets can name one of your teammates as the author of a change. Whoever has such a token can
-approve refunds up to your limit. The preview warns when another tool of the gateway writes to one of the
-systems. It does not know about credentials that exist elsewhere.
+may write tickets can name one of your teammates as the author of a change. Whoever has such a token can file a
+refund request in a colleague's name. It cannot authorize one: that is why the authorization comes from another
+system. The gateway refuses a tool that can write to the address of your financial authority, and a set-up in which
+the authority shares its address or its credential with another system. The preview warns when another tool of the
+gateway writes to one of the other systems. It does not know about credentials that exist elsewhere.
 
 ## Providers
 
 Every source takes `id` (the argument of the tool that names the record), `max_age_seconds` (120 by
-default) and `timeout_seconds` (3 by default, at most 10). The gateway keeps no copy of a record and tells
+default) and `timeout_seconds` (3 by default, at most 10). The gateway keeps no copy of a record to decide on and tells
 caches on the way not to answer from theirs without asking (`Cache-Control: no-cache`). One that does so
 anyway is found out by the date of its answer: older than `max_age_seconds`, it counts as none. A younger
 copy is believed.
@@ -173,7 +186,7 @@ found again.
 - Refunds that are under way count as made. Where Stripe's sum and the single refunds differ, the larger
   counts.
 - Stripe's answer lists at most a first page of refunds. If there are more, or if the listed ones add up to
-  less than Stripe's sum, what is left of an approval is unknown, and a person decides.
+  less than Stripe's sum, what is left of an authorization is unknown, and a person decides.
 - **An accepted refund is not a completed one.** Stripe can take it as `pending` and fail it later, for
   example when your balance is too low. The gateway records that Stripe has accepted it.
 
@@ -190,15 +203,34 @@ refund, so you say which attributes hold what.
 | `request` | The attribute with what the customer wants, and its values that mean a refund |
 | `payment` | The attribute with the payment's id |
 | `bots_may_file` | Off: a request that a bot or an app has filed does not count, so an agent cannot file the request it then acts on |
-| `approval` | The attribute with your decision, its values, the approved amount with its currency and decimals, the first day, how many days it holds, and **the ids of the teammates whose approval counts** |
+| `approval` | Optional: the attribute in which your colleagues note a decision, its values, the amount with its currency and decimals, the first day, how many days it holds, and the ids of the teammates whose notes are read. **It authorizes nothing.** A refund that was turned down there is refused, and whoever decides here sees the note |
 
-- An approval counts only when the ticket's history shows that a listed teammate gave it. If anybody else
+- A note counts only when the ticket's history shows that a listed teammate made it. If anybody else
   changes the payment, the amount or the date after that, it is void.
 - Text on a ticket is never interpreted.
 - A ticket names one customer. A group ticket with several contacts names none, and a person decides.
-- The API returns up to 500 history entries. A longer history is not complete, and a person decides.
+- The API returns up to 500 history entries. A longer history is not complete. Then it cannot be seen who filed the
+  request, so unless `bots_may_file` is on, the request does not count, and a person decides.
 
-### Any JSON API (`json`, all three kinds)
+### Your financial authority (`authority`, authorizations)
+
+The only provider whose word can authorize a refund. It is yours: the system in which your finance decides, or a
+small service in front of it, that signs each answer. [financial-authority.md](financial-authority.md) has the
+protocol and a complete example.
+
+| Setting | Meaning |
+|---|---|
+| `url` | Its address, with `{id}` for the payment. Not the address of any other system in the set-up |
+| `auth` | How the gateway signs in, with a credential that can only read the statements, and that is used for nothing else |
+| `issuer`, `audience` | What each statement names as its author, and as the gateway that it is for |
+| `keys` | One to five public keys as JSON Web Keys, each with a name of its own (`kid`) |
+
+- **Naming it takes an administrator** (`authorities:write`): whoever could enter a key of their own would be the
+  authority.
+- If it does not answer, or cannot prove what it says, a person decides. An answer that somebody else has signed,
+  or that belongs to another question, is an event of high severity, and the alert `HoneybeeRecordNotProven` fires.
+
+### Any JSON API (`json`, payments, tickets and customers)
 
 For a payment system, a support desk or a CRM of your own, or a small service in front of one. It names
 the URL with `{id}` in it, and for each field where in the answer it is.
@@ -215,9 +247,9 @@ the URL with `{id}` in it, and for each field where in the answer it is.
 
 - `values` says what your system's words mean. A word that is not listed means nothing.
 - A 404 means "there is no such record". So the address must be that of the system itself.
-- An approval in such an answer is taken as it is said. Your service has to make sure who may give it.
+- An approval in such an answer is a note, as on any ticket, and authorizes nothing.
 - `refunds` of a payment source says where the list of refunds is. Without it, or when the list adds up to
-  less than `refunded_amount`, what is left of an approval is unknown.
+  less than `refunded_amount`, what is left of an authorization is unknown.
 
 ### A provider that is not listed
 
@@ -233,7 +265,10 @@ decision. A refund carries the ticket's id and the gateway's id of the call in i
 
 ## What was verified
 
-**Neither adapter has ever talked to the provider itself.** There were no accounts, no live payments and
+The financial authority is a protocol of ours. It was tested with every kind of key it accepts, against the
+example in its guide and against the demo's stand-in (`honeybee_demo.finance`), and never with a real finance system.
+
+**Neither of the two other adapters has ever talked to the provider itself.** There were no accounts, no live payments and
 no paid calls. They were written from what the providers publish, and tested against the example objects in
 it and against local stand-ins (`honeybee_demo.providers`).
 
@@ -258,12 +293,14 @@ The providers' documentation sites could not be opened from the environment this
 
 - **It cannot make the provider check the decision.** Another company's API does not know our receipts. If
   the refund key leaks, its holder can make refunds without the gateway. Keep it here only, and rotate it.
-- **It cannot tell a real approval from one that a stolen account gave.** A listed approver's account in the
-  support desk can approve up to your limit. Protect those accounts, and keep the limit where a wrong
-  refund is bearable.
+- **It cannot tell whether your finance was deceived.** Whoever can write tickets can file a request in a
+  colleague's name. If finance approves it, the refund is made. Let finance look at the case itself
+  ([RR-44](threat-model.md#8-residual-risks)).
+- **It is as safe as your finance system and its key.** Whoever takes them over can authorize up to your limit. Keep
+  the limit where a wrong refund is bearable.
 - **No exactly-once promise.** A call without an answer is never repeated by the gateway. It looks for the
   refund at the provider and otherwise asks a person
   ([ADR-0014](adr/0014-unknown-outcomes-are-reconciled.md)).
 - **A small gap stays** between reading the records and making the refund. If a colleague refunds the same
   payment in that moment, the provider's own limit decides.
-- **It does not judge whether the customer is right.** That is what your approver does.
+- **It does not judge whether the customer is right.** That is what your finance does.

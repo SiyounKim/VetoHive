@@ -11,7 +11,9 @@ So a deny rule such as ``args.amount > 1000`` cannot be skipped by omitting ``am
 (``"x@corp.com@evil.com"``). A condition with ``value_from`` compares two attributes, and is
 INDETERMINATE when either is missing: a record that does not state an approved amount never
 passes for one that approves any. A condition with ``plus`` compares the total of two amounts, and is
-INDETERMINATE when one of them is missing, no number or below zero, which would take from the total.
+INDETERMINATE when one of them is missing, no number or below zero, which would take from the total. A
+condition on a whole record (``facts.payment`` and no field of it) is INDETERMINATE too: that a record was
+read says nothing about what is in it, and one that says "there is no such payment" is a record as well.
 """
 
 from __future__ import annotations
@@ -119,6 +121,8 @@ def _total(*amounts: Any) -> Any:
 
 
 def evaluate_condition(cond: Condition, ctx: Mapping[str, Any]) -> Tri:
+    if any(path.startswith("facts.") and isinstance(resolve(ctx, path), Mapping) for path in cond.paths):
+        return Tri.INDETERMINATE
     actual = resolve(ctx, cond.attr)
     if cond.plus is not None:
         actual = _total(actual, resolve(ctx, cond.plus))

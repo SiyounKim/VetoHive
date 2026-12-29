@@ -70,6 +70,7 @@ from honeybee.events import (
     events_from_findings,
     inspection_incomplete,
     make_event,
+    record_unverified,
     store,
 )
 from honeybee.gateway import duplicates, idempotency, provenance, trusted
@@ -82,7 +83,7 @@ from honeybee.gateway.connectors import (
 from honeybee.gateway.credentials import secret_resolver
 from honeybee.gateway.idempotency import BoundCall
 from honeybee.gateway.links import contact_points
-from honeybee.gateway.lookups import Lookup, ask_all, trusted_facts
+from honeybee.gateway.lookups import Lookup, ask_all, proofs, trusted_facts
 from honeybee.gateway.outcomes import (
     NOT_RECORDED,
     SEND_WITHIN,
@@ -784,9 +785,15 @@ class GatewayService:
                                 tool_name, lookup.problem)  # fmt: skip
             if facts is None:
                 mark_error(current, trusted.UNAVAILABLE)
-        missing = any(lookup.result == "not_found" for lookup in found)
+        absent = any(lookup.result == "not_found" for lookup in found)
         s.metrics.facts_lookups.labels(
-            "unavailable" if facts is None else "not_found" if missing else "found"
+            "unavailable"
+            if facts is None
+            else "incomplete"
+            if facts.missing
+            else "not_found"
+            if absent
+            else "found"
         ).inc()
         return facts, found
 
@@ -976,11 +983,15 @@ class GatewayService:
             detail: dict[str, Any] = {"policy": result.as_dict(), "risk": full_risk.summary()}
             if facts is not None:
                 detail["facts"] = {"values": facts_redacted, "sha256": facts_digest}
+                if facts.missing:
+                    detail["facts"]["missing"] = sorted(facts.missing)
             if sources:  # whether or not there were facts in the end
                 detail["sources"] = sources
             detail = bounded(scrub(detail))
             if kept is not None:  # beside the limit: it must not push out why the call was decided so
                 detail["inputs"] = scrub(kept)
+            if signed := proofs(inspected.lookups):  # likewise, and as it came
+                detail["proofs"] = signed
             row = ToolCall(
                 id=tool_call_id,
                 tenant_id=tid,
@@ -1074,6 +1085,11 @@ class GatewayService:
                         decision=decision.value,
                     )
                 )
+            events += [
+                record_unverified(ectx, lookup.configured.kind.value, lookup.problem or "", action)
+                for lookup in inspected.lookups
+                if lookup.unverified
+            ]
             await store(tx, events)
 
             if new_approval and approval_out is not None and s.webhooks is not None:

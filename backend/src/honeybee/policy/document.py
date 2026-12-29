@@ -10,7 +10,8 @@ A tenant's authorization policy is a single versioned JSON document with:
   lift the holds they name, and only on what trusted records say (ADR-0015).
 * ``workflows``: operations that need evidence. Each question about a refund (does the payment exist,
   did the customer ask, is it eligible, who authorized it, for when, how much is left) is answered by
-  the records on its own, and only all the answers together stand for a person's look (ADR-0019).
+  the records on its own, and only all the answers together stand for a person's look (ADR-0019). Who
+  authorized it, only the company's financial authority can say, never a support ticket (ADR-0026).
 * ``settings``: built-in safety invariants (irreversible operations, information flow, risk).
 * ``response_rules``: incident-response playbooks (consumed by the response engine).
 * ``llm``: which models agents may reach through the LLM proxy, token budgets, redaction.
@@ -57,6 +58,17 @@ _ATTR_RE = re.compile(r"^[a-z_]+(\.[A-Za-z0-9_-]{1,64}){0,8}$")
 TRUSTED_ROOTS = ("facts.", "user.attributes.")
 # A payment record says what was paid, never that anybody wants it back.
 PAYMENT_ROOT = "facts.payment."
+# The statement of the company's financial authority (honeybee.records.authority).
+AUTHORITY_ROOT = "facts.authorization."
+
+
+def may_authorize(path: str) -> bool:
+    """Whether a ``release`` rule may take an attribute's word that a write is wanted: that of the company's
+    own service, which the tool names (``facts.<name>``), or of its backend about the user that it signed in.
+    A support desk, a CRM and a payment provider may not say so: whoever can write there would authorize
+    (ADR-0026). What the financial authority states counts in a workflow, which compares all of it."""
+    return path.startswith("user.attributes.") or (path.startswith("facts.") and path.count(".") == 1)
+
 
 ConditionOp = Literal[
     "eq",
@@ -148,6 +160,12 @@ class Condition(_Strict):
         attribute that is missing makes every condition but ``not_exists`` indeterminate."""
         others = (p for p in self.paths if p.startswith(TRUSTED_ROOTS) and not p.startswith(PAYMENT_ROOT))
         return self.op != "not_exists" and any(others)
+
+    @property
+    def authorizes(self) -> bool:
+        """Whether it cannot be true without the word of somebody who may say that a write is wanted
+        (:func:`may_authorize`)."""
+        return self.op != "not_exists" and any(may_authorize(p) for p in self.paths)
 
     @model_validator(mode="after")
     def _value_shape(self) -> Condition:
@@ -252,6 +270,14 @@ class Rule(_Strict):
 
     _v_id = field_validator("id")(_check_id)
 
+    def may_release(self, hold: str) -> bool:
+        """Whether the rule lifts this hold when all its conditions are true. One that would confirm a
+        sensitive write on the word of a support ticket or a CRM lifts nothing (ADR-0026). Such a rule can be
+        in a policy from before that, so it can still be read (:meth:`PolicyDocument.outdated`)."""
+        return hold in self.releases and (
+            hold != "unvalidated_write" or any(c.authorizes for c in self.conditions)
+        )
+
     @model_validator(mode="after")
     def _monotone_risk_conditions(self) -> Rule:
         if self.effect == "allow":
@@ -315,11 +341,20 @@ class RefundEvidence(_Strict):
         return tuple((name, getattr(self, name)) for name in type(self).model_fields)
 
 
+# The questions that only somebody who may let the money go can answer with yes.
+AUTHORIZING = frozenset({"financial_authorization", "execution_timing"})
+
+
 class Workflow(_Strict):
     """An operation that needs evidence. A call of one of its tools is held or refused until every
     question is answered, whoever makes it and whatever the settings say about sensitive writes; and only
     that, no ``release`` rule, spares it a person's look. When several workflows name a tool, a call needs
-    the evidence of each."""
+    the evidence of each.
+
+    ``financial_authorization`` and ``execution_timing`` rest on the statement of the company's financial
+    authority (``facts.authorization.*``). Policies from before ADR-0026 let an approval on a ticket answer
+    them. Such a policy can still be read, and refuses what it refused, but these answers of it never count as
+    a yes (:attr:`independent`): a person decides."""
 
     id: str
     description: str = Field(default="", max_length=500)
@@ -329,6 +364,13 @@ class Workflow(_Strict):
 
     _v_id = field_validator("id")(_check_id)
     _v_tools = field_validator("tools")(_check_patterns)
+
+    @property
+    def independent(self) -> bool:
+        """Whether the word of the financial authority, and not that of a ticket, answers who authorized the
+        operation. It is then compared in full: the validation below sees to that."""
+        asked = self.evidence.financial_authorization.conditions
+        return any(path.startswith(AUTHORITY_ROOT) for c in asked for path in c.paths)
 
     @model_validator(mode="after")
     def _each_record_answers_for_itself(self) -> Workflow:
@@ -352,6 +394,9 @@ class Workflow(_Strict):
         def equal(evidence: Evidence, one: str, other: str) -> bool:
             """Whether two fields have to be the same."""
             return any(c.op == "eq" and {c.attr, c.value_from} == {one, other} for c in evidence.conditions)
+
+        def has_to_be(evidence: Evidence, field: str, value: str) -> bool:
+            return any(c.attr == field and c.op == "eq" and c.value == value for c in evidence.conditions)
 
         for c in conditions:
             if c.attr.startswith(MONOTONE_ROOTS):
@@ -400,19 +445,36 @@ class Workflow(_Strict):
             "eligibility",
             "looks at a trusted record (facts.*)",
         )
-        need(
-            amounts <= limited(e.financial_authorization, "facts.ticket.open_amount"),
-            "financial_authorization",
-            "limits the same amount (lte value_from facts.ticket.open_amount)",
-        )
-        for op, end in (("gte", "facts.ticket.valid_from"), ("lte", "facts.ticket.valid_until")):
+        who = (AUTHORITY_ROOT,) if self.independent else (AUTHORITY_ROOT, "facts.ticket.")
+        if self.independent or not amounts <= limited(e.financial_authorization, "facts.ticket.open_amount"):
+            for name, value in (("status", "approved"), ("operation", "refund")):
+                need(
+                    has_to_be(e.financial_authorization, AUTHORITY_ROOT + name, value),
+                    "financial_authorization",
+                    f"says that {AUTHORITY_ROOT}{name} is {value} (eq)",
+                )
+            for ours, theirs in (("payment", "id"), ("customer", "customer"), ("currency", "currency")):
+                need(
+                    equal(e.financial_authorization, AUTHORITY_ROOT + ours, PAYMENT_ROOT + theirs),
+                    "financial_authorization",
+                    f"compares the {ours} ({AUTHORITY_ROOT}{ours} eq value_from {PAYMENT_ROOT}{theirs})",
+                )
+            need(
+                amounts <= limited(e.financial_authorization, AUTHORITY_ROOT + "open_amount"),
+                "financial_authorization",
+                f"limits the same amount (lte value_from {AUTHORITY_ROOT}open_amount)",
+            )
+        for op, end in (("gte", "valid_from"), ("lte", "valid_until")):
             need(
                 any(
-                    c.attr == "request.time" and c.plus is None and c.op == op and c.value_from == end
+                    c.attr == "request.time"
+                    and c.plus is None
+                    and c.op == op
+                    and c.value_from in [root + end for root in who]
                     for c in e.execution_timing.conditions
                 ),
                 "execution_timing",
-                f"compares request.time with the authorization ({op} value_from {end})",
+                f"compares request.time with the authorization ({op} value_from {AUTHORITY_ROOT}{end})",
             )
         if any(path.startswith("facts.customer.") for c in conditions for path in c.paths):
             # The agent names the customer record, so it has to be the record of whoever paid.
@@ -643,6 +705,26 @@ class PolicyDocument(_Strict):
         if len(wids) != len(set(wids)):
             raise ValueError("workflow ids must be unique")
         return self
+
+    def outdated(self) -> list[str]:
+        """What in this policy does not have the effect that it seems to have, in words for people. A policy
+        from before ADR-0026 can have such parts, and works without them: more waits for a person. A new one
+        is not saved with them."""
+        found = [
+            f"workflow {w.id}: an approval on a support ticket authorizes nothing, so a person decides on "
+            "every such refund. Let financial_authorization and execution_timing rest on "
+            f"{AUTHORITY_ROOT}*, the statement of your financial authority"
+            for w in self.workflows
+            if not w.independent
+        ]
+        found += [
+            f"rule {r.id}: it releases no sensitive write, because nothing that it rests on can say that the "
+            "write is wanted. A support ticket, a customer record and a payment cannot, and the statement of "
+            "your financial authority counts in a workflow, which compares all of it"
+            for r in self.rules
+            if "unvalidated_write" in r.releases and not r.may_release("unvalidated_write")
+        ]
+        return found
 
     def effective_response_rules(self) -> tuple[ResponseRule, ...]:
         return DEFAULT_RESPONSE_RULES if self.response_rules is None else tuple(self.response_rules)

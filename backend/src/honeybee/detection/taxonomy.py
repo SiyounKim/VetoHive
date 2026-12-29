@@ -61,6 +61,7 @@ CATEGORIES: dict[str, CategoryInfo] = {
     "authentication_failure": CategoryInfo("Authentication failure", (), ()),
     "authentication_weakened": CategoryInfo("Authentication weakened", (), ()),
     "outcome_unknown": CategoryInfo("Outcome of a call unknown", (), ()),
+    "evidence_forged": CategoryInfo("Record that cannot be verified", (), ()),
     "policy_violation": CategoryInfo("Policy violation", (), ("LLM06:2025",)),
 }
 

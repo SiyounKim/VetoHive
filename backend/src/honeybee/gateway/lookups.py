@@ -1,4 +1,4 @@
-"""Asks other systems for the records that a decision rests on (ADR-0019).
+"""Asks other systems for the records that a decision rests on (ADR-0019, ADR-0026).
 
 One question per source (:mod:`honeybee.records`), all at the same time, each with its own credential and
 its own time limit, before every decision. Nothing is kept: a record that was right a minute ago says
@@ -12,6 +12,10 @@ ahead, does not say how old it is.
 When one source has no usable answer, the call is denied, whatever the others say: a policy that would
 have refused it because of that record could not know (``facts_unavailable``, HTTP 503). What was wrong is
 on record for operators; the agent learns only that it may try again.
+
+The financial authority is the exception (:data:`honeybee.records.PERSON_INSTEAD`): when it has not
+answered, or its statement does not prove itself (``unverified``), nobody has authorized the operation, and
+that is a question that a person can answer. So the call waits for one.
 """
 
 from __future__ import annotations
@@ -20,19 +24,33 @@ import asyncio
 import logging
 import time
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
+from secrets import token_urlsafe
 from typing import Any
 
 from honeybee.canonical import arguments_sha256
+from honeybee.detection.dlp import redact_value
 from honeybee.gateway.connectors import Answer, ConnectorError, ConnectorRegistry, SecretResolver
 from honeybee.policy.facts import TrustedFacts
-from honeybee.records import FOUND, ConfiguredSource, Kind, Record, UnusableRecordError, combine
+from honeybee.records import (
+    FOUND,
+    NONCE_HEADER,
+    PERSON_INSTEAD,
+    Asked,
+    ConfiguredSource,
+    Kind,
+    Record,
+    UnusableRecordError,
+    UnverifiedRecordError,
+    combine,
+)
 
 log = logging.getLogger("honeybee.lookups")
 
 CLOCK_TOLERANCE_SECONDS = 60  # by how much another system's clock may be ahead of ours
+NONCE_BYTES = 24
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,9 +63,12 @@ class Lookup:
     problem: str | None = None  # why; a code, then details without values
     as_of: datetime | None = None
     seconds: float = 0.0
+    unverified: bool = False  # it did not prove who made it, for whom or for which question
 
     @property
     def result(self) -> str:
+        if self.unverified:
+            return "unverified"
         if self.record is None:
             return "stale" if (self.problem or "").startswith(("stale", "undated")) else "unavailable"
         return "found" if self.record.values[FOUND] else "not_found"
@@ -68,6 +89,20 @@ class Lookup:
         return {name: value for name, value in told.items() if value not in (None, [])}
 
 
+def proofs(lookups: Sequence[Lookup]) -> dict[str, dict[str, Any]]:
+    """What lets somebody else check later who said what a decision rests on: the key, the digest and the
+    signed statement as it came, because one changed character would make it worthless. A statement that
+    names somebody by an address, a number of a card or the like is not kept, only its digest."""
+    kept = {}
+    for found in lookups:
+        if found.record is None or not found.record.proof:
+            continue
+        personal = redact_value(dict(found.record.values), {"*"})[1]
+        proof = {k: v for k, v in found.record.proof.items() if k != "statement" or not personal}
+        kept[found.configured.kind.value] = proof
+    return kept
+
+
 def _made_at(answer: Answer) -> datetime | None:
     """When the answer was made, None when its headers do not say."""
     if answer.date is None:
@@ -82,7 +117,7 @@ def _made_at(answer: Answer) -> datetime | None:
     return datetime.fromtimestamp(made.timestamp() - age, UTC)
 
 
-def _read(configured: ConfiguredSource, record_id: str, answer: Answer) -> Record:
+def _read(configured: ConfiguredSource, record_id: str, answer: Answer, asked: Asked) -> Record:
     if answer.status == 404 and configured.adapter.says_absent(answer.payload):
         return Record.absent()
     if answer.refused_authorization:
@@ -93,7 +128,9 @@ def _read(configured: ConfiguredSource, record_id: str, answer: Answer) -> Recor
         raise UnusableRecordError("refused", f"HTTP {answer.status}")
     if not answer.is_json or not isinstance(answer.payload, dict):
         raise UnusableRecordError("unreadable", "the answer is no JSON object")
-    return configured.adapter.read(configured.source, record_id, answer.payload, configured.kind)
+    adapter, source = configured.adapter, configured.source
+    said, proof = adapter.opened(source, answer.payload, asked)
+    return replace(adapter.read(source, record_id, said, configured.kind), proof=proof)
 
 
 async def ask(
@@ -116,11 +153,14 @@ async def ask(
         return secret
 
     started = time.perf_counter()
-    record, as_of, problem = None, None, None
+    record, as_of, problem, unverified = None, None, None, False
+    asked = Asked(token_urlsafe(NONCE_BYTES), int(now.timestamp()))
     try:
         request = adapter.request(source, record_id)
+        if adapter.wants_nonce(source):
+            request = replace(request, headers={**request.headers, NONCE_HEADER: asked.nonce})
         answer = await connectors.read(request, checked, source.timeout_seconds)
-        read = _read(configured, record_id, answer)
+        read = _read(configured, record_id, answer, asked)
         made = _made_at(answer)
         if made is None:
             raise UnusableRecordError("undated", "the answer does not say when it was made")
@@ -134,11 +174,11 @@ async def ask(
             )
         record = read
     except (UnusableRecordError, ConnectorError) as exc:
-        problem = str(exc)
+        problem, unverified = str(exc), isinstance(exc, UnverifiedRecordError)
     except Exception as exc:  # a mistake of ours must not become a record either
         log.exception("reading a %s at %s failed", configured.kind, adapter.provider)
         problem = type(exc).__name__
-    return Lookup(configured, record_id, record, problem, as_of, time.perf_counter() - started)
+    return Lookup(configured, record_id, record, problem, as_of, time.perf_counter() - started, unverified)
 
 
 async def ask_all(
@@ -153,19 +193,26 @@ async def ask_all(
 
 
 def trusted_facts(lookups: Sequence[Lookup]) -> TrustedFacts | None:
-    """What the records say, None unless every source has answered. The digest is over the fields that
-    the rules can see and where they come from, not over the answers: those hold a link or a counter that
-    changes by itself, and an approval must not become void by that."""
+    """What the records say, None when one is missing that no person can stand in for
+    (:data:`PERSON_INSTEAD`). The digest is over the fields that the rules can see and where they come from,
+    not over the answers: those hold a link or a counter that changes by itself, and an approval must not
+    become void by that. It covers what is missing as well: an approval that was given without the
+    authority's word does not hold once that is there, whatever it says."""
     records = {found.configured.kind: found.record for found in lookups if found.record is not None}
-    if len(records) != len(lookups):
+    missing = {found.configured.kind for found in lookups if found.record is None}
+    if missing - PERSON_INSTEAD:
         return None
     values = combine(records)
     origin = {
         found.configured.kind.value: [found.configured.adapter.provider, found.configured.host]
         for found in lookups
     }
+    told: dict[str, Any] = {"records": values, "origin": origin}
+    if missing:
+        told["missing"] = sorted(missing)
     return TrustedFacts(
         values,
-        arguments_sha256({"records": values, "origin": origin}),
+        arguments_sha256(told),
+        frozenset(kind.value for kind in missing),
         {found.configured.kind.value: found.provenance() for found in lookups},
     )

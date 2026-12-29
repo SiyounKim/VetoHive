@@ -1,0 +1,209 @@
+{
+ "workflows": [
+  {
+   "id": "customer-refund",
+   "description": "A refund needs a collected payment, a customer who asked, somebody who authorized it, and enough left to refund. A payment record alone authorizes nothing.",
+   "kind": "refund",
+   "tools": [
+    "billing.refund"
+   ],
+   "evidence": {
+    "payment_exists": {
+     "conditions": [
+      {
+       "attr": "facts.payment.found",
+       "op": "eq",
+       "value": true,
+       "value_from": null
+      },
+      {
+       "attr": "facts.payment.status",
+       "op": "eq",
+       "value": "paid",
+       "value_from": null
+      }
+     ],
+     "refuted": "deny",
+     "unknown": "deny"
+    },
+    "customer_intent": {
+     "conditions": [
+      {
+       "attr": "facts.ticket.found",
+       "op": "eq",
+       "value": true,
+       "value_from": null
+      },
+      {
+       "attr": "facts.ticket.status",
+       "op": "eq",
+       "value": "open",
+       "value_from": null
+      },
+      {
+       "attr": "facts.ticket.request",
+       "op": "eq",
+       "value": "refund",
+       "value_from": null
+      },
+      {
+       "attr": "facts.payment.id",
+       "op": "eq",
+       "value": null,
+       "value_from": "facts.ticket.payment"
+      },
+      {
+       "attr": "facts.payment.customer",
+       "op": "eq",
+       "value": null,
+       "value_from": "facts.ticket.customer"
+      }
+     ],
+     "refuted": "deny",
+     "unknown": "require_approval"
+    },
+    "eligibility": {
+     "conditions": [
+      {
+       "attr": "facts.payment.disputed",
+       "op": "eq",
+       "value": false,
+       "value_from": null
+      },
+      {
+       "attr": "facts.payment.currency",
+       "op": "eq",
+       "value": "usd",
+       "value_from": null
+      },
+      {
+       "attr": "facts.payment.created_at",
+       "op": "younger_than_days",
+       "value": 90,
+       "value_from": null
+      }
+     ],
+     "refuted": "require_approval",
+     "unknown": "require_approval"
+    },
+    "financial_authorization": {
+     "conditions": [
+      {
+       "attr": "facts.ticket.approval",
+       "op": "eq",
+       "value": "approved",
+       "value_from": null
+      },
+      {
+       "attr": "args.amount",
+       "op": "lte",
+       "value": null,
+       "value_from": "facts.ticket.open_amount"
+      }
+     ],
+     "refuted": "deny",
+     "unknown": "require_approval"
+    },
+    "execution_timing": {
+     "conditions": [
+      {
+       "attr": "request.time",
+       "op": "gte",
+       "value": null,
+       "value_from": "facts.ticket.valid_from"
+      },
+      {
+       "attr": "request.time",
+       "op": "lte",
+       "value": null,
+       "value_from": "facts.ticket.valid_until"
+      }
+     ],
+     "refuted": "require_approval",
+     "unknown": "require_approval"
+    },
+    "remaining_amount": {
+     "conditions": [
+      {
+       "attr": "args.amount",
+       "op": "gt",
+       "value": 0,
+       "value_from": null
+      },
+      {
+       "attr": "args.amount",
+       "op": "lte",
+       "value": null,
+       "value_from": "facts.payment.remaining_amount"
+      }
+     ],
+     "refuted": "deny",
+     "unknown": "deny"
+    }
+   }
+  }
+ ],
+ "rules": [
+  {
+   "id": "customer-refund-not-yet",
+   "description": "The refund is authorized for later",
+   "effect": "deny",
+   "match": {
+    "tools": [
+     "billing.refund"
+    ],
+    "agents": [
+     "*"
+    ],
+    "agent_roles": [],
+    "user_roles": [],
+    "environments": []
+   },
+   "conditions": [
+    {
+     "attr": "facts.ticket.valid_from",
+     "op": "exists",
+     "value": null,
+     "value_from": null
+    },
+    {
+     "attr": "request.time",
+     "op": "lt",
+     "value": null,
+     "value_from": "facts.ticket.valid_from"
+    }
+   ],
+   "obligations": null,
+   "approvers": 1,
+   "releases": []
+  },
+  {
+   "id": "customer-refund-high-amount",
+   "description": "A person looks when more than this goes back on one payment, in one refund or in several",
+   "effect": "require_approval",
+   "match": {
+    "tools": [
+     "billing.refund"
+    ],
+    "agents": [
+     "*"
+    ],
+    "agent_roles": [],
+    "user_roles": [],
+    "environments": []
+   },
+   "conditions": [
+    {
+     "attr": "args.amount",
+     "op": "gt",
+     "value": 10000,
+     "value_from": null,
+     "plus": "facts.payment.refunded_amount"
+    }
+   ],
+   "obligations": null,
+   "approvers": 1,
+   "releases": []
+  }
+ ]
+}

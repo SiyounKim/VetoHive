@@ -27,9 +27,13 @@ Honeybee bounds what an agent can do; it does not make a manipulated agent safe.
   - Everything below that classification rests on the agent's permission and the information-flow rules. Keep no-approval limits low.
 - **Trusted records have to exist.** A tool without a record to ask leaves only a person. The system of record becomes part of the decision: while it cannot be read, these calls are refused.
   - Without records and rules, the default settings mostly ask. On tasks that other people wrote, 10.4% of the attacks succeeded without a person, 84.1% waited for one, and half of the legitimate tasks went through alone ([evaluation.md](evaluation.md#69-the-default-policy-on-tasks-that-other-people-wrote)).
-- **Evidence is as good as the control over who can write it** (RR-39). A refund that rests on a ticket is
-  authorized by whoever can set the approval there in a listed approver's name: with their account, or with a
-  token that may write tickets. No agent may have one (SA-9), and high amounts always need a person here.
+- **What your finance authorizes is made, also when finance was deceived** (RR-44). Nothing on a ticket authorizes
+  a refund any more, in whoever's name (ADR-0026). But whoever can write tickets can file a *request* in a
+  colleague's name, and whoever has the key of your financial authority needs nobody. High amounts always need a
+  person here.
+- **Somebody has to build the financial authority's side**: one address that signs a small answer
+  ([financial-authority.md](financial-authority.md)). Without it, a person decides on every refund. While it does
+  not answer, a person decides without knowing what it would have said (RR-45).
 - **A payment provider cannot check a decision** (RR-40). It knows no receipts, so the refund credential must
   exist nowhere else.
 - **A mail that a release rule lets through is read by nobody** (RR-38).

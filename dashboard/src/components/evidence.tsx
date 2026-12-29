@@ -42,8 +42,13 @@ export function Evidence({ reports }: { reports: EvidenceReport[] }) {
 const RESULT: Record<Source["result"], { tone: Tone; label: string }> = {
   found: { tone: "good", label: "Found" },
   not_found: { tone: "neutral", label: "No such record" },
+  stale: { tone: "critical", label: "Not from now" },
+  unverified: { tone: "critical", label: "Not proven to be theirs" },
   unavailable: { tone: "critical", label: "No usable answer" },
 };
+
+/** What an answer that did not prove itself means for the person who has to decide without it. */
+const UNVERIFIED = "Something answered in their name and could not prove it. Ask them yourself, in another way, before you approve.";
 
 /** Which systems were asked, since when their answers hold, and what they say (`facts`, by kind of record). */
 export function Sources({ sources, facts = {} }: { sources: Record<string, Source>; facts?: Values }) {
@@ -61,7 +66,7 @@ export function Sources({ sources, facts = {} }: { sources: Record<string, Sourc
             {s.as_of && ` · as of ${fmtDateTime(s.as_of)}`}
             {s.milliseconds !== undefined && ` · answered in ${fmtMs(s.milliseconds)}`}
           </span>
-          {[...(s.problem ? [s.problem] : []), ...(s.notes ?? [])].map((line) => (
+          {[...(s.problem ? [s.problem] : []), ...(s.result === "unverified" ? [UNVERIFIED] : []), ...(s.notes ?? [])].map((line) => (
             <span key={line} className="block text-xs text-ink">
               {revealInvisible(line)}
             </span>

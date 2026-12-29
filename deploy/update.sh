@@ -7,8 +7,9 @@
 #   ./update.sh --back     to the version before the last update
 #
 #   --without-backup       updates although nothing here makes backups
-#   --anyway               goes on although going back later takes a restore, or although going back now switches
-#                          off protections that are in use. The script says which it is, and stops, without it
+#   --anyway               goes on although going back later takes a restore, although the new version goes by
+#                          less of a policy that is in force, or although going back now switches off
+#                          protections that are in use. The script says which it is, and stops, without it
 #
 # The database is not taken back with the program, because within a generation of its schema an older version
 # works with a newer one. The backup that is made first is for the case that the data itself comes to harm.
@@ -44,6 +45,13 @@ ask_what_opens() {
   step "What ${1:0:12} does not know, and is in use here"
   docker compose run --rm -T ops check-rollback --to "$(schema_of "$1")" || [ "$anyway" = yes ] ||
     die "nothing has changed. Going back would open what is listed. If you accept that, say --anyway as well"
+}
+
+# A newer version can go by less of a policy than the one that runs, so that more waits for a person. Its own
+# program says so before it replaces anything (--no-deps: and before its migrations).
+ask_what_has_no_effect() {
+  step "What in the policies here $1 takes for nothing"
+  docker compose run --rm --no-deps -T ops check-policies || [ "$anyway" = yes ]
 }
 
 # container SERVICE FORMAT: what Docker knows of the service's container.
@@ -100,6 +108,12 @@ backup from before the update, without what happened since. If that is understoo
     files_and_images_of "$old"
     git update-ref -d refs/honeybee/previous
     die "it cannot be built. Nothing that runs has changed"
+  fi
+  if [ "$schema_after" -ge "$schema_before" ] && ! ask_what_has_no_effect "$version"; then
+    files_and_images_of "$old"
+    git update-ref -d refs/honeybee/previous
+    die "nothing that runs has changed. With $version, what is listed has no effect, and the calls that
+relied on it wait for a person. Tell the people who decide, and say --anyway as well"
   fi
 
   step "Starting it"

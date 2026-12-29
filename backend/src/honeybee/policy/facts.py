@@ -185,6 +185,9 @@ class TrustedFacts:
     # By the names the tool's definition gives; for records of a known kind, {kind: {field: value}}.
     values: Mapping[str, Any] = field(default_factory=dict)
     sha256: str = ""  # of what the decision may rest on: void approvals are recognized by it
+    # The kinds of records without an answer that can be relied on. Nothing runs on the others alone: a
+    # person decides, and is told.
+    missing: frozenset[str] = frozenset()
     # Where each record comes from and as of when, for people. No rule sees it.
     provenance: Mapping[str, Any] = field(default_factory=dict)
 

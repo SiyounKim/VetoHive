@@ -13,7 +13,16 @@ import pytest
 import uvicorn
 
 from honeybee_demo import netcheck, receipts
-from honeybee_demo.__main__ import _env, _verify, main
+from honeybee_demo.__main__ import (
+    FINANCE_ISSUER,
+    FINANCE_KEY_ID,
+    _env,
+    _verify,
+    finance_key,
+    finance_public_key,
+    main,
+)
+from honeybee_demo.authority import Signer
 from honeybee_demo.client import DemoError
 from honeybee_demo.netcheck import RAW_SOCKETS, parse_target, probe, raw_socket_checks, run_checks
 from honeybee_demo.seed import SeededTenant
@@ -176,11 +185,43 @@ def test_the_seed_command_passes_the_profile_on(
     monkeypatch.setattr("honeybee_demo.__main__.seed", seed)
     monkeypatch.setenv("HONEYBEE_DEMO_ADMIN_PASSWORD", "x")
     monkeypatch.setenv("DEMO_SERVICE_TOKEN", "x")
-    command = ["seed", "--tenant", "acme", "--admin-email", "a@acme.example", "--services-url", "http://s"]
+    command = ["seed", "--tenant", "acme", "--admin-email", "a@acme.example", "--services-url", "http://s",
+               "--finance-url", "http://f"]  # fmt: skip
+    monkeypatch.delenv("DEMO_FINANCE_PUBLIC_KEY_FILE", raising=False)
+    with pytest.raises(SystemExit, match="DEMO_FINANCE_PUBLIC_KEY_FILE"):
+        main([*command, "--out", str(tmp_path / "c.json"), *asked])
+    finance_key(tmp_path / "finance.pem")
+    monkeypatch.setenv("DEMO_FINANCE_PUBLIC_KEY_FILE", str(tmp_path / "finance.pem.pub"))
     assert main([*command, "--out", str(tmp_path / "c.json"), *asked]) == 2
     assert chosen == [profile] and not (tmp_path / "c.json").exists()
     with pytest.raises(SystemExit):
         main([*command, "--profile", "lenient"])
+
+
+def test_finances_key_is_made_once_and_its_public_half_is_what_the_seed_enters(tmp_path: Path) -> None:
+    where = tmp_path / "keys" / "finance.pem"
+    made = Signer(FINANCE_ISSUER, FINANCE_KEY_ID, finance_key(where)).public()
+    assert Signer(FINANCE_ISSUER, FINANCE_KEY_ID, finance_key(where)).public() == made, "made once"
+    assert where.stat().st_mode & 0o777 == 0o600
+    assert finance_public_key(where.with_name("finance.pem.pub")) == made
+    assert "d" not in made, "nothing that could sign"
+    with pytest.raises(ValueError, match="public key"):  # the private half is not taken for the public one
+        finance_public_key(where)
+
+
+def test_finance_serves_with_its_own_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    served: dict[str, Any] = {}
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kwargs: served.update(kwargs, app=app))
+    monkeypatch.setenv("DEMO_ADMIN_TOKEN", "a" * 16)
+    for name in ("DEMO_FINANCE_KEY_FILE", "DEMO_TLS_CERT_FILE", "DEMO_TLS_KEY_FILE"):
+        monkeypatch.delenv(name, raising=False)
+    with pytest.raises(SystemExit, match="DEMO_FINANCE_KEY_FILE"):
+        main(["finance"])
+    monkeypatch.setenv("DEMO_FINANCE_KEY_FILE", str(tmp_path / "finance.pem"))
+    assert main(["finance"]) == 0
+    assert (served["host"], served["port"], served["ssl_certfile"]) == ("127.0.0.1", 8200, None)
+    signer = Signer(FINANCE_ISSUER, FINANCE_KEY_ID, finance_key(tmp_path / "finance.pem"))
+    assert served["app"].state.config.signer.public() == signer.public()
 
 
 def test_run_without_a_credentials_file_says_to_seed_first(

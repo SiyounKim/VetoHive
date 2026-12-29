@@ -24,11 +24,13 @@ from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from sqlalchemy import select
 
+import honeybee.api.definitions as definitions
 import honeybee.api.integrations as integrations
 import honeybee.api.ops as ops
 import honeybee.app as app
@@ -52,6 +54,7 @@ import honeybee.policy.document as document
 import honeybee.policy.engine as engine
 import honeybee.policy.snapshot as snapshot
 import honeybee.records as records
+import honeybee.records.authority as authority
 import honeybee.records.generic as generic
 import honeybee.records.intercom as intercom
 import honeybee.records.stripe as stripe
@@ -234,13 +237,13 @@ def _() -> None:
         def __contains__(self, _: object) -> bool:
             return True
 
-    published = issuers._signing_key
+    published = issuers.signing_key
 
     def for_everything(jwk: dict[str, Any]) -> Any:
         key = published(jwk)
         return key and replace(key, algorithms=Any_())
 
-    issuers._signing_key = for_everything
+    issuers.signing_key = for_everything
 
 
 @without(
@@ -572,6 +575,7 @@ def _() -> None:
 @without(
     "T111", "an authorization is not used up by the refunds made since",
     "unit/records/test_sources.py::test_an_authorization_is_used_up_by_the_refunds_made_since",
+    "unit/records/test_authority.py::test_an_authorization_is_used_up",
     "integration/test_record_sources.py::test_an_authorization_is_good_for_its_amount_once",
     "integration/test_record_sources.py::test_a_refund_that_staff_made_elsewhere_uses_the_authorization_up",
 )  # fmt: skip
@@ -607,6 +611,16 @@ def _() -> None:
 
 
 @without(
+    "T112", "a ticket whose history is cut off says by itself who has filed the request",
+    "unit/records/test_intercom.py::test_a_history_that_is_cut_off_does_not_show_who_has_asked",
+    "unit/records/test_intercom.py::test_an_approval_needs_the_whole_history",
+)  # fmt: skip
+def _() -> None:
+    history = intercom._history
+    intercom._history = lambda payload: (history(payload)[0], True)
+
+
+@without(
     "T112", "a ticket that says approved is approved, whoever wrote that",
     "unit/records/test_intercom.py::test_an_approval_that_the_history_does_not_prove",
     "unit/records/test_intercom.py::test_an_approval_needs_the_whole_history",
@@ -625,6 +639,151 @@ def _() -> None:
         }
 
     intercom.IntercomTickets._approval = staticmethod(as_it_says)
+
+
+# --- RR-39: the company's financial authority, and nobody else, authorizes a refund (ADR-0026) ---
+
+
+@without(
+    "T126", "what finance is said to have noted on a ticket authorizes a refund",
+    "unit/policy/test_workflows.py::test_a_policy_from_before_is_read_and_lets_no_ticket_authorize",
+    "integration/test_financial_authority.py::test_no_note_on_a_ticket_authorizes_a_refund",
+    "integration/test_financial_authority.py::test_after_an_update_people_decide_until_an_authority_is_connected",
+)  # fmt: skip
+def _() -> None:
+    engine.AUTHORIZING = frozenset()
+
+
+@without(
+    "T126", "a rule may take a ticket's word that a write is wanted",
+    "unit/policy/test_workflows.py::test_a_rule_from_before_releases_nothing_on_a_ticket",
+)  # fmt: skip
+def _() -> None:
+    document.may_authorize = lambda path: path.startswith(document.TRUSTED_ROOTS)
+
+
+@without(
+    "T126", "a statement of finance counts whoever has signed it, and for whomever",
+    "unit/records/test_authority.py::test_what_is_no_word_of_the_authority",
+    "integration/test_financial_authority.py::test_what_does_not_prove_itself_is_no_word_of_the_authority",
+    "integration/test_financial_authority.py::test_the_word_of_one_companys_finance_is_nothing_to_another",
+)  # fmt: skip
+def _() -> None:
+    def as_it_says(source: Any, token: str) -> tuple[str, dict[str, Any]]:
+        try:
+            claims = authority.jwt.decode(token, options={"verify_signature": False})
+        except authority.jwt.InvalidTokenError as exc:
+            raise authority.UnverifiedRecordError("it is no signed statement") from exc
+        return str(authority.jwt.get_unverified_header(token).get("kid")), claims
+
+    authority._genuine = as_it_says
+
+
+@without(
+    "T126", "what finance has said once counts for every later question",
+    "unit/records/test_authority.py::test_what_is_no_word_of_the_authority",
+    "integration/test_financial_authority.py::test_yesterdays_word_of_finance_is_not_todays",
+)  # fmt: skip
+def _() -> None:
+    authority.hmac = SimpleNamespace(compare_digest=lambda *both: True)  # type: ignore[assignment]
+
+
+@without(
+    "T126", "anybody on the way can say that finance has authorized nothing",
+    "unit/records/test_authority.py::test_a_404_without_a_signature_says_nothing",
+    "integration/test_financial_authority.py::test_that_nothing_is_authorized_has_to_be_signed_as_well",
+)  # fmt: skip
+def _() -> None:
+    authority.FinancialAuthorities.says_absent = lambda self, payload: True
+
+
+@without(
+    "T126", "a condition of finance's that the gateway does not know is passed over",
+    "unit/records/test_authority.py::test_a_statement_that_does_not_fit_is_no_record",
+    "integration/test_financial_authority.py"
+    "::test_a_statement_with_a_condition_that_nobody_here_knows_is_not_followed_in_part",
+)  # fmt: skip
+def _() -> None:
+    for part in (authority.Constraints, authority.StatedAuthorization, authority.Statement):
+        part.model_config["extra"] = "ignore"
+        part.model_rebuild(force=True)
+
+
+@without(
+    "T126", "finance's word about one payment is good for another",
+    "unit/records/test_authority.py::test_what_is_no_word_of_the_authority",
+    "integration/test_financial_authority.py::test_what_does_not_prove_itself_is_no_word_of_the_authority",
+)  # fmt: skip
+def _() -> None:
+    read = authority.FinancialAuthorities.read
+    authority.FinancialAuthorities.read = lambda self, source, record_id, payload, kind: read(
+        self, source, str(payload.get("payment")), payload, kind
+    )
+
+
+@without(
+    "T126", "a refund runs when finance does not answer",
+    "unit/policy/test_workflows.py::test_i28_only_the_financial_authority_spares_a_refund_a_person",
+    "integration/test_financial_authority.py::test_without_finances_word_a_person_decides_and_its_word_voids_that",
+    "integration/test_financial_authority.py::test_no_failure_of_the_authority_lets_a_refund_run_or_fail_for_good",
+)  # fmt: skip
+def _() -> None:
+    yes = {"verdict": engine.CONFIRMED, "effect": Decision.ALLOW, "unmet": ()}
+    _answers_instead(
+        lambda answer: (
+            replace(answer, **yes)
+            if answer.question in document.AUTHORIZING and answer.verdict != engine.REFUTED
+            else answer
+        )
+    )
+    facts = service.trusted_facts
+    service.trusted_facts = lambda found: (
+        None if (known := facts(found)) is None else replace(known, missing=frozenset())
+    )
+
+
+@without(
+    "T126", "whoever may register tools may say who the financial authority is",
+    "integration/test_financial_authority.py::test_who_registers_tools_cannot_name_the_authority",
+)  # fmt: skip
+def _() -> None:
+    definitions.has_permission = lambda roles, permission: True
+
+
+@without(
+    "T126", "a tool of an agent may lead to where finance decides",
+    "integration/test_financial_authority.py::test_no_tool_of_an_agent_leads_to_the_authority",
+    "integration/test_financial_authority.py::test_an_authority_that_agents_can_already_change_is_none",
+)  # fmt: skip
+def _() -> None:
+    definitions.changes_at = lambda connector, side_effect: None
+
+
+@without(
+    "T126", "the financial authority may be the support desk itself",
+    "unit/records/test_authority.py::test_the_authority_is_no_part_of_the_support_desk",
+    "integration/test_financial_authority.py::test_the_authority_is_no_part_of_the_support_desk",
+)  # fmt: skip
+def _() -> None:
+    records._check_independence = lambda sources: None
+
+
+@without(
+    "T126", "what finance has signed is not kept, so nobody can check it later",
+    "integration/test_financial_authority.py"
+    "::test_what_finance_signed_is_kept_with_the_call_and_can_be_checked_by_others",
+)  # fmt: skip
+def _() -> None:
+    service.proofs = lambda found: {}
+
+
+@without(
+    "T126", "an update takes away what a policy went by, and says nothing",
+    "integration/test_outdated_policies.py::test_an_operator_hears_which_policies_have_parts_without_effect",
+    "integration/test_financial_authority.py::test_after_an_update_people_decide_until_an_authority_is_connected",
+)  # fmt: skip
+def _() -> None:
+    document.PolicyDocument.outdated = lambda self: []
 
 
 @without(

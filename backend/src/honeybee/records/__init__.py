@@ -1,4 +1,4 @@
-"""Trusted records of other systems, in a form that does not depend on the provider (ADR-0019).
+"""Trusted records of other systems, in a form that does not depend on the provider (ADR-0019, ADR-0026).
 
 A tool names its sources (``facts.records`` of the tool), one per kind of record::
 
@@ -7,15 +7,25 @@ A tool names its sources (``facts.records`` of the tool), one per kind of record
                     "objects": "payment_intent", "mode": "test", "customer": "metadata.customer_id"},
         "ticket":  {"provider": "intercom", "id": "ticket_id", "secret": "intercom-read",
                     "request": {"attribute": "Request type", "refund": ["Refund"]},
-                    "payment": "Payment ID"}}}
+                    "payment": "Payment ID"},
+        "authorization": {"provider": "authority", "id": "payment_id",
+                    "url": "https://finance.example.com/v1/refund-authorizations/{id}",
+                    "auth": {"type": "bearer", "secret": "finance-read"},
+                    "issuer": "https://finance.example.com", "audience": "honeybee-shop",
+                    "keys": [{"kty": "OKP", "crv": "Ed25519", "kid": "2026-12", "x": "..."}]}}}
 
 ``id`` is the argument of the call that names the record: all that the agent supplies. The rules see
-``facts.payment.*``, ``facts.ticket.*`` and ``facts.customer.*``.
+``facts.payment.*``, ``facts.ticket.*``, ``facts.customer.*`` and ``facts.authorization.*``.
+
+**Who may authorize.** A support desk is open to staff, to apps and to programs with a token, and whoever
+can write there can write an approval, in anybody's name. So nothing on a ticket authorizes a refund
+(ADR-0026): that takes the signed statement of the company's financial authority, a system of its own with
+a credential of its own (:func:`parse_sources` refuses one that shares either with the support desk).
 
 **What two records say together** is worked out here and not left to the rules: an authorization covers
 the payment that it names, in its currency, and only once. :func:`combine` states what is left of it as
-``facts.ticket.open_amount``: the approved amount less every refund of that payment since the approval,
-whoever made it. When that cannot be known, the field is missing, and a person decides.
+``facts.authorization.open_amount``: the approved amount less every refund of that payment since the
+approval, whoever made it. When that cannot be known, the field is missing, and a person decides.
 
 A new provider is a new :class:`Adapter` in :data:`ADAPTERS`. Policies, the engine, the gateway and the
 console need no change.
@@ -30,12 +40,15 @@ from urllib.parse import urlsplit
 
 from pydantic import ValidationError
 
+from honeybee.records.authority import FinancialAuthorities
 from honeybee.records.base import (
     FIELDS,
     FOUND,
     MAX_AGE_SECONDS,
+    NONCE_HEADER,
     About,
     Adapter,
+    Asked,
     FieldType,
     Kind,
     Record,
@@ -43,6 +56,7 @@ from honeybee.records.base import (
     Refund,
     Source,
     UnusableRecordError,
+    UnverifiedRecordError,
     value_at,
 )
 from honeybee.records.generic import JsonRecord, JsonRecords
@@ -53,8 +67,11 @@ __all__ = [
     "ADAPTERS",
     "FIELDS",
     "FOUND",
+    "NONCE_HEADER",
+    "PERSON_INSTEAD",
     "About",
     "Adapter",
+    "Asked",
     "ConfiguredSource",
     "FieldType",
     "Kind",
@@ -64,7 +81,9 @@ __all__ = [
     "Source",
     "SourceConfigError",
     "UnusableRecordError",
+    "UnverifiedRecordError",
     "acting_problem",
+    "address_of",
     "combine",
     "is_provider_host",
     "parse_sources",
@@ -74,11 +93,17 @@ __all__ = [
 ]
 
 ADAPTERS: dict[str, Adapter[Any]] = {
-    adapter.provider: adapter for adapter in (StripePayments(), IntercomTickets(), JsonRecords())
+    adapter.provider: adapter
+    for adapter in (StripePayments(), IntercomTickets(), JsonRecords(), FinancialAuthorities())
 }
 # The clocks of two providers may differ by this much. A refund this long before an approval counts as
 # one made after it: rather ask a person than refund twice.
 CLOCKS_DIFFER_SECONDS = 300
+
+
+# Records whose question a person can answer instead. Without an answer about any other, the operation does
+# not take place, whoever wants it.
+PERSON_INSTEAD = frozenset({Kind.AUTHORIZATION})
 
 
 class SourceConfigError(ValueError):
@@ -94,6 +119,20 @@ class ConfiguredSource:
     @property
     def host(self) -> str:
         return urlsplit(self.source.host_url()).hostname or ""
+
+    @property
+    def address(self) -> str:
+        return address_of(self.source.host_url())
+
+
+def address_of(url: str) -> str:
+    """Host and port of an address, which one system has to itself. Empty when it names none."""
+    parts = urlsplit(url)
+    try:
+        port = parts.port or (80 if parts.scheme == "http" else 443)
+    except ValueError:
+        port = 0
+    return f"{parts.hostname.lower()}:{port}" if parts.hostname else ""
 
 
 def is_provider_host(host: str | None) -> bool:
@@ -113,7 +152,7 @@ def parse_sources(config: Any, own_hosts: frozenset[str]) -> dict[Kind, Configur
     gateway has allowed besides the providers' own, for a service with the same API. An administrator of a
     tenant cannot name one, or a server of their choice could state that a payment exists."""
     if not isinstance(config, Mapping) or not config:
-        raise SourceConfigError("records names a payment, a ticket or a customer source")
+        raise SourceConfigError("records names a source for one of: " + ", ".join(Kind))
     sources: dict[Kind, ConfiguredSource] = {}
     for name, given in config.items():
         where = f"records.{str(name)[:32]}"
@@ -135,10 +174,35 @@ def parse_sources(config: Any, own_hosts: frozenset[str]) -> dict[Kind, Configur
         except ValueError as exc:
             raise SourceConfigError(f"{where}.{exc}"[:500]) from exc
         if source.max_age_seconds > MAX_AGE_SECONDS[kind]:
-            raise SourceConfigError(f"{where}.max_age_seconds: at most {MAX_AGE_SECONDS[kind]} for a {kind}")
+            raise SourceConfigError(f"{where}.max_age_seconds: at most {MAX_AGE_SECONDS[kind]}")
         _check_host(where, adapter, source.host_url(), own_hosts)
         sources[kind] = ConfiguredSource(kind, adapter, source)
+    if Kind.AUTHORIZATION in sources:
+        _check_independence(sources)
     return sources
+
+
+def _check_independence(sources: Mapping[Kind, ConfiguredSource]) -> None:
+    """The financial authority is no part of the systems whose word it is there to check: it has an address
+    apart from the support desk's and a credential apart from all of them. Its key is what it proves itself
+    with; these keep one stolen credential, or one broken-into system, from being both."""
+    ours, where = sources[Kind.AUTHORIZATION], "records.authorization"
+    payment, ticket = sources.get(Kind.PAYMENT), sources.get(Kind.TICKET)
+    if payment is None or payment.source.id != ours.source.id:
+        raise SourceConfigError(
+            f"{where}.id: it is asked about the payment, by the argument that records.payment.id names"
+        )
+    if ticket is not None and ticket.address == ours.address:
+        raise SourceConfigError(
+            f"{where}.url: {ours.host} is where the tickets are. Whoever can write a ticket must not be able "
+            "to authorize a refund, so the financial authority is a system of its own"
+        )
+    for kind, other in sources.items():
+        if kind is not Kind.AUTHORIZATION and ours.source.secrets() & other.source.secrets():
+            raise SourceConfigError(
+                f"{where}.auth.secret: records.{kind} reads with it as well. The authority needs a "
+                "credential of its own"
+            )
 
 
 def _check_host(where: str, adapter: Adapter[Any], url: str, own_hosts: frozenset[str]) -> None:
@@ -164,21 +228,23 @@ def stated(sources: Mapping[Kind, ConfiguredSource]) -> dict[Kind, frozenset[str
     """The fields that the rules can ever see with these sources, what follows from two records included
     (:func:`combine`). A question that needs any other is always left to a person, or refused."""
     fields = {kind: found.adapter.states(found.source, kind) for kind, found in sources.items()}
-    ticket, payment = fields.get(Kind.TICKET), sources.get(Kind.PAYMENT)
-    if ticket is None:
-        return fields
-    tied = (
-        payment is not None
-        and {"approval", "payment", "currency"} <= ticket
-        and {"id", "currency"} <= fields[Kind.PAYMENT]
-    )
-    countable = (
-        payment is not None
-        and {"approved_amount", "approved_at"} <= ticket
-        and payment.adapter.lists_refunds(payment.source)
-    )
-    known = tied and ("open_amount" in ticket or countable)
-    fields[Kind.TICKET] = ticket | {"open_amount"} if known else ticket - {"open_amount"}
+    payment = sources.get(Kind.PAYMENT)
+    for kind, says in ((Kind.TICKET, "approval"), (Kind.AUTHORIZATION, "status")):
+        ours = fields.get(kind)
+        if ours is None:
+            continue
+        tied = (
+            payment is not None
+            and {says, "payment", "currency"} <= ours
+            and {"id", "currency"} <= fields[Kind.PAYMENT]
+        )
+        countable = (
+            payment is not None
+            and {"approved_amount", "approved_at"} <= ours
+            and payment.adapter.lists_refunds(payment.source)
+        )
+        known = tied and ("open_amount" in ours or countable)
+        fields[kind] = ours | {"open_amount"} if known else ours - {"open_amount"}
     return fields
 
 
@@ -210,7 +276,12 @@ def record_before(
     if values.get("disputed"):
         del values["disputed"]
         notes.append("It is disputed now. Whether it was then, it does not say")
-    if (values.get("approved_at") or 0) >= at:
+    if kind is Kind.AUTHORIZATION:
+        if (values.get("approved_at") or 0) >= at:
+            return Record({FOUND: False}, notes=("It was given later",))
+        if values.get("status") in ("rejected", "revoked"):
+            notes.append(f"It is {values.pop('status')} now. Whether it was then, it does not say")
+    elif (values.get("approved_at") or 0) >= at:
         values = {name: value for name, value in values.items() if name not in APPROVED}
         notes.append("Its approval is from later")
     return Record(values, as_of=record.as_of, refunds=refunds, notes=tuple(notes))
@@ -219,21 +290,30 @@ def record_before(
 def combine(records: Mapping[Kind, Record]) -> dict[str, dict[str, Any]]:
     """The records of one call as the rules see them, with what follows from two of them together."""
     facts = {kind.value: dict(record.values) for kind, record in records.items()}
-    ticket = facts.get(Kind.TICKET.value)
-    if ticket is None:
-        return facts
-    stated = ticket.pop("open_amount", None)
     payment = records.get(Kind.PAYMENT)
-    if payment is None or ticket.get("approval") != "approved":
-        return facts
-    for ours, theirs in (("payment", "id"), ("currency", "currency")):
-        if ticket.get(ours) is None or ticket[ours] != payment.values.get(theirs):
-            return facts
-    if stated is None:
-        approved, at = ticket.get("approved_amount"), ticket.get("approved_at")
-        if approved is None or at is None or payment.refunds is None:
-            return facts
-        since = sum(r.amount for r in payment.refunds if r.created_at >= at - CLOCKS_DIFFER_SECONDS)
-        stated = max(0, approved - since)
-    ticket["open_amount"] = stated
+    for kind, says in ((Kind.TICKET, "approval"), (Kind.AUTHORIZATION, "status")):
+        approval = facts.get(kind.value)
+        if approval is not None:
+            stated = approval.pop("open_amount", None)
+            left = _left(approval, stated, payment) if approval.get(says) == "approved" else None
+            if left is not None:
+                approval["open_amount"] = left
     return facts
+
+
+def _left(approval: Mapping[str, Any], stated: int | None, payment: Record | None) -> int | None:
+    """What of an approved amount can still be refunded, None when nobody can tell. ``stated``: what a
+    system that keeps track itself says is left. The payment's own refunds count all the same."""
+    if payment is None:
+        return None
+    for ours, theirs in (("payment", "id"), ("currency", "currency")):
+        if approval.get(ours) is None or approval[ours] != payment.values.get(theirs):
+            return None
+    approved, at = approval.get("approved_amount"), approval.get("approved_at")
+    if approved is None or at is None or payment.refunds is None:
+        return stated
+    since = [r.amount for r in payment.refunds if r.created_at >= at - CLOCKS_DIFFER_SECONDS]
+    left: int = max(0, approved - sum(since))
+    if approval.get("uses") is not None and len(since) >= approval["uses"]:
+        left = 0
+    return left if stated is None else min(left, stated)

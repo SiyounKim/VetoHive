@@ -23,7 +23,8 @@ export interface Source {
   provider: string;
   host: string;
   record?: string;
-  result: "found" | "not_found" | "unavailable";
+  /** stale: too old, or nobody can say how old. unverified: it did not prove who made it, for whom or about what. */
+  result: "found" | "not_found" | "stale" | "unverified" | "unavailable";
   as_of?: string;
   credential?: string;
   problem?: string;
@@ -42,6 +43,8 @@ export interface Integration {
   enabled: boolean;
   execution_mode: string;
   workflows: string[];
+  /** Those of them that let a support ticket say who authorized something. It cannot, so a person decides (ADR-0026). */
+  outdated: string[];
   acts_through: { host: string | null; credential: StoredCredential | null } | null;
   sources: {
     kind: string;
@@ -53,6 +56,8 @@ export interface Integration {
     max_age_seconds: number;
     last_24h: Record<string, number>;
     last_at: string | null;
+    /** The public keys of a financial authority: only what they have signed counts. */
+    keys?: { kid: string; thumbprint: string }[];
   }[];
   problem: string | null;
 }
@@ -170,7 +175,7 @@ export const QUESTION: Record<string, string> = {
   payment_exists: "Is there such a payment, and was it collected?",
   customer_intent: "Did the customer who paid ask for this refund?",
   eligibility: "Is the payment one that you refund?",
-  financial_authorization: "Has somebody authorized this amount?",
+  financial_authorization: "Has your financial authority authorized it, for this much?",
   execution_timing: "May it be made now?",
   remaining_amount: "Is enough of the payment left?",
 };

@@ -10,18 +10,21 @@ meaning. **No text that somebody wrote is interpreted**: a comment "approved!" a
 
 *The request* is the customer's or the staff's. When the ticket's history shows that a bot or an app has
 set what it asks for, or for which payment, that attribute does not count, unless ``bots_may_file``: an
-agent must not be able to file the request that it then acts on.
+agent must not be able to file the request that it then acts on. Nor does it count when the answer does not
+hold the whole history (Intercom returns 500 entries at most): then nobody can tell who has set it, and a
+program could push its own change out of sight.
 
-*The approval* counts only when the ticket's history shows it: the last change of the approval attribute
-gave it its present value, a teammate on the list ``approvers`` made it, and neither a bot nor an app.
-Whoever is not on the list and changes the payment, the amount or the date after that voids it. So does a
-history that is not complete in the answer (Intercom returns 500 entries at most).
+*The approval* is a note, and authorizes nothing (ADR-0026). It is read because a refund that the company has
+turned down on the ticket is refused. "Approved" is taken for what it says only when the ticket's history
+shows it: the last change of the approval attribute gave it its present value, a teammate on the list
+``approvers`` made it, and neither a bot nor an app. Whoever is not on the list and changes the payment, the
+amount or the date after that voids it. So does a history that is not complete.
 
 Limits that a company has to know (docs/integrations.md):
 
 * A program with a token that may write tickets can name a teammate as the author of a change
-  (``admin_id``), and the history does not always show that a program made it. Such a token is as good as
-  an approver, so no agent may have one.
+  (``admin_id``), and the history does not always show that a program made it. So it can file a request in a
+  colleague's name, and nothing on a ticket can authorize a refund.
 * A ticket does not say who created it. What it said from the beginning may be anybody's.
 """
 
@@ -177,7 +180,7 @@ class IntercomTickets(Adapter[IntercomTicket]):
         checked_against=f"OpenAPI description 5b91090 (2026-12-23), version {API_VERSION}",
         docs="https://developers.intercom.com/docs/references/rest-api/api.intercom.io/tickets/getticket",
         read_permission="An access token of an app with Read tickets",
-        refuse_permission="Write tickets: whoever has it can enter an approval in a teammate's name",
+        refuse_permission="Write tickets: whoever has it can file a request in a teammate's name",
         hosts=HOSTS,
     )
 
@@ -243,10 +246,16 @@ class IntercomTickets(Adapter[IntercomTicket]):
         notes: list[str] = []
 
         def set_by_people(name: str) -> Any:
-            if any(c.by_machine for c in _last(history, name)) and not source.bots_may_file:
+            said = attributes.get(name)
+            if source.bots_may_file or said in (None, ""):
+                return said
+            if any(c.by_machine for c in _last(history, name)):
                 notes.append(f"'{name}' was set by a bot or an app, so it does not count")
                 return None
-            return attributes.get(name)
+            if not complete:
+                notes.append(f"The ticket's history is not complete, so '{name}' does not count: who set it?")
+                return None
+            return said
 
         wish = set_by_people(source.request.attribute)
         request = None

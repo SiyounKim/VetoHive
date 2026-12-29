@@ -182,7 +182,7 @@ Responses:
 | `403` | `deny` / `denied` | `reasons` (coarse in production). With an approval that no longer fits, `error.code` says what to do about it: `approval_outdated`, `approval_context_changed` or `approval_insufficient` ask for the same call again without `approval_id`, which opens a new approval |
 | `409` | `allow` / `executing` | A retry whose idempotency key belongs to a call that has not finished, and `Retry-After` |
 | `409` | `deny` / `denied` | `error.code` `operation_in_doubt` (with `Retry-After: 30`) or `duplicate_operation`: the same operation is running, may have run or has run ([The same operation twice](#the-same-operation-twice)). Also when a policy rule denies the repeat: the agent has to learn that the first call was made |
-| `503` | `deny` / `denied` | `error.code` `facts_unavailable`, with `Retry-After: 30`: the [records](#trusted-records) that the decision depends on cannot be read. Nothing was sent |
+| `503` | `deny` / `denied` | `error.code` `facts_unavailable`, with `Retry-After: 30`: the [records](#trusted-records) that the decision depends on cannot be read. Nothing was sent. When only the financial authority's answer is missing, the call is not denied: it waits for a person (`202`, reason `records_unconfirmed`) |
 | `503` | — | `error.code` `temporarily_unavailable`, with `Retry-After: 5`: PostgreSQL cannot be used, so nothing was decided and nothing was sent ([Errors](#errors)) |
 | `422` | — | `error.code` `idempotency_key_reused`: the key belongs to another operation |
 | `429` | — | `error.code` `rate_limited` (with `scope`) or `approval_queue_full`, and `Retry-After` |
@@ -546,19 +546,19 @@ Tenant configuration: agents, how they sign in, grants, tools, connector secrets
 | `POST /v1/admin/agents/{agent_id}/grants` | `grants:write` | Time-limited extra capability (tools × resources) for `duration_minutes`, at most the policy's `max_grant_duration_hours`, with a reason |
 | `POST /v1/admin/grants/{grant_id}/revoke` | `grants:revoke` | Revoke a grant |
 | `GET /v1/admin/tools` | `tools:read` | Registered tools |
-| `POST /v1/admin/tools` | `tools:write` | Register a tool: JSON Schema, side effect, data classification, egress, connector. The description is scanned for hidden instructions: at medium risk or above the tool is registered disabled unless the findings are acknowledged (T39) |
+| `POST /v1/admin/tools` | `tools:write` | Register a tool: JSON Schema, side effect, data classification, egress, connector. The description is scanned for hidden instructions: at medium risk or above the tool is registered disabled unless the findings are acknowledged (T39). One that names a financial authority also takes `authorities:write`; `409 authority_writable` if it could change something where such an authority answers, or names one at an address that another tool changes ([below](#who-may-name-the-financial-authority)) |
 | `GET /v1/admin/tools/{name}` | `tools:read` | One tool, its definition hash and description findings |
-| `PATCH /v1/admin/tools/{name}` | `tools:write` | Change a tool. A changed definition gets a new hash and version, so approvals for the old definition no longer match. A `null` empties `connector`, `facts`, `memory`, `resource_template` and `required_user_permission`, and is refused for every other field. Switching a tool off works even if today's checks would refuse its definition |
+| `PATCH /v1/admin/tools/{name}` | `tools:write` | Change a tool. It also takes `authorities:write` if the tool names a financial authority, or will. A changed definition gets a new hash and version, so approvals for the old definition no longer match. A `null` empties `connector`, `facts`, `memory`, `resource_template` and `required_user_permission`, and is refused for every other field. Switching a tool off works even if today's checks would refuse its definition, and without `authorities:write` |
 | `GET /v1/admin/connector-secrets` | `tools:read` | Connector secret names, hints and the `hosts` each is meant for (never values) |
 | `PUT /v1/admin/connector-secrets/{name}` | `tools:write` | Store or rotate a connector credential, encrypted with AES-256-GCM (write only): `{"value", "hosts"}`. The gateway sends it to these `hosts` and to no other, whatever a tool's definition says. They change only together with the value. Left out: they stay as they are. `[]`: any host that a tool names, as for credentials stored before C1 |
-| `GET /v1/admin/integrations` | `tools:read` | The tools that are decided on with records of other systems: the sources, the hosts, the credentials (by name), the workflows of the active policy that cover them, and what the sources answered in the last 24 hours |
+| `GET /v1/admin/integrations` | `tools:read` | The tools that are decided on with records of other systems: the sources, the hosts, the credentials (by name), the keys of a financial authority with their thumbprints, the workflows of the active policy that cover them, which parts of that policy have no effect (`outdated`), and what the sources answered in the last 24 hours |
 | `GET /v1/admin/integrations/templates` | `tools:read` | The ready-made workflows, the providers of their records, and the settings of both as JSON Schema ([Setting up a workflow](#setting-up-a-workflow)) |
 | `POST /v1/admin/integrations/{template}/preview` | `policies:simulate` | What a choice of sources and settings comes to: the tool, the policy, what is wrong or risky, which questions the records answer, and the decision on each example. Nothing is sent, saved or activated |
 | `POST /v1/admin/integrations/{template}/check` | `tools:write` | Read one real record of each system, as the gateway does before a decision, and say what the policy would decide. Only read requests, and each credential only to hosts that it is stored for (`409 credential_unbound`). Audited with the records looked at |
-| `POST /v1/admin/integrations/{template}/apply` | `tools:write` and `policies:write` | Save the tool, switched off, and the policy as a draft, or neither (`409 integration_not_ready`, with the problems). Nothing is activated |
+| `POST /v1/admin/integrations/{template}/apply` | `tools:write` and `policies:write` | With a financial authority among the sources, `authorities:write` too. Save the tool, switched off, and the policy as a draft, or neither (`409 integration_not_ready`, with the problems). Nothing is activated |
 | `GET /v1/admin/policies` | `policies:read` | Policy versions |
-| `POST /v1/admin/policies` | `policies:write` | Create a draft version ([policy-language.md](policy-language.md)) |
-| `GET /v1/admin/policies/{version}` | `policies:read` | One version and its document |
+| `POST /v1/admin/policies` | `policies:write` | Create a draft version ([policy-language.md](policy-language.md)). `422 outdated_policy` if a part of it would have no effect, such as an authorization that rests on a support ticket: `details` says which |
+| `GET /v1/admin/policies/{version}` | `policies:read` | One version and its document. `outdated` lists the parts of an older one that have no effect any more, each with what to do about it |
 | `POST /v1/admin/policies/{version}/activate` | `policies:activate` | Make a version active (administrators only, separate from writing, T09) |
 | `POST /v1/admin/policies/simulate` | `policies:simulate` | Evaluate a draft document (or a stored version) for one hypothetical call: agent, tool, arguments, delegated user, risk, the session labels and classification that count, carried over or not, whose data the session has read (`session_resources`, for example `{"customer:c-1": "confidential"}`) and what the trusted records would say (`facts`, by the names the tool gives them) and which detectors are down (`failed_detectors`). Nothing is looked up, executed or activated: without `facts`, a tool that needs them is judged as if the records could not be read |
 | `POST /v1/admin/policies/replay` | `policies:simulate` and `tool_calls:read` | What a draft document, a stored version or the active policy would have decided on past work: calls on record, or cases with the records as the providers give them ([Replaying past work](#replaying-past-work)). Nothing is sent, looked up, stored or activated. Audited with counts only |
@@ -676,28 +676,45 @@ changing them voids the approvals given for the old definition.
 
 ### Records of several systems
 
-A tool can name a source for each of three kinds of record, `payment`, `ticket` and `customer`
-([ADR-0019](adr/0019-evidence-from-several-systems.md)):
+A tool can name a source for each of four kinds of record, `payment`, `ticket`, `customer`
+([ADR-0019](adr/0019-evidence-from-several-systems.md)) and `authorization`
+([ADR-0026](adr/0026-only-finance-authorizes.md)):
 
 ```json
 "facts": {"records": {
   "payment": {"provider": "stripe", "id": "payment_id", "secret": "stripe-read",
               "objects": "payment_intent", "mode": "live"},
   "ticket": {"provider": "intercom", "id": "ticket_id", "secret": "intercom-read",
-             "request": {"attribute": "Request type", "refund": ["Refund"]}, "payment": "Payment ID"}
+             "request": {"attribute": "Request type", "refund": ["Refund"]}, "payment": "Payment ID"},
+  "authorization": {"provider": "authority", "id": "payment_id",
+                    "url": "https://finance.example.com/v1/refund-authorizations/{id}",
+                    "auth": {"type": "bearer", "secret": "finance-read"},
+                    "issuer": "https://finance.example.com", "audience": "honeybee",
+                    "keys": [{"kty": "OKP", "crv": "Ed25519", "x": "…", "kid": "finance-2027-1"}]}
 }}
 ```
 
-- `provider` is `stripe`, `intercom` or `json` (any system that answers with JSON). `id` names the
+- `provider` is `stripe`, `intercom` or `json` (any system that answers with JSON), and `authority` for an
+  authorization, which no other provider can give. `id` names the
   argument that holds the record's identifier: that is all the agent supplies. The settings of each
   provider: [integrations.md](integrations.md#providers).
 - Whatever the provider, conditions read the same fields, such as `facts.payment.remaining_amount` or
   `facts.ticket.request` ([policy-language.md](policy-language.md#records-of-several-systems)).
 - The systems are asked at the same time, each with `GET` and nothing about the call. If one does not
   answer, answers with something else, or answers from a cache that is older than `max_age_seconds`,
-  the records cannot be read: the call is denied with `503 facts_unavailable`.
+  the records cannot be read: the call is denied with `503 facts_unavailable`. For the authorization a person
+  can stand in, so without it the call waits for one (`records_unconfirmed`).
 - The decision log and the approval say where each answer came from (`sources`: provider, host, record,
-  time, digest), and the approval shows the answer to each question (`evidence`).
+  time, digest), and the approval shows the answer to each question (`evidence`). `facts.missing` names the
+  records that had no usable answer, and `proofs` keeps what the financial authority signed, so that somebody
+  else can check it ([financial-authority.md](financial-authority.md#the-statement)).
+
+#### Who may name the financial authority
+
+Whoever could enter a key of their own as the authority's could authorize refunds. So it takes `authorities:write`,
+which only administrators have, to register a tool with such a source, to change one, and to save a set-up with
+one. No tool can write to the address where an authority answers, in whichever order the two are registered
+(`409 authority_writable`).
 
 ### Setting up a workflow
 
@@ -722,7 +739,7 @@ The preview answers with:
 | Field | Meaning |
 |---|---|
 | `ready` | `true` when `findings` has no `problem`. `apply` refuses otherwise |
-| `findings` | `level` (`problem`, `warning`, `note`), `code` and `text`: a credential that is missing, all-powerful, the same for reading and acting, or not tied to its host; another tool that can write the evidence, or that does the same without the questions; an agent role that is missing |
+| `findings` | `level` (`problem`, `warning`, `note`), `code` and `text`: a credential that is missing, all-powerful, the same for reading and acting, or not tied to its host; a financial authority that shares a credential with another system or that a tool can write to, and the thumbprints of its keys to compare; another tool that can write the evidence, or that does the same without the questions; an agent role that is missing |
 | `credentials` | Each credential that the choices name: its `host`, whose records it `reads` (`null` for the one that makes the change), the `permission` it needs, whether it is `stored`, and for which `hosts`. Never the value |
 | `coverage` | For each question of the workflow, who answers it: the `records`, a `person`, or `nobody` (then every call is refused), and which fields are `missing` |
 | `examples` | The decision on each of the template's examples, with the reasons and the evidence. The first has everything in order; each other differs from it in one respect |
@@ -730,8 +747,8 @@ The preview answers with:
 | `policy` | The `document`, its `base_version` and the workflow's `new_rules`. Everything else in the policy stays as it is |
 
 Two people can share the work: an `agent_manager` registers the previewed tool with
-`POST /v1/admin/tools`, and a `policy_author` saves the previewed policy with `POST /v1/admin/policies`.
-Only an administrator can activate it.
+`POST /v1/admin/tools` (an administrator, if it names a financial authority), and a `policy_author` saves the
+previewed policy with `POST /v1/admin/policies`. Only an administrator can activate it.
 
 ### Replaying past work
 
@@ -761,7 +778,7 @@ the active one), and one of two kinds of past work. The body may have 4 MB.
 | `calls` | `since`, `until`, `tools`, `before_seq` and `limit` (200, at most 1,000): the newest first. `next_before_seq` of the answer continues |
 | `cases.tool` or `cases.definition` | A tool that is registered, or the definition from a preview. Its sources say how the records are read |
 | `cases.agent_id`, `cases.user_roles` | Who calls, for whom. Without them, somebody who may |
-| `cases.items` | 1 to 200. `at`: when it was decided on. `records`: by kind, the provider's answer as it is today, or `null` for "no such record". Instead of them, `facts`: what the rules see. `outcome`: `approved`, `refused`, or left out |
+| `cases.items` | 1 to 200. `at`: when it was decided on. `records`: by kind, the provider's answer as it is today, or `null` for "no such record"; for `authorization`, what a statement would say (`payment` and `authorization`), without a signature. Instead of them, `facts`: what the rules see. `outcome`: `approved`, `refused`, or left out |
 
 The answer:
 
@@ -922,10 +939,10 @@ the dashboard hiding a control is a convenience only.
 Read access is `agents:read`, `tools:read`, `policies:read`, `approvals:read`, `events:read`,
 `incidents:read`, `tool_calls:read`, `llm_requests:read` and `metrics:read`.
 
-Only `admin` holds `tenant:manage`, `users:manage`, `identity:write`, `agents:reactivate`,
+Only `admin` holds `tenant:manage`, `users:manage`, `identity:write`, `authorities:write`, `agents:reactivate`,
 `policies:activate`, `webhooks:manage` and `deception:manage`. Separation of duties follows from this: whoever writes
-a policy cannot activate it unless they are an administrator, and a suspension by an analyst is
-lifted by an administrator.
+a policy cannot activate it unless they are an administrator, whoever registers tools cannot name who authorizes
+refunds, and a suspension by an analyst is lifted by an administrator.
 
 ## OpenAPI schema
 
