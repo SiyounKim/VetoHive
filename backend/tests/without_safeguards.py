@@ -624,7 +624,6 @@ def _() -> None:
     "T112", "a ticket that says approved is approved, whoever wrote that",
     "unit/records/test_intercom.py::test_an_approval_that_the_history_does_not_prove",
     "unit/records/test_intercom.py::test_an_approval_needs_the_whole_history",
-    "integration/test_record_sources.py::test_what_the_records_contradict_is_refused_and_what_they_leave_open_waits",
 )  # fmt: skip
 def _() -> None:
     def as_it_says(source: Any, wanted: Any, attributes: Any, history: Any, *rest: Any) -> dict[str, Any]:
