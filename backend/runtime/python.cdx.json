@@ -4,7 +4,7 @@
   "version": 1,
   "metadata": {
     "component": {
-      "type": "platform",
+      "type": "application",
       "bom-ref": "python",
       "name": "python",
       "version": "3.13.18",

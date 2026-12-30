@@ -247,7 +247,11 @@ class Docker:
         source = self.runs[-1][-2].rpartition("/")[2]
         if source == "listed.cdx.json":
             components = json.loads((images / source).read_text(encoding="utf-8"))["components"]
-            installed = [(c["name"], c["version"]) for c in components if "cpe" in c]
+            installed = [
+                (c["name"], c["version"])
+                for c in components
+                if "cpe" in c and c["type"] in ("application", "library")  # the scanner skips other types
+            ]
         else:
             status = (images / source / "var/lib/dpkg/status").read_text(encoding="utf-8")
             installed = re.findall(r"Package: (\S+)\n[^\n]+\nVersion: (\S+)\n", status)
@@ -346,6 +350,19 @@ def test_a_scan_that_would_find_nothing_fails(
     monkeypatch.setattr(scan, "docker", Docker([], known=without(source, package, version)))
     assert scan.main(["honeybee-api:local"]) == 1
     assert f"the scan is blind for {name} is not found in" in capsys.readouterr().out
+
+
+def test_what_the_scanner_would_skip_is_noticed(
+    scan: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """It reads applications and libraries. Python itself was on the list as a platform once."""
+    listed = json.loads(OWN_LIST.read_text(encoding="utf-8"))
+    listed["metadata"]["component"]["type"] = "platform"
+    listed["components"][0]["type"] = "file"
+    monkeypatch.setattr(scan, "docker", Docker([], listed=json.dumps(listed)))
+    assert scan.main(["honeybee-api:local"]) == 1
+    said = capsys.readouterr().out
+    assert "blind for python: looked up by product, CVE-2024-9287 is not found in 3.13.0; bzip2: " in said
 
 
 def test_our_image_without_its_list_or_with_half_of_it_fails(

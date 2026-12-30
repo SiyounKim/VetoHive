@@ -299,16 +299,18 @@ def scan_list(image: str, scanner: str, work: Path) -> list[dict[str, Any]]:
         for component in listed
         if component["name"] in KNOWN_FLAWS
     ]
+    blind = []
     for source, matches in look_up(old, scanner, work).items():
         seen = {(finding.package, name) for finding in findings({"matches": matches}) for name in finding.ids}
         for component in old:
             asked = source == "product" or source == f"Debian {(debian_name(component) or ('',))[0]}"
             name, version = component["name"], component["version"]
             if asked and (name, KNOWN_FLAWS[name][1]) not in seen:
-                raise RuntimeError(
-                    f"{image}: the scan is blind for {name}: looked up by {source}, "
-                    f"{KNOWN_FLAWS[name][1]} is not found in {version}"
+                blind.append(
+                    f"{name}: looked up by {source}, {KNOWN_FLAWS[name][1]} is not found in {version}"
                 )
+    if blind:
+        raise RuntimeError(f"{image}: the scan is blind for {'; '.join(blind)}")
     names = [f"{component['name']} {component['version'][:12]}" for component in listed]
     print(f"  on its own list: {', '.join(names)}")
     if unknown := [component["name"] for component in listed if component["name"] not in KNOWN_FLAWS]:

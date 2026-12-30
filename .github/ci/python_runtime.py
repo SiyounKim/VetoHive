@@ -210,7 +210,8 @@ def provenance() -> None:
             file.write_bytes(fetch(archive(pinned, machine), pinned["sha256"][machine]))
             said = run(
                 "gh", "attestation", "verify", str(file), "--repo", REPOSITORY,
-                "--signer-workflow", SIGNED_BY, "--source-ref", "refs/heads/main", "--format", "json",
+                "--signer-workflow", SIGNED_BY, "--source-ref", "refs/heads/main",
+                "--source-digest", pinned["commit"], "--format", "json",
             )  # fmt: skip
         signed = json.loads(said)[0]["verificationResult"]["signature"]["certificate"]
         print(f"{machine}: {pinned['sha256'][machine]}")
@@ -372,8 +373,8 @@ def write(pinned: dict[str, Any], downloads: dict[str, Any], used: dict[str, lis
             component["properties"].append({"name": "honeybee:debian", "value": debian.format(version)})
         listed.append(component)
     listed += vendored(pinned["python"])
-    about = {
-        "type": "platform", "bom-ref": "python", "name": "python", "version": pinned["python"],
+    about = {  # "platform" would say it better, but scanners read only applications and libraries
+        "type": "application", "bom-ref": "python", "name": "python", "version": pinned["python"],
         "purl": purl_of_python(pinned), "cpe": f"cpe:2.3:a:python:python:{pinned['python']}:*:*:*:*:*:*:*",
     } | licence(downloads[f"cpython-{line}"])  # fmt: skip
     document = {

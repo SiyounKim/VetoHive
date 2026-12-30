@@ -185,6 +185,7 @@ def test_who_made_it_is_asked_for_both_builds(runtime: ModuleType, monkeypatch: 
         assert options["--repo"] == "astral-sh/python-build-standalone"
         assert options["--signer-workflow"].endswith("/.github/workflows/release.yml")
         assert options["--source-ref"] == "refs/heads/main"
+        assert options["--source-digest"] == runtime.pin()["commit"]
 
 
 def test_a_file_that_its_publisher_has_not_signed_ends_the_run(
