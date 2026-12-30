@@ -56,7 +56,8 @@ the right one, the answer is 401, and the SOC gets a high event: somebody has a 
 belongs to it.
 
 **A tenant can say that a key alone is not enough**, for one agent or for all. The keys that are bound to no
-certificate then stop working at once.
+certificate then stop working at once. *Amendment (2026-12-30):* so can whoever runs the installation, for every
+tenant (`HONEYBEE_STATIC_KEYS_ALLOWED=false`). No administrator can allow it for theirs then.
 
 **What an agent may do does not depend on how it signed in.** Roles, capabilities, grants, scopes, limits,
 risk and approvals are the same. The records name the workload (`wl_…`) where they would name the key.

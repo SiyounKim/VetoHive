@@ -10,6 +10,10 @@ B. **Inspect** (no transaction): canonicalize and validate arguments, verify the
 C. **Decide** (write): reload state with row locks (session, approval) so the decision uses
    current facts, add behavioural signals, evaluate the deterministic policy, then persist the
    decision, events, approval request, usage and an audit entry atomically.
+C2. **Confirm** (no transaction, then a short write): only for a call that is let through, can change
+   something, and rests on records. They are asked for a second time, and the policy decides a second
+   time, with the agent, its grants and the time of now (:meth:`GatewayService._confirm`, ADR-0027).
+   When anything is different, nothing is sent, and the agent may call again.
 D. **Execute** (no transaction): only for ALLOW in ``execute`` mode. The gateway calls the
    resource with credentials the agent never sees, and with a receipt that binds the decision to
    the request (:mod:`honeybee.security.receipts`). A write to a memory store carries the label that
@@ -40,10 +44,12 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from functools import partial
+from secrets import token_urlsafe
 from typing import Any, NamedTuple
 
 from opentelemetry.trace import Span
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from honeybee.canonical import CanonicalizationError, arguments_sha256, canonicalize, operation_hash
 from honeybee.db.models import Agent, AgentSession, Approval, Tenant, Tool, ToolCall
@@ -70,6 +76,7 @@ from honeybee.events import (
     events_from_findings,
     inspection_incomplete,
     make_event,
+    record_unverified,
     store,
 )
 from honeybee.gateway import duplicates, idempotency, provenance, trusted
@@ -77,13 +84,15 @@ from honeybee.gateway.connectors import (
     Answer,
     ConnectorError,
     ExecutionContext,
+    gets_receipt,
     unsendable_arguments,
 )
 from honeybee.gateway.credentials import secret_resolver
 from honeybee.gateway.idempotency import BoundCall
 from honeybee.gateway.links import contact_points
-from honeybee.gateway.lookups import Lookup, ask_all, trusted_facts
+from honeybee.gateway.lookups import NONCE_BYTES, Lookup, ask_all, one_name, proofs, trusted_facts
 from honeybee.gateway.outcomes import (
+    NOT_CONFIRMED,
     NOT_RECORDED,
     SEND_WITHIN,
     give_back,
@@ -179,6 +188,8 @@ class _Question:
 
     config: dict[str, Any]
     resource: str | None
+    # Whoever performs the operation compares the record with its own (honeybee.gateway.connectors).
+    compared: bool
 
 
 @dataclass(slots=True)
@@ -219,6 +230,22 @@ class _Settled:
     output_sha256: str | None
     at: datetime  # when the gateway learned it
 
+
+@dataclass(frozen=True, slots=True)
+class _Basis:
+    """What the decision about a call rests on that has to be confirmed before anything is sent."""
+
+    inp: PolicyInput
+    question: _Question
+    lookups: tuple[Lookup, ...]
+
+
+# A confirmed call leaves within this time after the last answer that could confirm it, or not at all. The
+# longest time limit of a record comes on top, so with three seconds, none that it rests on was asked for
+# more than five seconds ago.
+LEAVES_WITHIN_SECONDS = 2.0
+RECORDS_CHANGED = "records_changed"  # error code: not sent, the records say something else than a moment ago
+OUTDATED = "decision_outdated"  # error code: not sent, the policy would not let the call through any more
 
 # An outcome recorded later than this after the answer: the audit entry then names both times.
 KEPT_BACK = timedelta(seconds=5)
@@ -289,6 +316,25 @@ def argument_errors(tool: Tool, args: dict[str, Any]) -> list[str]:
     return [redact_text(error, SECRET_TYPES)[0] for error in errors]  # names can be anything, too
 
 
+def _who(tenant: Tenant, agent: Agent, tool: Tool | None) -> dict[str, Any]:
+    return {
+        "tenant": TenantFacts(
+            id=str(tenant.id), status=TenantStatus(tenant.status), kill_switch=tenant.kill_switch
+        ),
+        "agent": AgentFacts(
+            id=str(agent.id),
+            slug=agent.slug,
+            status=AgentStatus(agent.status),
+            roles=frozenset(agent.roles or []),
+            environment=agent.environment,
+            restricted_mode=agent.restricted_mode,
+            requires_user_context=agent.requires_user_context,
+            labels=agent.labels or {},
+        ),
+        "tool": tool_facts(tool) if tool else None,
+    }
+
+
 def policy_input(
     tenant: Tenant,
     agent: Agent,
@@ -307,20 +353,7 @@ def policy_input(
 ) -> PolicyInput:
     """The facts about who calls what. ``seen``: the rest of :class:`PolicyInput`, as far as known."""
     return PolicyInput(
-        tenant=TenantFacts(
-            id=str(tenant.id), status=TenantStatus(tenant.status), kill_switch=tenant.kill_switch
-        ),
-        agent=AgentFacts(
-            id=str(agent.id),
-            slug=agent.slug,
-            status=AgentStatus(agent.status),
-            roles=frozenset(agent.roles or []),
-            environment=agent.environment,
-            restricted_mode=agent.restricted_mode,
-            requires_user_context=agent.requires_user_context,
-            labels=agent.labels or {},
-        ),
-        tool=tool_facts(tool) if tool else None,
+        **_who(tenant, agent, tool),
         tool_name=tool_name,
         args=args,
         operation_hash=op_hash,
@@ -332,6 +365,12 @@ def policy_input(
         grants=grants,
         **seen,
     )
+
+
+def _changed(before: TrustedFacts, now: TrustedFacts) -> list[str]:
+    """Which records say something else than before, by their names. No values: this goes into logs."""
+    names = sorted(before.values.keys() | now.values.keys() | before.missing | now.missing)
+    return [n for n in names if before.values.get(n) != now.values.get(n)] or ["the record"]
 
 
 def _read_classification(tool: Tool) -> DataClassification:
@@ -431,7 +470,10 @@ class GatewayService:
             )
             asked = None
             if loaded.question is not None:  # at the same time: the records may take as long as a model
-                asked = asyncio.create_task(self._ask_records(principal, loaded, args, tool_call_id))
+                asked = asyncio.create_task(
+                    self._ask_records(principal, loaded.question, loaded.tool_facts, loaded.user, args,
+                                      tool_call_id)
+                )  # fmt: skip
             try:
                 risk = await s.detection.scan_full_async(args, det_ctx)
                 facts, lookups = await asked if asked is not None else (None, ())
@@ -465,22 +507,43 @@ class GatewayService:
             s.metrics.gateway_latency.observe(time.perf_counter() - started)
             return decided.response
 
-        overhead = time.perf_counter() - started
         answer: Answer | None = None
         error: ConnectorError | None = None
-        with phase(s.tracer, s.metrics, "tool_call", "execute") as execute_span:  # phase D
-            upstream_start = time.perf_counter()
-            try:
-                answer = await self._execute(principal, decided, tool_call_id)
-            except ConnectorError as exc:
-                error = exc
-            except Exception as exc:  # unexpected: the call still gets an outcome, the careful one
-                log.exception("executing tool call %s failed", tool_call_id)
-                error = ConnectorError("connector_error", type(exc).__name__, sent=True)
-            if error is not None:
-                mark_error(execute_span, f"connector.{label(error.code)}")
-            upstream = time.perf_counter() - upstream_start
-        s.metrics.upstream_latency.observe(upstream)
+        upstream = 0.0
+        if decided.basis is not None:
+            with phase(s.tracer, s.metrics, "tool_call", "confirm") as confirm_span:  # phase C2
+                try:
+                    await self._confirm(principal, decided, decided.basis, tool_call_id)
+                except ConnectorError as exc:
+                    error = exc
+                    mark_error(confirm_span, label(error.code))
+                except DatabaseUnavailableError:  # nothing has been sent, and nothing will be
+                    s.open_calls.record_later(
+                        tool_call_id, partial(s.open_calls.settle_unsent, principal.tenant_id, tool_call_id)
+                    )
+                    raise
+                except Exception as exc:  # what is not confirmed is not sent
+                    log.exception("confirming tool call %s failed", tool_call_id)
+                    error = ConnectorError(NOT_CONFIRMED, type(exc).__name__)
+                    mark_error(confirm_span, label(error.code))
+        overhead = time.perf_counter() - started
+        if error is None and decided.status == "authorized":  # the agent's own runtime performs it
+            s.metrics.gateway_latency.observe(overhead)
+            return self._authorized(principal, decided, tool_call_id)
+        if error is None:
+            with phase(s.tracer, s.metrics, "tool_call", "execute") as execute_span:  # phase D
+                upstream_start = time.perf_counter()
+                try:
+                    answer = await self._execute(principal, decided, tool_call_id)
+                except ConnectorError as exc:
+                    error = exc
+                except Exception as exc:  # unexpected: the call still gets an outcome, the careful one
+                    log.exception("executing tool call %s failed", tool_call_id)
+                    error = ConnectorError("connector_error", type(exc).__name__, sent=True)
+                if error is not None:
+                    mark_error(execute_span, f"connector.{label(error.code)}")
+                upstream = time.perf_counter() - upstream_start
+            s.metrics.upstream_latency.observe(upstream)
         assert decided.tool is not None
         changes = duplicates.can_change_something(decided.tool.side_effect)
         settled = _outcome(answer, error, changes, s.clock.now())
@@ -504,7 +567,7 @@ class GatewayService:
                     partial(
                         self._record_outcome,
                         principal,
-                        replace(decided, args={}, memory={}),
+                        replace(decided, args={}, memory={}, basis=None),
                         tool_call_id,
                         settled,
                         replace(answer, payload=None) if answer is not None else None,
@@ -690,7 +753,7 @@ class GatewayService:
                     errors=[problem] if problem else [], user=user, user_error=user_error, grants=grants,
                 )  # fmt: skip
                 if isinstance(entitlement(inp, policy), str):  # otherwise the call is denied anyway
-                    question = _Question(config=dict(tool.facts), resource=resource)
+                    question = _Question(dict(tool.facts), resource, gets_receipt(tool.connector))
         return _Loaded(
             arg_errors=errors,
             tool_hash=tool.definition_hash if tool else None,
@@ -708,22 +771,29 @@ class GatewayService:
         )
 
     async def _ask_records(
-        self, principal: Any, loaded: _Loaded, args: dict[str, Any], tool_call_id: uuid.UUID
+        self,
+        principal: Any,
+        question: _Question,
+        tool: ToolFacts | None,
+        user: UserFacts | None,
+        args: dict[str, Any],
+        tool_call_id: uuid.UUID,
+        earlier: tuple[Lookup, ...] = (),
     ) -> tuple[TrustedFacts | None, tuple[Lookup, ...]]:
         """What the customer's records say about this call, None when that cannot be found out. The
-        question names no user: what a record says does not depend on who asks."""
-        s, tool, question = self.s, loaded.tool_facts, loaded.question
+        question names no user: what a record says does not depend on who asks. ``earlier``: what came of
+        asking the first time, when this is the second."""
+        s = self.s
         assert tool is not None
-        assert question is not None
         tid, agent_id = principal.tenant_id, principal.agent_id
         if trusted.RECORDS in question.config:
-            return await self._ask_sources(tid, tool.name, question.config, args)
+            return await self._ask_sources(tid, tool.name, question.config, args, earlier)
         authorization = Authorization(
             tenant_id=str(tid),
             agent_id=str(agent_id),
             user_subject=None,
             tool=tool.name,
-            operation_hash=_operation_hash(tid, agent_id, loaded.user, tool.name, loaded.tool_hash, args),
+            operation_hash=_operation_hash(tid, agent_id, user, tool.name, tool.definition_hash, args),
             tool_call_id=str(tool_call_id),
             resource=question.resource,
             arguments_sha256=arguments_sha256(args),
@@ -740,12 +810,15 @@ class GatewayService:
             user_subject=None,
             sign_receipt=sign_receipt,
         )
-        seconds = float(question.config.get("timeout_seconds", trusted.DEFAULT_TIMEOUT_SECONDS))
+        seconds = trusted.time_limit(question.config)
+        nonce = token_urlsafe(NONCE_BYTES) if "echo" in question.config else None
         facts = None
         with phase(s.tracer, s.metrics, "tool_call", "facts") as current:
             try:
-                answer = await s.connectors.ask(question.config, args, ctx, secret_resolver(s, tid), seconds)
-                facts = trusted.read_answer(question.config, answer)
+                answer = await s.connectors.ask(
+                    question.config, args, ctx, secret_resolver(s, tid), seconds, nonce
+                )
+                facts = trusted.read_answer(question.config, answer, nonce, compared=question.compared)
                 problem = f"unusable answer (HTTP {answer.status})"
             except ConnectorError as exc:
                 problem = str(exc)
@@ -760,7 +833,12 @@ class GatewayService:
         return facts, ()
 
     async def _ask_sources(
-        self, tid: uuid.UUID, tool_name: str, config: dict[str, Any], args: dict[str, Any]
+        self,
+        tid: uuid.UUID,
+        tool_name: str,
+        config: dict[str, Any],
+        args: dict[str, Any],
+        earlier: tuple[Lookup, ...],
     ) -> tuple[TrustedFacts | None, tuple[Lookup, ...]]:
         """The same for the records of a payment provider, a support desk or a CRM."""
         s = self.s
@@ -774,7 +852,9 @@ class GatewayService:
                 s.metrics.facts_lookups.labels("unavailable").inc()
                 mark_error(current, trusted.UNAVAILABLE)
                 return None, ()
-            found = await ask_all(sources, args, s.connectors, secret_resolver(s, tid), s.clock.now())
+            found = await ask_all(
+                sources, args, s.connectors, secret_resolver(s, tid), s.clock.now(), earlier
+            )
             facts = trusted_facts(found)
             for lookup in found:
                 provider = lookup.configured.adapter.provider
@@ -784,9 +864,15 @@ class GatewayService:
                                 tool_name, lookup.problem)  # fmt: skip
             if facts is None:
                 mark_error(current, trusted.UNAVAILABLE)
-        missing = any(lookup.result == "not_found" for lookup in found)
+        absent = any(lookup.result == "not_found" for lookup in found)
         s.metrics.facts_lookups.labels(
-            "unavailable" if facts is None else "not_found" if missing else "found"
+            "unavailable"
+            if facts is None
+            else "incomplete"
+            if facts.missing
+            else "not_found"
+            if absent
+            else "found"
         ).inc()
         return facts, found
 
@@ -861,6 +947,12 @@ class GatewayService:
                 await duplicates.lock(tx, effect)
                 window = policy.document.settings.duplicate_operation_window_minutes
                 earlier = await duplicates.earlier_call(tx, effect, window_minutes=window, now=now)
+            subject, payment = None, one_name(inspected.lookups)
+            if tool is not None and payment and duplicates.can_change_something(tool.side_effect):
+                subject = duplicates.subject_of(str(tid), payment)
+                await duplicates.lock(tx, subject)  # and about a payment
+                if earlier is None or not earlier.outcome_open:
+                    earlier = await duplicates.under_way(tx, subject) or earlier
             grants = await active_grants(tx, agent.id, now)
             session = await lock_session(
                 tx, tenant_id=tid, agent_id=agent.id, external_id=loaded.session_external_id, now=now
@@ -976,11 +1068,17 @@ class GatewayService:
             detail: dict[str, Any] = {"policy": result.as_dict(), "risk": full_risk.summary()}
             if facts is not None:
                 detail["facts"] = {"values": facts_redacted, "sha256": facts_digest}
+                if facts.missing:
+                    detail["facts"]["missing"] = sorted(facts.missing)
+                if facts.unproven:
+                    detail["facts"]["unproven"] = sorted(facts.unproven)
             if sources:  # whether or not there were facts in the end
                 detail["sources"] = sources
             detail = bounded(scrub(detail))
             if kept is not None:  # beside the limit: it must not push out why the call was decided so
                 detail["inputs"] = scrub(kept)
+            if signed := proofs(inspected.lookups):  # likewise, and as it came
+                detail["proofs"] = signed
             row = ToolCall(
                 id=tool_call_id,
                 tenant_id=tid,
@@ -995,6 +1093,7 @@ class GatewayService:
                 args_redacted=bounded(scrub(args_redacted)),
                 args_sha256=arguments_sha256(args),
                 effect_sha256=effect,
+                subject_sha256=subject,
                 resource=resource,
                 decision=decision.value,
                 reason_codes=result.reason_codes,
@@ -1074,6 +1173,11 @@ class GatewayService:
                         decision=decision.value,
                     )
                 )
+            events += [
+                record_unverified(ectx, lookup.configured.kind.value, lookup.problem or "", action)
+                for lookup in inspected.lookups
+                if lookup.unverified
+            ]
             await store(tx, events)
 
             if new_approval and approval_out is not None and s.webhooks is not None:
@@ -1122,6 +1226,11 @@ class GatewayService:
             labels_after = frozenset(session.labels or []) | carried.labels
             session_id = session.id
             tool_snapshot = tool_facts(tool) if tool else None
+            basis = None
+            if decision == Decision.ALLOW and facts is not None and loaded.question is not None:
+                assert tool is not None
+                if tool.egress or duplicates.can_change_something(tool.side_effect):
+                    basis = _Basis(inp, loaded.question, inspected.lookups)
 
         decided = _Decided(
             decision=decision,
@@ -1142,11 +1251,105 @@ class GatewayService:
             decided_at=now,
             facts_sha256=facts_digest,
             memory=memory,
+            basis=basis,
         )
-        decided.response = self._decision_response(
-            decided, tool_call_id, approval_out, approval_limited, principal
-        )
+        decided.response = self._decision_response(decided, tool_call_id, approval_out, approval_limited)
         return decided
+
+    async def _confirm(self, principal: Any, d: _Decided, basis: _Basis, tool_call_id: uuid.UUID) -> None:
+        """Phase C2: is everything still so that this call may be sent? Raises :class:`ConnectorError` when
+        it is not, or nobody can say.
+
+        The decision is on record by now, and so is that this call is under way: another one about the same
+        operation or payment waits, or is refused. So nothing that passes through this gateway can change
+        the records any more. For everybody else, they are asked for again. An authorization that finance
+        has withdrawn, a payment that somebody has refunded elsewhere, a customer who has been blocked:
+        whatever is different from what the decision rests on, or cannot be read any more, stops the call.
+
+        Then the policy decides again, with the tenant, the agent and its grants as they are, and the time.
+        What this leaves open is how long the request itself takes (:data:`LEAVES_WITHIN_SECONDS` at most
+        until it leaves). There, the provider's own limits have the last word."""
+        s, tid, before = self.s, principal.tenant_id, basis.inp.facts
+        assert before is not None
+        assert d.tool is not None
+        # From when the questions leave, however long the answers take.
+        d.send_before = time.monotonic() + trusted.time_limit(basis.question.config) + LEAVES_WITHIN_SECONDS
+        facts, lookups = await self._ask_records(
+            principal, basis.question, d.tool, d.user, d.args, tool_call_id, basis.lookups
+        )
+        now = s.clock.now()
+        problem: tuple[str, str] | None = None
+        if facts is None or facts.missing - before.missing:
+            problem = trusted.UNAVAILABLE, "they could be read a moment ago"
+        elif facts.sha256 != before.sha256:
+            problem = RECORDS_CHANGED, ", ".join(_changed(before, facts))
+        async with s.db.tenant_tx(tid) as tx:
+            row = await tx.get(ToolCall, tool_call_id, with_for_update=True)
+            assert row is not None
+            if problem is None:
+                assert facts is not None
+                problem = await self._still_allowed(
+                    tx, principal, d, replace(basis.inp, now=now, facts=facts)
+                )
+            if row.status != d.status:  # an operator, or the job for overdue calls, has settled it
+                problem = OUTDATED, f"the call is {row.status}"
+            told: dict[str, Any] = {
+                "at": now.isoformat(),
+                "result": "confirmed" if problem is None else problem[0],
+                "sources": {found.configured.kind.value: found.confirmation() for found in lookups},
+            }
+            if problem is not None:
+                told["detail"] = problem[1]
+            told = bounded(scrub(told))
+            if signed := proofs(lookups):  # as they came: the last word before anything is sent
+                told["proofs"] = signed
+            row.decision_detail = {**row.decision_detail, "confirmation": told}
+            ectx = self._event_context(principal, d, tool_call_id, now)
+            await store(
+                tx,
+                [
+                    record_unverified(ectx, lookup.configured.kind.value, lookup.problem or "", "blocked")
+                    for lookup in lookups
+                    if lookup.unverified
+                ],
+            )
+            if problem is None and d.status == "authorized":  # no outcome of it will ever be recorded
+                await s.audit.append(
+                    tx,
+                    tenant_id=tid,
+                    actor_type="agent",
+                    actor_id=f"agent:{principal.agent_id}",
+                    action="tool_call.confirmation",
+                    target_type="tool",
+                    target_id=d.tool.name,
+                    outcome="confirmed",
+                    occurred_at=now,
+                    details={"tool_call_id": str(tool_call_id), "facts_sha256": d.facts_sha256},
+                )
+        s.metrics.confirmations.labels("confirmed" if problem is None else problem[0]).inc()
+        if problem is not None:
+            log.warning("tool call %s was let through and is not sent: %s (%s)", tool_call_id, *problem)
+            raise ConnectorError(*problem)
+        d.confirmed_at = now
+
+    async def _still_allowed(
+        self, tx: AsyncSession, principal: Any, d: _Decided, inp: PolicyInput
+    ) -> tuple[str, str] | None:
+        """Whether the policy still lets the call through, with all of ``inp`` that can have changed since
+        read again. None, or the error code and why."""
+        assert d.tool is not None
+        found = await load_agent(tx, tenant_id=principal.tenant_id, agent_id=principal.agent_id)
+        tool = (await tx.execute(select(Tool).where(Tool.name == d.tool.name))).scalar_one_or_none()
+        policy = await self.s.policies.active(tx, principal.tenant_id)
+        if found is None or tool is None or tool.definition_hash != d.tool.definition_hash:
+            return OUTDATED, "the tool has changed"
+        if policy.content_hash != d.policy_hash:
+            return OUTDATED, "there is another policy"
+        grants = await active_grants(tx, principal.agent_id, inp.now)
+        again = evaluate(replace(inp, **_who(found[0], found[1], tool), grants=grants), policy)
+        if again.decision != Decision.ALLOW:
+            return OUTDATED, ", ".join(again.reason_codes)[:300]
+        return None
 
     def _new_approval(
         self,
@@ -1209,20 +1412,15 @@ class GatewayService:
         tool_call_id: uuid.UUID,
         approval: Approval | None,
         approval_limited: bool,
-        principal: Any,
     ) -> GatewayResult | None:
+        """None: the call is let through, and more has to happen before there is an answer."""
         base: dict[str, Any] = {
             "tool_call_id": str(tool_call_id),
             "decision": d.decision.value,
             "status": d.status,
         }
         if self._verbose():
-            base["reasons"] = [_agent_reason(r.code, r.message) for r in d.result.reasons]
-            base["risk"] = {
-                "level": d.risk.level.value,
-                "score": d.risk.score,
-                "categories": sorted(set(d.risk.categories) - DECEPTION_CATEGORIES),
-            }
+            base |= self._reasons_and_risk(d)
         if d.decision == Decision.DENY:
             if not self._verbose():
                 base["reasons"] = [{"code": "denied", "message": "The request was denied by policy."}]
@@ -1248,11 +1446,25 @@ class GatewayService:
                 "poll": f"/v1/gateway/approvals/{approval.id}",
             }
             return GatewayResult(202, base)
-        if d.status == "authorized":
-            base["receipt"] = self.s.receipts.sign(self._authorization(principal, d, tool_call_id))
-            base["operation_hash"] = d.op_hash
-            return GatewayResult(200, base)
-        return None  # proceed to execution
+        return None
+
+    def _authorized(self, principal: Any, d: _Decided, tool_call_id: uuid.UUID) -> GatewayResult:
+        body: dict[str, Any] = {"tool_call_id": str(tool_call_id), "decision": "allow", "status": d.status}
+        if self._verbose():
+            body |= self._reasons_and_risk(d)
+        body["receipt"] = self.s.receipts.sign(self._authorization(principal, d, tool_call_id))
+        body["operation_hash"] = d.op_hash
+        return GatewayResult(200, body)
+
+    def _reasons_and_risk(self, d: _Decided) -> dict[str, Any]:
+        return {
+            "reasons": [_agent_reason(r.code, r.message) for r in d.result.reasons],
+            "risk": {
+                "level": d.risk.level.value,
+                "score": d.risk.score,
+                "categories": sorted(set(d.risk.categories) - DECEPTION_CATEGORIES),
+            },
+        }
 
     def _authorization(self, principal: Any, d: _Decided, tool_call_id: uuid.UUID) -> Authorization:
         """The decision, as the call's receipt states it to the protected resource."""
@@ -1294,6 +1506,7 @@ class GatewayService:
             idempotency_key=d.idempotency_key if changes else None,
             sign_receipt=sign_receipt,
             provenance=self._provenance(d, tid, tool_call_id),
+            send_before=d.send_before,
         )
         return await self.s.connectors.execute(d.connector, d.args, ctx, secret_resolver(self.s, tid))
 
@@ -1360,7 +1573,8 @@ class GatewayService:
         async with s.db.tenant_tx(tid) as tx:
             row = await tx.get(ToolCall, tool_call_id, with_for_update=True)
             assert row is not None
-            if row.status not in ("executing", "unknown"):
+            # "authorized": of a call for the agent's own runtime that was not confirmed (phase C2).
+            if row.status not in ("executing", "unknown", d.status):
                 return  # an earlier attempt did commit; only the reply to it was lost
             late = row.status == "unknown"  # the job had given up on this call
             if late:
@@ -1435,6 +1649,7 @@ class GatewayService:
                     "upstream_status": settled.upstream_status,
                     "output_sha256": settled.output_sha256,
                 }
+                | ({"confirmed_at": d.confirmed_at.isoformat()} if d.confirmed_at else {})
                 | ({"approval_restored": str(restored)} if restored else {})
                 | ({"answered_at": settled.at.isoformat()} if now - settled.at > KEPT_BACK else {})
                 | ({"late": True} if late else {}),
@@ -1457,13 +1672,18 @@ class GatewayService:
     def _unanswered(
         self, tool_call_id: uuid.UUID, settled: _Settled, error: ConnectorError | None
     ) -> GatewayResult:
-        """No answer for the agent: the call had no effect or an unknown one (502), the resource
-        refused the gateway's authorization, or its answer could not be read."""
+        """No answer for the agent: the call had no effect or an unknown one (502), it was not sent after
+        all (409, 503), the resource refused the gateway's authorization, or its answer could not be read."""
         body: dict[str, Any] = {
             "tool_call_id": str(tool_call_id),
             "decision": "allow",
             "status": settled.status,
         }
+        not_sent = _NOT_SENT.get(settled.error_code or "") if settled.status == "failed" else None
+        if not_sent is not None:
+            body["error"] = {"code": settled.error_code, "message": not_sent.message}
+            wait = {"Retry-After": str(not_sent.retry_after)} if not_sent.retry_after else {}
+            return GatewayResult(not_sent.http_status, body, wait)
         body["error"] = _error_body(settled.status, settled.error_code, settled.upstream_status)
         headers = {"Retry-After": "30"} if settled.status == "unknown" else {}
         return GatewayResult(502 if error is not None else 200, body, headers)
@@ -1681,8 +1901,8 @@ _CORRECTIONS = {
     ),
     duplicates.IN_DOUBT: _Correction(
         409,
-        "The same operation is still running, or it is not known whether an earlier call performed it. It "
-        "is not carried out again until that is settled. Ask again later.",
+        "The same operation, or another one on the same payment, is still running, or it is not known "
+        "whether an earlier call performed it. It is not carried out until that is settled. Ask again later.",
         30,
     ),
     duplicates.DUPLICATE: _Correction(
@@ -1702,6 +1922,29 @@ _CORRECTIONS = {
     ),
     "approval_insufficient": _Correction(
         403, "The policy now asks for the approval of more people than gave this one." + _ASK_AGAIN
+    ),
+}
+# A call that the policy let through and that was not sent after all (phase C2). It had no effect, and it
+# has used nothing up: neither its idempotency key nor an approval.
+_NOT_SENT = {
+    trusted.UNAVAILABLE: _Correction(
+        503,
+        "The records that this decision depends on could not be read again right before the call, so it was "
+        "not made. Try again later.",
+        30,
+    ),
+    RECORDS_CHANGED: _Correction(
+        409,
+        "The records behind this operation have changed since the decision a moment ago, so the call was not "
+        "made. Call the tool again to have it decided on what they say now.",
+    ),
+    OUTDATED: _Correction(
+        409,
+        "What let this call through does not hold any more, so it was not made. Call the tool again to have "
+        "it decided anew.",
+    ),
+    NOT_CONFIRMED: _Correction(
+        503, "The decision could not be confirmed, so the call was not made. Try again later.", 30
     ),
 }
 _REPLAYED = (
@@ -1743,6 +1986,9 @@ class _Decided:
     decided_at: datetime
     facts_sha256: str | None = None  # of the trusted records that the decision rests on
     memory: dict[str, Any] = field(default_factory=dict)
+    basis: _Basis | None = None  # what has to be confirmed before anything is sent, if anything
+    confirmed_at: datetime | None = None
+    send_before: float | None = None  # time.monotonic(), of a confirmed call
     response: GatewayResult | None = None
 
 

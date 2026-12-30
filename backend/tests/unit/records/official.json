@@ -420,6 +420,20 @@
    }
   },
   "operations": {
+   "GET /me": {
+    "parameters": [
+     "Intercom-Version"
+    ],
+    "responses": [
+     "200",
+     "401",
+     "404"
+    ],
+    "scopes": [
+     "read_single_admin",
+     "read_admins"
+    ]
+   },
    "GET /tickets/{ticket_id}": {
     "parameters": [
      "Intercom-Version",
@@ -431,10 +445,80 @@
      "404"
     ]
    },
+   "POST /contacts": {
+    "body": {
+     "fields": [
+      "avatar",
+      "custom_attributes",
+      "email",
+      "email_verified",
+      "external_id",
+      "language_override",
+      "last_seen_at",
+      "name",
+      "owner_id",
+      "phone",
+      "role",
+      "signed_up_at",
+      "sms_consent",
+      "unsubscribed_from_emails",
+      "unsubscribed_from_sms"
+     ],
+     "media": "application/json"
+    },
+    "parameters": [
+     "Intercom-Version"
+    ],
+    "responses": [
+     "200",
+     "400",
+     "401",
+     "409",
+     "422"
+    ],
+    "scopes": [
+     "read_write_users",
+     "write_users_companies"
+    ]
+   },
+   "POST /tickets": {
+    "body": {
+     "fields": [
+      "assignment",
+      "channel",
+      "company_id",
+      "contacts",
+      "conversation_to_link_id",
+      "created_at",
+      "skip_notifications",
+      "ticket_attributes",
+      "ticket_type_id"
+     ],
+     "media": "application/json"
+    },
+    "parameters": [
+     "Intercom-Version"
+    ],
+    "responses": [
+     "200",
+     "400",
+     "401",
+     "404",
+     "500"
+    ]
+   },
    "PUT /tickets/{ticket_id}": {
     "body": {
      "fields": [
-      "skip_notifications"
+      "admin_id",
+      "assignee_id",
+      "company_id",
+      "is_shared",
+      "open",
+      "skip_notifications",
+      "snoozed_until",
+      "ticket_attributes",
+      "ticket_state_id"
      ],
      "media": "application/json"
     },
@@ -1425,6 +1509,89 @@
      "payment_intent",
      "starting_after"
     ],
+    "responses": [
+     "200",
+     "default"
+    ]
+   },
+   "POST /v1/customers": {
+    "body": {
+     "fields": [
+      "address",
+      "balance",
+      "business_name",
+      "cash_balance",
+      "description",
+      "email",
+      "expand",
+      "individual_name",
+      "invoice_prefix",
+      "invoice_settings",
+      "metadata",
+      "name",
+      "next_invoice_sequence",
+      "payment_method",
+      "phone",
+      "preferred_locales",
+      "shipping",
+      "source",
+      "tax",
+      "tax_exempt",
+      "tax_id_data",
+      "test_clock"
+     ],
+     "media": "application/x-www-form-urlencoded"
+    },
+    "parameters": [],
+    "responses": [
+     "200",
+     "default"
+    ]
+   },
+   "POST /v1/payment_intents": {
+    "body": {
+     "fields": [
+      "allowed_payment_method_types",
+      "amount",
+      "amount_details",
+      "application_fee_amount",
+      "automatic_payment_methods",
+      "capture_method",
+      "confirm",
+      "confirmation_method",
+      "confirmation_token",
+      "currency",
+      "customer",
+      "customer_account",
+      "description",
+      "error_on_requires_action",
+      "excluded_payment_method_types",
+      "expand",
+      "hooks",
+      "mandate",
+      "mandate_data",
+      "metadata",
+      "off_session",
+      "on_behalf_of",
+      "payment_details",
+      "payment_method",
+      "payment_method_configuration",
+      "payment_method_data",
+      "payment_method_options",
+      "radar_options",
+      "receipt_email",
+      "return_url",
+      "setup_future_usage",
+      "shipping",
+      "statement_descriptor",
+      "statement_descriptor_suffix",
+      "transfer_data",
+      "transfer_group",
+      "use_stripe_sdk"
+     ],
+     "media": "application/x-www-form-urlencoded"
+    },
+    "parameters": [],
     "responses": [
      "200",
      "default"

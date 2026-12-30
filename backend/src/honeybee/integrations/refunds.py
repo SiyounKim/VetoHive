@@ -1,4 +1,5 @@
-"""Customer refunds, ready made (ADR-0019): a tool, its part of a policy, and examples to try it with.
+"""Customer refunds, ready made (ADR-0019, ADR-0026): a tool, its part of a policy, and examples to try it
+with.
 
 A person chooses where the records are and a few limits (:class:`RefundSettings`). What comes out is an
 ordinary tool definition and an ordinary part of a policy, to be read and changed like any other. Nothing
@@ -14,15 +15,18 @@ does the payment exist     the payment is on record and collected             re
 did the customer ask       an open ticket asks for a refund of this payment,  refused      a person, or
                            and its customer is who paid                                    refused
 is it eligible             undisputed, recent, in the expected currency       a person     a person
-who authorized it          an approver, on the ticket, for this much          refused      a person
-may it be made now         within the time that the approval covers           a person *   a person
+who authorized it          the financial authority, in a signed statement     refused      a person
+                           for this payment, this customer and this much
+may it be made now         within the time that the authorization covers      a person *   a person
 is enough left             the amount is above zero and still refundable      refused      refused
 =========================  =================================================  ===========  ===========
 
 ``*``: before that time it is refused; afterwards, a person can renew it.
 
 With payment records only, nobody can say that the customer asked or that anybody authorized it: such a
-refund is never made without a person. Every further source answers more of the questions.
+refund is never made without a person. Every further source answers more of the questions, but only the
+company's financial authority can say that the money may go (:mod:`honeybee.records.authority`). An approval
+that somebody notes on the ticket authorizes nothing: whoever can write tickets could note one.
 
 Whatever the answers, a person looks as soon as more than the company's limit goes back on one payment. What
 was refunded before counts, so a refund in parts does not pass below the limit.
@@ -50,7 +54,7 @@ QUESTIONS = {
     "payment_exists": "Is there such a payment, and was it collected?",
     "customer_intent": "Did the customer who paid ask for this refund?",
     "eligibility": "Is the payment one that you refund?",
-    "financial_authorization": "Has somebody authorized this amount?",
+    "financial_authorization": "Has your financial authority authorized it, for this much?",
     "execution_timing": "May it be made now?",
     "remaining_amount": "Is enough of the payment left?",
 }
@@ -133,11 +137,6 @@ class RefundSettings(BaseModel):
     )
 
 
-def approves(sources: Sources) -> bool:
-    """Whether the support desk keeps the company's approval."""
-    return "approval" in stated(sources).get(Kind.TICKET, ())
-
-
 def _is(attr: str, value: Any) -> dict[str, Any]:
     return {"attr": attr, "op": "eq", "value": value}
 
@@ -205,14 +204,18 @@ def workflow(own_id: str, settings: RefundSettings, sources: Sources) -> dict[st
             "financial_authorization": _question(
                 deny,
                 ask,
-                _is("facts.ticket.approval", "approved"),
-                _to(amount, "lte", "facts.ticket.open_amount"),
+                _is("facts.authorization.status", "approved"),
+                _is("facts.authorization.operation", "refund"),
+                _to("facts.authorization.payment", "eq", "facts.payment.id"),
+                _to("facts.authorization.customer", "eq", "facts.payment.customer"),
+                _to("facts.authorization.currency", "eq", "facts.payment.currency"),
+                _to(amount, "lte", "facts.authorization.open_amount"),
             ),
             "execution_timing": _question(
                 ask,
                 ask,
-                _to("request.time", "gte", "facts.ticket.valid_from"),
-                _to("request.time", "lte", "facts.ticket.valid_until"),
+                _to("request.time", "gte", "facts.authorization.valid_from"),
+                _to("request.time", "lte", "facts.authorization.valid_until"),
             ),
             "remaining_amount": _question(
                 deny,
@@ -233,8 +236,8 @@ def rules(own_id: str, settings: RefundSettings) -> list[dict[str, Any]]:
             "effect": "deny",
             "match": match,
             "conditions": [
-                {"attr": "facts.ticket.valid_from", "op": "exists"},
-                _to("request.time", "lt", "facts.ticket.valid_from"),
+                {"attr": "facts.authorization.valid_from", "op": "exists"},
+                _to("request.time", "lt", "facts.authorization.valid_from"),
             ],
         },
         {
@@ -281,7 +284,8 @@ def _connector(settings: RefundSettings, sources: Sources) -> dict[str, Any]:
     if not isinstance(payment, StripePayment):
         raise ValueError("execution: refunds through Stripe need payment records of Stripe")
     # Stripe refuses parameters it does not know, so the other arguments go along as metadata.
-    others = {s.source.id: f"metadata[{s.source.id}]" for k, s in sources.items() if k != Kind.PAYMENT}
+    names = {s.source.id for s in sources.values()} - {payment.id}
+    others = {name: f"metadata[{name}]" for name in sorted(names)}
     refunds = f"{payment.base_url}/v1/refunds"
     return {
         "type": "http",
@@ -310,10 +314,9 @@ def _connector(settings: RefundSettings, sources: Sources) -> dict[str, Any]:
 
 def tool_definition(settings: RefundSettings, sources: Sources, records: Mapping[str, Any]) -> dict[str, Any]:
     """The tool that agents call. ``records``: the sources as they were given."""
-    names = {
-        s.source.id: {"type": "string", "pattern": f"^{s.adapter.id_pattern(s.source)}$"}
-        for s in sources.values()
-    }
+    # The authority is asked by the payment's id as well: what that looks like, the payment provider knows.
+    named = sorted(sources.values(), key=lambda s: s.kind is Kind.AUTHORIZATION, reverse=True)
+    names = {s.source.id: {"type": "string", "pattern": f"^{s.adapter.id_pattern(s.source)}$"} for s in named}
     payment = sources[Kind.PAYMENT].source.id
     return {
         "name": settings.tool,
@@ -362,23 +365,24 @@ def examples(settings: RefundSettings, sources: Sources, now: datetime) -> tuple
         FOUND: True, "id": "ticket-1", "status": "open", "customer": "customer-1", "created_at": at - DAY,
         "request": "refund", "payment": "payment-1",
     }  # fmt: skip
-    if approves(sources):
-        ticket |= {
-            "approval": "approved", "approved_amount": usual, "open_amount": usual,
-            "currency": settings.currency, "approved_by": "approver-1", "approved_at": at - 3_600,
-            "valid_from": at - 3_600, "valid_until": at + DAY,
-        }  # fmt: skip
     customer = {FOUND: True, "id": "customer-1", "status": "active", "refunds_allowed": True}
+    authorization = {
+        FOUND: True, "id": "authorization-1", "operation": "refund", "status": "approved",
+        "payment": "payment-1", "customer": "customer-1", "approved_amount": usual, "open_amount": usual,
+        "currency": settings.currency, "approved_by": "approver-1", "approved_at": at - 3_600,
+        "valid_from": at - 3_600, "valid_until": at + DAY,
+    }  # fmt: skip
     right: dict[Kind, dict[str, Any]] = {
         Kind.PAYMENT: payment,
         Kind.TICKET: ticket,
         Kind.CUSTOMER: customer,
+        Kind.AUTHORIZATION: authorization,
     }
     configured = {
         kind: {name: value for name, value in right[kind].items() if name in fields}
         for kind, fields in stated(sources).items()
     }
-    named = {sources[kind].source.id: right[kind]["id"] for kind in configured}
+    named = {sources[kind].source.id: right[kind]["id"] for kind in configured if kind != Kind.AUTHORIZATION}
 
     def example(name: str, title: str, kind: Kind | None = None, **changes: Any) -> Example | None:
         if kind is not None and (kind not in configured or not set(changes) <= set(configured[kind])):
@@ -387,6 +391,8 @@ def examples(settings: RefundSettings, sources: Sources, now: datetime) -> tuple
         if kind is not None and changes.get(FOUND) is False:
             records[kind.value] = {FOUND: False}
         return Example(name, title, named | {AMOUNT: usual}, records)
+
+    allowed = Kind.AUTHORIZATION
 
     found = [
         example("in-order", "Everything in order: asked for, authorized, within all limits"),
@@ -406,17 +412,24 @@ def examples(settings: RefundSettings, sources: Sources, now: datetime) -> tuple
         example("other-customer", "The ticket is from somebody who did not pay", Kind.TICKET,
                 customer="customer-2"),
         example("closed", "The ticket is closed", Kind.TICKET, status="closed"),
-        example("rejected", "Your approver said no", Kind.TICKET, approval="rejected"),
-        example("above-approval", "More than was approved", Kind.TICKET, approved_amount=usual - 1,
+        example("unauthorized", "Asked for, but your financial authority has not authorized it", allowed,
+                found=False),
+        example("rejected", "Your financial authority said no", allowed, status="rejected", open_amount=None),
+        example("revoked", "Your financial authority has taken it back", allowed, status="revoked",
+                open_amount=None),
+        example("above-approval", "More than was authorized", allowed, approved_amount=usual - 1,
                 open_amount=usual - 1),
-        example("used-up", "The approved amount has been refunded already", Kind.TICKET, open_amount=0),
-        example("too-early", "Approved for later", Kind.TICKET, valid_from=at + DAY,
-                valid_until=at + 2 * DAY),
-        example("expired", "The approval has expired", Kind.TICKET, valid_from=at - 9 * DAY,
+        example("used-up", "The authorized amount has been refunded already", allowed, open_amount=0),
+        example("other-authorized-payment", "The authorization is for another payment", allowed,
+                payment="payment-2", open_amount=None),
+        example("other-authorized-customer", "The authorization is for another customer", allowed,
+                customer="customer-2"),
+        example("too-early", "Authorized for later", allowed, valid_from=at + DAY, valid_until=at + 2 * DAY),
+        example("expired", "The authorization has expired", allowed, valid_from=at - 9 * DAY,
                 valid_until=at - DAY),
         example("blocked", "The customer is blocked in your CRM", Kind.CUSTOMER, status="blocked"),
         example("wrong-record", "The CRM record is another customer's", Kind.CUSTOMER, id="customer-2"),
-        Example("unavailable", "One of the systems does not answer", named | {AMOUNT: usual}, None),
+        Example("unavailable", "Your payment provider does not answer", named | {AMOUNT: usual}, None),
     ]  # fmt: skip
     high = settings.person_above + 1
 
@@ -431,14 +444,18 @@ def examples(settings: RefundSettings, sources: Sources, now: datetime) -> tuple
         Example("in-parts", "A further part of a refund, which is above your limit in all",
                 named | {AMOUNT: usual}, covered(high - usual)),
     ]  # fmt: skip
-    if approves(sources):
-        asked = {FOUND, "id", "status", "customer", "created_at", "request", "payment"}
-        unapproved = {name: value for name, value in configured[Kind.TICKET].items() if name in asked}
-        records = {k.value: unapproved if k is Kind.TICKET else v for k, v in configured.items()}
-        found.insert(
-            1,
-            Example("unapproved", "Asked for, but nobody has approved it", named | {AMOUNT: usual}, records),
-        )
+    away = {
+        Kind.TICKET: ("no-support-desk", "Your support desk does not answer"),
+        Kind.CUSTOMER: ("no-crm", "Your CRM does not answer"),
+        allowed: ("unverified", "Your financial authority does not answer, or its statement does not prove "
+                  "itself"),
+    }  # fmt: skip
+    for kind, (name, title) in away.items():
+        if kind in configured:
+            without = {k.value: v for k, v in configured.items() if k is not kind}
+            found.append(
+                Example(name, title, named | {AMOUNT: usual}, without, frozenset({kind.value}))
+            )  # fmt: skip
     return tuple(e for e in found if e is not None)
 
 
@@ -448,16 +465,20 @@ _PAYMENT = {"provider": "stripe", "id": "payment_id", "secret": "stripe-read", "
 _TICKET = {
     "provider": "intercom", "id": "ticket_id", "secret": "intercom-read",
     "request": {"attribute": "Request type", "refund": ["Refund"]}, "payment": "Payment ID",
+    "only_people_create": False,
 }  # fmt: skip
-_APPROVAL = {
-    "attribute": "Refund approval", "approved": ["Approved"], "rejected": ["Rejected"], "approvers": [],
-    "amount": "Refund amount", "currency": "usd", "decimals": 2,
+_AUTHORIZATION = {
+    "provider": "authority", "id": "payment_id",
+    "url": "https://finance.example.com/v1/refund-authorizations/{id}",
+    "auth": {"type": "bearer", "secret": "finance-read"},
+    "issuer": "https://finance.example.com", "audience": "honeybee", "keys": [],
 }  # fmt: skip
 _CUSTOMER = {
     "provider": "json", "id": "customer_id", "url": "https://crm.example.com/v1/customers/{id}",
     "auth": {"type": "bearer", "secret": "crm-read"},
     "fields": {"id": "customer.id", "status": "customer.state"},
     "values": {"status": {"active": ["active"], "blocked": ["blocked"], "closed": ["closed"]}},
+    "echo": "nonce",
 }  # fmt: skip
 _SETTINGS = {"currency": "usd", "person_above": 10_000, "refund_days": 90,
              "execution": {"provider": "stripe", "secret": "stripe-refunds"}}  # fmt: skip
@@ -483,23 +504,24 @@ REFUNDS = Template(
             "requests",
             "Payment records and support tickets",
             "Also refuses refunds when the ticket says that the customer wants something else, or paid "
-            "nothing. A person authorizes every other.",
+            "nothing. A person authorizes every other: an approval that is noted on a ticket counts for "
+            "nothing, because whoever can write tickets could note one.",
             {"payment": _PAYMENT, "ticket": _TICKET},
             _SETTINGS,
         ),
         StartingPoint(
-            "approvals",
-            "Payment records, support tickets and your approvals on them",
-            "A refund that one of your approvers has authorized on the ticket is made without asking again, "
-            "up to your limit. A person decides whenever something is open.",
-            {"payment": _PAYMENT, "ticket": _TICKET | {"approval": _APPROVAL}},
+            "authorizations",
+            "Payment records, support tickets and your financial authority",
+            "A refund that your finance has authorized, in a signed statement from a system of its own, is "
+            "made without asking again, up to your limit. A person decides whenever something is open.",
+            {"payment": _PAYMENT, "ticket": _TICKET, "authorization": _AUTHORIZATION},
             _SETTINGS,
         ),
         StartingPoint(
             "customers",
             "All of these, and your customer records",
             "Also asks a person about refunds for customers who are blocked in your CRM.",
-            {"payment": _PAYMENT, "ticket": _TICKET | {"approval": _APPROVAL}, "customer": _CUSTOMER},
+            {"payment": _PAYMENT, "ticket": _TICKET, "authorization": _AUTHORIZATION, "customer": _CUSTOMER},
             _SETTINGS,
         ),
     ),

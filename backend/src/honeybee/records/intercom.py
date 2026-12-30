@@ -8,21 +8,29 @@ A ticket has no fixed place for a refund, so a person says which of its attribut
 (:class:`IntercomTicket`). Only those attributes are read, and only the values listed there have a
 meaning. **No text that somebody wrote is interpreted**: a comment "approved!" approves nothing.
 
-*The request* is the customer's or the staff's. When the ticket's history shows that a bot or an app has
-set what it asks for, or for which payment, that attribute does not count, unless ``bots_may_file``: an
-agent must not be able to file the request that it then acts on.
+*The request* is the customer's or the staff's: an agent must not be able to file the request that it then
+acts on. So what the ticket asks for, and for which payment, does not count, unless ``bots_may_file``, when
 
-*The approval* counts only when the ticket's history shows it: the last change of the approval attribute
-gave it its present value, a teammate on the list ``approvers`` made it, and neither a bot nor an app.
-Whoever is not on the list and changes the payment, the amount or the date after that voids it. So does a
-history that is not complete in the answer (Intercom returns 500 entries at most).
+* its history shows that a bot or an app has set it last,
+* the answer does not hold the whole history (Intercom returns 500 entries at most): then nobody can tell
+  who has set it, and a program could push its own change out of sight,
+* the ticket has had it from the start. A ticket does not say who created it. If no program can create one,
+  the company says so (``only_people_create``). Otherwise a person has to set it, or to decide.
+
+The same goes for a ticket that was closed and is open again. The customer may have settled for something
+else, so people have to have opened it.
+
+*The approval* is a note, and authorizes nothing (ADR-0026). It is read because a refund that the company has
+turned down on the ticket is refused. "Approved" is taken for what it says only when the ticket's history
+shows it: the last change of the approval attribute gave it its present value, a teammate on the list
+``approvers`` made it, and neither a bot nor an app. Whoever is not on the list and changes the payment, the
+amount or the date after that voids it. So does a history that is not complete.
 
 Limits that a company has to know (docs/integrations.md):
 
 * A program with a token that may write tickets can name a teammate as the author of a change
-  (``admin_id``), and the history does not always show that a program made it. Such a token is as good as
-  an approver, so no agent may have one.
-* A ticket does not say who created it. What it said from the beginning may be anybody's.
+  (``admin_id``), and the history does not always show that a program made it. So it can file a request in a
+  colleague's name, and nothing on a ticket can authorize a refund.
 """
 
 from __future__ import annotations
@@ -46,6 +54,7 @@ from honeybee.records.base import (
     Record,
     RecordRequest,
     SecretName,
+    Shown,
     Source,
     UnusableRecordError,
     amount,
@@ -139,16 +148,32 @@ class IntercomTicket(Source):
     )
     request: RequestAttribute = Field(title="What the customer wants")
     payment: Label = Field(title="Attribute with the payment's id")
+    only_people_create: bool = Field(
+        default=False,
+        title="Only people can create tickets here",
+        description="Intercom does not say who has created a ticket. While this is off, what one says from "
+        "the start does not count until a person has set it. Switch it on if no agent, bot or app can create "
+        "one.",
+    )
     bots_may_file: bool = Field(
         default=False,
         title="Requests by bots and apps count",
-        description="Leave this off when an agent can write tickets: it could file the request it acts on.",
+        description="Leave this off when an agent can write tickets: it could file the request it acts on, "
+        "or open a ticket again that the customer has settled.",
     )
     approval: ApprovalAttributes | None = Field(
         default=None,
-        title="Your company's approval on the ticket",
-        description="Without it, a person approves each refund in the console.",
+        title="What your company notes on the ticket about it",
+        description="A note that the refund was turned down refuses it. One that it was approved authorizes "
+        "nothing: whoever can write tickets could write it. That takes your financial authority.",
     )
+
+
+def leaves_open_who_creates(given: Mapping[str, Any]) -> bool:
+    """Whether a source, as it is stored, was set up when nobody was asked who can create tickets. Older
+    versions took what a ticket says from the start for the customer's word."""
+    about_intercom = given.get("provider") == IntercomTickets.provider
+    return about_intercom and "only_people_create" not in given and not given.get("bots_may_file")
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,7 +202,7 @@ class IntercomTickets(Adapter[IntercomTicket]):
         checked_against=f"OpenAPI description 5b91090 (2026-12-23), version {API_VERSION}",
         docs="https://developers.intercom.com/docs/references/rest-api/api.intercom.io/tickets/getticket",
         read_permission="An access token of an app with Read tickets",
-        refuse_permission="Write tickets: whoever has it can enter an approval in a teammate's name",
+        refuse_permission="Write tickets: whoever has it can file a request in a teammate's name",
         hosts=HOSTS,
     )
 
@@ -189,7 +214,11 @@ class IntercomTickets(Adapter[IntercomTicket]):
             url=f"{source.base_url}/tickets/{quote(record_id, safe='')}",
             headers={"Intercom-Version": API_VERSION, "Accept": "application/json"},
             auth={"type": "bearer", "secret": source.secret},
+            numbered_by="X-Request-Id",  # as Intercom's own client libraries read it
         )
+
+    def shown_by(self, source: IntercomTicket) -> Shown:
+        return Shown.NUMBER
 
     def before(self, source: IntercomTicket, payload: Mapping[str, Any], at: int) -> Mapping[str, Any]:
         listed, attributes = payload.get("ticket_parts"), payload.get("ticket_attributes")
@@ -241,12 +270,26 @@ class IntercomTickets(Adapter[IntercomTicket]):
             raise UnusableRecordError("inconsistent", "the ticket has an unknown state")
         history, complete = _history(payload)
         notes: list[str] = []
+        status: str | None = "closed" if category == "resolved" else "open"
+        if status == "open" and not source.bots_may_file and (against := _opened_again(_parts(payload))):
+            notes.append(against)
+            status = None
 
         def set_by_people(name: str) -> Any:
-            if any(c.by_machine for c in _last(history, name)) and not source.bots_may_file:
+            said = attributes.get(name)
+            if source.bots_may_file or said in (None, ""):
+                return said
+            last = _last(history, name)
+            if any(c.by_machine for c in last):
                 notes.append(f"'{name}' was set by a bot or an app, so it does not count")
                 return None
-            return attributes.get(name)
+            if not complete:
+                notes.append(f"The ticket's history is not complete, so '{name}' does not count: who set it?")
+                return None
+            if not last and not source.only_people_create:
+                notes.append(f"'{name}' was there from the start, and a ticket does not say who created it")
+                return None
+            return said
 
         wish = set_by_people(source.request.attribute)
         request = None
@@ -255,7 +298,7 @@ class IntercomTickets(Adapter[IntercomTicket]):
         values = {
             FOUND: True,
             "id": record_id,
-            "status": "closed" if category == "resolved" else "open",
+            "status": status,
             "customer": self._customer(source, payload),
             "created_at": moment(payload.get("created_at")),
             "request": request,
@@ -332,12 +375,45 @@ def _last(history: list[_Change], attribute: str) -> list[_Change]:
     return [c for c in changes if c.at == at]
 
 
-def _history(payload: Mapping[str, Any]) -> tuple[list[_Change], bool]:
-    """The changes of attributes on record, and whether the answer holds the whole history."""
+def _parts(payload: Mapping[str, Any]) -> list[Any] | None:
     listed = payload.get("ticket_parts")
     parts = listed.get("ticket_parts") if isinstance(listed, Mapping) else None
+    return parts if isinstance(parts, list) else None
+
+
+def _opened_again(parts: list[Any] | None) -> str | None:
+    """What speaks against it that a ticket is open, if it has been closed before."""
+    moves = [
+        (at, text(part.get("previous_ticket_state")), text(part["ticket_state"]), _by_machine(part))
+        for part in parts or ()
+        if isinstance(part, Mapping) and part.get("ticket_state") is not None
+        and (at := moment(part.get("created_at"))) is not None
+    ]  # fmt: skip
+    closed = max((at for at, _, after, _ in moves if after == "resolved"), default=None)
+    if closed is None:
+        return None
+    # Of several in the same second, nobody can say which one was the last.
+    opened = [machine for at, before, after, machine in moves
+              if at >= closed and after != "resolved" and before in ("resolved", None)]  # fmt: skip
+    if not opened:
+        return "The ticket was closed, and its history does not show who has opened it again"
+    return "The ticket was closed, and a bot or an app has opened it again" if any(opened) else None
+
+
+def _by_machine(part: Mapping[str, Any]) -> bool:
+    author = part.get("author")
+    return _by_app(part) or (isinstance(author, Mapping) and author.get("type") == "bot")
+
+
+def _by_app(part: Mapping[str, Any]) -> bool:
+    return part.get("app_package_code") is not None or part.get("redacted") is True
+
+
+def _history(payload: Mapping[str, Any]) -> tuple[list[_Change], bool]:
+    """The changes of attributes on record, and whether the answer holds the whole history."""
+    listed, parts = payload.get("ticket_parts"), _parts(payload)
     total = listed.get("total_count") if isinstance(listed, Mapping) else None
-    if not isinstance(parts, list):
+    if parts is None:
         return [], False
     changes = list(_changes(parts))
     readable = all(isinstance(p, Mapping) and moment(p.get("created_at")) is not None for p in parts)
@@ -363,5 +439,5 @@ def _changes(parts: list[Any]) -> Iterator[_Change]:
             at=at,
             author_type=text(author.get("type")),
             author_id=text(author.get("id")),
-            by_app=part.get("app_package_code") is not None or part.get("redacted") is True,
+            by_app=_by_app(part),
         )

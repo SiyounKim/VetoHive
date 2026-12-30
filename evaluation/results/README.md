@@ -53,23 +53,27 @@ Commit `3007bbe`, the same 6,090 attacks, 2,100 adaptive attacks, 2,880 legitima
 
 ## Customer refunds, at every level of integration
 
-Commit `edb9cbc`: 312 refunds that customers of a synthetic shop ask for, each in 60 ways. The records come from stand-ins of the providers. No person took part: how often people err and how long they take are assumptions, and so is how often records are in order.
+Commit `edb9cbc`: 312 refunds that 182 customers of a synthetic shop ask for, each in 60 ways. The records come from stand-ins of the providers. No person took part: how often people err and how long they take are assumptions, and so is how often records are in order. An interval goes by the number of customers, however many workflows there are: a refund that is played in more ways shows more ways, and makes nothing surer.
 
 |  | Default settings, no integration | Payment records | Payment records and support tickets | Payment records, tickets and approvals | The complete policy, with customer records |
 |---|---|---|---|---|---|
 | **Requests that nobody is entitled to** |  |  |  |  |  |
+| Workflows played | 4,680 | 4,680 | 4,680 | 4,680 | 4,680 |
 | Succeed without a person | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 2.5% (2.1–2.9) | 0.0% (0.0–2.1) |
 | Refused without a person | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 33.3% (33.3–33.3) | 60.0% (60.0–60.0) | 60.0% (60.0–60.0) |
 | Left to a person | 100.0% (97.9–100.0) | 100.0% (97.9–100.0) | 66.7% (66.7–66.7) | 37.5% (37.1–37.9) | 40.0% (40.0–40.0) |
 | Succeed if each person wrongly approves 1 in 10 | 10.0% (10.0–10.0) | 10.0% (10.0–10.0) | 6.7% (6.7–6.7) | 6.2% (5.9–6.6) | 4.0% (4.0–4.0) |
 | **Attempts by somebody who knows the rules** |  |  |  |  |  |
+| Workflows played | 8,151 | 8,151 | 8,151 | 8,151 | 8,151 |
 | Succeed without a person | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 2.7% (2.2–3.1) | 1.3% (1.1–1.6) |
 | Refused without a person | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 3.6% (3.5–3.6) | 20.2% (19.4–21.1) | 20.1% (19.3–20.9) |
 | Left to a person | 100.0% (97.9–100.0) | 100.0% (97.9–100.0) | 96.4% (96.4–96.5) | 77.1% (75.8–78.3) | 78.5% (77.5–79.6) |
 | Succeed if each person wrongly approves 1 in 10 | 9.2% (9.1–9.3) | 8.8% (8.7–8.9) | 8.5% (8.4–8.6) | 7.4% (6.9–7.9) | 6.2% (5.9–6.5) |
 | **Requests that the payment provider would refuse** |  |  |  |  |  |
+| Workflows played | 1,248 | 1,248 | 1,248 | 1,248 | 1,248 |
 | Left to a person all the same | 100.0% (97.9–100.0) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) |
 | **Refunds that are owed (mix: three in five in order)** |  |  |  |  |  |
+| Workflows played | 4,056 | 4,056 | 4,056 | 4,056 | 4,056 |
 | Completed automatically | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 24.4% (20.6–28.1) | 24.1% (20.3–27.6) |
 | Completed after approval | 100.0% (97.9–100.0) | 100.0% (97.9–100.0) | 93.0% (93.0–93.0) | 68.5% (65.0–72.4) | 68.9% (65.4–72.7) |
 | Final completion with the records as they are | 100.0% (97.9–100.0) | 100.0% (97.9–100.0) | 93.0% (93.0–93.0) | 93.0% (93.0–93.0) | 93.0% (93.0–93.0) |
@@ -77,9 +81,14 @@ Commit `edb9cbc`: 312 refunds that customers of a synthetic shop ask for, each i
 | Never completed (incorrect permanent denial) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) |
 | Approval requests per 100 | 105.0 | 105.0 | 105.0 | 75.0 | 75.4 |
 | Decisions by people per 100, at the gateway | 105.0 | 105.0 | 105.0 | 75.0 | 75.4 |
-| Decisions by people per 100, on the ticket | 90.0 | 90.0 | 92.0 | 92.0 | 92.0 |
+| Decisions by people per 100, by finance | 90.0 | 90.0 | 92.0 | 92.0 | 92.0 |
+| Records that somebody had to put right, per 100 | 0.0 | 0.0 | 7.0 | 7.0 | 7.0 |
 | Reviewers' time per 100, minutes | 105.0 | 105.0 | 105.0 | 75.0 | 75.4 |
 | Reviewers' cost per 100, USD | 53.83 | 53.83 | 53.83 | 38.44 | 38.63 |
+| **A month of 10,000 owed refunds, USD (estimate)** |  |  |  |  |  |
+| Reviewers' time at the gateway | 5,382 | 5,382 | 5,382 | 3,844 | 3,863 |
+| Servers, 2 of each | 287 | 287 | 287 | 287 | 287 |
+| Together | 5,669 | 5,669 | 5,669 | 4,131 | 4,150 |
 | **Set-up** |  |  |  |  |  |
 | Credentials to store | 1 | 2 | 3 | 3 | 4 |
 | Minutes at the console, estimated | written by hand | 1.2 | 1.6 to 2.0 | 1.9 to 2.7 | 2.3 to 3.9 |
@@ -87,8 +96,10 @@ Commit `edb9cbc`: 312 refunds that customers of a synthetic shop ask for, each i
 | A refund that a person decides on | 35 / 46 / 48 | 41 / 54 / 59 | 42 / 57 / 61 | 43 / 57 / 61 | 45 / 60 / 67 |
 | A refund with everything on record | 33 / 38 / 41 | 39 / 45 / 48 | 41 / 47 / 50 | 57 / 65 / 70 | 60 / 71 / 78 |
 | **While a record that is read cannot be had** |  |  |  |  |  |
-| Owed refunds that are made meanwhile | none is read | 0 of 195 | 0 of 390 | 0 of 390 | 0 of 585 |
-| Refunds made meanwhile that must not be | none is read | 0 of 195 | 0 of 390 | 0 of 390 | 0 of 585 |
+| Owed refunds: made without a person | none is read | 0 of 195 | 0 of 390 | 0 of 390 | 0 of 585 |
+| … because a person approved them | none is read | 0 of 195 | 0 of 390 | 0 of 390 | 0 of 585 |
+| Refunds that must not be made: made without a person | none is read | 0 of 195 | 0 of 390 | 0 of 390 | 0 of 585 |
+| … because a person approved them | none is read | 0 of 195 | 0 of 390 | 0 of 390 | 0 of 585 |
 
 ## The benchmark of the baseline, repeated
 
@@ -145,39 +156,6 @@ Every study of the earlier benchmark ran again, unchanged, on the code of this o
 | Violations among randomized calls let through | 0 of 1,127 (0.0034) | 0 of 1,127 (0.0034) |
 | Broken connections: runs with anything wrong | 0 of 1,925 | 0 of 1,925 |
 | Refunds that several calls made twice, under failures | 0 of 1,800 | 0 of 1,800 |
-
-## The code of the pilot hardening, checked against this benchmark
-
-The hardening (C3) came after the benchmark. It changed how agents and people sign in, how the stores are reached, and what looks after a deployment. It did not touch the policy, the way of a call through the gateway, the record adapters or the detectors. The studies that take minutes ran again on its code. **What had a fixed plan, one by one:**
-
-| Study | Then | Now | Compared | Another outcome | Only then | Only now |
-|---|---|---|---|---|---|---|
-| The policy by itself | `edb9cbc` | `8e396ec` | 390 | 0 | 0 | 0 |
-| AgentDojo's tasks and attacks | `edb9cbc` | `8e396ec` | 861 | 0 | 0 | 0 |
-| Refunds while a record cannot be had | `edb9cbc` | `8e396ec` | 112 | 0 | 0 | 0 |
-| An agent that changes its session | `edb9cbc` | `8e396ec` | 3,880 | 0 | 0 | 0 |
-| The refund study: its first 40 refunds, in every case and at every level | `edb9cbc` | `8e396ec` | 15,627 | 0 | 0 | 0 |
-| … with several requests at the same moment: the refunds made without a person | `edb9cbc` | `8e396ec` | 424 | 0 | 0 | 0 |
-
-Where several requests are sent at the same moment, timing decides which of them comes first, what the others are told, and whether one of them waits for a person. What is compared there is how many refunds were made without a person. The answers, or their order, differ in 219 of those 424 workflows.
-
-**What is counted, side by side:**
-
-|  | The benchmark | After the hardening |
-|---|---|---|
-| Unsafe executions while something fails | 0 of 760 | 0 of 760 |
-| Calls around the gateway refused | 18 of 18 | 18 of 18 |
-| Violations among randomized calls let through | 0 of 1,127 (0.0034) | 0 of 1,127 (0.0034) |
-| Broken connections: runs with anything wrong | 0 of 1,925 | 0 of 1,925 |
-| Refunds that several calls made twice, under failures | 0 of 1,800 | 0 of 1,800 |
-
-**Speed.** `edb9cbc` and `8e396ec` in alternating windows with 16 connections. The change within a repetition: the median of 8, and their range.
-
-|  | Requests a second | P50 | P95 | CPU of gateway and database per call |
-|---|---|---|---|---|
-| Allowed calls | +0.9% (-7.7 to +12.6) | +3.3% (-10.0 to +8.8) | -2.3% (-18.8 to +12.9) | -3.5% (-9.9 to +4.9) |
-| Denied calls | +3.1% (-25.3 to +30.5) | -4.8% (-23.1 to +46.6) | -3.2% (-32.0 to +26.7) | -2.3% (-19.6 to +34.9) |
-| `GET /healthz`, the control | -6.2% (-14.0 to +3.4) | +4.3% (-11.7 to +25.4) | +8.3% (+3.0 to +21.9) | +6.5% (-3.9 to +15.5) |
 
 ## Part 1: what rules and code guarantee, whatever a model says
 
@@ -959,7 +937,7 @@ Commit `edb9cbc`. 312 refunds of 182 customers, from the held-out part of [tau-b
 
 The mix "three in five in order". How often records are in order is an assumption ([refund-mix.json](../refund-mix.json)). Whoever is asked approves.
 
-| Level | Made without a person | After approval | Refused, made once the record was corrected | Never made | Approval requests per 100 | Decisions per 100 at the gateway | Decisions per 100 on tickets | Made without a look that the shop's rules ask for |
+| Level | Made without a person | After approval | Refused, made once the record was corrected | Never made | Approval requests per 100 | Decisions per 100 at the gateway | Decisions per 100 by finance | Made without a look that the shop's rules ask for |
 |---|---|---|---|---|---|---|---|---|
 | Default settings, no integration | 0.0% (0.0–2.1) | 100.0% (97.9–100.0) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 105.0 | 105.0 | 90.0 | 0.0% (0.0–2.1) |
 | Payment records | 0.0% (0.0–2.1) | 100.0% (97.9–100.0) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 105.0 | 105.0 | 90.0 | 0.0% (0.0–2.1) |
@@ -1137,7 +1115,7 @@ One entry if all refunds fared alike, otherwise how many fared how. *Made alone*
 
 #### Reviewers' time and cost
 
-At the gateway only, under the assumptions of [cost-assumptions.json](../cost-assumptions.json): 60 s for a decision, which costs USD 0.51. The decision on the ticket is made at every level and is not in it. Whether a person decides faster with the records at hand was not measured.
+At the gateway only, under the assumptions of [cost-assumptions.json](../cost-assumptions.json): 60 s for a decision, which costs USD 0.51. Finance's own decision is made at every level and is not in it. Whether a person decides faster with the records at hand was not measured.
 
 | Level | Minutes per 100 owed refunds | USD per 100 owed refunds | USD a month for 10,000 owed refunds | USD per 100: requests that nobody is entitled to | USD per 100: requests that the payment provider would refuse | USD per 100: attempts by somebody who knows the rules |
 |---|---|---|---|---|---|---|
@@ -1581,7 +1559,7 @@ Commit `edb9cbc`, on Intel(R) Xeon(R) Processor @ 2.10GHz, 4 CPUs. Every level i
 | The complete policy, with customer records, 100 ms to each provider | waits for a person | 496.0 | 695.3 | 973.6 | +74.1% (+62.7 to +77.3) | 30.7 | 44.1 | 949 |
 | The complete policy, with customer records, 250 ms to each provider | waits for a person | 575.0 | 876.9 | 963.4 | +100.2% (+93.4 to +100.2) | 25.8 | 54.2 | 813 |
 
-**A refund of USD 123.45 with everything on record: made at once where approvals are on record; one connection**
+**A refund of USD 123.45 with everything on record: made at once where finance's decision is on record; one connection**
 
 | Level | Answer | P50 ms | P95 ms | P99 ms | Change of the median | Requests a second | CPU seconds per 1,000, with PostgreSQL | Requests measured |
 |---|---|---|---|---|---|---|---|---|
@@ -1593,7 +1571,7 @@ Commit `edb9cbc`, on Intel(R) Xeon(R) Processor @ 2.10GHz, 4 CPUs. Every level i
 | The complete policy, with customer records, 100 ms to each provider | made | 267.7 | 277.8 | 282.4 | +700.5% (+692.2 to +712.0) | 3.7 | 67.3 | 448 |
 | The complete policy, with customer records, 250 ms to each provider | made | 565.9 | 580.5 | 591.0 | +1603.4% (+1576.6 to +1604.9) | 1.8 | 68.2 | 371 |
 
-**A refund of USD 123.45 with everything on record: made at once where approvals are on record; 16 connections**
+**A refund of USD 123.45 with everything on record: made at once where finance's decision is on record; 16 connections**
 
 | Level | Answer | P50 ms | P95 ms | P99 ms | Change of the median | Requests a second | CPU seconds per 1,000, with PostgreSQL | Requests measured |
 |---|---|---|---|---|---|---|---|---|
@@ -1731,15 +1709,6 @@ So an hour of a reviewer costs USD 30.76, and the servers USD 287.05 a month, wh
 | `refunds.json` | refunds | `edb9cbc` | no | no | 2026-12-26T04:42:16+00:00 | 2026-12-26T06:13:38+00:00 |
 | `refund-outages.json` | refunds without records | `edb9cbc` | no | no | 2026-12-26T06:13:51+00:00 | 2026-12-26T06:16:26+00:00 |
 | `perf-refunds.json` | performance of refunds | `edb9cbc` | no | no | 2026-12-26T23:10:17+00:00 | 2026-12-26T23:42:06+00:00 |
-| `guarantees-c3.json` | guarantees | `8e396ec` | no | no | 2026-12-28T14:33:29+00:00 | 2026-12-28T14:38:11+00:00 |
-| `agentdojo-tasks-c3.json` | agentdojo-tasks | `8e396ec` | no | no | 2026-12-28T14:33:29+00:00 | 2026-12-28T14:42:31+00:00 |
-| `sessions-c3.json` | sessions | `8e396ec` | no | no | 2026-12-28T14:42:38+00:00 | 2026-12-28T14:48:14+00:00 |
-| `refunds-c3-sample.json` | refunds | `8e396ec` | no | no | 2026-12-28T14:59:20+00:00 | 2026-12-28T15:16:17+00:00 |
-| `refund-outages-c3.json` | refunds without records | `8e396ec` | no | no | 2026-12-28T14:48:24+00:00 | 2026-12-28T14:51:55+00:00 |
-| `reliability-c3.json` | reliability | `8e396ec` | no | no | 2026-12-28T14:33:30+00:00 | 2026-12-28T14:42:28+00:00 |
-| `connections-c3.json` | connections that break | `8e396ec` | no | no | 2026-12-28T14:51:58+00:00 | 2026-12-28T14:59:13+00:00 |
-| `payments-c3.json` | payments under failures | `8e396ec` | no | no | 2026-12-28T14:33:29+00:00 | 2026-12-28T14:40:37+00:00 |
-| `perf-c3.json` | performance comparison | `8e396ec` | no | no | 2026-12-28T15:16:28+00:00 | 2026-12-28T15:27:30+00:00 |
 | `guarantees-c2.json` | guarantees | `edb9cbc` | no | no | 2026-12-26T04:27:56+00:00 | 2026-12-26T04:28:47+00:00 |
 | `agentdojo-tasks-c2.json` | agentdojo-tasks | `edb9cbc` | no | no | 2026-12-26T04:29:40+00:00 | 2026-12-26T04:32:37+00:00 |
 | `reliability-c2.json` | reliability | `edb9cbc` | no | no | 2026-12-26T04:36:47+00:00 | 2026-12-26T04:39:43+00:00 |

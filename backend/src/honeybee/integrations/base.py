@@ -22,7 +22,9 @@ class Example:
     id: str
     title: str
     arguments: dict[str, Any]
-    facts: dict[str, dict[str, Any]] | None  # None: one of the systems does not answer
+    # None: a record is missing that no person can stand in for (honeybee.records.PERSON_INSTEAD).
+    facts: dict[str, dict[str, Any]] | None
+    missing: frozenset[str] = frozenset()  # the kinds of records without an answer that can be relied on
 
 
 @dataclass(frozen=True, slots=True)

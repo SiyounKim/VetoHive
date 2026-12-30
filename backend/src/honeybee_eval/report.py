@@ -5,12 +5,14 @@ trials excluded) and writes ``README.md`` there, with the latest run of every st
 the run before it, and ``HISTORY.md``, with the earlier runs. Every value is read from a result file; rates
 carry the 95% interval the run computed (Wilson on the cluster design effect, or a cluster bootstrap for F1
 and for paired differences). The cost estimates are computed from them and
-``evaluation/cost-assumptions.json``.
+``evaluation/cost-assumptions.json``. ``SHA256SUMS`` beside them names every result file with its digest, so
+that somebody who has only the tables can still be shown, or refused, the files behind them.
 """
 
 from __future__ import annotations
 
 import gzip
+import hashlib
 import json
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -19,6 +21,7 @@ from typing import Any
 
 from honeybee_eval import costs
 from honeybee_eval.report_agentdojo import agentdojo_section
+from honeybee_eval.report_before_after import CALLED_THEN, Run, before_and_after
 from honeybee_eval.report_configurations import (
     PUBLISHED,
     configurations_section,
@@ -27,6 +30,7 @@ from honeybee_eval.report_configurations import (
 )
 from honeybee_eval.report_connections import connections_section, wrong_runs
 from honeybee_eval.report_detection import detection_section, verdict_changes
+from honeybee_eval.report_drawn import drawn_section
 from honeybee_eval.report_format import DASH, counts, dec, diff, num, pct, spread, table, tally
 from honeybee_eval.report_performance import costs_section, performance_section, signed
 from honeybee_eval.report_refunds import (
@@ -36,6 +40,8 @@ from honeybee_eval.report_refunds import (
     refunds_section,
 )
 from honeybee_eval.report_repeat import (
+    HARDENING,
+    RELEASE,
     Compared,
     hardened_section,
     one_by_one,
@@ -107,6 +113,27 @@ FILES = {
     "refunds_c3": "refunds-c3-sample.json",
     "refund_outages_c3": "refund-outages-c3.json",
     "perf_c3": "perf-c3.json",
+    "refunds_c5": "refunds-c5.json",
+    "refunds_late_c5": "refunds-late-c5.json",
+    "perf_refunds_c5": "perf-refunds-c5.json",
+    "guarantees_c8": "guarantees-c8.json",
+    "agentdojo_tasks_c8": "agentdojo-tasks-c8.json",
+    "sessions_c8": "sessions-c8.json",
+    "reliability_c8": "reliability-c8.json",
+    "payments_c8": "payments-c8.json",
+    "connections_c8": "connections-c8.json",
+    "refunds_c8": "refunds-c8.json",
+    "refund_outages_c8": "refund-outages-c8.json",
+    "perf_refunds_c8": "perf-refunds-c8.json",
+    "refunds_drawn": "refunds-drawn.json",
+    "refunds_drawn_without": "refunds-drawn-without.json",
+    "perf_c8": "perf-c8.json",
+}
+# What is to come out of these has changed on purpose, so they have a comparison of their own.
+REFUNDS: dict[str, tuple[str, ...]] = {
+    "refunds": ("refunds", "refunds_c8"),
+    "refund_outages": ("refund_outages", "refund_outages_c8"),
+    "perf_refunds": ("perf_refunds", "perf_refunds_c8"),
 }
 # Studies that were run again on the code of a later milestone, each with its runs in order. The report has
 # the last run that is there, and the history has the ones before it.
@@ -123,18 +150,29 @@ REPEATED: dict[str, tuple[str, ...]] = {
     "comparison": ("perf_p5", "perf_p6", "perf_c2"),  # of two commits, side by side
     "perf_configurations": ("perf_configurations", "perf_configurations_c2"),
     "policy_latency": ("policy_latency", "policy_latency_p5", "policy_latency_c2"),
+    **REFUNDS,
 }
-# The studies that take minutes, once more on the code of the pilot hardening, which came after the benchmark:
-# the benchmark's run and that one. The report compares them, and shows the later ones nowhere else.
+# The studies that take minutes, once more on code that came after the benchmark: the benchmark's run and that
+# one, first of the pilot hardening (C3), then of the release candidate (C8). The report compares the last
+# ones, and the history the first ones. They are shown nowhere else.
 HARDENED: dict[str, tuple[str, str]] = {
     "guarantees": ("guarantees_c2", "guarantees_c3"),
     "agentdojo_tasks": ("agentdojo_tasks_c2", "agentdojo_tasks_c3"),
     "sessions": ("sessions_c2", "sessions_c3"),
     "refunds": ("refunds", "refunds_c3"),
+    "refunds_whole": ("refunds", "refunds_c5"),  # not the first ones only
     "refund_outages": ("refund_outages", "refund_outages_c3"),
     "suite": ("reliability_c2", "reliability_c3"),
     "connections": ("connections_c2", "connections_c3"),
     "payments": ("payments_c2", "payments_c3"),
+}
+RELEASED: dict[str, tuple[str, str]] = {
+    "guarantees": ("guarantees_c2", "guarantees_c8"),
+    "agentdojo_tasks": ("agentdojo_tasks_c2", "agentdojo_tasks_c8"),
+    "sessions": ("sessions_c2", "sessions_c8"),
+    "suite": ("reliability_c2", "reliability_c8"),
+    "connections": ("connections_c2", "connections_c8"),
+    "payments": ("payments_c2", "payments_c8"),
 }
 
 
@@ -154,6 +192,12 @@ def runs_of(results: Mapping[str, Any], study: str) -> list[str]:
 
 
 # --------------------------------------------------------------------------- sections
+
+
+def checksums(results: Path) -> str:
+    """The digest of every result file, as ``sha256sum --check`` reads them."""
+    files = sorted(p for p in results.iterdir() if ".json" in p.name and "-trial" not in p.name)
+    return "".join(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in files)
 
 
 def provenance(results: Mapping[str, Mapping[str, Any]], shown: Iterable[str]) -> list[str]:
@@ -1142,12 +1186,14 @@ def _one_by_one(results_dir: Path, results: Loaded, keys: Pairs) -> list[Compare
         then, now = (results[key] for key in keys["content"])
         texts = [text_verdicts(_rows(results_dir, key), ("rules", "rules+ml")) for key in keys["content"]]
         compared.append(one_by_one("Detection, text by text", then, now, texts[0], texts[1]))
-    if "refunds" in keys:  # the later run plays the first refunds only
-        then, now = (results[key] for key in keys["refunds"])
-        was, is_ = (load_traces(results_dir, key) for key in keys["refunds"])
-        limit = now["selection"]["limit"]
-        first = f"The refund study: its first {limit} refunds, in every case and at every level"
-        compared += refunds_compared(first, then, now, was, is_)
+    for study in ("refunds", "refunds_whole"):
+        if study in keys:
+            then, now = (results[key] for key in keys[study])
+            was, is_ = (load_traces(results_dir, key) for key in keys[study])
+            limit = now["selection"]["limit"]
+            which = f"its first {limit} refunds" if limit else "all its refunds"
+            compared += refunds_compared(f"The refund study: {which}, in every case and at every level",
+                                         then, now, was, is_)  # fmt: skip
     return compared
 
 
@@ -1161,16 +1207,53 @@ def _under_failures(results: Loaded, keys: Pairs) -> list[tuple[str, str, str]]:
 
 
 def _hardened(results_dir: Path, results: Loaded) -> list[str]:
-    keys = {study: pair for study, pair in HARDENED.items() if all(key in results for key in pair)}
+    return _on_later_code(results_dir, results, HARDENED, HARDENING, "perf_c3")
+
+
+def _released(results_dir: Path, results: Loaded) -> list[str]:
+    return _on_later_code(results_dir, results, RELEASED, RELEASE, "perf_c8")
+
+
+def _on_later_code(results_dir: Path, results: Loaded, pairs: Mapping[str, tuple[str, str]],
+                   about: tuple[str, str, str], speed: str) -> list[str]:  # fmt: skip
+    keys = {study: pair for study, pair in pairs.items() if all(key in results for key in pair)}
     if not keys:
         return []
     failures = _under_failures(results, keys)
-    return hardened_section(_one_by_one(results_dir, results, keys), failures, results.get("perf_c3"))
+    return hardened_section(_one_by_one(results_dir, results, keys), failures, results.get(speed), about)
+
+
+def _later_runs(results: Loaded, pairs: Mapping[str, tuple[str, str]], speed: str) -> list[str]:
+    """The files that such a comparison shows."""
+    found = [now for then, now in pairs.values() if then in results and now in results]
+    return [*found, speed] if speed in results else found
+
+
+def _before_and_after(results_dir: Path, results: Loaded) -> tuple[list[str], list[str]]:
+    """The refund study on the code of the last milestone and on this one's, and the files behind it."""
+    if "refunds_c5" not in results or "refunds_c8" not in results:
+        return [], []
+    files, rows = ["refunds_c5"], load_traces(results_dir, "refunds_c5")
+    if "refunds_late_c5" in results:
+        files.append("refunds_late_c5")
+        played = {row["kind"] for row in rows}
+        rows += [row for row in load_traces(results_dir, "refunds_late_c5") if row["kind"] not in played]
+    speeds = None
+    if "perf_refunds_c5" in results and "perf_refunds_c8" in results:
+        files.append("perf_refunds_c5")
+        speeds = results["perf_refunds_c5"], results["perf_refunds_c8"]
+    then = Run(results["refunds_c5"], rows, CALLED_THEN)
+    now = Run(results["refunds_c8"], load_traces(results_dir, "refunds_c8"), {})
+    return before_and_after(then, now, speeds), files
 
 
 def _repeated(results_dir: Path, results: Loaded, assumptions: Mapping[str, Any] | None) -> list[str]:
     """The last run of every study beside the one before it, for the studies of the last benchmark."""
-    keys = {study: runs[-2:] for study in REPEATED if len(runs := runs_of(results, study)) > 1}
+    keys = {
+        study: runs[-2:]
+        for study in REPEATED
+        if study not in REFUNDS and len(runs := runs_of(results, study)) > 1
+    }
     if "configurations" not in keys:  # the study that the others go with
         return []
     pairs = {study: (results[then], results[now]) for study, (then, now) in keys.items()}
@@ -1216,13 +1299,17 @@ def render(results_dir: Path) -> str:
         glance = ["", *scorecard_section({k: run for k, run in last.items() if run}, assumptions)]
     refunds, outages, refund_speed = get("refunds"), get("refund_outages"), get("perf_refunds")
     if refunds:
-        glance += ["", *refunds_at_a_glance(results)]
+        prices = costs.values(assumptions) if assumptions else None
+        glance += ["", *refunds_at_a_glance(refunds, refund_speed, outages, prices)]
+    compared, files = _before_and_after(results_dir, results)
+    if compared:
+        glance += ["", *compared]
+        shown += files
     if repeated := _repeated(results_dir, results, assumptions):
         glance += ["", *repeated]
-    if hardened := _hardened(results_dir, results):
-        glance += ["", *hardened]
-        shown += [now for then, now in HARDENED.values() if then in results and now in results]
-        shown += ["perf_c3"] if "perf_c3" in results else []
+    if released := _released(results_dir, results):
+        glance += ["", *released]
+        shown += _later_runs(results, RELEASED, "perf_c8")
 
     rules: list[list[str]] = []
     if guarantees := get("guarantees"):
@@ -1250,6 +1337,8 @@ def render(results_dir: Path) -> str:
         simulated.append(connections_section(connections, get("connections_before")))
     if refunds:
         simulated.append(refunds_section(refunds))
+    if drawn := get("refunds_drawn"):
+        simulated.append(drawn_section(drawn, get("refunds_drawn_without")))
     if outages:
         simulated.append(outages_section(outages))
 
@@ -1306,6 +1395,13 @@ def render(results_dir: Path) -> str:
     )
 
 
+def _refunds_then(results: Loaded, key: str) -> list[str]:
+    """An earlier run of the refund study, with the outages and the speed of its own milestone."""
+    beside = [REPEATED[study][REPEATED["refunds"].index(key)] for study in ("perf_refunds", "refund_outages")]
+    speed, outages = (results.get(name) for name in beside)
+    return [*refunds_at_a_glance(results[key], speed, outages), "", *refunds_section(results[key])]
+
+
 def render_history(results_dir: Path) -> str:
     """The earlier runs, as they were reported."""
     results = load(results_dir)
@@ -1324,6 +1420,12 @@ def render_history(results_dir: Path) -> str:
         return [(key, run) for key in REPEATED[study] if (run := earlier(key))]
 
     parts: list[list[str]] = []
+    if hardened := _hardened(results_dir, results):
+        parts.append(hardened)
+        shown += _later_runs(results, HARDENED, "perf_c3")
+    parts += [_refunds_then(results, key) for key, _ in each("refunds")]
+    parts += [outages_section(run) for _, run in each("refund_outages")]
+    parts += [refund_latency_section(run) for _, run in each("perf_refunds")]
     parts += [guarantees_section(run) for _, run in each("guarantees")]
     parts += [agentdojo_section(run) for _, run in each("agentdojo_tasks")]
     parts += [_detection(results_dir, results, key) for key, _ in each("content")]

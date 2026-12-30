@@ -20,6 +20,8 @@ Why it is built this way is in [ADR-0024](adr/0024-a-backup-is-a-program-that-ru
 - [Practising a restore](#practising-a-restore)
 - [What to do when](#what-to-do-when)
 - [When somebody else may have a key](#when-somebody-else-may-have-a-key)
+- [Changing the audit key](#changing-the-audit-key)
+- [When an audit trail does not verify](#when-an-audit-trail-does-not-verify)
 - [After a restore](#after-a-restore)
 - [A machine that is lost](#a-machine-that-is-lost)
 - [Updating and going back](#updating-and-going-back)
@@ -163,7 +165,7 @@ records say it, by the time and the agent or person.
 | The client secret for single sign-on | Little: a sign-in needs a code from the provider and the browser that began it as well | A new one at the provider, then `PUT /v1/admin/sso` |
 | `receipt_signing_key` | To make a resource do anything that the gateway may do, for whoever can reach it | Stop the resource, or close the way to it. Delete the file, run `./gen-secrets.sh`, recreate `api-gateway`, and give the resources the new public key (`GET /v1/gateway/receipt-keys`). Until then they refuse every call |
 | `encryption_keys`, together with the database or a readable backup | Every secret that is stored encrypted | Add a version, separated by a comma, and leave the old one: `1:<old>,2:<32 random bytes, base64>`. Recreate the APIs. Then change each stored secret where it is used and store the new one, because the old ones may have been read; what is stored from now on is encrypted with version 2 |
-| `audit_hmac_key`, together with the owner's access to the database | To rewrite the audit trail without a trace | It cannot be changed without giving up the verification of what is there ([known-limitations.md](known-limitations.md#data-protection-and-compliance)). Compare the trail with the copies at your webhooks or SIEM |
+| `audit_hmac_key`, together with the owner's access to the database | To rewrite the audit trail without a trace | Compare the trail with the copies at your webhooks or SIEM first, then [change the key](#changing-the-audit-key): what is there at that moment is sealed as it is |
 | `api_key_pepper`, `honeytoken_hmac_key` | Nothing by themselves: the keys that they protect are random and long | Changing the first makes every agent's key invalid, and changing the second every honeytoken |
 | The database password of the APIs or of the owner | Nothing from outside: the database can be reached from the network `data` only | See below |
 | `metrics_token`, `grafana_admin_password` | To read counters and the dashboards | Delete the file, run `./gen-secrets.sh` and recreate `api-gateway`, `api-admin` and `prometheus`. Grafana keeps its password in its volume: change it there |
@@ -186,6 +188,84 @@ docker compose up -d --wait --force-recreate api-gateway api-admin
 ```
 
 After a change of `secrets/`, write a new copy of it: `backup/setup.sh --secrets`.
+
+## Changing the audit key
+
+The audit trail of every tenant is a chain under this key, so whoever has it, and the owner's access to the database, can
+rewrite the past. A new key ends that. What was written before stays, and stays verifiable
+([ADR-0029](adr/0029-the-audit-key-can-be-changed.md)). **The order matters**, because a process that lacks the new key
+can record nothing for a trail that is under it, and so refuses everything.
+
+1. **Add a version** beside the one in use. That alone changes nothing:
+
+   ```bash
+   ./gen-secrets.sh --new-audit-key
+   ```
+
+2. **Give it to every process** that writes audit entries. With more than one machine, to all of them:
+
+   ```bash
+   docker compose up -d --wait --force-recreate api-gateway api-admin retention
+   ```
+
+3. **Move the trails to it**, and verify each from end to end:
+
+   ```bash
+   docker compose run --rm ops rotate-audit-key
+   ```
+
+4. **Keep the lines that begin with `{"changed"` outside of this deployment**, where nobody who can reach the database
+   can change them: in a ticket, or on paper. Each names an entry by its number and its MAC, and that entry covers everything
+   before it. Whoever rewrites the past later cannot have it end in the same MAC.
+5. **Write a new copy of the secrets:** `backup/setup.sh --secrets`.
+
+The exit status of `rotate-audit-key` is 0 if every trail is whole, and 2 if one is not: the change is made all the
+same, and [the next section](#when-an-audit-trail-does-not-verify) says what to do. If it stops because some trails were moved before
+and others were not, then either an earlier run was interrupted, or somebody has taken the end of those trails away,
+and the change with it. It names them, and moves such a trail only when you name it yourself (`--tenant-id`), once you
+have compared it.
+
+**The old version stays in the file** until no entry is under it any more. `GET /v1/admin/audit/verify` lists the versions
+in use (`key_versions`), and with the default retention that takes 400 days. Then take it out, and recreate the same
+three services.
+
+**After a restore** of a backup from before the change, run step 3 again. `restore.sh` names the trails concerned
+(`under_an_older_key`).
+
+**There is no way back to a version from before C9 once a trail was moved**, short of a backup from before that.
+`update.sh` says so and stops. As long as a version of the key has only been added, put the first one back alone (without
+`1:`), recreate the three services, and go back then.
+
+## When an audit trail does not verify
+
+The alert `HoneybeeAuditTrailBroken` fires, the console says "Broken", or `verify-audit` ends with status 2. Somebody or
+something has changed what cannot be changed through Honeybee. The gateway goes on: what it decides does not rest on the
+trail.
+
+1. **Keep the database as it is.** Make a backup now, and leave the older ones where they are. Do not run
+   `rotate-audit-key`: that would put a seal on it.
+2. **Look at what was found.** The log of the service `retention` names the tenant, the finding and the entry:
+
+   | Finding | What it means |
+   |---|---|
+   | `mac_mismatch` | This entry was changed, or was not written by Honeybee |
+   | `broken_link` | This entry does not follow the one before it |
+   | `sequence_gap` | Entries are missing here, and no retention run says that it deleted them |
+   | `head_mismatch` | The newest entries are gone or were replaced |
+   | `key_went_back` | An entry under an older version of the key follows one under a newer one |
+   | `older_key` | The trail was moved to a newer version of the key once, and ends under the older one: everything since is gone |
+   | `unknown_key_version` | This process has not got the version of the key. Look at `secrets/audit_hmac_key` before you suspect anybody |
+
+3. **Find out what the entry said.** Restore the last backup from before it next to the database in use
+   ([Practising a restore](#practising-a-restore)) and compare. Your webhooks or SIEM have the security events, each with its time.
+4. **Ask who could do it.** The application's role can neither change nor delete an entry. It takes the schema owner's or the
+   superuser's password, or the machine itself: go through
+   [When somebody else may have a key](#when-somebody-else-may-have-a-key).
+
+A trail stays broken until retention has deleted the entry concerned. Nothing repairs it, and that is meant so. So the alert
+goes on, and it counts trails without naming them: **if you silence it, a second broken trail goes unnoticed.** Silence it
+for a few days at most, and look every day at what the service `retention` logs, or at the metric
+`honeybee_audit_trails_broken`.
 
 ## After a restore
 
@@ -277,6 +357,16 @@ with the images that ran. In between, agents get no answer: until the new versio
 case for the 75 seconds more that a long call may take. What each version changes for you is in
 [deployment.md](deployment.md#updating-a-deployment).
 
+**It stops before anything is replaced if the new version takes parts of your policies for nothing.** A version can
+stop honouring something that a policy rests on, because it turned out to be unsafe. Calls that ran by themselves then
+wait for a person, and that should not be found out from the queue. The script lists the policies concerned, and the tools
+that no longer run by themselves, and what to do. If you accept it for now, tell the people who decide, and say `--anyway` as well. The question can be asked by hand
+too, of the version that runs:
+
+```bash
+docker compose run --rm ops check-policies
+```
+
 If the trouble shows only later:
 
 ```bash
@@ -301,7 +391,9 @@ docker compose run --rm ops check-rollback --to 0015
 
 It names each tenant, agent and key concerned, and what the older version makes of it, for example that a key
 which is bound to a certificate is good without it again. The exit status is 2 if going back would open
-something that is shut now. With `--anyway`, `update.sh` goes back all the same.
+something that is shut now. With `--anyway`, `update.sh` goes back all the same. It is 3 if the older version could not
+work with this database at all, because its audit trails are under a [key that was changed](#changing-the-audit-key).
+Then `update.sh` does not go back, whatever you say.
 
 **To go back from C3 to a version before it**, there is no command: those versions do not have the script,
 their `migrate` fails at a schema it does not know, and they speak to PostgreSQL and Valkey without TLS. Restore
@@ -336,5 +428,6 @@ without containers, at commit `83a83df`: a backup 7 s and 67 MB, a restore with 
 every audit entry, and nothing is stopped while that runs. Your own exercise tells you how long yours take.
 
 Not covered, and to be decided before real operations depend on the gateway: replication and failover, a
-second site, and recovery to a moment between two backups. A managed PostgreSQL has these. The
+second site, and recovery to a moment between two backups. A managed PostgreSQL has these, and
+[pilot-readiness.md](pilot-readiness.md#high-availability) says what to ask of it. The
 [residual risk](threat-model.md#8-residual-risks) is RR-33.

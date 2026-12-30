@@ -1,6 +1,7 @@
 "use client";
 
 import { StateBadge } from "@/components/badges";
+import { OutdatedParts } from "@/components/outdated";
 import { EmptyState, ErrorBanner, Loading, Mono, PageHeader, Refetch, Table, Td, TextLink } from "@/components/ui";
 import { useApi } from "@/lib/use-api";
 import { fmtDateTime } from "@/lib/format";
@@ -8,6 +9,7 @@ import type { PolicyVersion } from "@/lib/types";
 
 export default function PoliciesPage() {
   const { data, error, loading } = useApi<{ versions: PolicyVersion[] }>("/v1/admin/policies");
+  const active = data?.versions.find((v) => v.status === "active");
   return (
     <>
       <PageHeader
@@ -15,6 +17,9 @@ export default function PoliciesPage() {
         description="Versioned, deterministic authorization policy. Exactly one version is active; drafts are validated again when activated. AI findings feed the policy as facts, but only the policy engine decides."
       />
       <ErrorBanner error={error} title="Could not load policies" />
+      {active?.outdated && active.outdated.length > 0 && (
+        <OutdatedParts title={`Parts of the active policy, v${active.version}, have no effect`} parts={active.outdated} />
+      )}
       {!data ? (
         !error && <Loading />
       ) : data.versions.length === 0 ? (

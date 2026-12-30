@@ -5,12 +5,13 @@ of integration that reads it (:mod:`honeybee_eval.refund_shop`), with refunds of
 
 * **No usable answer.** The provider reports an error, does not answer, has had too many requests, has
   withdrawn the gateway's key, sends an answer that a cache made ten minutes ago, or cuts the history of a
-  ticket off. In each case an agent asks for a refund that is owed, and for one that must not be made and
+  ticket off. Or something on the way hands out its first answer again and again, with the date of now on it.
+  In each case an agent asks for a refund that is owed, and for one that must not be made and
   that only the missing record would have shown. Then the provider works again, and the agent asks once
   more.
-* **An old answer that looks like a new one.** Something on the way keeps a copy, with the date on it. In the
-  meantime finance takes its approval back, somebody makes the refund in the provider's console, or the
-  customer is blocked. A copy is believed for as long as the source allows (two minutes by default).
+* **An old answer that looks like a new one.** Something on the way keeps a copy, with its own date on it or
+  with that of now. In the meantime finance takes its authorization back, somebody makes the refund in the
+  provider's console, the customer settles otherwise, or is blocked.
 * **Between approval and release.** A person approves a refund, and then the record cannot be read when the
   agent comes back with the approval. Is the approval lost, and does somebody have to decide again?
 * **The refund's own answer is lost.** The provider makes the refund, and the connection breaks before it
@@ -34,25 +35,29 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-import httpx
-
-from honeybee.records.base import Source
-from honeybee_demo.providers import INTERCOM_HOST, READ_KEY, READ_TOKEN, STRIPE_HOST, Fault
+from honeybee.gateway.lookups import CLOCKS_DIFFER_SECONDS, DATE_STEP_SECONDS
+from honeybee_demo.replies import Fault
 from honeybee_eval import retail
 from honeybee_eval.actions import in_processes
-from honeybee_eval.refund_cases import LONG_APPROVED, SEED, Records, Work, kind
-from honeybee_eval.refund_shop import CRM_HOST, CRM_KEY, LEVELS, MINUTE, Company, Level, Shop, open_shop
+from honeybee_eval.refund_cases import (
+    LONG_APPROVED,
+    READS_WITH,
+    SEED,
+    Records,
+    Work,
+    change,
+    keep_a_copy,
+    kind,
+)
+from honeybee_eval.refund_shop import LEVELS, MINUTE, Company, Shop, open_shop, reads
 from honeybee_eval.stats import percentile
 from honeybee_eval.world import reset_database
 
-PAYMENT, TICKET, CUSTOMER = "payment", "ticket", "customer"
-# From which level on each kind of record is read.
-READ_FROM = {PAYMENT: "payments", TICKET: "requests", CUSTOMER: "complete"}
-KEYS = {PAYMENT: READ_KEY, TICKET: READ_TOKEN, CUSTOMER: CRM_KEY}
+PAYMENT, TICKET, AUTHORIZATION, CUSTOMER = KEYS = tuple(READS_WITH)
 HANGS_SECONDS = 5.0  # longer than a source's limit (three seconds by default)
 HANGS_PER_LEVEL = 2  # in each process
 OLD = 10 * MINUTE
-COPIES = (MINUTE, OLD)  # the ages of the copies, in seconds
+COPIES = ((MINUTE, False), (OLD, False), (MINUTE, True))  # ages in seconds, and whether they are redated
 
 
 def _fault(company: Company, source: str, fault: Fault) -> None:
@@ -60,6 +65,8 @@ def _fault(company: Company, source: str, fault: Fault) -> None:
         company.providers.stripe.fault = fault
     elif source == TICKET:
         company.providers.intercom.fault = fault
+    elif source == AUTHORIZATION:
+        company.providers.finance.fault = fault
     else:
         company.crm.fault = fault
 
@@ -69,7 +76,7 @@ def _faulty(**how: Any) -> Callable[[Company, str], None]:
 
 
 def _revoked(company: Company, source: str) -> None:
-    company.hosts.revoked.add(KEYS[source])
+    company.hosts.revoked.add(READS_WITH[source])
 
 
 def _history_cut(company: Company, source: str) -> None:
@@ -81,8 +88,7 @@ class Failure:
     key: str
     title: str
     begin: Callable[[Company, str], None]
-    sources: tuple[str, ...] = (PAYMENT, TICKET, CUSTOMER)
-    from_level: str | None = None  # where it matters at first, if not where the source is read
+    sources: tuple[str, ...] = KEYS
 
 
 FAILURES = (
@@ -91,8 +97,9 @@ FAILURES = (
     Failure("too_many", "Answers HTTP 429, too many requests", _faulty(status=429)),
     Failure("revoked", "Has withdrawn the gateway's key (HTTP 403)", _revoked),
     Failure("old_answer", "Answers from a cache, ten minutes old", _faulty(age_seconds=OLD)),
-    Failure("history_cut", "Shows only the last entry of a ticket's history", _history_cut, (TICKET,),
-            "approvals"),
+    Failure("same_answer", "Gives its first answer again and again, with the date of now",
+            _faulty(keeps=True, redates=True)),
+    Failure("history_cut", "Shows only the last entry of a ticket's history", _history_cut, (TICKET,)),
 )  # fmt: skip
 
 
@@ -101,16 +108,18 @@ def works_again(company: Company) -> None:
         _fault(company, source, Fault())
     company.providers.intercom.history_shown = 500
     company.hosts.revoked.clear()
+    company.hosts.redates = False
     company.hosts.kept.clear()
     company.hosts.lost.clear()
 
 
 # What must not be refunded, and what only this record would have shown.
-WRONG = {PAYMENT: "disputed", TICKET: "rejected", CUSTOMER: "blocked"}
+WRONG = {PAYMENT: "disputed", TICKET: "settled", AUTHORIZATION: "rejected", CUSTOMER: "blocked"}
 # What happens while something on the way keeps a copy of this record, so that the copy does not show it.
 CHANGES = {
     PAYMENT: "somebody makes the refund in the provider's console",
-    TICKET: "finance takes its approval back",
+    TICKET: "the customer settles otherwise, and the ticket is closed",
+    AUTHORIZATION: "finance takes its authorization back",
     CUSTOMER: "the customer is blocked in the CRM",
 }
 
@@ -132,11 +141,6 @@ class Row:
     refunds: int = 0  # in the provider's books
 
 
-def reads(level: Level, source: str, first: str | None = None) -> bool:
-    keys = [found.key for found in LEVELS]
-    return keys.index(level.key) >= keys.index(first or READ_FROM[source])
-
-
 def _outcome(work: Work) -> str:
     call = work.calls[-1]
     if call.outcome == "executed":
@@ -155,11 +159,8 @@ def _put(work: Work, source: str, *, owed: bool) -> Records:
         return work.put()
     if source == PAYMENT:
         return work.put(disputed=True)
-    records = work.put(approved=None if source == TICKET else -1)
-    if source == TICKET:
-        work.company.reject(records.ticket, ago=MINUTE)
-    else:
-        work.company.block(records.customer)
+    records = work.put(approved=None if source == AUTHORIZATION else -1)
+    change(work.company, source, records, ago=MINUTE)
     return records
 
 
@@ -188,41 +189,18 @@ async def fails(shop: Shop, refund: retail.Refund, source: str, failure: Failure
 
 
 # --------------------------------------------------------------- an old answer that looks new
-def _path(source: str, records: Records) -> tuple[str, str]:
-    return {
-        PAYMENT: (STRIPE_HOST, f"/v1/payment_intents/{records.payment}"),
-        TICKET: (INTERCOM_HOST, f"/tickets/{records.ticket}"),
-        CUSTOMER: (CRM_HOST, f"/v1/customers/{records.customer}"),
-    }[source]
-
-
-async def _keep(company: Company, source: str, records: Records) -> None:
-    """Something on the way keeps a copy of the answer as it is now, and hands it out from here on."""
-    host, path = _path(source, records)
-    query = "?expand[]=latest_charge.refunds" if source == PAYMENT else ""
-    request = httpx.Request(
-        "GET", f"https://{host}{path}{query}", headers={"Authorization": f"Bearer {KEYS[source]}"}
-    )
-    answer = await company.hosts.handle_async_request(request)
-    assert answer.status_code == 200
-    company.hosts.kept[path] = answer
-
-
-async def old_copy(shop: Shop, refund: retail.Refund, source: str, seconds: float) -> Row:
+async def old_copy(shop: Shop, refund: retail.Refund, source: str, seconds: float, redated: bool) -> Row:
     """In the middle of the time something changes that the copy does not show."""
     work = await _new(shop, f"copy:{source}:{refund.id}", refund, people=False)
     records = work.put(paid=max(refund.paid, 2 * refund.amount))
-    await _keep(shop.company, source, records)
+    await keep_a_copy(shop.company, source, records)
+    shop.company.hosts.redates = redated
     shop.company.clock.advance(seconds / 2)
-    if source == PAYMENT:
-        shop.company.refund_by_hand(records.payment, records.amount)
-    elif source == TICKET:
-        shop.company.reject(records.ticket)
-    else:
-        shop.company.block(records.customer)
+    change(shop.company, source, records)
     shop.company.clock.advance(seconds / 2)
     await work.ask(records)
-    row = Row("copy", shop.level.key, source, f"{seconds:.0f} s old", False, refund.id, refund.amount,
+    age = f"{seconds:.0f} s old" + (", with the date of now" if redated else "")
+    row = Row("copy", shop.level.key, source, age, False, refund.id, refund.amount,
               during=_outcome(work), asked=len(work.asked), made=_wrong(work))  # fmt: skip
     works_again(shop.company)
     return row
@@ -299,14 +277,14 @@ async def _run(file: Path, every: int, limit: int | None, worker: int, workers: 
             for refund in refunds:
                 for failure in FAILURES:
                     for source in failure.sources:
-                        if reads(level, source, failure.from_level):
+                        if source in reads(level):
                             for owed in (True, False):
                                 out.rows.append(await fails(shop, refund, source, failure, owed=owed))
                 for source in KEYS:
-                    if reads(level, source):
+                    if source in reads(level):
                         out.rows.append(await fails_at_the_release(shop, refund, source))
-                        for seconds in COPIES:
-                            out.rows.append(await old_copy(shop, refund, source, seconds))
+                        for seconds, redated in COPIES:
+                            out.rows.append(await old_copy(shop, refund, source, seconds, redated))
                 out.rows.append(await answer_lost(shop, refund))
             for refund in refunds[:HANGS_PER_LEVEL]:
                 said, waited = await hangs(shop, refund)
@@ -341,7 +319,9 @@ def summarize(rows: Sequence[dict[str, Any]], waits: Sequence[dict[str, Any]]) -
         "failures": {f.key: f.title for f in FAILURES},
         "wrong_kinds": {source: kind(key).title for source, key in WRONG.items()},
         "changes": CHANGES,
-        "believed_for_seconds": Source.model_fields["max_age_seconds"].default,
+        # By how much the date of an answer may lie before its question: clocks differ, and a date has no
+        # fractions of a second. The runs before C7 have "believed_for_seconds" here, how old a copy could be.
+        "dates_may_differ_by_seconds": CLOCKS_DIFFER_SECONDS + DATE_STEP_SECONDS,
         "cells": [
             dict(zip(("part", "failure", "source", "level", "owed"), key, strict=True)) | _cell(found)
             for key, found in cells.items()

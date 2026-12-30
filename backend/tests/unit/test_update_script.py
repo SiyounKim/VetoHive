@@ -58,6 +58,9 @@ match args:
         status = int("broken" in runs["api-gateway"])
     case ["compose", "run", "--rm", "-T", "ops", "check-rollback", "--to", schema]:
         status = state["opens"]
+    case ["compose", "run", "--rm", "--no-deps", "-T", "ops", "check-policies"]:
+        state["checked_by"] = images["honeybee-api:local"]
+        status = state["outdated"]
     case ["compose", "ps", "-a"] | ["compose", "logs", *_]:
         pass
     case _:
@@ -110,6 +113,7 @@ class Deployed:
                     "runs": dict.fromkeys(services, "api one") | {"dashboard": "dashboard one"},
                     "backup": 0,
                     "opens": 0,
+                    "outdated": 0,
                 }
             )
         )
@@ -176,7 +180,9 @@ def test_an_update_begins_with_a_backup_and_can_be_taken_back(deployed: Deployed
     assert done.returncode == 0, done.stderr
     assert (deployed.checked_out, deployed.runs) == ("two", ("api two", "dashboard two"))
     order = [next(i for i, asked in enumerate(deployed.asked) if asked.startswith(start)) for start in (
-        "compose exec -T backup", "tag", "compose build", "compose stop", "compose up")]  # fmt: skip
+        "compose exec -T backup", "tag", "compose build", "compose run --rm --no-deps -T ops check-policies",
+        "compose stop", "compose up")]  # fmt: skip
+    assert deployed.state["checked_by"] == "api two"
     assert order == sorted(order)
     [up] = [asked for asked in deployed.asked if asked.startswith("compose up")]
     assert "retention" in up.split() and "migrate" not in up.split() and "--no-deps" not in up
@@ -235,6 +241,31 @@ def test_going_back_stops_where_it_would_open_a_door(deployed: Deployed) -> None
     assert deployed.asked[-1] == "compose run --rm -T ops check-rollback --to 0017"
     assert deployed.update("zero", "--anyway").returncode == 0
     assert (deployed.checked_out, deployed.runs) == ("zero", ("api zero", "dashboard zero"))
+
+
+def test_nobody_can_want_a_version_that_would_break_the_audit_trail(deployed: Deployed) -> None:
+    assert deployed.update("two").returncode == 0
+    deployed.set(opens=3)
+    for wanted in (["--back"], ["--back", "--anyway"], ["zero", "--anyway"]):
+        refused = deployed.update(*wanted)
+        assert refused.returncode == 1 and "cannot be used with this database" in refused.stderr
+        assert (deployed.checked_out, deployed.runs) == ("two", ("api two", "dashboard two"))
+
+
+def test_an_update_stops_where_a_policy_would_lose_its_effect(deployed: Deployed) -> None:
+    deployed.set(outdated=2)
+    refused = deployed.update("two")
+    assert refused.returncode == 1 and "nothing that runs has changed" in refused.stderr
+    assert (deployed.checked_out, deployed.runs) == ("one", ("api one", "dashboard one"))
+    assert deployed.state["images"]["honeybee-api:local"] == "api one"  # type: ignore[index]
+    assert not any(asked.startswith(("compose up", "compose stop")) for asked in deployed.asked)
+    assert "no update on record" in deployed.update("--back").stderr
+    assert deployed.update("two", "--anyway").returncode == 0
+    assert (deployed.checked_out, deployed.runs) == ("two", ("api two", "dashboard two"))
+    # An older version goes by what it always went by, and does not know the question.
+    asked = len(deployed.asked)
+    assert deployed.update("zero", "--anyway").returncode == 0
+    assert not any("check-policies" in question for question in deployed.asked[asked:])
 
 
 def test_an_update_with_no_way_back_has_to_be_wanted(deployed: Deployed) -> None:

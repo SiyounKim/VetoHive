@@ -13,8 +13,11 @@ from sqlalchemy import func, select
 from honeybee.clock import FixedClock
 from honeybee.db.models import PolicyVersion, Tool
 from honeybee.db.session import Database
+from honeybee.records.authority import thumbprint
 from honeybee.services import Services
+from honeybee_demo.authority import FINANCE_HOST, READ_AUTHORIZATIONS
 from honeybee_demo.providers import INTERCOM_HOST, READ_KEY, READ_TOKEN, REFUND_KEY, STRIPE_HOST, Providers
+from tests.authority import FINANCE as SIGNER
 from tests.integration.conftest import (
     Session,
     TenantInfo,
@@ -35,12 +38,13 @@ CREDENTIALS = {
     "stripe-read": (READ_KEY, STRIPE_HOST),
     "stripe-refunds": (REFUND_KEY, STRIPE_HOST),
     "intercom-read": (READ_TOKEN, INTERCOM_HOST),
+    "finance-read": (READ_AUTHORIZATIONS, FINANCE_HOST),
 }
 
 
 @pytest.fixture
 def providers(clock: FixedClock) -> Providers:
-    return Providers(lambda: clock.now().timestamp())
+    return Providers(lambda: clock.now().timestamp(), signer=SIGNER)
 
 
 @pytest.fixture
@@ -79,7 +83,7 @@ async def test_from_the_catalogue_to_the_first_refund(desk: Desk, admin: Session
     first = await admin.ok("post", f"{REFUNDS}/preview", CHOICES)
     assert (first["ready"], found(first)) == (False, {"credential_missing"})
     levels = [f["level"] for f in first["findings"]]
-    assert levels == ["problem"] * 3 + ["note"] * (len(levels) - 3)  # what has to be solved comes first
+    assert levels == ["problem"] * 4 + ["note"] * (len(levels) - 4)  # what has to be solved comes first
     await store(admin)
     preview = await admin.ok("post", f"{REFUNDS}/preview", CHOICES)
     assert (preview["ready"], found(preview), found(preview, "warning")) == (True, set(), set())
@@ -88,21 +92,23 @@ async def test_from_the_catalogue_to_the_first_refund(desk: Desk, admin: Session
     assert needed == {
         "stripe-read": (STRIPE_HOST, "payment", True, [STRIPE_HOST]),
         "intercom-read": (INTERCOM_HOST, "ticket", True, [INTERCOM_HOST]),
+        "finance-read": (FINANCE_HOST, "authorization", True, [FINANCE_HOST]),
         "stripe-refunds": (STRIPE_HOST, None, True, [STRIPE_HOST]),
     }
     assert not any(c["stored"] for c in first["credentials"])
     assert "Write" in next(c["permission"] for c in first["credentials"] if c["reads"] is None)
     decisions = {e["id"]: e["decision"] for e in preview["examples"]}
     assert decisions["in-order"] == "allow"
-    assert decisions["unapproved"] == decisions["high-amount"] == "require_approval"
-    assert decisions["other-customer"] == decisions["no-payment"] == "deny"
+    assert decisions["unauthorized"] == decisions["high-amount"] == "require_approval"
+    assert decisions["unverified"] == "require_approval"
+    assert decisions["other-customer"] == decisions["no-payment"] == decisions["revoked"] == "deny"
 
     payment, ticket = desk.ordinary()
     arguments = {"payment_id": payment, "ticket_id": ticket, "amount": 5_000}
     check = await admin.ok("post", f"{REFUNDS}/check", CHOICES | {"arguments": arguments})
     assert check["decision"] == "allow"
-    assert {k: r["result"] for k, r in check["records"].items()} == {"payment": "found", "ticket": "found"}
-    assert check["records"]["ticket"]["fields"]["open_amount"] == 5_000
+    assert {k: r["result"] for k, r in check["records"].items()} == dict.fromkeys(COMPLETE, "found")
+    assert check["records"]["authorization"]["fields"]["open_amount"] == 5_000
     assert desk.sent() == []  # a check refunds nothing
 
     done = await admin.ok("post", f"{REFUNDS}/apply", CHOICES)
@@ -123,7 +129,14 @@ async def test_from_the_catalogue_to_the_first_refund(desk: Desk, admin: Session
     sources = {s["kind"]: (s["provider"], s["host"], s["last_24h"]) for s in entry["sources"]}
     assert sources == {
         "payment": ("stripe", STRIPE_HOST, {"found": 1}), "ticket": ("intercom", INTERCOM_HOST, {"found": 1}),
+        "authorization": ("authority", FINANCE_HOST, {"found": 1}),
     }  # fmt: skip
+    keys = {s["kind"]: s.get("keys") for s in entry["sources"]}
+    assert keys == {
+        "payment": None, "ticket": None,
+        "authorization": [{"kid": SIGNER.key_id, "thumbprint": thumbprint(SIGNER.public())}],
+    }  # fmt: skip
+    assert entry["outdated"] == []
 
 
 async def test_a_second_visit_changes_only_what_is_different(desk: Desk, admin: Session) -> None:
@@ -139,9 +152,14 @@ async def test_a_second_visit_changes_only_what_is_different(desk: Desk, admin: 
     )
     assert changed["policy"]["version"] == first["policy"]["version"] + 1
     assert changed["tool"]["version"] == 1
-    # Fresher records are another tool: approvals for the old one are void.
-    fresher = {"sources": COMPLETE | {"payment": PAYMENT | {"max_age_seconds": 30}}, "settings": SETTINGS}
-    assert (await admin.ok("post", f"{REFUNDS}/apply", fresher))["tool"]["version"] == 2
+    # Records that are read in another way are another tool: approvals for the old one are void.
+    quicker = {"sources": COMPLETE | {"payment": PAYMENT | {"timeout_seconds": 2}}, "settings": SETTINGS}
+    assert (await admin.ok("post", f"{REFUNDS}/apply", quicker))["tool"]["version"] == 2
+    # How old an answer may be is not for a company to say any more: it has to be of now (ADR-0027).
+    older = {"sources": COMPLETE | {"payment": PAYMENT | {"max_age_seconds": 30}}, "settings": SETTINGS}
+    refused = await admin.post(f"{REFUNDS}/apply", older)
+    assert refused.status_code == 422
+    assert "max_age_seconds is no setting any more" in refused.text
 
 
 # ---------------------------------------------------------------------- nothing happens by itself
@@ -197,10 +215,15 @@ async def test_a_check_reports_what_is_wrong_with_a_source(desk: Desk, admin: Se
     desk.providers.intercom.fault.status = 503
     body = CHOICES | {"arguments": {"payment_id": payment, "ticket_id": ticket, "amount": 100}}
     answer = await admin.ok("post", f"{REFUNDS}/check", body)
-    assert (answer["decision"], [r["code"] for r in answer["reasons"]]) == ("deny", ["facts_unavailable"])
+    assert (answer["decision"], [r["code"] for r in answer["reasons"]]) == (
+        "require_approval", ["records_unconfirmed", "evidence_missing"]
+    )  # fmt: skip
     assert answer["records"]["payment"]["result"] == "found"
     assert answer["records"]["ticket"]["result"] == "unavailable"
     assert "status 503" in answer["records"]["ticket"]["problem"]
+    desk.providers.stripe.fault.status = 503  # what is left of a payment, no person can look up here
+    answer = await admin.ok("post", f"{REFUNDS}/check", body)
+    assert (answer["decision"], [r["code"] for r in answer["reasons"]]) == ("deny", ["facts_unavailable"])
     wrong = await admin.post(
         f"{REFUNDS}/check", CHOICES | {"arguments": {"payment_id": payment, "amount": 1}}
     )
@@ -313,7 +336,7 @@ async def test_a_check_cannot_carry_a_credential_to_a_host_of_ones_choice(
     answer = await manager.ok("post", f"{REFUNDS}/check", body)
     assert answer["records"]["customer"]["result"] == "unavailable"
     assert "not meant for this host" in answer["records"]["customer"]["problem"]
-    assert {r.headers["host"] for r in desk.providers.requests} <= {STRIPE_HOST, INTERCOM_HOST}
+    assert {r.headers["host"] for r in desk.providers.requests} <= {STRIPE_HOST, INTERCOM_HOST, FINANCE_HOST}
     await manager.client.aclose()
 
 

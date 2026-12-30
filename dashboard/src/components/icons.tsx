@@ -119,6 +119,12 @@ export const Icon = {
       <path d="m10.5 10.5 4 4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
     </Svg>
   ),
+  shadow: (
+    <Svg>
+      <path d="M5.5 1.5h9v9h-3M1.5 5.5h9v9h-9z" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+      <path d="M3.5 12V9.5M6 12V7.5M8.5 12V9" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+    </Svg>
+  ),
   users: (
     <Svg>
       <circle cx="6" cy="5" r="2.6" fill="none" stroke="currentColor" strokeWidth="1.3" />

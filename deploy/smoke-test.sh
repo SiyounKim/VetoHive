@@ -20,6 +20,8 @@
 #     after their container was replaced;
 #   * the demo tenant's audit chain verifies after the scenario, and the break-glass
 #     second-factor reset reaches the database from the ops container (verify-audit, reset-mfa);
+#   * the image evaluates a file of past refunds on its own, without a network, and comes to the
+#     verdicts that docs/shadow-mode.md names;
 #   * an agent container on the agents network reaches the gateway and nothing else, and cannot
 #     open raw sockets (netcheck);
 #   * the alert rules load and pass their unit tests, and the critical-event alert fires after
@@ -286,9 +288,11 @@ PY
 }
 
 e2e_dir=""
+shadow_dir=""
 cleanup() {
   local status=$?
   [ -z "$e2e_dir" ] || rm -rf "$e2e_dir"
+  [ -z "$shadow_dir" ] || rm -rf "$shadow_dir"
   if [ "$status" -ne 0 ]; then
     step "Failed: service status and recent logs"
     docker compose ps -a || true
@@ -392,6 +396,24 @@ case "$reset" in
   *'"expires_at": "20'*) ;;
   *) echo "  unexpected reset-password output" >&2; exit 1 ;;
 esac
+
+step "Shadow evaluation: a file and the image, without a network"
+# As docs/shadow-mode.md gives it to a company that only wants to try it. The digest of the verdicts on that
+# page is the last one there, and backend/tests/unit/test_shadow.py holds it to the code.
+shadow_dir=$(mktemp -d)
+shadow() {
+  docker run --rm --network none --read-only --cap-drop ALL --user "$(id -u):$(id -g)" \
+    -v "$shadow_dir:/data" "${HONEYBEE_API_IMAGE:-honeybee-api:local}" shadow "$@"
+}
+shadow --example /data >/dev/null
+said=$(shadow /data/refunds.csv --map /data/map.json --out /data/report)
+echo "$said" | sed 's/^/  /'
+want=$(grep -oE '[0-9a-f]{64}' ../docs/shadow-mode.md | tail -n 1)
+case "$said" in
+  *"verdicts $want"*) ;;
+  *) echo "  not the verdicts that docs/shadow-mode.md names" >&2; exit 1 ;;
+esac
+[ -s "$shadow_dir/report/report.html" ] && [ -s "$shadow_dir/report/lines.csv" ]
 
 step "Network segmentation: what an agent container can reach"
 docker compose run --rm -T netcheck

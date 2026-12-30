@@ -94,7 +94,7 @@ CLASSIFICATIONS = ("public", "internal", "confidential", "restricted")
 class Tenant(Base):
     __tablename__ = "tenants"
     __table_args__ = (
-        _check_in("status", ("active", "suspended"), "status"),
+        _check_in("status", ("active", "suspended", "evaluation"), "status"),
         CheckConstraint("slug ~ '^[a-z0-9][a-z0-9-]{1,62}$'", name="slug_format"),
     )
 
@@ -542,6 +542,14 @@ class ToolCall(Base):
             unique=True,
             postgresql_where=text("status IN ('executing', 'unknown') AND effect_sha256 IS NOT NULL"),
         ),
+        # Nor may two calls be under way that change something of the same payment, whichever tools they use.
+        Index(
+            "uq_tool_calls_open_subject",
+            "tenant_id",
+            "subject_sha256",
+            unique=True,
+            postgresql_where=text("status IN ('executing', 'unknown') AND subject_sha256 IS NOT NULL"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
@@ -575,6 +583,9 @@ class ToolCall(Base):
     # The operation, whoever asks for it: digest of the tool and its identifying arguments. Only for
     # tools that can change something and have duplicate protection (honeybee.gateway.duplicates).
     effect_sha256: Mapped[str | None] = mapped_column(String(64))
+    # The payment that the call can change something of, by the name that its provider has for it. Only for
+    # tools that name the payment's record.
+    subject_sha256: Mapped[str | None] = mapped_column(String(64))
     output_sha256: Mapped[str | None] = mapped_column(String(64))
     output_findings_count: Mapped[int] = mapped_column(Integer, default=0)
     output_quarantined: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -851,6 +862,9 @@ class AuditChainHead(Base):
     )
     last_seq: Mapped[int] = mapped_column(BigInteger, default=0)
     last_mac: Mapped[str] = mapped_column(String(64))
+    # The version of the audit key that this chain is under. A trigger refuses an entry under any other, and
+    # only the owner of the schema can change it (migration 0021).
+    key_version: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"))
     updated_at: Mapped[datetime] = mapped_column(server_default=func.now())
 
 
@@ -869,6 +883,7 @@ RETENTION_BOUNDS: dict[str, tuple[int, int, int]] = {
     "usage": (400, 35, 3650),
     "audit": (400, 90, 3650),
     "sign_ins": (30, 1, 365),
+    "shadow": (30, 1, 365),
 }
 
 
@@ -891,8 +906,31 @@ class TenantRetention(Base):
     usage_days: Mapped[int] = mapped_column(Integer)
     audit_days: Mapped[int] = mapped_column(Integer)
     sign_ins_days: Mapped[int] = mapped_column(Integer)
+    shadow_days: Mapped[int] = mapped_column(Integer, server_default="30")
     updated_by: Mapped[str] = mapped_column(String(128))
     updated_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+# --------------------------------------------------------------------------------------
+# Shadow evaluations
+# --------------------------------------------------------------------------------------
+
+
+class ShadowStudy(Base):
+    """What the ready-made policy would have decided on refunds of the past (ADR-0028). ``lines`` names them
+    by their number in the company's own file: nothing here says whose payment any of them was."""
+
+    __tablename__ = "shadow_studies"
+    __table_args__ = (Index("ix_shadow_studies_tenant_created", "tenant_id", "created_at"),)
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"))
+    name: Mapped[str] = mapped_column(String(200))
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    created_by: Mapped[str] = mapped_column(String(128))
+    study: Mapped[dict[str, Any]]
+    report: Mapped[dict[str, Any]]
+    lines: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
 
 
 # --------------------------------------------------------------------------------------
@@ -1028,11 +1066,12 @@ class DeceptionAsset(Base):
     last_triggered_at: Mapped[datetime | None]
 
 
-MAINTENANCE_TASKS = ("backup", "prune")
+MAINTENANCE_TASKS = ("backup", "prune", "audit")
 
 
 class MaintenanceRun(Base):
-    """A backup, or a run of the retention job, that succeeded (:mod:`honeybee.maintenance`)."""
+    """A backup, a run of the retention job, or a look at every audit trail, that was made to the end
+    (:mod:`honeybee.maintenance`)."""
 
     __tablename__ = "maintenance_runs"
     __table_args__ = (
@@ -1044,7 +1083,8 @@ class MaintenanceRun(Base):
     task: Mapped[str] = mapped_column(String(16))
     started_at: Mapped[datetime]
     finished_at: Mapped[datetime]
-    details: Mapped[dict[str, Any]]  # of a backup its file and size, of the retention job the rows deleted
+    # Of a backup its file and size, of the retention job the rows deleted, of "audit" the trails not whole.
+    details: Mapped[dict[str, Any]]
 
 
 TENANT_SCOPED_TABLES: tuple[str, ...] = tuple(

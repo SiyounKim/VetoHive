@@ -5,7 +5,6 @@ import {
   fmtCompact,
   fmtCount,
   fmtDateTime,
-  fmtDuration,
   fmtPct,
   fmtRelative,
   fmtUsd,
@@ -30,9 +29,6 @@ describe("formatting", () => {
     expect(fmtCompact(12_345)).toBe("12.3K");
     expect(fmtPct(0.1234)).toBe("12.3%");
     expect(fmtPct(Number.NaN)).toBe("–");
-    expect([1, 45, 60, 90, 300, 3600, 5400, 86_400, 172_800].map(fmtDuration)).toEqual([
-      "1 second", "45 seconds", "1 minute", "90 seconds", "5 minutes", "1 hour", "90 minutes", "1 day", "2 days",
-    ]);
     expect(humanize("require_approval")).toBe("Require approval");
     expect(humanize("tenant.kill_switch")).toBe("Tenant kill switch");
     expect(shortId("7f3c2a10-aaaa")).toBe("7f3c2a10");

@@ -128,6 +128,19 @@ def test_committed_tables_match_the_result_files() -> None:
     assert report.render_history(RESULTS) == (RESULTS / "HISTORY.md").read_text(encoding="utf-8")
 
 
+@pytest.mark.skipif(not (RESULTS / "README.md").exists(), reason="no committed results")
+def test_the_committed_checksums_are_those_of_the_result_files(tmp_path: Path) -> None:
+    named = (RESULTS / "SHA256SUMS").read_text(encoding="utf-8")
+    assert named == report.checksums(RESULTS)
+    one = "refunds.json"
+    (tmp_path / one).write_bytes((RESULTS / one).read_bytes())
+    (tmp_path / "refunds-trial.json").write_text("{}", encoding="utf-8")  # a trial is never published
+    line = report.checksums(tmp_path)
+    assert line.endswith(f"  {one}\n") and line in named
+    (tmp_path / one).write_bytes((RESULTS / one).read_bytes() + b" ")
+    assert report.checksums(tmp_path) not in named
+
+
 @pytest.mark.skipif(not DOC.exists() or not (RESULTS / "README.md").exists(), reason="no committed results")
 def test_every_interval_quoted_in_a_document_comes_from_the_tables() -> None:
     tables = "".join((RESULTS / name).read_text(encoding="utf-8") for name in ("README.md", "HISTORY.md"))

@@ -10,6 +10,7 @@ licence (``NOTICE.txt``). Nothing here talks to a provider.
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -68,8 +69,14 @@ class Description:
             "responses": sorted(found["responses"]),
         }
         for media, content in found.get("requestBody", {}).get("content", {}).items():
-            fields = self.resolve(content["schema"]).get("properties", {})
+            schema = self.resolve(content["schema"])
+            parts = [schema, *(self.resolve(part) for part in schema.get("allOf", []))]
+            fields = {name for part in parts for name in part.get("properties", {})}
             out["body"] = {"media": media, "fields": sorted(fields)}
+        # Which permission it takes, where the description says so: "Requires the `...` OAuth scope."
+        scopes = re.findall(r"Requires the ([^\n]*) OAuth scope", found.get("description", ""))
+        if scopes:
+            out["scopes"] = re.findall(r"`(\w+)`", scopes[0])
         return out
 
 
@@ -93,6 +100,8 @@ def stripe(repository: Path) -> dict[str, Any]:
                 ("get", "/v1/payment_intents/{intent}"),
                 ("get", "/v1/refunds"),
                 ("post", "/v1/refunds"),
+                ("post", "/v1/payment_intents"),  # this and the next one: only to set up the sandbox tests
+                ("post", "/v1/customers"),
             )
         },
     }
@@ -120,8 +129,14 @@ def intercom(repository: Path) -> dict[str, Any]:
         "schemas": {"ticket": spec.json_schema(spec.document["components"]["schemas"]["ticket"], 5)},
         "examples": {"get": examples(get), "put": examples(changed)},
         "operations": {
-            f"{method.upper()} /tickets/{{ticket_id}}": spec.operation(method, "/tickets/{ticket_id}")
-            for method in ("get", "put")
+            f"{method.upper()} {path}": spec.operation(method, path)
+            for method, path in (
+                ("get", "/tickets/{ticket_id}"),
+                ("put", "/tickets/{ticket_id}"),
+                ("get", "/me"),  # this and the next ones: only to set up the sandbox tests
+                ("post", "/contacts"),
+                ("post", "/tickets"),
+            )
         },
     }
 

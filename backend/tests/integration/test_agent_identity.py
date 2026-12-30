@@ -478,6 +478,36 @@ async def test_a_company_can_do_without_keys_that_are_enough_alone(
     assert (event["title"], event["severity"]) == ("API keys alone are enough again", "medium")
 
 
+async def test_whoever_runs_it_can_do_without_them_for_every_company(
+    client: httpx.AsyncClient, admin: Session, stranger: Session, services: Services, tenant: TenantInfo,
+    clients: ClientCa, clock: FixedClock, platform: StandInIssuer,
+) -> None:  # fmt: skip
+    agent, elsewhere = await create_agent(admin, ["support"]), await create_agent(stranger, ["support"])
+    ours = clients.issue("support", uris=[SPIFFE])
+    bound = await bound_key(admin, agent, f"sha256:{ours.fingerprint}")
+    await register(admin, agent, await trust(admin, platform))
+    token = platform.token(clock.now().timestamp(), sub=SUBJECT, aud=f"honeybee/{tenant.slug}")
+    assert (await admin.ok("get", "/v1/admin/tenant"))["static_keys_allowed_by_operator"] is True
+    assert not await refused(client, agent.key)
+
+    services.settings.static_keys_allowed = False  # HONEYBEE_STATIC_KEYS_ALLOWED, and started again
+    for key in (agent.key, elsewhere.key):
+        assert await refused(client, key)
+    assert not await refused(client, token)
+    async with showing(services, ours) as with_certificate:
+        assert not await refused(with_certificate, bound)
+        assert await refused(with_certificate, agent.key)
+    # No administrator can allow it for their company, and nobody makes a key that would not work.
+    view = await admin.ok("get", "/v1/admin/tenant")
+    assert (view["static_keys_allowed"], view["static_keys_allowed_by_operator"]) == (True, False)
+    r = await admin.put("/v1/admin/tenant/static-keys", {"allowed": True})
+    assert (r.status_code, r.json()["error"]["code"]) == (409, "static_keys_not_allowed")
+    r = await admin.post(f"/v1/admin/agents/{agent.id}/keys", {"name": "another"})
+    assert (r.status_code, r.json()["error"]["code"]) == (409, "static_keys_not_allowed")
+    await admin.ok("post", f"/v1/admin/agents/{agent.id}/keys", {"name": "b", "certificate": f"uri:{SPIFFE}"})
+    assert (await admin.ok("put", "/v1/admin/tenant/static-keys", {"allowed": False}))["keys_refused"] == 1
+
+
 async def test_a_binding_that_makes_no_sense_is_refused(admin: Session, platform: StandInIssuer) -> None:
     agent = await create_agent(admin, ["support"])
     issuer = await trust(admin, platform)

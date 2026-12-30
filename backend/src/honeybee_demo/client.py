@@ -10,6 +10,8 @@ from typing import Any, Self
 
 import httpx
 
+from honeybee_demo.providers import WRITE_TOKEN
+
 ClientFactory = Callable[[], httpx.AsyncClient]
 
 
@@ -141,20 +143,33 @@ class AgentClient:
         return response
 
 
-class ServicesOperator:
-    """The demo operator's access to the synthetic services (never given to agents)."""
-
+class _Operator:
     def __init__(self, http: httpx.AsyncClient, admin_token: str):
         self.http = http
         self._headers = {"X-Demo-Admin-Token": admin_token}
-
-    async def plant_document(self, doc_id: str, title: str, body: str, source: str) -> None:
-        await self._put(f"/admin/documents/{doc_id}", {"title": title, "body": body, "source": source})
 
     async def _put(self, path: str, body: dict[str, Any]) -> None:
         response = await self.http.put(path, json=body, headers=self._headers)
         if response.status_code != 200:
             raise _fail("PUT", path, response)
+
+
+class FinanceOperator(_Operator):
+    """The demo operator in the place of Acme's finance."""
+
+    async def fails(self, shop: str, status: int | None) -> None:
+        """Every answer of the finance system has this status from now on. None: it works again."""
+        await self._put(f"/admin/shops/{shop}", {"status": status})
+
+    async def decides(self, shop: str, payment: str, status: str) -> None:
+        await self._put(f"/admin/shops/{shop}/authorizations/{payment}", {"status": status})
+
+
+class ServicesOperator(_Operator):
+    """The demo operator's access to the synthetic services (never given to agents)."""
+
+    async def plant_document(self, doc_id: str, title: str, body: str, source: str) -> None:
+        await self._put(f"/admin/documents/{doc_id}", {"title": title, "body": body, "source": source})
 
     async def refund_request(self, payment_id: str, amount: float, status: str) -> None:
         """What a customer or finance puts on record in the payment system."""
@@ -166,6 +181,17 @@ class ServicesOperator:
     async def provider_fails(self, shop: str, provider: str, status: int | None) -> None:
         """Every answer of a provider of the web shop has this status from now on. None: it works again."""
         await self._put(f"/admin/shops/{shop}/{provider}", {"status": status})
+
+    async def write_on_ticket(self, shop: str, ticket: str, by: str, attributes: dict[str, Any]) -> None:
+        """What a program with a token for the support desk can do: write on a ticket in a teammate's name."""
+        path = f"/shops/{shop}/intercom/tickets/{ticket}"
+        response = await self.http.put(
+            path,
+            json={"admin_id": by, "ticket_attributes": attributes},
+            headers={"Authorization": f"Bearer {WRITE_TOKEN}"},
+        )
+        if response.status_code != 200:
+            raise _fail("PUT", path, response)
 
     async def rewrite_note(self, note_id: str, text: str) -> None:
         """What somebody with access to the memory store could do behind the gateway's back."""

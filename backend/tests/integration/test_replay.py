@@ -21,6 +21,7 @@ from honeybee.db.models import Base
 from honeybee.db.session import Database
 from honeybee.services import Services
 from honeybee_demo.providers import Providers
+from tests.authority import FINANCE as SIGNER
 from tests.integration.conftest import (
     ADMIN_PASSWORD,
     Session,
@@ -40,7 +41,7 @@ LAST_WEEK = {"calls": {"limit": 100}}
 
 @pytest.fixture
 def providers(clock: FixedClock) -> Providers:
-    return Providers(lambda: clock.now().timestamp())
+    return Providers(lambda: clock.now().timestamp(), signer=SIGNER)
 
 
 @pytest.fixture
@@ -54,13 +55,15 @@ async def desk(client: httpx.AsyncClient, admin: Session, providers: Providers, 
 
 
 def exported(providers: Providers, payment: str, ticket: str) -> dict[str, Any]:
-    """Both records as the providers' APIs give them now."""
+    """The records as the providers' APIs give them now, and what finance's own books say. That is no signed
+    statement: whoever replays a policy may assume whatever they like."""
     expand = ["latest_charge", "latest_charge.refunds"]
     paid = providers.stripe._read("payment_intents", payment, expand)
     asked = providers.intercom.tickets.get(ticket)
     return copy.deepcopy({
         "payment": paid.body if paid.status == 200 else None,
         "ticket": providers.intercom._shown(ticket) if asked is not None else None,
+        "authorization": {"payment": payment, "authorization": providers.finance.authorizations.get(payment)},
     })  # fmt: skip
 
 
@@ -106,11 +109,12 @@ async def test_cases_from_the_books_are_decided_as_the_gateway_decided_them(
 ) -> None:
     done = await work(desk)
     assert {decided(answer) for *_, answer in done} == {"allow", "require_approval", "deny"}
-    # A week later. Tickets were closed, money went back, and an approval was given in between.
+    # A week later. Tickets were closed, money went back, and finance has decided on what was still open.
     desk.clock.advance(days=7)
-    for _, ticket, _, _, _ in done:
+    for payment, ticket, _, _, _ in done:
+        if payment not in desk.providers.finance.authorizations:
+            desk.authorize(payment)
         if ticket in desk.providers.intercom.tickets:
-            desk.approve(ticket, 1.0)
             desk.providers.intercom.move(ticket, "resolved", by=APPROVER)
     cases = [
         {"id": f"case-{n}", "at": at.isoformat(), "outcome": "approved",
@@ -127,8 +131,11 @@ async def test_cases_from_the_books_are_decided_as_the_gateway_decided_them(
     for entry, (*_, response) in zip(entries, done, strict=True):
         assert entry["decision"] == decided(response), (entry, response.text)
     # A dispute of today says nothing about then, so its case waits for a person, too, for another reason.
-    [disputed] = [e for e in entries if e["notes"]]
-    assert disputed["id"] == "case-3" and "disputed" in disputed["notes"][0]
+    noted = {e["id"]: e["notes"] for e in entries if e["notes"]}
+    assert {case for case, notes in noted.items() if "disputed" in notes[0]} == {"case-3"}
+    assert set(noted) == {"case-1", "case-2", "case-3", "case-8"}
+    assert "It was given later" in noted["case-1"][0]
+    [disputed] = [e for e in entries if e["id"] == "case-3"]
     for entry, (*_, response) in zip(entries, done, strict=True):
         if entry is not disputed and response.status_code != 200:
             said = [code for code in codes(response) if code != "duplicate_operation"]  # see not_shown
@@ -331,4 +338,4 @@ async def test_nobody_without_a_session_can_have_a_large_body_read(
 
 
 async def test_what_the_example_company_connects(desk: Desk) -> None:
-    assert set(COMPLETE) == {"payment", "ticket"}
+    assert set(COMPLETE) == {"payment", "ticket", "authorization"}

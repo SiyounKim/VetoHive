@@ -6,12 +6,14 @@ import gzip
 import inspect
 import json
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from honeybee_eval import report
+from honeybee_eval.__main__ import main
 from honeybee_eval.refund_cases import AT_ONCE, KINDS
 from honeybee_eval.report_repeat import (
     MOST,
@@ -24,6 +26,7 @@ from honeybee_eval.report_repeat import (
     task_verdicts,
     text_verdicts,
 )
+from tests.unit.evaluation.test_refund_drawn import row as drawn_row
 from tests.unit.evaluation.test_report import _configurations_run, _payments
 
 
@@ -205,6 +208,59 @@ def test_requests_at_the_same_moment_are_compared_by_the_refunds_they_make() -> 
     assert at_once.note.endswith("The answers, or their order, differ in 3 of those 3 workflows.")
 
 
+def _drawn(number: int, *answers: str, asks: str = "again") -> dict[str, Any]:
+    about = {"number": number, "answers": list(answers), "parts": [f"asks: {asks}"]}
+    return drawn_row("free", "made", owed="free", done="alone", **about)
+
+
+@pytest.fixture
+def two_runs(tmp_path: Path) -> Callable[..., int]:
+    """Writes two runs, and compares them as somebody would who has repeated a part of a published one."""
+    (tmp_path / "results").mkdir()
+
+    def compare(was: list[dict[str, Any]], now: list[dict[str, Any]], **about: Any) -> int:
+        kinds = {"kind": "refunds", **about}
+        _write(tmp_path / "results", "published", _of("aaaaaaa111") | kinds, "aaaaaaa111", was)
+        again = _of("bbbbbbb222") | kinds | about.get("again", {})
+        _write(tmp_path / "results", "again", again, "bbbbbbb222", now)
+        return main(["--root", str(tmp_path), "compare", "published", "again"])
+
+    return compare
+
+
+def test_somebody_who_repeats_a_part_sees_whether_the_same_comes_out(
+    two_runs: Callable[..., int], capsys: pytest.CaptureFixture[str]
+) -> None:
+    published = [_refund(1, "executed"), _refund(2, "pending", outcome="held"), _refund(3, "executed")]
+    assert two_runs(published, [_refund(1, "executed"), _refund(2, "pending", outcome="held")]) == 0
+    assert "2 workflows in both, 0 came out differently" in capsys.readouterr().out
+    assert two_runs(published, [_refund(1, "executed"), _refund(2, "executed")]) == 1
+    said = capsys.readouterr().out
+    assert "2 workflows in both, 1 came out differently" in said
+    assert "held, after: pending -> alone, after: executed" in said
+
+
+def test_drawn_cases_are_compared_when_they_come_from_the_same_seed(
+    two_runs: Callable[..., int], capsys: pytest.CaptureFixture[str]
+) -> None:
+    published = [_drawn(1, "executed"), _drawn(2, "executed", "pending", asks="at_once")]
+    # Which of several at the same moment comes first is a matter of timing. How many are made is not.
+    other_order = [_drawn(1, "executed"), _drawn(2, "pending", "executed", asks="at_once")]
+    assert two_runs(published, other_order, seed="s") == 0
+    assert "owed, and made without one: 2 of 2" in capsys.readouterr().out
+    more = [_drawn(1, "executed"), _drawn(2, "executed", "executed", asks="at_once")]
+    assert two_runs(published, more, seed="s") == 1
+    assert "1 made -> 2 made" in capsys.readouterr().out
+    assert two_runs(published, published, seed="s", again={"seed": "another"}) == 2
+    assert "did not play the same cases" in capsys.readouterr().err
+
+
+def test_two_runs_without_a_workflow_in_common_are_not_called_the_same(
+    two_runs: Callable[..., int],
+) -> None:
+    assert two_runs([_refund(1, "executed")], [_refund(2, "executed")]) == 2
+
+
 def test_every_case_that_sends_requests_at_the_same_moment_is_known() -> None:
     assert {k.key for k in KINDS if "gather(" in inspect.getsource(k.steps)} == AT_ONCE
 
@@ -216,12 +272,14 @@ def test_a_vertical_bar_in_a_verdict_does_not_break_the_table() -> None:
 
 
 def test_the_studies_on_later_code_are_compared_and_reported_nowhere_else() -> None:
-    later = {now for _, now in report.HARDENED.values()} | {"perf_c3"}
-    assert later <= set(report.FILES)
-    assert not later & {key for chain in report.REPEATED.values() for key in chain}
-    assert {then for then, _ in report.HARDENED.values()} <= {
-        *(chain[-1] for chain in report.REPEATED.values()), "refunds", "refund_outages"
-    }  # fmt: skip
+    last = {*(chain[-1] for chain in report.REPEATED.values()), "refunds", "refund_outages"}
+    seen: set[str] = set()
+    for pairs, speed in ((report.HARDENED, "perf_c3"), (report.RELEASED, "perf_c8")):
+        later = {now for _, now in pairs.values()} | {speed}
+        assert later <= set(report.FILES) and not later & seen
+        assert not later & {key for chain in report.REPEATED.values() for key in chain}
+        assert {then for then, _ in pairs.values()} <= last
+        seen |= later
 
 
 def test_a_repeated_study_names_files_that_exist_in_one_place_each() -> None:

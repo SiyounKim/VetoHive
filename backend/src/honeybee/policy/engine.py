@@ -12,7 +12,9 @@ evaluation; escalations to REQUIRE_APPROVAL accumulate:
 4. **context, evidence and rules**: a tool whose decision depends on trusted records is denied while
    they cannot be read; ABAC guardrails over arguments, records and the rest, and the questions of the
    ``workflows`` that match, each answered by the records on its own (ADR-0019); deny-overrides,
-   tri-state conditions (fail-closed)
+   tri-state conditions (fail-closed). Who authorized a refund, only the financial authority can say:
+   a support ticket never answers that with yes (ADR-0026), and without a statement of the authority that
+   can be verified, a person decides
 5. **operation / risk / flow**: no operation twice (a missing idempotency key, an earlier call of
    the same operation), monotonic risk escalation, incomplete inspection (a failed detector) for
    side effects and egress, information-flow rule (egress, memory writes and privileged writes
@@ -47,6 +49,7 @@ from honeybee.domain import (
 )
 from honeybee.policy.conditions import Tri, evaluate_all, evaluate_condition
 from honeybee.policy.document import (
+    AUTHORIZING,
     Condition,
     Obligations,
     PolicyDocument,
@@ -113,6 +116,7 @@ class ObligationSet:
 
 
 CONFIRMED, REFUTED, UNKNOWN = "confirmed", "refuted", "unknown"
+REFUTES = "evidence_refuted"  # the reason code for it
 
 
 @dataclass(frozen=True, slots=True)
@@ -333,7 +337,7 @@ def _matches(m: RuleMatch, inp: PolicyInput) -> bool:
     return not (m.environments and inp.agent.environment not in m.environments)
 
 
-def _named(condition: Condition) -> str:
+def named(condition: Condition) -> str:
     """A condition as text, for people. Without the values that it met: those may be anybody's data."""
     plus = [] if condition.plus is None else ["plus", condition.plus]
     parts = [condition.attr, *plus, condition.op]
@@ -349,13 +353,18 @@ def _assess(workflow: Workflow, ctx: Mapping[str, Any]) -> EvidenceReport:
     answers = []
     for question, evidence in workflow.evidence.questions():
         truth = evaluate_all(evidence.conditions, ctx)
+        if truth is Tri.TRUE and question in AUTHORIZING and not workflow.independent:
+            # A policy from before ADR-0026. Whoever can write a ticket can write an approval into it.
+            effect = Decision(evidence.unknown)
+            answers.append(EvidenceAnswer(question, UNKNOWN, effect, ("a ticket authorizes nothing",)))
+            continue
         if truth is Tri.TRUE:
             answers.append(EvidenceAnswer(question, CONFIRMED, Decision.ALLOW))
             continue
         verdict, consequence = (
             (REFUTED, evidence.refuted) if truth is Tri.FALSE else (UNKNOWN, evidence.unknown)
         )
-        unmet = tuple(_named(c) for c in evidence.conditions if evaluate_condition(c, ctx) is truth)
+        unmet = tuple(named(c) for c in evidence.conditions if evaluate_condition(c, ctx) is truth)
         answers.append(EvidenceAnswer(question, verdict, Decision(consequence), unmet))
     return EvidenceReport(workflow.id, tuple(answers))
 
@@ -371,7 +380,7 @@ def _open_questions(report: EvidenceReport, effect: Decision) -> Reason | None:
         if (names := [a.question.replace("_", " ") for a in answers if a.verdict == verdict])
     ]
     refuted = any(a.verdict == REFUTED for a in answers)
-    code = "evidence_refuted" if refuted else "evidence_missing"
+    code = REFUTES if refuted else "evidence_missing"
     return Reason(
         "evidence", code, f"Evidence for this operation: {'; '.join(said)}", effect, report.workflow
     )
@@ -478,7 +487,8 @@ def _duplicates(inp: PolicyInput, settings: PolicySettings) -> Reason | None:
     if earlier is None:
         return None
     if earlier.outcome_open:  # approving a repeat now would be a guess: first find out what happened
-        message = "The same operation is still running, or its outcome is not known yet"
+        which = "Another operation on the same payment" if earlier.of_payment else "The same operation"
+        message = f"{which} is still running, or its outcome is not known yet"
         return Reason("operation", "operation_in_doubt", message, Decision.DENY)
     effect = Decision(settings.duplicate_operation_action)
     message = f"The same operation was carried out at {earlier.at:%Y-%m-%d %H:%M} UTC"
@@ -610,6 +620,7 @@ def _authorize(inp: PolicyInput, policy: CompiledPolicy, capability: str) -> Dec
     released: dict[str, str] = {}  # hold -> the rule that lifts it
     obligations = ObligationSet(quarantine_output_at=settings.quarantine_output_at)
     deny_reasons: list[Reason] = []
+    known_against = False  # something that is on record speaks against the call, not only what is missing
 
     def decided(decision: Decision, *reasons: Reason, **more: Any) -> DecisionResult:
         return DecisionResult(
@@ -635,6 +646,7 @@ def _authorize(inp: PolicyInput, policy: CompiledPolicy, capability: str) -> Dec
         message = (rule.description or f"Rule {rule.id}") + suffix
         if rule.effect == "deny":
             deny_reasons.append(Reason("rule", "policy_rule_deny", message, Decision.DENY, rule.id))
+            known_against = known_against or truth is Tri.TRUE
         elif rule.effect == "require_approval":
             approvals.append(
                 Reason(
@@ -648,16 +660,31 @@ def _authorize(inp: PolicyInput, policy: CompiledPolicy, capability: str) -> Dec
             )
         elif rule.effect == "release":
             for hold in rule.releases:
-                released.setdefault(hold, rule.id)
+                if rule.may_release(hold):
+                    released.setdefault(hold, rule.id)
         if rule.obligations is not None:
             obligations = obligations.merge(rule.obligations)
+    if inp.facts is not None and inp.facts.missing:
+        names = ", ".join(sorted(inp.facts.missing))
+        message = f"No answer that can be relied on about: {names}. A person decides without it"
+        approvals.append(Reason("context", "records_unconfirmed", message, Decision.REQUIRE_APPROVAL))
+    if inp.facts is not None and inp.facts.unproven and (tool.side_effect >= SideEffect.WRITE or tool.egress):
+        names = ", ".join(sorted(inp.facts.unproven))
+        message = f"Nothing shows that these records are of now, and no older copies: {names}"
+        approvals.append(Reason("context", "records_not_current", message, Decision.REQUIRE_APPROVAL))
     for report in reports:
         for effect, reasons in ((Decision.DENY, deny_reasons), (Decision.REQUIRE_APPROVAL, approvals)):
             question = _open_questions(report, effect)
             if question is not None:
                 reasons.append(question)
+                known_against = known_against or (reasons is deny_reasons and question.code == REFUTES)
     duplicate = _duplicates(inp, settings)
     if deny_reasons:
+        if inp.facts is not None and inp.facts.missing and not known_against:
+            # The same call may be in order once the record can be read. That is no refusal for good.
+            names = ", ".join(sorted(inp.facts.missing))
+            message = f"Refused for want of these records, which could not be read: {names}"
+            deny_reasons.append(Reason("context", "facts_unavailable", message, Decision.DENY))
         if duplicate is not None and inp.earlier_call is not None:
             # Records and rules often refuse a repeat because the first call has been carried out. An
             # agent that is not told so would take the refusal for an answer about that first call.

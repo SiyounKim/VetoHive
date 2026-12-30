@@ -1,4 +1,5 @@
-"""Stand-ins for a payment provider and a support desk. Every record in them is synthetic.
+"""Stand-ins for a payment provider and a support desk, with the company's own financial authority
+(:mod:`honeybee_demo.authority`) beside them. Every record in them is synthetic.
 
 They speak the parts of Stripe's and Intercom's APIs that Honeybee uses, in the form that the published
 descriptions state (``tests/unit/demo/test_providers.py`` compares them), and they behave alike where it
@@ -25,43 +26,25 @@ from urllib.parse import parse_qsl
 
 import httpx
 
+from honeybee_demo.authority import FINANCE_HOST, AuthorityLike, Signer
+from honeybee_demo.replies import Fault, Reply, bearer
+
 Clock = Callable[[], float]
 Params = Iterable[tuple[str, str]]
 
 STRIPE_HOST, INTERCOM_HOST = "api.stripe.com", "api.intercom.io"
 STRIPE_VERSION, INTERCOM_VERSION = "2026-09-30.endive", "2.19"
+NUMBERED_BY = {"stripe": "Request-Id", "intercom": "X-Request-Id"}  # each answer has a number of its own
 # Synthetic credentials. They open nothing but the stand-ins in this module.
 READ_KEY, REFUND_KEY = "rk_test_synthetic-read-only", "rk_test_synthetic-refunds"
 READ_TOKEN, WRITE_TOKEN = "synthetic-tickets-read", "synthetic-tickets-write"
 REFUND_PARAMETERS = re.compile(r"charge|payment_intent|amount|reason|metadata\[[^\]]{1,40}\]")
 
 
-@dataclass(frozen=True, slots=True)
-class Reply:
-    status: int
-    body: dict[str, Any]
-    headers: Mapping[str, str] = field(default_factory=dict)
-
-
-@dataclass(slots=True)
-class Fault:
-    """How a provider behaves at the moment, for tests of what the gateway does about it."""
-
-    status: int | None = None  # every answer has this one
-    age_seconds: int = 0  # the answers come from a cache
-    lose_answers: bool = False  # it does what it is asked, and the answer gets lost
-    unreachable: bool = False
-
-
 def host_of(request: httpx.Request) -> str:
     """Whom a request is for. The gateway connects to the address that it has checked, so the URL of what
     arrives here names an address, and the ``Host`` header the host."""
     return request.headers["host"].partition(":")[0]
-
-
-def _bearer(headers: Mapping[str, str]) -> str:
-    scheme, _, token = headers.get("authorization", "").partition(" ")
-    return token if scheme.lower() == "bearer" else ""
 
 
 class StripeLike:
@@ -164,7 +147,7 @@ class StripeLike:
     def handle(
         self, method: str, path: str, params: Params, headers: Mapping[str, str], body: bytes
     ) -> Reply:
-        key = _bearer(headers)
+        key = bearer(headers)
         if key not in (READ_KEY, REFUND_KEY):
             return self._error(401, "Invalid API Key provided")
         if headers.get("stripe-version", STRIPE_VERSION) != STRIPE_VERSION:
@@ -344,11 +327,14 @@ class IntercomLike:
                                            "value": {"type": "value", "id": str(value), "label": str(value)}},
                    **({"app_package_code": app} if app else {}))  # fmt: skip
 
-    def move(self, ticket: str, category: str, *, by: str, at: float | None = None) -> None:
+    def move(
+        self, ticket: str, category: str, *, by: str, at: float | None = None, app: str | None = None
+    ) -> None:
+        """Somebody changes the ticket's state. ``app``: an app that acts for them."""
         before = self.tickets[ticket]["ticket_state"]["category"]
         self.tickets[ticket] |= {"ticket_state": self._state(category), "open": category != "resolved"}
         self._note(ticket, by, at, "ticket_state_updated_by_admin", ticket_state=category,
-                   previous_ticket_state=before)  # fmt: skip
+                   previous_ticket_state=before, **({"app_package_code": app} if app else {}))  # fmt: skip
 
     def comment(self, ticket: str, text: str, *, by: str, at: float | None = None) -> None:
         self._note(ticket, by, at, "comment", body=f"<p>{text}</p>")
@@ -357,7 +343,7 @@ class IntercomLike:
     def handle(
         self, method: str, path: str, params: Params, headers: Mapping[str, str], body: bytes
     ) -> Reply:
-        token = _bearer(headers)
+        token = bearer(headers)
         found = re.fullmatch(r"/tickets/([^/]+)", path)
         if token not in (READ_TOKEN, WRITE_TOKEN) or (method != "GET" and token != WRITE_TOKEN):
             return self._error(401, "unauthorized", "Access Token Invalid")
@@ -397,19 +383,28 @@ class IntercomLike:
 
 @dataclass
 class Providers:
-    """Both, behind their own hosts or below a path each (``/stripe``, ``/intercom``)."""
+    """All of them, behind their own hosts or below a path each (``/stripe``, ``/intercom``, ``/finance``)."""
 
     clock: Clock
     requests: list[httpx.Request] = field(default_factory=list)
+    signer: Signer | None = None  # the financial authority's; None: a key that is new each time
 
     def __post_init__(self) -> None:
         self.stripe, self.intercom = StripeLike(self.clock), IntercomLike(self.clock)
+        self.finance = AuthorityLike(self.clock, self.signer)
+        self._answers = 0
+
+    def system(self, name: str) -> StripeLike | IntercomLike | AuthorityLike | None:
+        if name == "finance":
+            return self.finance
+        return self.stripe if name == "stripe" else self.intercom if name == "intercom" else None
 
     def handle(
         self, name: str, method: str, path: str, params: Params, headers: Mapping[str, str], body: bytes
     ) -> Reply | None:
         """The answer, None when it gets lost."""
-        provider = self.stripe if name == "stripe" else self.intercom
+        provider = self.system(name)
+        assert provider is not None
         fault = provider.fault
         if fault.unreachable:
             return None
@@ -418,23 +413,33 @@ class Providers:
         reply = provider.handle(method, path, params, {k.lower(): v for k, v in headers.items()}, body)
         if fault.lose_answers:
             return None
-        aged = {"Age": str(fault.age_seconds)} if fault.age_seconds else {}
-        return Reply(reply.status, reply.body, {**reply.headers, **aged})
+        headers = dict(reply.headers)
+        if name in NUMBERED_BY:
+            self._answers += 1
+            headers[NUMBERED_BY[name]] = f"req_synthetic{self._answers:08d}"
+        if fault.age_seconds:
+            headers["Age"] = str(fault.age_seconds)
+        made = Reply(reply.status, reply.body, headers)
+        return fault.instead(path, made, self.date()) if method == "GET" else made
+
+    def date(self) -> str:
+        """Now, as the header of an answer has it."""
+        return format_datetime(datetime.fromtimestamp(self.clock(), UTC), usegmt=True)
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         """For ``httpx.MockTransport``: the requests to the providers' own hosts end here."""
         self.requests.append(request)
-        name = {STRIPE_HOST: "stripe", INTERCOM_HOST: "intercom"}.get(host_of(request))
+        hosts = {STRIPE_HOST: "stripe", INTERCOM_HOST: "intercom", FINANCE_HOST: "finance"}
+        name = hosts.get(host_of(request))
         path = request.url.path
         if name is None:  # below a path of some other host
             name, _, path = path.lstrip("/").partition("/")
             path = f"/{path}"
-        if name not in ("stripe", "intercom"):
+        if self.system(name) is None:
             return httpx.Response(404, json={"error": "unknown"})
         reply = self.handle(
             name, request.method, path, request.url.params.multi_items(), request.headers, request.content
         )
         if reply is None:
             raise httpx.ReadTimeout("the answer was lost", request=request)
-        date = format_datetime(datetime.fromtimestamp(self.clock(), UTC), usegmt=True)
-        return httpx.Response(reply.status, json=reply.body, headers={"Date": date, **reply.headers})
+        return httpx.Response(reply.status, json=reply.body, headers={"Date": self.date(), **reply.headers})

@@ -5,11 +5,21 @@
 # was initialised with. To start over, delete deploy/secrets/ together with the database volume
 # (docker compose down -v).
 #
+#   gen-secrets.sh --new-audit-key    also adds a version to the audit key, beside those that are there. That
+#                                     alone changes nothing: docs/recovery.md, "Changing the audit key".
+#
 # The directory is 0700, so other users of this machine cannot open the files. The files
 # themselves are 0644: Compose bind-mounts each one into the containers that list it, unchanged,
 # and those containers run as their own unprivileged users. Each container gets only the
 # secrets its service lists.
 set -eu
+
+new_audit_key=no
+case "${1:-}" in
+  "") ;;
+  --new-audit-key) new_audit_key=yes ;;
+  *) echo "usage: gen-secrets.sh [--new-audit-key]" >&2; exit 2 ;;
+esac
 
 cd "$(dirname "$0")"
 dir=secrets
@@ -73,6 +83,14 @@ esac
 # Application keys (honeybee gen-secrets prints the same kinds of values).
 secret api_key_pepper hex 32 >/dev/null
 secret audit_hmac_key hex 32 >/dev/null
+if [ "$new_audit_key" = yes ]; then
+  file="$dir/audit_hmac_key"
+  ring="$(cat "$file")"
+  printf '%s' "$ring" | grep -Eq '^[1-9][0-9]*:' || ring="1:$ring"  # one key alone is version 1
+  version=$(($(printf '%s\n' "$ring" | tr ',' '\n' | cut -d: -f1 | sort -n | tail -n 1) + 1))
+  (umask 022 && printf '%s,%s:%s\n' "$ring" "$version" "$(hex 32)" > "$file.tmp") && mv "$file.tmp" "$file"
+  echo "added version $version to $file" >&2
+fi
 secret honeytoken_hmac_key hex 32 >/dev/null
 secret encryption_keys key_ring >/dev/null  # "version:base64(32 bytes)"
 secret receipt_signing_key b64 32 >/dev/null  # raw Ed25519 private key: any 32 random bytes
@@ -88,10 +106,24 @@ secret grafana_admin_password hex 16 >/dev/null
 secret demo_service_token hex 24 >/dev/null
 secret demo_operator_token hex 24 >/dev/null
 
+# The demo's finance signs what it authorizes (docs/financial-authority.md). The private key is for
+# demo-finance alone. Whoever sets up the gateway enters the public one there.
+finance="$dir/demo_finance_key.pem"
+if [ ! -s "$finance" ] || [ ! -s "$finance.pub" ]; then
+  command -v openssl >/dev/null 2>&1 || { echo "openssl is needed to create $finance" >&2; exit 1; }
+  openssl ecparam -name prime256v1 -genkey -noout -out "$finance.tmp"
+  openssl ec -in "$finance.tmp" -pubout -out "$finance.pub.tmp" 2>/dev/null
+  chmod 644 "$finance.tmp" "$finance.pub.tmp"  # readable by the containers' own users, as the other files
+  mv "$finance.tmp" "$finance"
+  mv "$finance.pub.tmp" "$finance.pub"
+  echo "created $finance and $finance.pub" >&2
+fi
+
 # TLS (docs/deployment.md, "TLS"). Two private CAs, each for its own networks: agents and resources trust
 # tls_ca.crt, and only Honeybee's own processes trust data_ca.crt, which vouches for the database and
-# Valkey. A third one vouches for the client certificate of an agent of the demo; for your agents' use your
-# own ("Agent identity" there). A CA signs what is named below and is then thrown away: its key exists only in a
+# Valkey. Two more are for the demo: one vouches for the client certificate of an agent (for your agents' use
+# your own, "Agent identity" there), one for the finance system, so that an installation which gets that with
+# an update keeps the certificates it has. A CA signs what is named below and is then thrown away: its key exists only in a
 # temporary directory while this script runs, so nothing can issue further certificates under it, and its
 # name constraints limit what it vouches for to these Compose service names and loopback. What belongs to
 # one CA is issued again, together, when a file is missing or a certificate expires within 30 days: rerun
@@ -190,5 +222,14 @@ tls_group tls_ca "Honeybee Compose deployment CA" gateway_tls=api-gateway demo_s
 tls_group data_ca "Honeybee Compose data CA" postgres_tls=postgres valkey_tls=valkey
 tls_group demo_agents_ca "Honeybee demo agents CA" \
   demo_agent_tls=uri:spiffe://acme-retail.example/agents/support-bot
+tls_group demo_finance_ca "Honeybee demo finance CA" demo_finance_tls=demo-finance
+# Those that a client needs who talks to the demo's services and to its finance.
+cat "$dir/tls_ca.crt" "$dir/demo_finance_ca.crt" > "$dir/demo_cas.crt.tmp"
+if cmp -s "$dir/demo_cas.crt.tmp" "$dir/demo_cas.crt"; then
+  rm "$dir/demo_cas.crt.tmp"
+else
+  chmod 644 "$dir/demo_cas.crt.tmp"
+  mv "$dir/demo_cas.crt.tmp" "$dir/demo_cas.crt"
+fi
 
 echo "secrets ready in $(pwd)/$dir"

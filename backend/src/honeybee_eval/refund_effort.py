@@ -10,8 +10,9 @@ What there is to do comes from the template, its starting points and the choices
 the company's ticket fields and customer records are named as the template names them. In the second every one
 of these names is another one, and has to be typed.
 
-**Not in it:** to read and to decide anything, to learn who may approve, to create the restricted keys at the
-providers, and to have the policy looked at by somebody else. All of that takes longer than the typing.
+**Not in it:** to read and to decide anything, to create the restricted keys at the providers, and to have the
+policy looked at by somebody else. All of that takes longer than the typing. And with the financial authority,
+somebody has to build the answer that it signs, once (``docs/financial-authority.md``).
 """
 
 from __future__ import annotations
@@ -27,9 +28,22 @@ from honeybee_eval.refund_shop import LEVELS, Level, choices, differences
 KEY, POINT, BUTTON, HANDS, THINK = 0.28, 1.1, 0.1, 0.4, 1.35  # seconds; a click presses and releases
 CLICK = POINT + 2 * BUTTON
 
-# What a starting point says that is no name in the company's own systems.
+# What a starting point says that is no name in the company's own systems. What a company has to say about its
+# financial authority in any case is among the choices.
 FIXED = frozenset(
-    {"provider", "id", "secret", "objects", "mode", "currency", "decimals", "type", "approvers"}
+    {
+        "provider",
+        "id",
+        "secret",
+        "objects",
+        "mode",
+        "currency",
+        "type",
+        "issuer",
+        "audience",
+        "keys",
+        "only_people_create",
+    }
 )
 
 
@@ -75,7 +89,11 @@ def leaves(value: Any, path: tuple[str, ...] = ()) -> Iterator[tuple[tuple[str, 
 
 def names(sources: Mapping[str, Any]) -> list[str]:
     """The names in the company's own systems that the starting point has filled in."""
-    return [text for path, text in leaves(sources) if "fields" in path or path[-1] not in FIXED]
+    return [
+        text
+        for path, text in leaves(sources)
+        if "fields" in path or (path[-1] not in FIXED and path != ("authorization", "url"))
+    ]
 
 
 def set_up(wanted: Level, *, own_names: bool) -> Hands:
@@ -91,7 +109,12 @@ def set_up(wanted: Level, *, own_names: bool) -> Hands:
     for name, value in differences(before, chosen).items():
         if tuple(name.split(".")) not in there:
             hands.click()  # it is behind "More settings"
-        hands.type(next(leaves(value))[1])
+        if isinstance(value, bool):
+            hands.click()  # a switch
+        elif name.endswith(".keys"):
+            hands.paste()  # as the financial authority's operator has sent it
+        else:
+            hands.type(next(leaves(value))[1])
     if own_names:
         for text in names(start.sources):
             hands.type(text)

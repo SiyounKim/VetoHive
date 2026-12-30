@@ -19,6 +19,7 @@ from tests.unit.records.samples import (
     change,
     example,
     fits,
+    move,
     ticket,
 )
 
@@ -29,6 +30,7 @@ ASKED = {
     "secret": "intercom-read",
     "request": {"attribute": "Request type", "refund": ["Refund", "Money back"]},
     "payment": "Payment ID",
+    "only_people_create": True,
 }
 DECIDED = {
     "attribute": "Refund approval",
@@ -151,6 +153,97 @@ def test_what_a_machine_has_filed_is_no_request(attribute: str, field: str, by: 
     at_once = change(attribute, ATTRIBUTES[attribute], APPROVED_AT - 50, author=COLLEAGUE)
     for history in ((filed, at_once), (at_once, filed)):
         assert field not in read(ticket(*history)).values, "in the same second: nobody can say who was last"
+
+
+@pytest.mark.parametrize(("attribute", "field"), [("Request type", "request"), ("Payment ID", "payment")])
+def test_a_history_that_is_cut_off_does_not_show_who_has_asked(attribute: str, field: str) -> None:
+    """A program could push the entry about its own change out of the 500 that are returned."""
+    by_person = change(attribute, ATTRIBUTES[attribute], APPROVED_AT - 40, author=COLLEAGUE)
+    assert field in read(ticket(by_person)).values
+    without = ticket(by_person)
+    del without["ticket_parts"]
+    no_date = ticket(by_person, {"type": "ticket_part", "part_type": "note", "created_at": None})
+    for cut in (ticket(by_person, total=501), ticket(total=1), without, no_date):
+        record = read(cut)
+        assert field not in record.values
+        assert any("history" in note and attribute in note for note in record.notes)
+        assert read(cut, source(bots_may_file=True)).values[field] == read(ticket()).values[field]
+    # Nothing is said about an attribute that is empty anyway.
+    assert read(ticket(total=1, attributes={"Request type": None, "Payment ID": ""})).notes == (
+        "The ticket's history is not complete, so it does not prove the approval",
+    )
+
+
+@pytest.mark.parametrize(("attribute", "field"), [("Request type", "request"), ("Payment ID", "payment")])
+def test_what_a_ticket_has_from_the_start_may_be_a_machines(attribute: str, field: str) -> None:
+    """Intercom does not show who has created a ticket. In its own example of one that a program has created,
+    nothing says so."""
+    careful = source(only_people_create=False)
+    record = read(ticket(), careful)
+    assert field not in record.values and record.values["status"] == "open"
+    assert f"'{attribute}' was there from the start, and a ticket does not say who created it" in record.notes
+    assert field not in read(ticket(change("Another attribute", "x", 5, author=COLLEAGUE)), careful).values
+    # Once a person has set it, it counts, whoever created the ticket.
+    by_person = change(attribute, ATTRIBUTES[attribute], APPROVED_AT - 40, author=COLLEAGUE)
+    assert read(ticket(by_person), careful).values[field] == read(ticket()).values[field]
+    # The company can say that no program creates tickets, or that it does not mind.
+    assert field in read(ticket(), source(only_people_create=True)).values
+    assert field in read(ticket(), source(only_people_create=False, bots_may_file=True)).values
+    assert not IntercomTicket.model_fields["only_people_create"].default
+
+
+CLOSED = move("in_progress", "resolved", APPROVED_AT + 10, author=COLLEAGUE)
+OPENED = {"before": "resolved", "after": "in_progress", "at": APPROVED_AT + 20}
+BY_PEOPLE: list[dict[str, Any]] = [{"author": COLLEAGUE}, {"author": "7", "author_type": "user"}]
+
+
+@pytest.mark.parametrize("by", [BOT, APP, {"redacted": True}])
+def test_a_ticket_that_a_machine_has_opened_again_is_not_open(by: dict[str, Any]) -> None:
+    """The customer has settled for something else, and the ticket was closed. Finance's authorization may still
+    stand: a program that opens the ticket would have the refund made on top."""
+    given = ticket(CLOSED, move(**OPENED, **by))
+    assert fits("intercom", "ticket", given)
+    record = read(given)
+    assert "status" not in record.values
+    assert "The ticket was closed, and a bot or an app has opened it again" in record.notes
+    assert read(given, source(bots_may_file=True)).values["status"] == "open"
+    # Whatever else a person does with it later, they have not opened it.
+    waits = move("in_progress", "waiting_on_customer", APPROVED_AT + 30, author=COLLEAGUE)
+    assert "status" not in read(ticket(CLOSED, move(**OPENED, **by), waits)).values
+    # Closed by people and opened by people since: it is open. In the same second, nobody can say who was last.
+    again = move("in_progress", "resolved", APPROVED_AT + 40, author=COLLEAGUE)
+    for person in BY_PEOPLE:
+        opened = OPENED | {"at": APPROVED_AT + 50}
+        history = (CLOSED, move(**OPENED, **by), again, move(**opened, **person))
+        assert read(ticket(*history)).values["status"] == "open"
+        at_once = move(**opened, **by)
+        for both in ((*history, at_once), (*history[:3], at_once, history[3])):
+            assert "status" not in read(ticket(*both)).values
+
+
+@pytest.mark.parametrize("person", BY_PEOPLE)
+def test_people_can_open_a_ticket_again(person: dict[str, Any]) -> None:
+    record = read(ticket(APPROVED, CLOSED, move(**OPENED, **person)))
+    assert record.values["status"] == "open" and record.notes == ()
+
+
+def test_a_ticket_that_was_never_closed_may_be_moved_by_a_machine() -> None:
+    moved = move("submitted", "in_progress", APPROVED_AT - 90, **BOT)
+    record = read(ticket(APPROVED, moved))
+    assert record.values["status"] == "open" and record.notes == ()
+
+
+def test_who_has_opened_a_ticket_has_to_be_on_record() -> None:
+    not_shown = "The ticket was closed, and its history does not show who has opened it again"
+    earlier = move("resolved", "in_progress", APPROVED_AT + 5, author=COLLEAGUE)
+    for history in ((CLOSED,), (earlier, CLOSED)):
+        record = read(ticket(*history))
+        assert "status" not in record.values and not_shown in record.notes
+    # An entry that does not say what the state was before may be the one.
+    unclear = move(None, "in_progress", APPROVED_AT + 20, **BOT)
+    assert "status" not in read(ticket(CLOSED, unclear)).values
+    closed = ticket(CLOSED, ticket_state={"category": "resolved"})
+    assert read(closed).values["status"] == "closed" and not_shown not in read(closed).notes
 
 
 NOT_PROVEN = {

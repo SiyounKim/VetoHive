@@ -70,11 +70,29 @@ async def proxy() -> AsyncIterator[TcpProxy]:
     await proxy.aclose()
 
 
-@pytest.fixture
-async def through(proxy: TcpProxy) -> AsyncIterator[Database]:
+def behind(proxy: TcpProxy, **limits: Any) -> Database:
     """The test database behind the proxy, without TLS: the proxy has to recognise a COMMIT."""
     url = make_url(TEST_DB_URL).set(host="127.0.0.1", port=proxy.port).update_query_dict({"ssl": "disable"})
-    db = Database(url.render_as_string(hide_password=False), **QUICK)
+    return Database(url.render_as_string(hide_password=False), **limits)
+
+
+@pytest.fixture
+async def through(proxy: TcpProxy) -> AsyncIterator[Database]:
+    """With quick limits, so that nobody waits long for a test."""
+    db = behind(proxy, **QUICK)
+    # Late in a complete run, a full garbage collection takes as long as a transaction may be idle then.
+    gc.collect()
+    gc.freeze()
+    yield db
+    gc.unfreeze()
+    await proxy.restore()
+    await db.dispose()
+
+
+@pytest.fixture
+async def unhurried(proxy: TcpProxy) -> AsyncIterator[Database]:
+    """With the limits as shipped: a whole call on a busy machine may take longer than the quick ones."""
+    db = behind(proxy)
     yield db
     await proxy.restore()
     await db.dispose()
@@ -178,12 +196,12 @@ def test_the_shipped_limits_let_a_waiting_call_through() -> None:
 
 
 async def test_callers_are_told_that_it_is_temporary(
-    proxy: TcpProxy, through: Database, settings: Settings, admin: Session, clock: FixedClock,
+    proxy: TcpProxy, unhurried: Database, settings: Settings, admin: Session, clock: FixedClock,
     recorder: Recorder,
 ) -> None:  # fmt: skip
     await standard_setup(admin)
     agent = await create_agent(admin, ["support"])
-    svc = Services.from_settings(settings, db=through, clock=clock, connectors=build_connectors(recorder))
+    svc = Services.from_settings(settings, db=unhurried, clock=clock, connectors=build_connectors(recorder))
     transport = httpx.ASGITransport(app=create_app(settings, svc))
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as c:
         await proxy.set(REFUSE)

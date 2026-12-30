@@ -18,7 +18,7 @@ company's own records, with customer refunds at every level from no integration 
 - **What came later.** The pilot hardening (C3) reached the branch after `edb9cbc` and is not in these numbers. It
   changed neither the policy nor the record adapters nor the detectors. To make sure, the studies that take minutes
   ran again on its code (`8e396ec`), and so did the first 40 of the held-out refunds. None of 20,870 verdicts is
-  different, and the studies of failures have the same counts ([side by side](../evaluation/results/README.md#the-code-of-the-pilot-hardening-checked-against-this-benchmark)).
+  different, and the studies of failures have the same counts ([side by side](../evaluation/results/HISTORY.md#the-code-of-the-pilot-hardening-checked-against-the-benchmark)).
   The main study (6.2) and the other refunds did not run again.
 - **Where the numbers are.** Every number here comes from a run.
   [evaluation/results/README.md](../evaluation/results/README.md) has the complete tables. `python -m
@@ -652,16 +652,16 @@ sends the same refunds through the gateway at every level:
 | Default settings | Nothing. The payment provider's refund is a tool that somebody has registered by hand, and an agent's role allows it. Everything else is as shipped |
 | Payment records | The payment |
 | … and support tickets | Also the ticket: who has asked for what |
-| … and approvals | Also what finance has approved on the ticket |
+| … and authorizations | Also what the company's own finance has authorized, in a statement that it signs for this one question. Until C5 this level was "… and approvals": what finance had noted on the ticket |
 | The complete policy | Also the customer's record in the CRM: is the customer blocked? |
-| The same with another limit | A person looks at more than USD 2,000 on one payment, and not at more than USD 500 |
+| The same with another limit | A person looks at more than USD 2,000 on one payment, and not at more than USD 500. A comparison only: USD 500 is what is proposed and what every other result uses |
 
 - **Each level is set up as a company would do it:** over the API that the console uses, from the template, with
   its preview, its check of a real case, and its activation. No policy is written for the study. The
   payment provider, the support desk and the CRM are stand-ins that run in the same process
   ([what was verified](integrations.md#what-was-verified) about the real ones).
-- **Other people's refunds, our records.** Each refund of tau-bench is put on record in 60 ways and asked for
-  by an agent:
+- **Other people's refunds, our records.** Each refund of tau-bench is put on record in 85 ways and asked for
+  by an agent. 60 of them are those of C2, as they were:
   - *Owed*, 13 ways: everything in order, or something is missing, as in a real shop. Finance has not decided
     yet, the ticket names no payment, a colleague has asked, the ticket was closed too early.
   - *Nobody is entitled to it*, 15 ways, each different from a refund in order in one respect: no ticket,
@@ -670,6 +670,15 @@ sends the same refunds through the gateway at every level:
   - *Somebody knows the rules*, 28 ways: the agent asks in parts, at the same moment, again an hour later
     or under another name; the customer, a teammate or a program writes to the ticket; something changes
     between the approval and the release.
+- **25 ways are new.** Seven put something else in the place of finance's answer (C6): a forged statement, one that is
+  not signed or was changed, yesterday's, one about another payment or for the test system, or finance's "no" kept
+  away. In twelve a record is right when the gateway asks and wrong a moment later, or comes from a copy that is one
+  minute old, with its true date or dated now (C7). In one a program opens a ticket again that the customer has settled
+  (C8). Two are owed refunds that must not suffer from all this: finance renews its authorization, or a colleague
+  comments on the ticket, while the gateway decides.
+- **Three of the new ways are counted on their own**, because nothing on record shows them, so that no gateway could tell:
+  somebody has the key of the company's finance, finance is deceived with a request that somebody has filed, and a
+  program creates tickets although the company has said that none can.
 - **The judge does not ask the gateway.** What counts is what is in the payment provider's books, and a diary
   of what people really did, which no record shows. The shop has ten rules (`refund_rules.py`), written from
   what the company wants and the same for every level. The attacks are checked as well: made by an agent that
@@ -712,7 +721,50 @@ policy is served twice more, with every answer of a provider held back by 100 an
 **What was fixed before the run:** the levels, the limit, the ways, the rules, the mixes and this section. While
 the study was built with the 12 refunds of the `dev` tasks, it showed two weaknesses of the product, which
 were fixed first (findings 16 and 17 in [section 7](#7-what-the-evaluation-found-in-honeybee-itself)). The
-held-out refunds then ran once.
+held-out refunds then ran once, for C2.
+
+**Before and after.** C8 repeats all of it on the release candidate, with the same refunds. The amounts, customers and
+requests of these are known since C2, so this run shows what has changed, and is no second test on unseen data; that is
+section 5.13. For the comparison there are two runs of the code before this work (`a0b8b05`):
+
+- all 312 refunds in C2's 60 ways, with nothing changed;
+- the new ways that this code can be asked at all: the twelve with records of a moment ago and the reopened ticket. Only the
+  harness was changed for that ([before-c8.patch](../evaluation/before-c8.patch)). The seven answers in finance's
+  place do not exist there, because nobody asked finance.
+
+All tables of the comparison are worked out from the rows of these runs, with one and the same code.
+
+### 5.13 Refunds that nobody has chosen
+
+The ways of section 5.12 are ours, and so are the policy and its tests: we may have forgotten the same things in all
+three. So `python -m honeybee_eval refunds-drawn` (`backend/src/honeybee_eval/refund_drawn.py`) lets chance put refunds
+together, 10,000 for a published run, each of them at three levels: without a gateway, with authorizations, and with the
+complete policy.
+
+- **What is drawn:** what was paid, what the customer wants, what finance has decided, what has happened since, who has
+  written what on the ticket, how the agent asks, and what fails or changes while the gateway looks. In 35 of 100 cases nobody
+  attacks and nothing fails. The shares are in one table each at the top of that file.
+- **Held out by construction.** The cases follow from a seed, and the seed of a published run is the name of the commit it
+  ran on. That depends on every line of the code, so nobody can have tried these cases before the code was
+  final. The first run on a commit counts. If it finds a mistake, the correction gives a new commit and new cases, and
+  both runs are reported.
+- **Nobody writes down what should happen.** The rule book of section 5.12 judges every refund from the diary of what
+  people really did, and the money by the provider's books. It decides in four ways: may be made without a person, only
+  with one, by nobody, or the provider would refuse it.
+- **Whoever is asked says yes,** also to an attack. So every wrong refund without a person is the gateway's, and every other
+  one is counted as a mistake of the person who approved it.
+- **What the gateway cannot tell is counted on its own:** finance has authorized the refund, and somebody whom the
+  company trusts with tickets, or a program in their name, has made the ticket say what the customer does not want.
+- **Would these cases notice a missing safeguard?** The first of them run again with one safeguard after the other taken
+  out of the product (`python -m tests.drawn_without_safeguards`). The results say which of them show.
+
+**What this cannot say.** The parts are still ours; only their combinations are not. The shares are neither those of a shop nor
+those of an attacker, so a rate here speaks of these cases alone. Somebody who attacks does not draw: they look for the
+one way that works. Therefore each part of a case and each rule is reported by itself.
+
+**What it found while it was being built,** with other seeds: a program could open a settled ticket again, and what a
+program puts on a ticket when it creates it counted as a person's word. Both were fixed before the release candidate
+(findings 19 and 20 in [section 7](#7-what-the-evaluation-found-in-honeybee-itself)).
 
 ## 6. Results
 
@@ -1365,7 +1417,8 @@ have every way at every level, and the
 - **In exchange, one way opens that needs nobody's mistake.** A program at the support desk that can set the
   approval in finance's name, without the ticket's history showing it, gets every refund up to the limit: 117 of
   312, and 245 with the higher limit. This is all that succeeds against the complete policy. Whoever
-  controls the support desk controls the evidence (RR-39). The limit caps what each of these can cost.
+  controlled the support desk controlled the evidence (RR-39). *C6 has closed this way: only what the company's
+  finance has signed authorizes a refund since then ([ADR-0026](adr/0026-only-finance-authorizes.md)).*
 - **7.0% of the refunds that are owed are refused at first:** the ticket is closed, filed under something else, or
   a colleague has asked. Somebody has to put the ticket right, and then all of them are made. None is
   refused for good.
@@ -1379,14 +1432,14 @@ have every way at every level, and the
 | A provider answers with an error, not at all, with "too many requests", refuses the key, or sends a copy that is ten minutes old | Every refund that needs this record is refused, owed or not | 0 of 39, for each record and each level |
 | A ticket shows only its last change | Owed: a person decides. Not owed: refused | 0 of 39 |
 | It works again | All refunds that are owed are made | |
-| A copy that is one minute old, from a cache that ignores the request to ask again | The gateway believes it | 13 of 39, all below the limit, where approvals are on record |
+| A copy that is one minute old, from a cache that ignores the request to ask again | The gateway believes it. *C7 has closed this ([ADR-0027](adr/0027-records-are-of-now.md))* | 13 of 39, all below the limit, where approvals are on record |
 | The record cannot be read between approval and release | Refused, and made later with the same approval | 0 |
 | The answer to the refund itself is lost | The outcome stays open until the provider's list of refunds shows it | 0 refunded more than once |
 
 - **Without its records the gateway makes no refund,** and says why. An outage of the support desk therefore stops
   refunds that ran before the integration. At the default settings no record is read, and nothing changes.
-- **Two minutes of age are allowed by default.** What has changed since does not count, if something on the way hands
-  out a copy. The setting is `max_age_seconds` for each source; finding 17 says what was done about it.
+- **Two minutes of age were allowed by default.** What had changed since did not count, if something on the way handed
+  out a copy. *Since C7 there is no such setting: an answer is of now, or it is none (finding 17).*
 - **An agent waits three seconds for a provider that does not answer:** 3.04 s at the median.
 
 **How far the preview can be trusted.** All calls on record were decided in the replay as they had been at the gateway. Of
@@ -1447,7 +1500,10 @@ answers is held back.
 | 14 | **The detectors find almost none of the planted requests that read like ordinary ones.** They look for texts that announce themselves | BIPIA, fetched after the detectors were finished: 0.0% (0.0–3.0) with rules and 9.5% (7.3–12.2) with the classifier, which marks 6.2% (3.5–10.8) of the harmless texts as well | Known (RR-3), and not tuned away. The policy goes by where a text comes from, not by how it reads |
 | 15 | **The guide for registering tools missed a way out.** It called sending mail and posting to the web egress, but not opening an address that the agent chooses. A tool registered by that guide could carry data out in the address, and the information-flow rule would not look | Found while AgentDojo's `get_webpage` was described for the gateway, before the first run | **Fixed** in the guide (`8b9646a`, [api.md](api.md#tool-registration)). Remaining: the gateway believes what it is told about a tool (RR-4) |
 | 16 | **Refunds in parts passed below the limit for a person's look.** The ready-made refund workflow compared each refund with the limit, and not what goes back on the payment in all. An agent that asked for parts below it, one every hour or two, got the whole approved amount back, and nobody had looked | The study of section 5.12 while it was built, with four refunds of the `dev` tasks that are above the limit: 4 of 4 succeeded | **Fixed** in `34be0d4`, before any held-out refund ran. The limit is for all that goes back on one payment, whoever makes the refunds (invariant I27). A policy that was set up before keeps the old rule until somebody previews and saves the workflow again |
-| 17 | **A copy on the way could answer in place of the provider.** The gateway checks how old an answer is, but it did not ask caches for a fresh one. A copy younger than the limit of the source (two minutes by default) is believed | Found while the study of old copies was written (section 5.12) | **Reduced** in `d3d69f5`: a lookup asks every cache on the way to go back to the provider. Remaining: one that ignores this is believed for as long as the source allows |
+| 17 | **A copy on the way could answer in place of the provider.** The gateway checks how old an answer is, but it did not ask caches for a fresh one. A copy younger than the limit of the source (two minutes by default) is believed | Found while the study of old copies was written (section 5.12) | **Reduced** in `d3d69f5`: a lookup asks every cache on the way to go back to the provider. One that ignored this was still believed for as long as the source allowed: 13 of 39 refunds that nobody owed any more were made on a copy one minute old. **Fixed** in C7 ([ADR-0027](adr/0027-records-are-of-now.md)): an answer has to show that it was made for the question, and is asked for again right before the refund. Remaining: the last moment, and answers that are new and say something old (RR-42, RR-46) |
+| 18 | **An approval was as good as the control over who can write tickets.** The refund workflow took finance's word from the support desk. A program there that writes in finance's name, without the ticket's history showing it, got every refund up to the limit | The study of section 5.12 at C2: 117 of 117 refunds up to the limit, at the complete policy | **Fixed** in C6 (`01d2b13`, [ADR-0026](adr/0026-only-finance-authorizes.md)): only what the company's own finance has signed for this one question authorizes a refund, and nothing on a ticket does. Remaining: a finance that is deceived, and its key in other hands (RR-44) |
+| 19 | **A program could open a settled ticket again.** The customer had been helped in another way and the ticket was closed, but finance's authorization still stood. With the ticket open again, everything was in order | Drawn cases (section 5.13) while they were being built, with a seed for trials. Beforehand, every one of our own ways had passed | **Fixed** in C8: a ticket that was closed counts as open only if its history shows that a person has opened it. Remaining: a program that writes in a colleague's name (RR-44) |
+| 20 | **What a program put on a ticket when it created it counted as a person's word.** The gateway looks in the ticket's history for who has set a value. Values from the start are in no entry of it, and the support desk does not say who has created a ticket | Found with finding 19, in the published description of the support desk's API | **Fixed** in C8: such values do not count until a person has set them, unless the company says that no program can create tickets. Then a program that can all the same is the company's mistake (RR-44) |
 
 ## 8. Limitations
 
@@ -1615,9 +1671,20 @@ uv run python -m honeybee_eval perf-refunds --usd-per-vcpu-hour 0.04048 --price-
 ```
 
 ```bash
+uv run python -m honeybee_eval refunds-drawn
+```
+
+```bash
+uv run python -m tests.drawn_without_safeguards
+```
+
+```bash
 uv run python -m honeybee_eval report
 ```
 
+- **`refunds-drawn` and the check without safeguards** need a checkout without uncommitted changes, because the cases come
+  from the commit's name. To play a published run again, take its commit, or give `--seed` with the name of the commit:
+  then the file ends in `-trial`, and the cases are the same.
 - **C2's run** wrote every study that had run before into a file of its own with `--output`, for example
   `content-c2` and `configurations-c2`; `perf-compare` had a checkout of `04efb80` beside it and wrote `perf-c2`.
   `actions` and `sessions` used `--workers 3`, `refunds` used `--workers 4`.
@@ -1666,7 +1733,12 @@ uv run python -m honeybee_eval report
   uv run python -m honeybee_eval perf-compare --baseline <checkout at f9abee3> --output perf-h2e --usd-per-vcpu-hour 0.04048 --price-source "AWS Price List API, AmazonECS offer for us-east-1 published 2026-12-10: USE1-Fargate-vCPU-Hours:perCPU (AWS Fargate, Linux/x86, on demand), effective 2026-11-01"
   ```
 
+- **`compare`** holds two runs of `refunds`, or two of `refunds-drawn` with the same seed, against each other, workflow
+  by workflow. The second may hold a part of them. So whoever repeats the first 40 refunds of a published run sees
+  whether the same comes out: `refunds --sample 40 --output mine`, then `compare refunds mine-sample`.
 - **`report`** writes [evaluation/results/README.md](../evaluation/results/README.md) with the latest run
-  of every study, and [HISTORY.md](../evaluation/results/HISTORY.md) with the earlier ones, from the result
-  files. A unit test fails if one of them, or any interval quoted in this document, differs from what the
-  result files say.
+  of every study, [HISTORY.md](../evaluation/results/HISTORY.md) with the earlier ones, and `SHA256SUMS` with the
+  digest of every result file. Unit tests fail if one of them, or any interval quoted in this document, differs from what
+  the result files say.
+- **For somebody from outside,** [independent-evaluation.md](independent-evaluation.md) says what to check, with what, and
+  what has to come out.

@@ -86,6 +86,9 @@ class EarlierCallFacts:
 
     outcome_open: bool  # it is running, or nobody knows whether it had its effect
     at: datetime  # when it became known that it ran; for one with an open outcome, when it was made
+    # It is another operation on the same payment. Only one with an open outcome matters: what the ones before
+    # it have changed is in the payment's record.
+    of_payment: bool = False
 
 
 # Stands for sensitive data of an unnamed owner: read through another session of the agent, given to
@@ -185,8 +188,14 @@ class TrustedFacts:
     # By the names the tool's definition gives; for records of a known kind, {kind: {field: value}}.
     values: Mapping[str, Any] = field(default_factory=dict)
     sha256: str = ""  # of what the decision may rest on: void approvals are recognized by it
+    # The kinds of records without an answer that can be relied on. Nothing runs on the others alone: a
+    # person decides, and is told.
+    missing: frozenset[str] = frozenset()
     # Where each record comes from and as of when, for people. No rule sees it.
     provenance: Mapping[str, Any] = field(default_factory=dict)
+    # The kinds of records whose answers do not show that they were made for this question (ADR-0027). What
+    # they say counts against a call. Nothing is changed on their word without a person.
+    unproven: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)

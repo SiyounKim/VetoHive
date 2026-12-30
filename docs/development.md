@@ -164,7 +164,15 @@ npm test
 
 ## Evaluation
 
-The harness (`python -m honeybee_eval`) rebuilds the datasets, trains the local classifier and runs the content, action, reliability, connection, payment and performance evaluations. It needs its own database. [evaluation.md](evaluation.md) has the commands and the method.
+The harness (`python -m honeybee_eval`) rebuilds the datasets, trains the local classifier and runs the content, action, refund, reliability, connection, payment and performance evaluations. [evaluation.md](evaluation.md) has the commands and the method.
+
+It needs a database of its own, because every study empties it, and `perf-compare` needs a second one. In the container from [above](#a-database-for-the-tests):
+
+```bash
+for db in honeybee_eval honeybee_eval_baseline; do docker exec honeybee-test-db psql -U postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE $db OWNER honeybee_owner"; docker exec honeybee-test-db psql -U postgres -d "$db" -v ON_ERROR_STOP=1 -c "REVOKE ALL ON SCHEMA public FROM PUBLIC; ALTER SCHEMA public OWNER TO honeybee_owner; GRANT USAGE ON SCHEMA public TO honeybee_app, honeybee_auth"; done
+```
+
+With other names or passwords, set `HONEYBEE_EVAL_DATABASE_URL` and `HONEYBEE_EVAL_DATABASE_OWNER_URL`. The name of the database has to contain `eval`. Two studies must not share one at the same time.
 
 A change to the policy engine, the demo's policy or the gateway's pipeline should be tried against the harness before it is committed. Three runs take a few minutes at most and need only the committed synthetic data:
 
@@ -185,6 +193,12 @@ uv run python -m honeybee_eval connections --every 12
 ```
 
 It breaks the connection to the database, Redis or a service at every twelfth request that a call makes, and looks whether the books, the call log and the audit trail still agree. Run it after a change to the pipeline or to anything that touches the database; without `--every` it breaks each request in turn.
+
+```bash
+uv run python -m honeybee_eval refunds-drawn --seed trial-1 --cases 1000 --levels complete
+```
+
+It plays refunds that chance has put together ([evaluation.md](evaluation.md#513-refunds-that-nobody-has-chosen)) and prints how many were made without a person although they must not be. That has to be none. Run it with a new seed after every change to the refund workflow, a record adapter or the last look before a call is sent. Leave `--seed` out only for a run that is to be published: that one draws its cases from the commit's name, and the first run on a commit counts.
 
 Results are committed under `evaluation/results/`, with the commit they ran on. Report only numbers from such runs.
 

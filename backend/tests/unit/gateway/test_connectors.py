@@ -502,6 +502,48 @@ async def _tcp_server(behave: Behaviour) -> AsyncIterator[tuple[int, list[bytes]
         server.close()
 
 
+async def test_nothing_is_sent_once_the_time_for_it_is_over() -> None:
+    """What a call rests on was confirmed a moment ago (ADR-0027). To find the resource and to connect to it
+    can take longer than that is worth, and then the call has not been made."""
+    seen: list[httpx.Request] = []
+
+    def due(seconds: float) -> ExecutionContext:
+        return replace(CTX, send_before=time.monotonic() + seconds)
+
+    async def slowly(host: str) -> list[str]:
+        await asyncio.sleep(0.05)
+        return ["93.184.216.34"]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"ok": True})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    registry = ConnectorRegistry(http_client=client, resolver=slowly)
+    cfg = {"type": "http", "method": "POST", "url": "https://pay.example/refunds"}
+    with pytest.raises(ConnectorError) as late:
+        await registry.execute(cfg, {}, due(0.01), _no_secrets)
+    assert (late.value.code, late.value.sent, seen) == ("decision_expired", False, [])
+    assert (await registry.execute(cfg, {}, due(5), _no_secrets)).status == 200
+
+    class Connecting(httpx.AsyncBaseTransport):
+        """Takes its time to connect, and says when the request leaves, as the gateway's own client does."""
+
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            await asyncio.sleep(0.05)
+            await request.extensions["trace"]("http11.send_request_headers.started", {})
+            return handler(request)
+
+    registry = ConnectorRegistry(resolver=slowly)
+    await registry.aclose()
+    registry._client = httpx.AsyncClient(transport=Connecting())
+    seen.clear()
+    with pytest.raises(ConnectorError) as late:
+        await registry.execute(cfg, {}, due(0.08), _no_secrets)
+    assert (late.value.code, late.value.sent, seen) == ("decision_expired", False, [])
+    assert (await registry.execute(cfg, {}, due(5), _no_secrets)).status == 200
+
+
 async def _loopback(host: str) -> list[str]:
     return ["127.0.0.1"]
 

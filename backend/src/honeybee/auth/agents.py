@@ -153,7 +153,7 @@ async def _by_key(
             problem = _Problem("Expired agent API key used", Severity.LOW)
         elif key.certificate is not None:
             problem = _unproven("agent API key", key.certificate, certificate, now)
-        elif not _enough_alone(tenant_allows, agent):
+        elif not _enough_alone(services.settings.static_keys_allowed and tenant_allows, agent):
             problem = _Problem(
                 "Agent API key used where a key alone is not enough",
                 Severity.MEDIUM,
@@ -277,9 +277,10 @@ def _fixed_keys(document: str) -> KeySet:
     return key_set(json.loads(document))
 
 
-def _enough_alone(tenant_allows: bool, agent: Agent) -> bool:
-    """Whether an API key that is bound to no certificate lets this agent in."""
-    return tenant_allows and agent.static_keys_allowed
+def _enough_alone(allowed: bool, agent: Agent) -> bool:
+    """Whether an API key that is bound to no certificate lets this agent in. ``allowed``: by the operator of
+    this installation, and by the organization."""
+    return allowed and agent.static_keys_allowed
 
 
 def _unproven(

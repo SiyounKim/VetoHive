@@ -20,7 +20,18 @@ from typing import Any, Literal
 from sqlalchemy import Select, select
 from sqlalchemy.orm import InstrumentedAttribute
 
-from honeybee.db.models import Agent, AgentApiKey, AgentWorkload, SsoProvider, Tenant, User
+from honeybee.config import Settings, audit_key_ring
+from honeybee.db.models import (
+    Agent,
+    AgentApiKey,
+    AgentWorkload,
+    AuditChainHead,
+    ShadowStudy,
+    SsoProvider,
+    Tenant,
+    Tool,
+    User,
+)
 from honeybee.db.session import Database
 from honeybee.retention import tenant_ids
 
@@ -32,8 +43,9 @@ _NAMES = 20  # how many are named; the count is of all of them
 @dataclass(frozen=True, slots=True)
 class Loss:
     since: str
-    # "opens": a door that is shut now. "stops": something that works now, and would be refused.
-    effect: Literal["opens", "stops"]
+    # "opens": a door that is shut now. "stops": something that works now, and would be refused. "breaks":
+    # that version cannot be used with this, whatever somebody is ready to accept.
+    effect: Literal["opens", "stops", "breaks"]
     what: str
     then: str
     of: InstrumentedAttribute[uuid.UUID]  # the tenant: the owner of the tables sees every tenant's keys
@@ -88,7 +100,71 @@ LOSSES: tuple[Loss, ...] = (
         User.tenant_id,
         select(User.id).where(User.password_hash.is_(None), User.status == "active"),
     ),
+    # Of ADR-0026, which came without a migration, and of ADR-0027.
+    Loss(
+        "0019", "stops", "a tool that asks a financial authority",
+        "each of its calls is refused: that version does not know what a financial authority is",
+        Tool.tenant_id,
+        select(Tool.name).where(Tool.enabled, Tool.facts["records"].has_key("authorization")),
+    ),
+    Loss(
+        "0019", "opens", "a tool that is decided on with records",
+        "nobody asks for them again before anything is sent, an answer that a cache has kept for two "
+        "minutes is believed, an approval that somebody has noted on a ticket counts as one, and two tools "
+        "can be let through for the same payment at the same time",
+        Tool.tenant_id,
+        select(Tool.name).where(
+            Tool.enabled, Tool.facts != {}, Tool.side_effect.not_in(("none", "read")),
+            Tool.facts["records"].has_key("authorization").is_not(True),
+        ),
+    ),
+    Loss(
+        "0020", "opens", "a shadow evaluation that is to be deleted when its time has passed",
+        "it stays in the database: that version does not know of it",
+        ShadowStudy.tenant_id,
+        select(ShadowStudy.id),
+    ),
+    Loss(
+        "0020", "stops", "an organization that only evaluates",
+        "its people cannot sign in",
+        Tenant.id,
+        select(Tenant.slug).where(Tenant.status == "evaluation"),
+    ),
+    Loss(
+        "0021", "breaks", "an audit trail under a later version of the audit key",
+        "that version knows one key only and can record nothing, so everything is refused",
+        AuditChainHead.tenant_id,
+        select(AuditChainHead.key_version).where(AuditChainHead.key_version > 1),
+    ),
 )  # fmt: skip
+
+
+def of_settings(settings: Settings, to: str) -> list[dict[str, Any]]:
+    """What such a version would ignore of the settings, or take for something else."""
+    found: list[dict[str, Any]] = []
+    if to >= "0021":
+        return found
+    key = settings.audit_hmac_key
+    if audit_key_ring(key) != {1: key.get_secret_value().encode()}:
+        found.append(
+            {
+                "since": "0021",
+                "effect": "breaks",
+                "what": "an audit key that is given with its versions",
+                "then": "that version takes the whole for one key, and no audit trail that it goes on with "
+                "verifies any more. While no trail is under a later version, put version 1 alone back",
+            }
+        )
+    if not settings.static_keys_allowed:
+        found.append(
+            {
+                "since": "0021",
+                "effect": "opens",
+                "what": "an installation that accepts no API key alone (HONEYBEE_STATIC_KEYS_ALLOWED)",
+                "then": "every API key is good by itself, unless its organization or its agent says no",
+            }
+        )
+    return found
 
 
 async def losses(owner: Database, to: str) -> list[dict[str, Any]]:

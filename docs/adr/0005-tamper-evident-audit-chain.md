@@ -1,6 +1,6 @@
 # ADR-0005: Tamper-evident audit log via per-tenant HMAC chain
 
-**Status:** Accepted · **Date:** 2026-12-14 · **Amended:** 2026-12-16 (M11), 2026-12-17 (H2)
+**Status:** Accepted · **Date:** 2026-12-14 · **Amended:** 2026-12-16 (M11), 2026-12-17 (H2), 2026-12-30 (C9)
 
 ## Decision
 `audit_log` entries carry `seq`, `prev_mac` and
@@ -30,3 +30,5 @@ newest entry from `GET /v1/admin/audit?limit=1` carries both. Nothing automates 
   - Verification reads one snapshot, so an append or a run that commits meanwhile is not
     reported as tampering.
   - An attacker holding both owner access and `K_audit` can still forge a checkpoint (A6).
+- *Amendment (C9):* `K_audit` can have several versions, each trail is under one of them and can be moved to the
+  newest, and every trail is verified once a day ([ADR-0029](0029-the-audit-key-can-be-changed.md)).

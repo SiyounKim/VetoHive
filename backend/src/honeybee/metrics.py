@@ -36,8 +36,9 @@ REFUSAL_STATUSES = ("401", "403")
 WITHHELD_REASONS = ("unreadable", "inspection_failed", "not_recorded")
 OUTCOMES = ("executed", "rejected", "failed", "unknown")
 LOOKUP_RESULTS = ("executed", "not_executed", "inconclusive", "error")
-FACTS_RESULTS = ("found", "not_found", "unavailable")
-RECORD_RESULTS = ("found", "not_found", "stale", "unavailable")
+FACTS_RESULTS = ("found", "not_found", "incomplete", "unavailable")
+CONFIRMATIONS = ("confirmed", "records_changed", "facts_unavailable", "decision_outdated")
+RECORD_RESULTS = ("found", "not_found", "stale", "unverified", "unavailable")
 MEMORY_TRUST = ("trusted", "untrusted")
 DROPPED_REASONS = ("expired", "backlog_full")
 
@@ -156,14 +157,24 @@ class Metrics:
         self.facts_lookups = Counter(
             "honeybee_facts_lookups_total",
             "The gateway's questions to the customer's records before a decision, by result: found, "
-            "not_found, or unavailable (the call is then denied, whatever the policy says)",
+            "not_found, incomplete (a person decides without the word of a system that they can stand in "
+            "for) or unavailable (the call is then denied, whatever the policy says)",
+            ["result"],
+            registry=self.registry,
+        )
+        self.confirmations = Counter(
+            "honeybee_confirmations_total",
+            "Calls let through that rest on records, by what came of asking for the records again right "
+            "before sending: confirmed, records_changed, facts_unavailable, decision_outdated (the policy, a "
+            "grant or the time do not allow it any more). Only confirmed calls are sent",
             ["result"],
             registry=self.registry,
         )
         self.record_lookups = Counter(
             "honeybee_record_lookups_total",
-            "Records read at a payment provider, a support desk or a CRM before a decision, by result: "
-            "found, not_found, stale (too old, or without a date) or unavailable",
+            "Records read at a payment provider, a support desk, a CRM or the financial authority before a "
+            "decision, by result: found, not_found, stale (made before the question, or without a date), "
+            "unverified (it did not prove who made it, for whom or for which question) or unavailable",
             ["kind", "provider", "result"],
             registry=self.registry,
         )
@@ -281,9 +292,14 @@ class Metrics:
         # Updated by honeybee.maintenance (processes with background tasks), from the database.
         self.maintenance_last_success = Gauge(
             "honeybee_maintenance_last_success_timestamp_seconds",
-            "When a job of the deployment last succeeded, by task: backup (deploy/backup) or prune (the "
-            "retention job); 0 if it never did",
+            "When a job of the deployment last succeeded, by task: backup (deploy/backup), prune (the "
+            "retention job) or audit (every audit trail verified, by the same job); 0 if it never did",
             ["task"],
+            registry=self.registry,
+        )
+        self.audit_trails_broken = Gauge(
+            "honeybee_audit_trails_broken",
+            "Audit trails that were not whole when the retention job last verified all of them",
             registry=self.registry,
         )
         self.response_actions = Counter(
@@ -358,6 +374,8 @@ class Metrics:
             self.outcome_lookups.labels(result)
         for result in FACTS_RESULTS:
             self.facts_lookups.labels(result)
+        for result in CONFIRMATIONS:
+            self.confirmations.labels(result)
         for provider, adapter in ADAPTERS.items():
             for kind in adapter.kinds:
                 for result in RECORD_RESULTS:

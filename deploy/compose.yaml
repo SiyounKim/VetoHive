@@ -69,6 +69,7 @@ x-honeybee-env: &honeybee-env
   HONEYBEE_ENCRYPTION_KEYS_FILE: /run/secrets/encryption_keys
   HONEYBEE_METRICS_TOKEN_FILE: /run/secrets/metrics_token
   HONEYBEE_OTEL_ENDPOINT: ${HONEYBEE_OTEL_ENDPOINT:-}  # empty: tracing off
+  HONEYBEE_STATIC_KEYS_ALLOWED: ${HONEYBEE_STATIC_KEYS_ALLOWED:-true}  # false: no agent with an API key alone
 
 # Readiness: the API answers and its database is reachable (urllib, no proxy: the image has no curl).
 x-api-healthcheck: &api-healthcheck

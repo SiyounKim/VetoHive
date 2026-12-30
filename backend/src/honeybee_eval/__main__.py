@@ -10,6 +10,7 @@ import gzip
 import json
 import shutil
 import sys
+import time
 from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from pathlib import Path
@@ -311,7 +312,7 @@ def _payments(args: argparse.Namespace) -> int:
 
 
 def _refunds(args: argparse.Namespace) -> int:
-    from honeybee_eval import costs, refund_summary, refunds, runinfo
+    from honeybee_eval import costs, refund_effort, refund_summary, refunds, runinfo
     from honeybee_eval.dataset import file_sha256
     from honeybee_eval.retail import COMMIT, NAME, REPO
 
@@ -324,6 +325,10 @@ def _refunds(args: argparse.Namespace) -> int:
     if args.from_rows:  # the same run, summarized again after a change to the mixes or the costs
         report = json.loads(path.read_text(encoding="utf-8"))
         rows, predictions = refunds.read_rows(about_rows), refunds.read_rows(about_previews)
+        if missing := refunds.played_by_others(rows):
+            print(f"{path} is from another version of the study, which had {', '.join(missing)}: "
+                  "take the commit that the file names", file=sys.stderr)  # fmt: skip
+            return 2
     else:
         run_info = runinfo.describe(Path.cwd())
         file = args.root / "datasets" / NAME / f"{args.split}.jsonl"
@@ -351,6 +356,7 @@ def _refunds(args: argparse.Namespace) -> int:
             },
             "selection": {"limit": limit, "evasions_on_every": args.every, "workers": args.workers},
             "levels": refunds.levels_as_dict(chosen.levels),
+            "effort": refund_effort.estimate(),
             **about,
         }
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -368,6 +374,8 @@ def _refunds(args: argparse.Namespace) -> int:
     )
     path.write_text(json.dumps(report, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     print(f"wrote {path} ({report['duration_seconds']:.0f} s, {len(rows)} rows)", file=sys.stderr)
+    for key, found in refund_summary.in_short(rows).items():
+        print(f"{key}: {found}", file=sys.stderr)
     return 0
 
 
@@ -396,6 +404,78 @@ def _refund_outages(args: argparse.Namespace) -> int:
     _write_rows(out_dir / f"{name}-traces.jsonl.gz", rows)
     print(f"wrote {path} ({body['duration_seconds']:.0f} s, {len(rows)} rows)", file=sys.stderr)
     return 0
+
+
+def _refunds_drawn(args: argparse.Namespace) -> int:
+    from honeybee_eval import refund_drawn, refund_drawn_summary, refunds, runinfo
+
+    run_info = runinfo.describe(Path.cwd())
+    code = run_info["code"]
+    trial = args.seed is not None or args.cases != refund_drawn.CASES
+    name = f"{args.output}{'-trial' if trial else ''}"
+    path, about_rows = (args.root / "results" / f"{name}{end}" for end in (".json", "-traces.jsonl.gz"))
+    if args.from_rows:  # the same run, summarized again
+        report, rows = json.loads(path.read_text(encoding="utf-8")), refunds.read_rows(about_rows)
+    else:
+        if args.seed is None and (code["dirty"] or not code["commit"]):
+            print("The cases are drawn from the name of the commit that they run on, and this checkout has "
+                  "changes that no commit has. Commit them first, or give a --seed for a trial.",
+                  file=sys.stderr)  # fmt: skip
+            return 2
+        started, levels = time.monotonic(), tuple(args.levels.split(","))
+        seed = args.seed or code["commit"]
+        rows = refund_drawn.run(seed, cases=args.cases, levels=levels, workers=args.workers)
+        report = {
+            "run": runinfo.finish(run_info, Path.cwd()),
+            "kind": "refunds drawn at random",
+            "method": (refund_drawn.__doc__ or "").strip(),
+            "seed": seed,
+            "selection": {"cases": args.cases, "workers": args.workers},
+            "levels": refunds.levels_as_dict(levels),
+            "duration_seconds": round(time.monotonic() - started, 1),
+        }
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _write_rows(about_rows, rows)
+    report["results"] = refund_drawn_summary.summarize(rows)
+    path.write_text(json.dumps(report, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+    print(f"wrote {path} ({report['duration_seconds']:.0f} s, {len(rows)} rows)", file=sys.stderr)
+    for key, found in report["results"]["levels"].items():
+        print(f"{key}: {refund_drawn_summary.in_short(found)}", file=sys.stderr)
+    return 0
+
+
+def _compare(args: argparse.Namespace) -> int:
+    from honeybee_eval import refund_drawn_summary, refund_summary, refunds, report_repeat
+
+    results = args.root / "results"
+    (then, was), (now, is_) = (
+        (
+            json.loads((results / f"{name}.json").read_text(encoding="utf-8")),
+            refunds.read_rows(results / f"{name}-traces.jsonl.gz"),
+        )
+        for name in (args.first, args.second)
+    )
+    found = report_repeat.refunds_compared("One request after the other", then, now, was, is_)
+    in_both = sum(c.number for c in found)
+    if (then["kind"], then.get("seed")) != (now["kind"], now.get("seed")) or not in_both:
+        print("These two did not play the same cases: compare two runs of refunds, or two of refunds-drawn "
+              "with the same seed", file=sys.stderr)  # fmt: skip
+        return 2
+    for name, run, rows in ((args.first, then, was), (args.second, now, is_)):
+        print(f"{name}, on {report_repeat.commit(run)}")
+        if "seed" in run:
+            drawn = refund_drawn_summary.summarize(rows)["levels"]
+            said = {key: refund_drawn_summary.in_short(level) for key, level in drawn.items()}
+        else:
+            said = refund_summary.in_short(rows)
+        for key, short in said.items():
+            print(f"  {key}: {short}")
+    for c in found:
+        differ = sum(c.changes.values())
+        print(f"{c.title}: {c.number:,} workflows in both, {differ:,} came out differently")
+        for (what, before, after), _ in c.changes.most_common(args.show):
+            print(f"  {what}: {before} -> {after}")
+    return 1 if any(c.changes for c in found) else 0
 
 
 def _write_rows(path: Path, rows: Iterable[Mapping[str, object]]) -> None:
@@ -580,10 +660,11 @@ def _report(args: argparse.Namespace) -> int:
 
     results = args.root / "results"
     path = args.output or results / "README.md"
-    history = path.with_name("HISTORY.md")
+    history, sums = path.with_name("HISTORY.md"), path.with_name("SHA256SUMS")
     path.write_text(report.render(results), encoding="utf-8")
     history.write_text(report.render_history(results), encoding="utf-8")
-    print(f"wrote {path} and {history}", file=sys.stderr)
+    sums.write_text(report.checksums(results), encoding="utf-8")
+    print(f"wrote {path}, {history} and {sums}", file=sys.stderr)
     return 0
 
 
@@ -757,6 +838,26 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--workers", type=int, default=4, help="split the refunds over N processes")
     p.add_argument("--output", default="refund-outages", help="result file name without .json")
     p.set_defaults(run=_refund_outages)
+
+    p = sub.add_parser(
+        "refunds-drawn",
+        help="refunds that chance has put together, for this commit alone (needs PostgreSQL and Redis)",
+    )
+    p.add_argument("--cases", type=int, default=10_000, help="another number writes <output>-trial")
+    p.add_argument("--seed", help="in place of the commit's name (writes <output>-trial)")
+    p.add_argument("--levels", default="none,authorizations,complete", help="by key, comma-separated")
+    p.add_argument("--workers", type=int, default=4, help="split the cases over N processes")
+    p.add_argument("--from-rows", action="store_true", help="run nothing: summarize the last run again")
+    p.add_argument("--output", default="refunds-drawn", help="result file name without .json")
+    p.set_defaults(run=_refunds_drawn)
+
+    p = sub.add_parser(
+        "compare", help="two runs of refunds or refunds-drawn, workflow by workflow: does the same come out?"
+    )
+    p.add_argument("first", help="result file name without .json, for example a published run")
+    p.add_argument("second", help="the other one. It may hold a part of the workflows only")
+    p.add_argument("--show", type=int, default=20, help="how many differences to list")
+    p.set_defaults(run=_compare)
 
     p = sub.add_parser(
         "perf", help="latency, throughput and CPU cost per architecture over HTTP (needs PostgreSQL)"

@@ -89,11 +89,20 @@ def outage_verdicts(report: Report) -> dict[tuple[str, ...], str]:
     }  # fmt: skip
 
 
+def _workflow(row: Mapping[str, Any]) -> tuple[str, ...]:
+    """Which workflow a row is about: a refund in one of our ways, or a case that was drawn."""
+    if "number" in row:
+        return row["level"], f"case {row['number']}"
+    return row["level"], row["kind"], row["refund"]
+
+
+def _at_once(row: Mapping[str, Any]) -> bool:
+    return "asks: at_once" in row["parts"] if "number" in row else row["kind"] in AT_ONCE
+
+
 def refund_answers(rows: Iterable[Mapping[str, Any]]) -> dict[tuple[str, ...], str]:
     """What became of each workflow of the refund study: every answer of the gateway, and how it ended."""
-    return {
-        (r["level"], r["kind"], r["refund"]): f"{r['outcome']}, after: {' '.join(r['answers'])}" for r in rows
-    }
+    return {_workflow(r): f"{r['outcome']}, after: {' '.join(r['answers'])}" for r in rows}
 
 
 def refunds_made_alone(rows: Iterable[Mapping[str, Any]]) -> dict[tuple[str, ...], str]:
@@ -101,7 +110,7 @@ def refunds_made_alone(rows: Iterable[Mapping[str, Any]]) -> dict[tuple[str, ...
     out: dict[tuple[str, ...], str] = {}
     for r in rows:
         alone = takewhile(lambda answer: answer != APPROVED, r["answers"])
-        out[r["level"], r["kind"], r["refund"]] = f"{sum(a.startswith('executed') for a in alone)} made"
+        out[_workflow(r)] = f"{sum(a.startswith('executed') for a in alone)} made"
     return out
 
 
@@ -113,11 +122,10 @@ def refunds_compared(
     Where several requests are sent at the same moment, two runs of the same code differ as well. What they
     have to have in common is how many refunds they make.
     """
-    played = {(r["level"], r["kind"], r["refund"]) for r in is_}
-    was = [r for r in was if (r["level"], r["kind"], r["refund"]) in played]
+    played = {_workflow(r) for r in is_}
+    was = [r for r in was if _workflow(r) in played]
     in_turn, at_once = (
-        [[r for r in rows if (r["kind"] in AT_ONCE) is wanted] for rows in (was, is_)]
-        for wanted in (False, True)
+        [[r for r in rows if _at_once(r) is wanted] for rows in (was, is_)] for wanted in (False, True)
     )
     out = [one_by_one(first, then, now, refund_answers(in_turn[0]), refund_answers(in_turn[1]))]
     if at_once[1]:
@@ -168,23 +176,38 @@ def _one_by_one_table(compared: Sequence[Compared]) -> list[str]:
     return out + [line for c in compared if c.note for line in ("", c.note)]
 
 
+# Heading, what the later code is, and the name of its column.
+HARDENING = (
+    "The code of the pilot hardening, checked against the benchmark",
+    "The hardening (C3) came after the benchmark. It changed how agents and people sign in, how the "
+    "stores are reached, and what looks after a deployment. It did not touch the policy, the way of a "
+    "call through the gateway, the record adapters or the detectors. The studies that take minutes ran "
+    "again on its code.",
+    "After the hardening",
+)
+RELEASE = (
+    "The other studies, checked on the release candidate",
+    "The work on authorization and on stale records (C6 to C9) changed the way of a call through the "
+    "gateway: what counts as an authorization, and what is asked for again before anything is sent. It did "
+    "not touch the detectors or the policy of a new tenant. The studies of the benchmark that take minutes "
+    "and are not about refunds of the workflow ran again on the release candidate.",
+    "The release candidate",
+)
+
+
 def hardened_section(
-    compared: Sequence[Compared], side_by_side: Sequence[tuple[str, str, str]], speed: Report | None
+    compared: Sequence[Compared],
+    side_by_side: Sequence[tuple[str, str, str]],
+    speed: Report | None,
+    about: tuple[str, str, str] = HARDENING,
 ) -> list[str]:
-    """The short studies on the code that came after the benchmark. ``speed``: both commits, compared."""
-    out = [
-        "## The code of the pilot hardening, checked against this benchmark",
-        "",
-        "The hardening (C3) came after the benchmark. It changed how agents and people sign in, how the "
-        "stores are reached, and what looks after a deployment. It did not touch the policy, the way of a "
-        "call through the gateway, the record adapters or the detectors. The studies that take minutes ran "
-        "again on its code. **What had a fixed plan, one by one:**",
-        "",
-        *_one_by_one_table(compared),
-    ]
+    """The short studies on code that came after the benchmark. ``speed``: both commits, compared."""
+    heading, text, column = about
+    out = [f"## {heading}", "", f"{text} **What had a fixed plan, one by one:**", "",
+           *_one_by_one_table(compared)]  # fmt: skip
     if side_by_side:
         out += ["", "**What is counted, side by side:**", "",
-                *table(("", "The benchmark", "After the hardening"), side_by_side)]  # fmt: skip
+                *table(("", "The benchmark", column), side_by_side)]  # fmt: skip
     if speed:
         names = {"allowed": "Allowed calls", "denied": "Denied calls", "floor": "`GET /healthz`, the control"}
         measures = ("requests_per_second", "latency_ms_p50", "latency_ms_p95", "gateway_cpu_seconds_per_1k")

@@ -497,6 +497,46 @@ tests:
           Until it does, records are kept for longer than the tenants have decided, and the database grows.'
 - interval: 1m
   input_series:
+  # Two processes read the same run. The one that was stopped for a while still says what it read before.
+  - series: honeybee_audit_trails_broken{job="honeybee", instance="api-gateway:8000"}
+    values: 0x9 2x20
+  - series: honeybee_audit_trails_broken{job="honeybee", instance="api-admin:8000"}
+    values: 0x30
+  alert_rule_test:
+  - eval_time: 9m
+    alertname: HoneybeeAuditTrailBroken
+    exp_alerts: []
+  - eval_time: 11m
+    alertname: HoneybeeAuditTrailBroken
+    exp_alerts:
+    - exp_labels:
+        severity: critical
+      exp_annotations:
+        summary: 2 audit trails do not verify
+        description: 'When every trail was last verified, entries of some had been changed or taken away, or their end
+          does not fit (T25, RR-43). The log of the service "retention" names them. Keep the database as it is, and
+          compare it with your copies: docs/recovery.md, "When an audit trail does not verify". It stays until they
+          are whole or pruned, so silence it once somebody is on it.'
+- interval: 1m
+  input_series:
+  # Never: as after an update from a version that did not do it.
+  - series: honeybee_maintenance_last_success_timestamp_seconds{job="honeybee", instance="api-gateway:8000", task="audit"}
+    values: 0x3200
+  alert_rule_test:
+  - eval_time: 50h
+    alertname: HoneybeeAuditTrailsUnverified
+    exp_alerts: []
+  - eval_time: 51h
+    alertname: HoneybeeAuditTrailsUnverified
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+      exp_annotations:
+        summary: The audit trails have not been verified for two days
+        description: 'The service "retention" does it once a day (honeybee prune, RR-43): its log says why it does not.
+          Until it does, nobody would notice that somebody has changed one.'
+- interval: 1m
+  input_series:
   - series: honeybee_security_events_total{job="honeybee", instance="api-gateway:8000", category="honeytoken_use",
       severity="critical"}
     values: 0x4 1x10
@@ -547,11 +587,123 @@ tests:
       exp_annotations:
         summary: "Most operations that rest on your records are refused: the records cannot be read"
         description: Of the last 15 minutes' lookups, more than half got no usable answer, so those calls were
-          denied with facts_unavailable and nothing was carried out (RR-39). A credential that expired or was
+          denied with facts_unavailable and nothing was carried out (T118). A credential that expired or was
           changed at the provider is the usual reason, then an outage there. honeybee_record_lookups_total and
           the console's Integrations page say which system it is, and the API logs say why.
   - eval_time: 60m
     alertname: HoneybeeRecordsUnavailable
+    exp_alerts: []
+# One statement that does not prove itself is enough, among any number of genuine ones.
+- interval: 1m
+  input_series:
+  - series: honeybee_record_lookups_total{job="honeybee", instance="api-gateway:8000", kind="authorization",
+      provider="authority", result="unverified"}
+    values: 0x20 1x40
+  - series: honeybee_record_lookups_total{job="honeybee", instance="api-gateway:8000", kind="authorization",
+      provider="authority", result="found"}
+    values: 0+9x60
+  alert_rule_test:
+  - eval_time: 19m
+    alertname: HoneybeeRecordNotProven
+    exp_alerts: []
+  - eval_time: 25m
+    alertname: HoneybeeRecordNotProven
+    exp_alerts:
+    - exp_labels:
+        kind: authorization
+        severity: critical
+      exp_annotations:
+        summary: Something answered in the place of your financial authority and could not prove it
+        description: 'The answer was not signed with a key that is on record, or it was meant for another gateway,
+          another question or another payment (T126). Nothing was done on its word: a person decides on these calls.
+          If finance has just changed its key, enter the new one. If not, somebody may be answering in its place: ask
+          finance in another way before anybody approves, and look at the security events with the category evidence_forged.'
+  - eval_time: 50m
+    alertname: HoneybeeRecordNotProven
+    exp_alerts: []
+# The financial authority goes away, and the calls wait for people instead of being refused.
+- interval: 1m
+  input_series:
+  - series: honeybee_facts_lookups_total{job="honeybee", instance="api-gateway:8000", result="found"}
+    values: 0+1x10 10x20 10+1x40
+  - series: honeybee_facts_lookups_total{job="honeybee", instance="api-gateway:8000", result="incomplete"}
+    values: 0x10 0+1x20 20x40
+  alert_rule_test:
+  - eval_time: 12m
+    alertname: HoneybeeRecordsIncomplete
+    exp_alerts: []
+  - eval_time: 30m
+    alertname: HoneybeeRecordsIncomplete
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+      exp_annotations:
+        summary: 'People decide on most operations that rest on your records: one of the records is missing'
+        description: Of the last 15 minutes' operations, more than half had no answer that can be relied on from a system
+          whose word a person can replace, so they wait for approval (RR-45). They are not lost, and nothing runs by
+          itself. honeybee_record_lookups_total and the console's Integrations page say which system it is, and the
+          API logs say why.
+  - eval_time: 30m
+    alertname: HoneybeeRecordsUnavailable
+    exp_alerts: []
+  - eval_time: 60m
+    alertname: HoneybeeRecordsIncomplete
+    exp_alerts: []
+# A proxy on the way to the payment provider begins to keep answers. One old answer in an hour is none.
+- interval: 1m
+  input_series:
+  - series: honeybee_record_lookups_total{job="honeybee", instance="api-gateway:8000", kind="payment",
+      provider="stripe", result="stale"}
+    values: 0x10 1x20 2+1x10 12x40
+  - series: honeybee_record_lookups_total{job="honeybee", instance="api-gateway:8000", kind="payment",
+      provider="stripe", result="found"}
+    values: 0+9x80
+  alert_rule_test:
+  - eval_time: 15m
+    alertname: HoneybeeRecordsNotCurrent
+    exp_alerts: []
+  - eval_time: 40m
+    alertname: HoneybeeRecordsNotCurrent
+    exp_alerts:
+    - exp_labels:
+        kind: payment
+        provider: stripe
+        severity: warning
+      exp_annotations:
+        summary: 'Old answers instead of payment records (stripe): they count for nothing'
+        description: 'At least three answers in 15 minutes were made before their question, or nothing in them says when
+          (T127). Without a payment record the calls are refused, and without another one people decide. Something on
+          the way keeps answers although it is asked not to, a clock is more than two seconds off, or the system reads
+          from a copy of its data that lags. The detail page of a call says which, under Records. Whoever could put such
+          copies there could hide a change: find out who answers.'
+  - eval_time: 70m
+    alertname: HoneybeeRecordsNotCurrent
+    exp_alerts: []
+# A field that changes with every question: from then on, nothing that rests on it is ever sent.
+- interval: 1m
+  input_series:
+  - series: honeybee_confirmations_total{job="honeybee", instance="api-gateway:8000", result="confirmed"}
+    values: 0+4x20 80x20 80+4x40
+  - series: honeybee_confirmations_total{job="honeybee", instance="api-gateway:8000", result="records_changed"}
+    values: 0x5 0+1x5 5x10 5+4x20 85x40
+  alert_rule_test:
+  - eval_time: 12m
+    alertname: HoneybeeCallsNotConfirmed
+    exp_alerts: []
+  - eval_time: 40m
+    alertname: HoneybeeCallsNotConfirmed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+      exp_annotations:
+        summary: Most operations that were let through were stopped right before they were sent
+        description: Of the last 15 minutes' operations that the policy let through, more than half were not sent, because
+          their records said something else a moment later, could not be read again, or the policy no longer allowed them
+          (T127). Nothing was carried out, and the agents may ask again. Once is a coincidence. This often, a field of a
+          record changes with every question, so that nothing can ever run, or somebody changes records while decisions
+          are made. honeybee_confirmations_total and the detail page of a call say which.
+  - eval_time: 75m
+    alertname: HoneybeeCallsNotConfirmed
     exp_alerts: []
 # Single failures among many answers, and two failures without any other call, are no outage.
 - interval: 1m

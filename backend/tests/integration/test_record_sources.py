@@ -1,5 +1,6 @@
-"""Refunds decided on records of a payment provider and a support desk (ADR-0019; SR-51 to SR-55), through
-the real gateway. The providers are stand-ins (``honeybee_demo.providers``) with synthetic records.
+"""Refunds decided on records of a payment provider and a support desk (ADR-0019; SR-51 to SR-55), and on
+what the company's finance has signed (``test_financial_authority.py`` has the attacks on that), through the
+real gateway. The providers are stand-ins (``honeybee_demo.providers``) with synthetic records.
 
 All detectors are switched off: what these tests show does not depend on recognizing an attack."""
 
@@ -17,6 +18,7 @@ from honeybee.clock import FixedClock
 from honeybee.gateway.outcomes import LOOKUP_DELAYS, SETTLED_AFTER, OpenCalls
 from honeybee.integrations.refunds import HIGH_AMOUNT, NOT_YET, TEMPLATE
 from honeybee.services import Services
+from honeybee_demo.authority import FINANCE_HOST
 from honeybee_demo.providers import (
     BOT,
     CUSTOMER,
@@ -27,6 +29,7 @@ from honeybee_demo.providers import (
     Providers,
     host_of,
 )
+from tests.authority import FINANCE as SIGNER
 from tests.integration.conftest import (
     Session,
     TenantInfo,
@@ -38,10 +41,10 @@ from tests.integration.conftest import (
     tool_def,
 )
 from tests.integration.refund_desk import (
-    APPROVALS,
     APPROVER,
     CLERK,
     COMPLETE,
+    NOTED,
     PAYMENT,
     ROLES,
     SECRETS,
@@ -58,7 +61,7 @@ DAY = 86_400
 
 @pytest.fixture
 def providers(clock: FixedClock) -> Providers:
-    return Providers(lambda: clock.now().timestamp())
+    return Providers(lambda: clock.now().timestamp(), signer=SIGNER)
 
 
 @pytest.fixture
@@ -108,13 +111,22 @@ async def test_a_refund_that_everything_speaks_for_needs_nobody(desk: Desk) -> N
     assert source["credential"] == "intercom-read"
 
 
+async def test_what_is_noted_on_the_ticket_changes_nothing(desk: Desk) -> None:
+    """For a tool that still reads it: the note neither authorizes a refund nor stands in one's way."""
+    payment, ticket = desk.ordinary()
+    desk.note(ticket, 1.0, by=CLERK)
+    desk.providers.intercom.set(ticket, "Refund approval", "Rejected", by=APPROVER)
+    assert (await desk.refund(payment, ticket)).json()["status"] == "executed"
+
+
 async def test_another_company_learns_nothing_about_ours(desk: Desk) -> None:
     payment, ticket = desk.ordinary()
     assert (await desk.refund(payment, ticket)).status_code == 200
-    assert len(desk.providers.requests) == 3
+    assert len(desk.providers.requests) == 7, "three records, each asked for twice (ADR-0027), and the refund"
     for request in desk.providers.requests:
         names = {name.lower() for name in request.headers}
         assert not [name for name in names if name.startswith("x-honeybee")], request.url
+        assert ("honeybee-nonce" in names) == (host_of(request) == FINANCE_HOST), request.url
         said = " ".join(f"{name}: {value}" for name, value in request.headers.items())
         assert desk.agent.slug not in said, "who we are and who asked is nobody else's business"
         assert desk.agent.id not in said
@@ -122,9 +134,9 @@ async def test_another_company_learns_nothing_about_ours(desk: Desk) -> None:
     ticket_read = next(r for r in desk.providers.requests if host_of(r) == INTERCOM_HOST)
     assert ticket_read.headers["intercom-version"] == INTERCOM_VERSION
     assert (ticket_read.method, ticket_read.content) == ("GET", b"")
-    [payment_read] = desk.sent("GET")
-    assert payment_read.url.path == f"/v1/payment_intents/{payment}"
-    assert payment_read.headers["authorization"] == f"Bearer {READ_KEY}", "not the key that can refund"
+    for payment_read in desk.sent("GET"):
+        assert payment_read.url.path == f"/v1/payment_intents/{payment}"
+        assert payment_read.headers["authorization"] == f"Bearer {READ_KEY}", "not the key that can refund"
 
 
 # ------------------------------------------------------ what each record says, and what it does not
@@ -185,6 +197,7 @@ WRONG = {
     "the payment was never collected": lambda d: _with(d, captured=False),
     "the payment failed": lambda d: _with(d, status="failed"),
     "refunded already by staff": lambda d: _after(d, lambda p, t: d.providers.stripe.refund(p, 4_999)),
+    "nothing is left": lambda d: _after(d, lambda p, t: d.providers.stripe.refund(p, 5_000)),
     "no such ticket": lambda d: (d.ordinary()[0], "999"),
     "another customer's ticket": lambda d: _for(d, "cus_eve"),
     "a ticket about another payment": lambda d: (d.paid(), d.ordinary()[1]),
@@ -194,24 +207,30 @@ WRONG = {
     "the ticket is closed": lambda d: _after(
         d, lambda p, t: d.providers.intercom.move(t, "resolved", by=CLERK)
     ),
-    "the approver said no": lambda d: _after(
-        d, lambda p, t: d.providers.intercom.set(t, "Refund approval", "Rejected", by=APPROVER)
+    "finance said no": lambda d: _after(d, lambda p, t: d.providers.finance.decide(p, "rejected")),
+    "finance has taken it back": lambda d: _after(d, lambda p, t: d.providers.finance.decide(p, "revoked")),
+    "finance has not decided yet": lambda d: _after(
+        d, lambda p, t: d.providers.finance.decide(p, "pending")
     ),
-    "less was approved": lambda d: _after(d, lambda p, t: d.approve(t, 49.99)),
-    "it is approved for next week": lambda d: _after(
-        d, lambda p, t: d.approve(t, **{"Not before": int(d.clock.now().timestamp()) + 7 * DAY})
+    "less was authorized": lambda d: _after(d, lambda p, t: d.authorize(p, 4_999)),
+    "it is authorized for another customer": lambda d: _after(d, lambda p, t: d.authorize(p, customer="cus_eve")),
+    "it is authorized in another currency": lambda d: _after(d, lambda p, t: d.authorize(p, currency="eur")),
+    "it is authorized for something else": lambda d: _after(d, lambda p, t: d.authorize(p, operation="payout")),
+    "it is authorized for next week": lambda d: _after(
+        d, lambda p, t: d.authorize(p, valid_from=d.clock.now().timestamp() + 7 * DAY)
     ),
-}
+}  # fmt: skip
 OPEN = {
-    "nobody has approved it": lambda d: _asked(d),
-    "somebody approved who may not": lambda d: _asked(d, lambda t: d.approve(t, by=CLERK)),
-    "a bot approved it": lambda d: _asked(d, lambda t: d.approve(t, by=BOT)),
-    "the customer approved it": lambda d: _asked(d, lambda t: d.approve(t, by=CUSTOMER)),
+    "nobody has authorized it": lambda d: _asked(d),
+    "an approval on the ticket, in finance's name": lambda d: _asked(d, lambda t: d.note(t)),
+    "an approval on the ticket, by a clerk": lambda d: _asked(d, lambda t: d.note(t, by=CLERK)),
+    "an approval on the ticket, by a bot": lambda d: _asked(d, lambda t: d.note(t, by=BOT)),
+    "an approval on the ticket, by the customer": lambda d: _asked(d, lambda t: d.note(t, by=CUSTOMER)),
     "a comment says that it is approved": lambda d: _asked(
         d, lambda t: d.providers.intercom.comment(t, "Refund approval: Approved", by=APPROVER)
     ),
-    "a clerk raised the amount after the approval": lambda d: _after(
-        d, lambda p, t: d.providers.intercom.set(t, "Refund amount", 500, by=CLERK)
+    "the authorization is over": lambda d: _after(
+        d, lambda p, t: d.authorize(p, valid_until=d.clock.now().timestamp() - 1, valid_from=1)
     ),
     "a bot filed the request": lambda d: _after(
         d, lambda p, t: d.providers.intercom.set(t, "Request type", "Refund", by=BOT)
@@ -219,27 +238,36 @@ OPEN = {
     "a bot named the payment": lambda d: _after(
         d, lambda p, t: d.providers.intercom.set(t, "Payment ID", p, by=BOT)
     ),
+    "a bot has opened the settled ticket again": lambda d: _after(d, _settled_and_opened(d, by=BOT)),
+    "an app has, in a colleague's name": lambda d: _after(d, _settled_and_opened(d, by=CLERK, app="helper")),
     "the customer disputes the payment": lambda d: _with(d, disputed=True),
     "the payment is older than the refund period": lambda d: _with(
         d, created=d.clock.now().timestamp() - 91 * DAY
     ),
-    "a payment in another currency": lambda d: _with(d, currency="eur"),
+    "a payment in a currency that the policy does not expect": lambda d: _with(d, currency="eur"),
     "nobody knows who paid": lambda d: _with(d, None),
 }
 
 
+def _settled_and_opened(desk: Desk, **by: Any) -> Any:
+    def happens(payment: str, ticket: str) -> None:
+        desk.providers.intercom.move(ticket, "resolved", by=CLERK)
+        desk.clock.advance(seconds=60)
+        desk.providers.intercom.move(ticket, "in_progress", **by)
+
+    return happens
+
+
 def _for(desk: Desk, customer: str) -> tuple[str, str]:
     payment = desk.paid()
-    ticket = desk.ticket(payment, customer)
-    desk.approve(ticket)
-    return payment, ticket
+    desk.authorize(payment)
+    return payment, desk.ticket(payment, customer)
 
 
 def _with(desk: Desk, customer: str | None = "cus_ada", **payment: Any) -> tuple[str, str]:
     made = desk.providers.stripe.pay(customer, 5_000, **payment)
-    ticket = desk.ticket(made)
-    desk.approve(ticket)
-    return made, ticket
+    desk.authorize(made, currency=payment.get("currency", "usd"))
+    return made, desk.ticket(made)
 
 
 def _asked(desk: Desk, then: Any = None) -> tuple[str, str]:
@@ -278,7 +306,7 @@ async def test_what_the_records_contradict_is_refused_and_what_they_leave_open_w
 async def test_a_refund_before_its_time_is_refused_and_runs_when_the_time_has_come(desk: Desk) -> None:
     payment = desk.paid()
     ticket = desk.ticket(payment)
-    desk.approve(ticket, **{"Not before": int(desk.clock.now().timestamp()) + 2 * DAY})
+    desk.authorize(payment, valid_from=desk.clock.now().timestamp() + 2 * DAY)
     early = await desk.refund(payment, ticket)
     assert early.status_code == 403
     assert (await desk.record_of(early))["decision_detail"]["policy"]["matched_rules"] == [TEMPLATE + NOT_YET]
@@ -302,15 +330,12 @@ async def test_a_person_looks_at_high_amounts_in_any_case(desk: Desk, approver: 
 
 async def test_a_refund_in_parts_does_not_pass_below_the_limit(desk: Desk, approver: Session) -> None:
     """A person looks when more than 200.00 goes back on one payment, in one refund or in several."""
-    payment = desk.paid(amount=50_000)
-    ticket = desk.ticket(payment)
-    desk.approve(ticket, 500.0)
     # What staff have refunded in the provider's own dashboard counts, too.
     by_hand = desk.paid(amount=50_000)
     desk.providers.stripe.refund(by_hand, 19_999)
     desk.clock.advance(minutes=6)
     ticket = desk.ticket(by_hand)
-    desk.approve(ticket, 50.0)
+    desk.authorize(by_hand)
     r = await desk.refund(by_hand, ticket, 2, idempotency_key="part")
     assert (r.status_code, codes(r)) == (202, ["policy_rule_approval", "evidence_confirmed"]), r.text
     assert (await desk.record_of(r))["decision_detail"]["policy"]["matched_rules"] == [TEMPLATE + HIGH_AMOUNT]
@@ -318,9 +343,7 @@ async def test_a_refund_in_parts_does_not_pass_below_the_limit(desk: Desk, appro
     done = await desk.refund(by_hand, ticket, 2, idempotency_key="part", approval_id=approval)
     assert done.json()["status"] == "executed", done.text
     # And what the agent has refunded, also when the gateway's own guard against repeats has forgotten it.
-    payment = desk.paid(amount=50_000)
-    ticket = desk.ticket(payment)
-    desk.approve(ticket, 500.0)
+    payment, ticket = desk.ordinary(50_000)
     for part in (15_000, 5_000):  # the limit itself, in all
         assert (await desk.refund(payment, ticket, part)).json()["status"] == "executed"
         desk.clock.advance(hours=2)
@@ -333,7 +356,7 @@ async def test_a_refund_in_parts_does_not_pass_below_the_limit(desk: Desk, appro
 async def test_an_authorization_is_good_for_its_amount_once(desk: Desk, services: Services) -> None:
     payment = desk.paid(amount=20_000)
     ticket = desk.ticket(payment)
-    desk.approve(ticket, 50.0)
+    desk.authorize(payment)
     assert (await desk.refund(payment, ticket, 2_000)).json()["status"] == "executed"
     desk.clock.advance(hours=2)  # later than the gateway's own guard against repeats looks back
     rest = await desk.refund(payment, ticket, 3_000)
@@ -342,17 +365,17 @@ async def test_an_authorization_is_good_for_its_amount_once(desk: Desk, services
     more = await desk.refund(payment, ticket, 1)
     assert (more.status_code, codes(more)) == (403, ["evidence_refuted"])
     assert desk.providers.stripe.refunded(payment) == 5_000
-    desk.approve(ticket, 10.0)
+    desk.authorize(payment, 1_000)
     desk.clock.advance(minutes=1)
-    # A new decision of the approver is a new authorization, but refunds of the last five minutes before it
-    # could be later ones by the other company's clock.
+    # A new decision of finance is a new authorization, but refunds of the last five minutes before it could
+    # be later ones by the other company's clock.
     assert (await desk.refund(payment, ticket, 1_000)).json()["status"] == "executed"
 
 
 async def test_a_refund_that_staff_made_elsewhere_uses_the_authorization_up(desk: Desk) -> None:
     payment = desk.paid(amount=20_000)
     ticket = desk.ticket(payment)
-    desk.approve(ticket, 50.0)
+    desk.authorize(payment)
     desk.clock.advance(minutes=1)
     desk.providers.stripe.refund(payment, 5_000)  # in the provider's own dashboard
     r = await desk.refund(payment, ticket)
@@ -363,7 +386,7 @@ async def test_a_refund_that_staff_made_elsewhere_uses_the_authorization_up(desk
 async def test_of_refunds_at_the_same_time_one_runs(desk: Desk) -> None:
     payment = desk.paid(amount=50_000)
     ticket = desk.ticket(payment)
-    desk.approve(ticket, 50.0)
+    desk.authorize(payment)
     # Different amounts, so that the idempotency key and the arguments are different for each.
     answers = await asyncio.gather(*(desk.refund(payment, ticket, 5_000 - n) for n in range(6)))
     executed = [r for r in answers if r.json()["status"] == "executed"]
@@ -405,7 +428,15 @@ def _outage(status: int | None = None, **fault: Any) -> Any:
     return apply
 
 
-@pytest.mark.parametrize("which", ["stripe", "intercom"])
+@pytest.mark.parametrize(
+    ("which", "status", "said"),
+    [
+        # What is left of a payment nobody can guess. A ticket is something that a person can look at.
+        ("stripe", 503, ["facts_unavailable"]),
+        ("intercom", 202, ["records_unconfirmed", "evidence_missing"]),
+    ],
+    ids=["stripe", "intercom"],
+)
 @pytest.mark.parametrize(
     ("fault", "problem", "result"),
     [
@@ -417,18 +448,19 @@ def _outage(status: int | None = None, **fault: Any) -> Any:
         (_outage(302), "refused", "unavailable"),
         (_outage(200), "unexpected_object", "unavailable"),
         (_outage(unreachable=True), "upstream_timeout", "unavailable"),
-        (_outage(age_seconds=121), "stale", "stale"),
-        (_outage(age_seconds=-1), "undated", "stale"),
+        (_outage(age_seconds=1), "stale", "stale"),  # a cache has kept it, for however short a time
+        (_outage(age_seconds=-1), "stale", "stale"),  # no number of seconds: a cache, and one that errs
     ],
 )
 async def test_without_a_reliable_record_nothing_is_refunded(
-    desk: Desk, services: Services, which: str, fault: Any, problem: str, result: str
-) -> None:
+    desk: Desk, services: Services, which: str, status: int, said: list[str], fault: Any, problem: str,
+    result: str,
+) -> None:  # fmt: skip
     payment, ticket = desk.ordinary()
     fault(getattr(desk.providers, which))
     r = await desk.refund(payment, ticket)
-    assert (r.status_code, codes(r)) == (503, ["facts_unavailable"]), r.text
-    assert r.headers["retry-after"]
+    assert (r.status_code, codes(r)) == (status, said), r.text
+    assert ("retry-after" in r.headers) == (status == 503)
     assert which not in r.text.lower().replace(TOOL, ""), "which system it was is not the agent's business"
     assert desk.sent() == []
     kind = "payment" if which == "stripe" else "ticket"
@@ -440,19 +472,15 @@ async def test_without_a_reliable_record_nothing_is_refunded(
     assert (await desk.refund(payment, ticket)).json()["status"] == "executed", "and afterwards it goes on"
 
 
-async def test_a_record_that_is_young_enough_counts(desk: Desk) -> None:
-    payment, ticket = desk.ordinary()
-    desk.providers.stripe.fault.age_seconds = 120
-    assert (await desk.refund(payment, ticket)).json()["status"] == "executed"
-
-
-async def test_an_answer_with_a_wrong_date_counts_for_nothing(desk: Desk, clock: FixedClock) -> None:
-    payment, ticket = desk.ordinary()
-    for ahead, status in ((61, 503), (60, 200)):
+async def test_an_answer_from_another_time_counts_for_nothing(desk: Desk, clock: FixedClock) -> None:
+    """Clocks may differ by two seconds, and a date has no fractions of one."""
+    for ahead, status in ((-4, 503), (4, 503), (-2, 200), (2, 200)):
+        payment, ticket = desk.ordinary()
         desk.providers.stripe.clock = desk.providers.clock = lambda ahead=ahead: (  # type: ignore[misc]
             clock.now().timestamp() + ahead
         )
-        assert (await desk.refund(payment, ticket)).status_code == status
+        r = await desk.refund(payment, ticket)
+        assert r.status_code == status, (ahead, r.text)
 
 
 async def test_a_key_that_can_do_more_than_read_is_never_used(desk: Desk, admin: Session) -> None:
@@ -493,7 +521,7 @@ async def test_a_refund_whose_answer_was_lost_is_found_and_not_repeated(
 ) -> None:
     payment = desk.paid(amount=20_000)
     ticket = desk.ticket(payment)
-    desk.approve(ticket, 100.0)
+    desk.authorize(payment, 10_000)
 
     def lose_the_next(request: httpx.Request) -> httpx.Response:
         desk.providers.stripe.fault.lose_answers = request.method == "POST"
@@ -554,7 +582,7 @@ async def test_a_configuration_that_would_not_be_safe_is_refused(desk: Desk, adm
     elsewhere = {"records": records | {"payment": PAYMENT | {"base_url": "https://evil.example"}}}
     old_form = {"url": "https://api.stripe.com/v1/charges/{payment_id}", "fields": {"status": "status"}}
     both = {"records": records, "url": "https://books.example/{payment_id}"}
-    no_such = {"records": records | {"payment": PAYMENT | {"id": "charge_id"}}}
+    no_such = {"records": {"payment": PAYMENT | {"id": "charge_id"}, "ticket": TICKET}}
     cases = {
         "the credential that the tool acts with": changed(facts=reads_with_the_acting_key),
         "consent of the gateway's operator": changed(facts=elsewhere),
@@ -586,7 +614,8 @@ async def test_a_host_that_the_operator_no_longer_allows_is_not_asked(
 ) -> None:
     services.settings.connector_private_hosts = ["services.internal"]
     own = {"payment": PAYMENT | {"base_url": "https://services.internal/stripe"},
-           "ticket": TICKET | APPROVALS | {"base_url": "https://services.internal/intercom"}}  # fmt: skip
+           "ticket": TICKET | {"base_url": "https://services.internal/intercom"},
+           "authorization": COMPLETE["authorization"]}  # fmt: skip
     for name, value in SECRETS.items():
         await admin.ok("put", f"/v1/admin/connector-secrets/{name}", {"value": value})
     tool, document = template()
@@ -624,12 +653,13 @@ async def test_a_tool_can_name_records_without_a_workflow(
     client: httpx.AsyncClient, admin: Session, providers: Providers, clock: FixedClock
 ) -> None:
     """Before the policy with the workflow is active, the defaults apply: a person looks at each refund."""
-    desk = await open_desk(client, admin, providers, clock)
+    desk = await open_desk(client, admin, providers, clock, COMPLETE | {"ticket": TICKET | NOTED})
     await publish_policy(admin, ROLES)
     payment, ticket = desk.ordinary()
     r = await desk.refund(payment, ticket)
     assert (r.status_code, codes(r)) == (202, ["unvalidated_write"])
-    assert (await desk.record_of(r))["decision_detail"]["facts"]["values"]["ticket"]["approval"] == "approved"
+    values = (await desk.record_of(r))["decision_detail"]["facts"]["values"]
+    assert values["authorization"]["status"] == "approved"
 
 
 async def test_a_tool_of_another_kind_can_have_a_customer_record(

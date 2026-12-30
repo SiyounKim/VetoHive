@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import json
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -61,8 +62,19 @@ class Books:
     outage: httpx.Response | Exception | None = None
     asked: list[httpx.Request] = field(default_factory=list)
     sent: list[httpx.Request] = field(default_factory=list)
+    changes: Callable[[], object] | None = None  # what happens once, right after the next answer
+    repeats: str | None = None  # the field in which an answer repeats the value of its question
+    said: str | None = None  # or some other value
+    age: str | None = None  # what a cache says of it
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
+        answer = self._answer(request)
+        if (happens := self.changes) is not None:
+            self.changes = None
+            happens()
+        return answer
+
+    def _answer(self, request: httpx.Request) -> httpx.Response:
         if request.method == "POST":
             self.sent.append(request)
             return httpx.Response(200, json={"ok": True})
@@ -75,7 +87,14 @@ class Books:
             record = self.contacts.get(request.url.params["address"])
         else:
             record = self.requests.get(request.url.path.rsplit("/", 1)[-1])
-        return httpx.Response(200, json=record) if record else httpx.Response(404, json={"error": "none"})
+        if record and self.repeats:
+            record = record | {self.repeats: self.said or request.headers["honeybee-nonce"]}
+        kept = {"Age": self.age} if self.age is not None else {}
+        return (
+            httpx.Response(200, json=record, headers=kept)
+            if record
+            else httpx.Response(404, json={"error": "none"})
+        )
 
     @property
     def paid(self) -> list[dict[str, Any]]:
@@ -317,7 +336,14 @@ async def test_the_receipt_names_the_record_the_decision_rests_on(
 ) -> None:
     record = dict(books.requests["p-1"])
     r = await finance.refund("p-1", 100)
-    (question,), (order,) = books.asked, books.sent
+    (first, question), (order,) = books.asked, books.sent
+    # It is asked again right before the refund is sent (ADR-0027), with a receipt that has not been used.
+    assert claims(first) | {"jti": "", "iat": 0, "exp": 0} == claims(question) | {
+        "jti": "",
+        "iat": 0,
+        "exp": 0,
+    }
+    assert first.headers["x-honeybee-receipt"] != question.headers["x-honeybee-receipt"]
     # A question authorizes nothing but itself, and says nothing about a user.
     asked, ordered = claims(question), claims(order)
     assert (asked["mod"], asked["pol"], asked["fct"]) == ("facts", None, None)
@@ -331,6 +357,75 @@ async def test_the_receipt_names_the_record_the_decision_rests_on(
         "sha256": arguments_sha256(record),
     }
     assert "approved" not in r.text
+
+
+async def test_what_the_record_said_a_moment_ago_pays_nothing(finance: Finance, books: Books) -> None:
+    """The payment system would notice as well, by the digest in the receipt. The gateway does not leave it
+    to that: not every resource compares it."""
+    record = books.requests["p-1"]
+    for later in (
+        record | {"status": "withdrawn"},
+        record | {"amount": 99},
+        record | {"note": "call him"},
+        None,
+    ):
+        books.changes = lambda later=later: books.requests.update({"p-1": later})  # type: ignore[misc]
+        r = await finance.refund("p-1", 100)
+        assert (r.status_code, r.json()["error"]["code"]) == (409, "records_changed"), r.text
+        assert books.sent == []
+        books.requests["p-1"] = record
+    assert (await finance.refund("p-1", 100)).json()["status"] == "executed"
+
+
+async def test_a_call_that_only_reads_asks_about_its_record_once(
+    client: httpx.AsyncClient, admin: Session, services: Services, books: Books
+) -> None:
+    services.detection.detectors.clear()
+    services.detection.async_detectors.clear()
+    schema = {"type": "object", "properties": {"payment_id": {"type": "string"}}, "required": ["payment_id"]}
+    connector = {"type": "http", "method": "GET", "url": "https://books.example/shown/{payment_id}"}
+    reads = tool_def("billing.show", input_schema=schema, facts=TOOLS[-1]["facts"], connector=connector)
+    await admin.ok("post", "/v1/admin/tools", reads)
+    await publish_policy(admin, {"agent_roles": {"finance": {"capabilities": [{"tools": ["billing.*"]}]}}})
+    agent = await create_agent(admin, ["finance"])
+    r = await call(client, agent, "billing.show", {"payment_id": "p-1"})
+    assert r.status_code == 200, r.text
+    assert [q.url.path for q in books.asked] == ["/requests/p-1", "/shown/p-1"]
+
+
+async def test_what_another_company_performs_needs_a_record_that_shows_it_is_of_now(
+    finance: Finance, admin: Session, books: Books
+) -> None:
+    """It gets no receipt and compares nothing. So the record itself has to answer this very question."""
+    third_party = {**TOOLS[-1]["connector"], "third_party": True}
+    dated, echoing = TOOLS[-1]["facts"], TOOLS[-1]["facts"] | {"echo": "question"}
+
+    async def define(facts: dict[str, Any]) -> None:
+        await admin.ok("patch", "/v1/admin/tools/billing.refund", {"connector": third_party, "facts": facts})
+
+    await define(dated)
+    r = await finance.refund("p-1", 100)
+    assert (r.status_code, "records_not_current" in codes(r)) == (202, True), r.text
+    await define(echoing)
+    r = await finance.refund("p-1", 100)
+    assert (r.status_code, r.json()["error"]["code"]) == (503, "facts_unavailable"), "it repeats nothing yet"
+    books.repeats = "question"
+    r = await finance.refund("p-1", 100)
+    assert r.json()["status"] == "executed", r.text
+    first, second = (q.headers["honeybee-nonce"] for q in books.asked[-2:])
+    assert first != second and len(first) >= 32
+    detail = (await admin.ok("get", f"/v1/admin/tool-calls/{r.json()['tool_call_id']}"))["decision_detail"]
+    assert detail["facts"]["sha256"] == arguments_sha256(books.requests["p-1"]), (
+        "the value is not in the record"
+    )
+    # An answer to another question is none, and neither is one that says itself that a cache has kept it.
+    books.said = "the-question-before-this-one-0000000"
+    r = await finance.refund("p-1", 99)
+    assert (r.status_code, r.json()["error"]["code"]) == (503, "facts_unavailable")
+    books.said, books.age = None, "7"
+    r = await finance.refund("p-1", 99)
+    assert (r.status_code, r.json()["error"]["code"]) == (503, "facts_unavailable")
+    assert len(books.sent) == 1
 
 
 async def test_an_approval_is_for_the_record_that_the_approver_saw(

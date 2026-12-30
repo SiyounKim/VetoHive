@@ -22,12 +22,12 @@ const RETENTION_LABELS: Record<RetentionKind, [string, string]> = {
   usage: ["Daily usage", "Token and cost counters per agent and day"],
   audit: ["Audit log", "Oldest entries first; a checkpoint keeps the chain verifiable"],
   sign_ins: ["Ended sign-ins", "Dashboard sessions that expired or were revoked"],
+  shadow: ["Shadow evaluations", "Reports on past refunds, with their lines"],
 };
 
-function MfaRequirement({ tenant, onChanged }: { tenant: Tenant; onChanged: (message: string) => void }) {
+function MfaRequirement({ required, onChanged }: { required: boolean; onChanged: (message: string) => void }) {
   const { user, can } = useAuth();
   const [confirm, setConfirm] = useState(false);
-  const required = tenant.mfa_required;
   const canManage = can("tenant:manage");
   const ownFactorMissing = !required && !user.mfa.verified;
 
@@ -199,7 +199,34 @@ function RetentionCard() {
   );
 }
 
+/** What an organization can set that has no agents: who gets in, and how long its evaluations are kept. */
+function EvaluationTenant() {
+  const { user, can, refresh } = useAuth();
+  const [notice, setNotice] = useState<string | null>(null);
+  return (
+    <>
+      <PageHeader title="Tenant" description="Settings of an organization that only evaluates." />
+      {notice && <Notice tone="success">{notice}</Notice>}
+      <div className="grid gap-4 xl:grid-cols-2">
+        <MfaRequirement
+          required={user.mfa.required}
+          onChanged={(message) => {
+            setNotice(message);
+            void refresh();
+          }}
+        />
+        {can("audit:read") && <RetentionCard />}
+      </div>
+    </>
+  );
+}
+
 export default function TenantPage() {
+  const { user } = useAuth();
+  return user.evaluation_only ? <EvaluationTenant /> : <OperatingTenant />;
+}
+
+function OperatingTenant() {
   const { can } = useAuth();
   const { refreshTenant, refreshApprovals } = useShell();
   const { data, error, reload } = useApi<Tenant>("/v1/admin/tenant");
@@ -249,7 +276,7 @@ export default function TenantPage() {
           />
         </Card>
         <MfaRequirement
-          tenant={data}
+          required={data.mfa_required}
           onChanged={(message) => {
             setNotice(message);
             reload();

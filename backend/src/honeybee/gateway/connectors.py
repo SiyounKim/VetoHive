@@ -54,6 +54,7 @@ import json
 import logging
 import re
 import ssl
+import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
@@ -64,7 +65,7 @@ import httpx
 
 from honeybee.canonical import CanonicalizationError, parse_json_strict
 from honeybee.egress import EgressError, EgressGuard, Resolver, pinned_http_client
-from honeybee.records import RecordRequest, acting_problem, is_provider_host, value_at
+from honeybee.records import NONCE_HEADER, RecordRequest, acting_problem, is_provider_host, value_at
 from honeybee.security.receipts import CLOCK_TOLERANCE_SECONDS, RequestBinding
 
 log = logging.getLogger("honeybee.connectors")
@@ -113,6 +114,13 @@ class Answer:
     # When the answer was made, as far as its headers say: ``Date``, and ``Age`` when a cache kept it.
     date: str | None = None
     age: str | None = None
+    number: str | None = None  # its provider's own number for it (RecordRequest.numbered_by)
+
+    @property
+    def kept_by_a_cache(self) -> bool:
+        """By its own word it is a copy of an earlier answer. A cache that has asked the system itself says 0,
+        or nothing (RFC 9111, 5.1)."""
+        return self.age is not None and self.age.strip() != "0"
 
     @property
     def rejected(self) -> bool:
@@ -140,6 +148,8 @@ class ExecutionContext:
     idempotency_key: str | None = None
     sign_receipt: SignReceipt | None = None
     provenance: str | None = None  # the label a memory store keeps with what this call writes
+    # Not sent any more after this (time.monotonic()): what it rests on was confirmed too long ago.
+    send_before: float | None = None
     decided_at: int | None = None  # of an earlier call that is looked up, in seconds since 1970
 
 
@@ -547,12 +557,14 @@ class ConnectorRegistry:
         ctx: ExecutionContext,
         secrets: SecretResolver,
         seconds: float,
+        nonce: str | None = None,
     ) -> Answer:
         """What the customer's records answer about a call (``facts`` of its tool): a GET without side
         effects, with the credential the tool names for it and never the connector's by itself, as the
         records may be another system. Raises :class:`ConnectorError` when there is no answer."""
         url = fill_url(str(config["url"]), args)
-        question = {"auth": config.get("auth"), "forward_user": False}
+        question = {"auth": config.get("auth"), "forward_user": False,
+                    "headers": {NONCE_HEADER: nonce} if nonce is not None else {}}  # fmt: skip
         try:
             async with asyncio.timeout(seconds):
                 return await self._send(
@@ -564,7 +576,8 @@ class ConnectorRegistry:
     async def read(self, request: RecordRequest, secrets: SecretResolver, seconds: float) -> Answer:
         """Read a record at the system that keeps it (:mod:`honeybee.records`). It learns which record is
         wanted and nothing about the call. Raises :class:`ConnectorError` when there is no answer."""
-        config = {"auth": request.auth, "headers": request.headers, "third_party": True}
+        config = {"auth": request.auth, "headers": request.headers, "third_party": True,
+                  "numbered_by": request.numbered_by}  # fmt: skip
         try:
             async with asyncio.timeout(seconds):
                 return await self._send(
@@ -630,8 +643,13 @@ class ConnectorRegistry:
             else:
                 headers[str(auth["header"])] = secret
 
+        def still_in_time() -> None:
+            if ctx is not None and ctx.send_before is not None and time.monotonic() > ctx.send_before:
+                raise ConnectorError("decision_expired", "not sent: too long after it was confirmed")
+
         async def trace(event: str, info: dict[str, Any]) -> None:
             if event.endswith(".send_request_headers.started"):  # connected; the request goes out now
+                still_in_time()  # finding the resource and connecting to it can take a while
                 progress.sent = True
 
         try:
@@ -656,6 +674,7 @@ class ConnectorRegistry:
                 )
                 receipt = ours.sign_receipt(binding, seconds + CLOCK_TOLERANCE_SECONDS)
                 request.headers["X-Honeybee-Receipt"] = receipt
+            still_in_time()
             progress.sent = not self._reports_sending
             response = await self._client.send(request, stream=True)
             status = progress.status = response.status_code
@@ -688,7 +707,8 @@ class ConnectorRegistry:
             raise ConnectorError(
                 "upstream_duplicate_delivery", "the request arrived twice", status=status, sent=True
             )
-        dated = {"date": response.headers.get("date"), "age": response.headers.get("age")}
+        dated = {"date": response.headers.get("date"), "age": response.headers.get("age"),
+                 "number": response.headers.get(config.get("numbered_by") or "")}  # fmt: skip
         if "json" not in content_type:
             return Answer(_as_text(raw), status, **dated)
         try:
@@ -698,6 +718,12 @@ class ConnectorRegistry:
             if 200 <= status < 300:  # it performed the call, but its answer cannot be read
                 return _unreadable("upstream_invalid_response", status)
             return Answer(_as_text(raw), status)  # a refusal: its status says what matters
+
+
+def gets_receipt(connector: Mapping[str, Any] | None) -> bool:
+    """Whether whoever performs the operation learns what the decision about it rests on, and so can compare
+    that with its own record. Another company does not."""
+    return (connector or {}).get("third_party") is not True
 
 
 def _finding(lookup: Mapping[str, Any], operation: Any) -> bool | None:

@@ -7,10 +7,16 @@ A person says where each field is in the answer, and what the system's own value
      "auth": {"type": "bearer", "secret": "crm-read"},
      "fields": {"id": "customer.number", "status": "customer.state"},
      "values": {"status": {"active": ["ok", "vip"], "blocked": ["fraud"]}},
-     "as_of": "exported_at"}
+     "echo": "nonce"}
 
 The answer has to name the record that was asked for (``fields.id``). HTTP 404 means that there is none.
-Whether an approval in it is genuine is up to that system: unlike a ticket's history, it is taken as said.
+
+``echo`` is where the answer repeats the value of the question's header ``Honeybee-Nonce``. The service
+promises with it that it has read the record for this question. Nothing else tells its answer from one that
+a cache in front of it has kept, so without it a person decides (ADR-0027).
+
+What such a system says is taken as said, so it cannot be a company's financial authority: that one signs
+what it says (:mod:`honeybee.records.authority`).
 """
 
 from __future__ import annotations
@@ -27,12 +33,14 @@ from honeybee.records.base import (
     FOUND,
     About,
     Adapter,
+    Asked,
     FieldType,
     Kind,
     Label,
     Record,
     RecordRequest,
     Refund,
+    Shown,
     Source,
     UnusableRecordError,
     accounted_for,
@@ -55,6 +63,19 @@ _PATH = re.compile(r"[A-Za-z0-9_-]{1,64}(\.[A-Za-z0-9_-]{1,64}){0,7}")
 def _path(v: str) -> str:
     if not _PATH.fullmatch(v):
         raise ValueError(f"'{v[:80]}' is no path such as customer.state")
+    return v
+
+
+def record_url(v: str) -> str:
+    """The address of a record of the company's own, with a place for its name."""
+    parts = urlsplit(v.replace(PLACE, "x"))
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise ValueError("must be an absolute http(s) URL")
+    if parts.username or parts.password or parts.fragment:
+        raise ValueError("must be a plain URL; credentials go into auth")
+    beyond_host = re.split(r"[/?]", v.split("://", 1)[1], maxsplit=1)
+    if v.count(PLACE) != 1 or "{" in v.replace(PLACE, "") or PLACE in beyond_host[0]:
+        raise ValueError("takes {id} once, in its path or query")
     return v
 
 
@@ -96,10 +117,17 @@ class JsonRecord(Source):
     decimals: int = Field(
         default=0, ge=0, le=3, title="Decimals of amounts", description="2 for 49.50, 0 for 4950."
     )
+    echo: str | None = Field(
+        default=None,
+        title="Field that repeats the value of the question",
+        description="The question has a header Honeybee-Nonce. Your service reads the record and puts that "
+        "value into this field of its answer, which shows that the answer is no stored copy. Without it, a "
+        "person decides on every call.",
+    )
     as_of: str | None = Field(
         default=None,
         title="Field that says as of when the record is",
-        description="For copies and exports. Without it, the time of the answer counts.",
+        description="For copies of another system. A record from before the question counts as missing.",
     )
     refunds: RefundList | None = Field(
         default=None,
@@ -110,15 +138,7 @@ class JsonRecord(Source):
     @field_validator("url")
     @classmethod
     def _v_url(cls, v: str) -> str:
-        parts = urlsplit(v.replace(PLACE, "x"))
-        if parts.scheme not in ("http", "https") or not parts.hostname:
-            raise ValueError("must be an absolute http(s) URL")
-        if parts.username or parts.password or parts.fragment:
-            raise ValueError("must be a plain URL; credentials go into auth")
-        beyond_host = re.split(r"[/?]", v.split("://", 1)[1], maxsplit=1)
-        if v.count(PLACE) != 1 or "{" in v.replace(PLACE, "") or PLACE in beyond_host[0]:
-            raise ValueError("takes {id} once, in its path or query")
-        return v
+        return record_url(v)
 
     @field_validator("fields")
     @classmethod
@@ -127,9 +147,9 @@ class JsonRecord(Source):
             _path(path)
         return v
 
-    @field_validator("as_of")
+    @field_validator("as_of", "echo")
     @classmethod
-    def _v_as_of(cls, v: str | None) -> str | None:
+    def _v_place(cls, v: str | None) -> str | None:
         return None if v is None else _path(v)
 
     @model_validator(mode="after")
@@ -166,7 +186,7 @@ class JsonRecord(Source):
 
 class JsonRecords(Adapter[JsonRecord]):
     provider: ClassVar[str] = "json"
-    kinds: ClassVar[frozenset[Kind]] = frozenset(Kind)
+    kinds: ClassVar[frozenset[Kind]] = frozenset(Kind) - {Kind.AUTHORIZATION}
     settings = JsonRecord
     about: ClassVar[About] = About(
         title="Another system with a JSON API",
@@ -192,6 +212,16 @@ class JsonRecords(Adapter[JsonRecord]):
 
     def request(self, source: JsonRecord, record_id: str) -> RecordRequest:
         return RecordRequest(url=source.url.replace(PLACE, quote(record_id, safe="")), auth=source.auth)
+
+    def shown_by(self, source: JsonRecord) -> Shown | None:
+        return Shown.NONCE if source.echo is not None else None
+
+    def opened(
+        self, source: JsonRecord, payload: Mapping[str, Any], asked: Asked
+    ) -> tuple[Mapping[str, Any], None]:
+        if source.echo is not None and value_at(payload, source.echo) != asked.nonce:
+            raise UnusableRecordError("stale", "the answer does not repeat the value of this question")
+        return payload, None
 
     def read(self, source: JsonRecord, record_id: str, payload: Mapping[str, Any], kind: Kind) -> Record:
         values: dict[str, Any] = {}

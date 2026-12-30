@@ -17,6 +17,7 @@ describe("sign-in responses", () => {
         permissions: [],
         password_change_required: false,
         mfa: { enabled: false, verified: false, required: false, setup_required: false },
+        evaluation_only: false,
         signed_in_with: "password",
         has_password: true,
         sso: { available: false, connected: false },

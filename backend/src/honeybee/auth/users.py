@@ -23,14 +23,14 @@ from __future__ import annotations
 
 import hmac
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 
 from sqlalchemy import any_, func, literal, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from honeybee.db.models import SsoProvider, Tenant, User, UserSession
-from honeybee.domain import Severity
+from honeybee.domain import Severity, TenantStatus
 from honeybee.events import EventContext, make_event, store
 from honeybee.security.passwords import needs_rehash, rehash_password, verify_password
 from honeybee.security.tokens import generate_session_token, keyed_hash, sha256_hex
@@ -67,6 +67,7 @@ class UserPrincipal:
     has_password: bool = True
     sso_available: bool = False  # the tenant has an identity provider
     sso_connected: bool = False  # and this user is known there
+    evaluation_only: bool = False  # the tenant does nothing but shadow evaluations (ADR-0028)
 
     @property
     def actor_id(self) -> str:
@@ -385,13 +386,14 @@ async def resolve_session(services: Services, token: str) -> UserPrincipal | Non
             or session.expires_at <= now
             or now - session.last_seen_at > idle
             or user.status != "active"
-            or tenant.status != "active"
+            or tenant.status not in (TenantStatus.ACTIVE, TenantStatus.EVALUATION)
             or not way_in_open(session.method, user, provider)
         ):
             return None
         if now - session.last_seen_at > timedelta(seconds=60):
             session.last_seen_at = now
-        return _principal(session, user, provider, mfa_required=tenant.mfa_required)
+        found = _principal(session, user, provider, mfa_required=tenant.mfa_required)
+        return replace(found, evaluation_only=tenant.status == TenantStatus.EVALUATION)
 
 
 async def logout(services: Services, principal: UserPrincipal) -> None:

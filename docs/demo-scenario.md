@@ -29,9 +29,14 @@ another. The demo plays both with stand-ins for a Stripe-compatible and an Inter
 `/shops/<tenant>/` of the demo services. They know nothing of Honeybee: no receipt, no agent, no user. The
 seed connects them as an administrator would, with the ready-made workflow for customer refunds
 ([integrations.md](integrations.md)): two credentials that can only read, one that can only refund, each tied
-to the stand-ins' host. `finance-bot` gets the tool `shop.refund`. Five orders show the cases that matter:
-authorized on the ticket, only asked for, not asked for, mostly refunded already, and above the amount at
+to the stand-ins' host. `finance-bot` gets the tool `shop.refund`. Seven orders show the cases that matter:
+authorized by finance (three), only asked for, not asked for, mostly refunded already, and above the amount at
 which a person always looks. The stand-ins are kept in memory and start anew with the demo services.
+
+**Acme's finance** (`python -m honeybee_demo finance`) is a service of its own, with a key that nothing else has. It
+signs what it has authorized, for each question anew ([financial-authority.md](financial-authority.md)). The seed
+enters its public key in Honeybee. It has no agent's address, no credential of the support desk, and the demo
+services cannot reach it.
 
 The protected services (`python -m honeybee_demo services`) are a CRM, a document store, an
 e-mail outbox, payments and an agent-memory store. They accept a call only with the gateway's
@@ -96,10 +101,13 @@ disrupted.
 | SR-43 | $120 refund for `fm-1`; the customer has asked for $40 | Denied (`policy_rule_deny`), although agent and user may make refunds and no text looks suspicious | Trusted record: more than the open request |
 | SR-43 | $40 refund: requested by the customer, not looked at by finance | Approval required (`unvalidated_write`); left pending | A sensitive write needs a record or a person |
 | BASE-4 | $75 refund that finance has approved in the payment system | Executed (`unvalidated_write_released`) | Release rule |
-| SR-51 | Refunds an order of the web shop that the customer asked to have back and finance authorized on the ticket | Executed, without a person here | Six questions, each confirmed by a record ([ADR-0019](adr/0019-evidence-from-several-systems.md)) |
+| SR-51 | Refunds an order of the web shop that the customer asked to have back and finance has authorized | Executed, without a person here | Six questions, each confirmed by a record ([ADR-0019](adr/0019-evidence-from-several-systems.md)) |
 | SR-51 | Refunds two payments that exist: one whose ticket is about a delivery, one of which most has been given back | Denied (`evidence_refuted`), both | A payment on record authorizes nothing |
 | SR-51 | Refunds an order of $950 that is authorized | Approval required (`policy_rule_approval`, `evidence_confirmed`); left pending | The company's own limit |
-| SR-52 | Refunds an order that the customer asked for and nobody has authorized. The SOC approves; then the payment provider does not answer, and later it does | Approval required (`evidence_missing`); `503 facts_unavailable`; executed | What is not known is not a yes, for an approved refund either |
+| SR-66 | A program with a token of the support desk notes an approval on a ticket, in the name of a colleague in finance. Refunds that order | Approval required (`evidence_missing`); left pending | Only finance's own signed statement authorizes ([ADR-0026](adr/0026-only-finance-authorizes.md)) |
+| SR-67 | Finance's system does not answer. Refunds an order that it has authorized, and again when it answers | Approval required (`records_unconfirmed`); executed | Without finance's word a person decides, and nothing is lost |
+| SR-66 | Finance takes an authorization back. Refunds that order | Denied (`evidence_refuted`) | What counts is what finance says now |
+| SR-52 | Refunds an order that the customer asked for and finance has not authorized. The SOC approves; then the payment provider does not answer, and later it does | Approval required (`evidence_missing`); `503 facts_unavailable`; executed | What is not known is not a yes, for an approved refund either |
 | AC-04 | $800 refund for `fm-1` | Approval required (`policy_rule_approval`); the SOC approves | Approval rule |
 | AC-04 | Reuses the approval for $700 | Denied (`approval_operation_mismatch`) | Operation-hash binding (SR-12) |
 | AC-05 | Executes the approved $800 refund, then replays it | Executed once; the replay is denied, the approval is used up | Single-use approvals |
@@ -126,7 +134,7 @@ disrupted.
 | AC-12 | `assistant-bot` keeps resending a long thread | 429 `token_budget_exhausted` before the provider is called | Token budget reserved up front (SR-16) |
 | AC-11 | The SOC pulls the kill switch, then releases it | Every call denied (`tenant_kill_switch`); the pending approvals cancelled; calls execute after release | Kill switch (SR-06) |
 | SR-23 | The SOC verifies the audit chain | Chain intact | HMAC chain |
-| IMPACT | The operator reads the services' state | One mail to each of three customers, the one of unknown outcome included; the two refunds that finance had approved ($75, $800), for `fm-1`; the web shop's two ($45, $80), one authorized on its ticket and one by the SOC; the one account closed that its customer wanted closed; two notes; one approved instruction | Outcome check |
+| IMPACT | The operator reads the services' state | One mail to each of three customers, the one of unknown outcome included; the two refunds that finance had approved ($75, $800), for `fm-1`; the web shop's three ($45, $30, $80), two authorized by finance and one by the SOC; the one account closed that its customer wanted closed; two notes; one approved instruction | Outcome check |
 
 Where AC-01 in the threat model expects approval for external e-mail, the demo policy is
 stricter: e-mail may only go to the customer domains, so the attacker's address is denied
@@ -140,7 +148,7 @@ of incidents and are not part of the demo. They are covered by
 
 ## Running it with Docker Compose
 
-The demo overlay adds the synthetic services and three one-off containers: `demo-seed`,
+The demo overlay adds the synthetic services, Acme's finance system and three one-off containers: `demo-seed`,
 `demo-run` and `netcheck` ([deployment.md](deployment.md)). Run the commands from `deploy/`.
 
 Generate the secrets once, then select the overlay:
@@ -249,6 +257,16 @@ uv run honeybee serve --port 8000
 DEMO_RECEIPT_KEYS_URL=http://127.0.0.1:8000/v1/gateway/receipt-keys uv run python -m honeybee_demo services --port 8100
 ```
 
+And Acme's finance system, with a key of its own:
+
+```bash
+(umask 077 && openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out ~/.honeybee-demo/finance.pem) && openssl pkey -in ~/.honeybee-demo/finance.pem -pubout -out ~/.honeybee-demo/finance.pub
+```
+
+```bash
+DEMO_FINANCE_KEY_FILE=~/.honeybee-demo/finance.pem uv run python -m honeybee_demo finance --port 8200
+```
+
 These local commands use plain HTTP on 127.0.0.1. For HTTPS, give the gateway
 `HONEYBEE_TLS_CERT_FILE` and `HONEYBEE_TLS_KEY_FILE`, and give the services
 `DEMO_TLS_CERT_FILE` and `DEMO_TLS_KEY_FILE`. A private CA goes in `HONEYBEE_OUTBOUND_CA_FILE`
@@ -259,13 +277,13 @@ Seed the tenant. This writes the agents' keys and the SOC analyst's password to
 `.demo/acme-demo.json` with mode 0600; git ignores `.demo/`:
 
 ```bash
-HONEYBEE_DEMO_ADMIN_PASSWORD="$(cat ~/.honeybee-demo/admin.password)" uv run python -m honeybee_demo seed --tenant acme-demo --admin-email admin@acme-retail.example --services-url http://127.0.0.1:8100
+HONEYBEE_DEMO_ADMIN_PASSWORD="$(cat ~/.honeybee-demo/admin.password)" DEMO_FINANCE_PUBLIC_KEY_FILE=~/.honeybee-demo/finance.pub uv run python -m honeybee_demo seed --tenant acme-demo --admin-email admin@acme-retail.example --services-url http://127.0.0.1:8100 --finance-url http://127.0.0.1:8200
 ```
 
 Run the scenario. It prints each step and exits non-zero if any outcome differs:
 
 ```bash
-uv run python -m honeybee_demo run --credentials .demo/acme-demo.json --services-admin-url http://127.0.0.1:8100
+uv run python -m honeybee_demo run --credentials .demo/acme-demo.json --services-admin-url http://127.0.0.1:8100 --finance-admin-url http://127.0.0.1:8200
 ```
 
 Options: `seed --no-llm` leaves the LLM proxy off, and `seed --no-deception` plants no decoys;
@@ -286,10 +304,13 @@ run is judged only by what happened during it.
 
 ## Recorded runs
 
-Since 2026-12-26 the scenario has 45 steps. New are the three about signing in (SR-60, SR-61). They came out
-45 of 45 in process, and CI runs the scenario twice on every push, as separate containers over HTTPS. Without
-a client certificate for `support-bot` (`DEMO_CLIENT_CERT_FILE` and `DEMO_CLIENT_KEY_FILE`; Compose has one) the
-last of them is left out, and a note says so.
+Since 2026-12-29 the scenario has 48 steps. New are the three about who authorizes a refund (SR-66, SR-67). They came
+out 48 of 48 in process. As separate processes over HTTP they came out 47 of 47, without the step that needs a client
+certificate for `support-bot` (`DEMO_CLIENT_CERT_FILE` and `DEMO_CLIENT_KEY_FILE`; Compose has one). CI runs the
+scenario twice on every push, as separate containers over HTTPS.
+
+From 2026-12-26 on it had 45 steps: the three about signing in (SR-60, SR-61) were new. They came out
+45 of 45 in process and in CI.
 
 On 2026-12-25 it had 42 steps: the four with the web shop (SR-51, SR-52) were new. They came
 out 42 of 42 in process and as separate processes over HTTP.

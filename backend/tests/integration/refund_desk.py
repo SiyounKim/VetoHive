@@ -1,5 +1,6 @@
 """A company whose payments and support tickets are with other companies (stand-ins, synthetic records),
-behind the real gateway: the refund template of ``honeybee.integrations`` as an administrator applies it."""
+and whose finance signs what it authorizes, behind the real gateway: the refund template of
+``honeybee.integrations`` as an administrator applies it."""
 
 from __future__ import annotations
 
@@ -11,7 +12,9 @@ import httpx
 from honeybee.clock import FixedClock
 from honeybee.integrations.refunds import RefundSettings, in_policy, tool_definition
 from honeybee.records import parse_sources
+from honeybee_demo.authority import READ_AUTHORIZATIONS
 from honeybee_demo.providers import READ_KEY, READ_TOKEN, REFUND_KEY, STRIPE_HOST, Providers, host_of
+from tests import authority
 from tests.integration.conftest import AgentInfo, Session, call, create_agent, publish_policy
 
 TOOL = "payments.refund"
@@ -24,8 +27,9 @@ TICKET: dict[str, Any] = {
     "secret": "intercom-read",
     "request": {"attribute": "Request type", "refund": ["Refund"]},
     "payment": "Payment ID",
+    "only_people_create": True,
 }
-APPROVALS: dict[str, Any] = {
+NOTED: dict[str, Any] = {  # an approval that staff keep on the ticket
     "approval": {
         "attribute": "Refund approval",
         "approved": ["Approved"],
@@ -37,8 +41,10 @@ APPROVALS: dict[str, Any] = {
         "not_before": "Not before",
     }
 }
-COMPLETE = {"payment": PAYMENT, "ticket": TICKET | APPROVALS}
-SECRETS = {"stripe-read": READ_KEY, "stripe-refunds": REFUND_KEY, "intercom-read": READ_TOKEN}
+FINANCE = authority.source()
+COMPLETE = {"payment": PAYMENT, "ticket": TICKET, "authorization": FINANCE}
+SECRETS = {"stripe-read": READ_KEY, "stripe-refunds": REFUND_KEY, "intercom-read": READ_TOKEN,
+           authority.SECRET: READ_AUTHORIZATIONS}  # fmt: skip
 SETTINGS = {"currency": "usd", "person_above": 20_000,
             "execution": {"provider": "stripe", "secret": "stripe-refunds"}}  # fmt: skip
 ROLES = {"agent_roles": {"finance": {"capabilities": [{"tools": ["payments.*"]}]}}}
@@ -70,17 +76,23 @@ class Desk:
         asked = {"Request type": "Refund", "Payment ID": payment} | attributes
         return self.providers.intercom.file(customer, asked)
 
-    def approve(self, ticket: str, amount: float = 50.0, *, by: str = APPROVER, **attributes: Any) -> None:
+    def note(self, ticket: str, amount: float = 50.0, *, by: str = APPROVER, **attributes: Any) -> None:
+        """Somebody writes on a ticket that the refund is approved: a person, or a program with a token, in
+        whoever's name it likes."""
         support = self.providers.intercom
         for name, value in {"Refund amount": amount, **attributes}.items():
             support.set(ticket, name, value, by=by)
         support.set(ticket, "Refund approval", "Approved", by=by)
 
+    def authorize(self, payment: str, amount: int = 5_000, customer: str = "cus_ada", **how: Any) -> str:
+        """Finance decides, in its own system."""
+        return self.providers.finance.authorize(payment, customer, amount, by="controller-7", **how)
+
     def ordinary(self, amount: int = 5_000) -> tuple[str, str]:
-        """A payment that the customer wants back, and that an approver agreed to give back."""
+        """A payment that the customer wants back, and that finance has authorized to give back."""
         payment = self.paid(amount=amount)
         ticket = self.ticket(payment)
-        self.approve(ticket, amount / 100)
+        self.authorize(payment, amount)
         return payment, ticket
 
     async def refund(self, payment: str, ticket: str, amount: Any = 5_000, **kw: Any) -> httpx.Response:

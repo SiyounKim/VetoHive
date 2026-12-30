@@ -58,7 +58,8 @@ export function AgentSignIn({ tenant, onChanged }: { tenant: Tenant; onChanged: 
   const { can } = useAuth();
   const { data, error, reload } = useApi<IdentityIssuers>(can("agents:read") ? "/v1/admin/identity-issuers" : null);
   const [pending, setPending] = useState<Pending | null>(null);
-  const allowed = tenant.static_keys_allowed;
+  const forbidden = !tenant.static_keys_allowed_by_operator;
+  const allowed = tenant.static_keys_allowed && !forbidden;
 
   async function confirmed() {
     if (pending?.kind === "issuer") {
@@ -84,7 +85,8 @@ export function AgentSignIn({ tenant, onChanged }: { tenant: Tenant; onChanged: 
       title="Agent sign-in"
       className="xl:col-span-2"
       actions={
-        can("tenant:manage") && (
+        can("tenant:manage") &&
+        !forbidden && (
           <Button variant={allowed ? "primary" : "danger"} onClick={() => setPending({ kind: "static-keys" })}>
             {allowed ? "Stop accepting keys alone…" : "Accept keys alone…"}
           </Button>
@@ -104,6 +106,9 @@ export function AgentSignIn({ tenant, onChanged }: { tenant: Tenant; onChanged: 
           ["Tokens have to be meant for", data ? <Mono key="a">{data.audience}</Mono> : "–"],
         ]}
       />
+      {forbidden && (
+        <p className="mt-3 text-sm">Whoever runs this installation accepts no API key alone, for any organization.</p>
+      )}
       <p className="mt-3 text-sm text-ink-2">
         A stolen API key works for anybody. One that is bound to a client certificate does not, and neither do the short-lived
         tokens that a platform gives its workloads. Whoever controls an issuer can be every agent that is registered with it.

@@ -21,7 +21,8 @@ fails when a table or column is added, renamed or removed without updating this 
 - Tables: [tenants and people](#tenants-and-people), [agents and credentials](#agents-and-credentials),
   [tools and policy](#tools-and-policy), [gateway records](#gateway-records),
   [events and response](#events-and-response), [audit](#audit),
-  [integrations and deception](#integrations-and-deception), [the deployment itself](#the-deployment-itself)
+  [integrations and deception](#integrations-and-deception), [shadow evaluations](#shadow-evaluations),
+  [the deployment itself](#the-deployment-itself)
 
 ## Roles and privileges
 
@@ -30,8 +31,8 @@ fails when a table or column is added, renamed or removed without updating this 
 
 | Role | Login | Used by | Can |
 |---|---|---|---|
-| `honeybee_owner` | yes | `migrate`, `retention`, and the `ops` commands (`create-tenant`, `prune`, `verify-restore`, `check-rollback`) | Owns the schema and runs migrations. Creates and deletes tenants. Deletes records past their retention windows, audit entries included ([Retention](#retention)) |
-| `honeybee_app` | yes | the API processes | `SELECT`, `INSERT`, `UPDATE`, `DELETE` on tenant data, **except** `audit_log` (`INSERT` and `SELECT` only: the database enforces the append-only log), `tenant_retention`, `agent_exposures`, `sso_providers`, `identity_issuers` and `agent_workloads` (no `DELETE`). `SELECT` and `UPDATE` on `tenants`, never `INSERT` or `DELETE`. `NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS`, owns nothing, so row-level security always applies to it |
+| `honeybee_owner` | yes | `migrate`, `retention`, and the `ops` commands (`create-tenant`, `activate-tenant`, `prune`, `rotate-audit-key`, `verify-restore`, `check-readiness`, `check-rollback`, `check-policies`) | Owns the schema and runs migrations. Creates and deletes tenants. Deletes records past their retention windows, audit entries included ([Retention](#retention)) |
+| `honeybee_app` | yes | the API processes | `SELECT`, `INSERT`, `UPDATE`, `DELETE` on tenant data, **except** `audit_log` (`INSERT` and `SELECT` only: the database enforces the append-only log), `tenant_retention`, `agent_exposures`, `sso_providers`, `identity_issuers` and `agent_workloads` (no `DELETE`), and `shadow_studies` (no `UPDATE`). On `audit_chain_heads` no `DELETE`, and `UPDATE` on every column but `key_version`. `SELECT` on `tenants`, and `UPDATE` on some of its columns, never on `status`, `slug` or `plan`; no `INSERT` or `DELETE`. `NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS`, owns nothing, so row-level security always applies to it |
 | `honeybee_auth` | no | owner of the sign-in and outbox lookup functions | Column-level `SELECT` on `tenants (id, slug, status)`, `agent_api_keys (key_id, tenant_id)`, `user_sessions (token_hash, tenant_id)` and `event_outbox (tenant_id, next_attempt_at, created_at)`, nothing else |
 | `honeybee_backup` | yes | the service `backup`, where backups are set up | Reads everything, every tenant's rows included (`pg_read_all_data`, `BYPASSRLS`): a backup has to be complete. It writes nothing except that a backup was made (`INSERT` on `maintenance_runs`) |
 
@@ -113,7 +114,7 @@ tenant's own context ([`event_outbox`](#event_outbox), [`tool_calls`](#tool_call
 | Tool outputs | SHA-256 only. The output goes to the agent and is not kept |
 | LLM prompts and completions | SHA-256 only (prompt after redaction, completion before) |
 | Event evidence and audit details | Snippets with secrets masked, and identifiers. Addresses in the evidence stay readable: they show where data was to go |
-| Audit entries | HMAC chain under `HONEYBEE_AUDIT_HMAC_KEY`, held outside the database (ADR-0005) |
+| Audit entries | HMAC chain under `HONEYBEE_AUDIT_HMAC_KEY`, held outside the database (ADR-0005), whose versions the entries name (ADR-0029) |
 
 The keys never enter the database, and so no backup of it either ([recovery.md](recovery.md#setting-up-backups)).
 Whoever holds both a database dump and the keys can read the encrypted secrets and forge audit entries; that
@@ -148,6 +149,7 @@ erDiagram
     incidents ||--o{ incident_timeline : records
     incidents ||--o{ response_actions : proposes
     tenants ||--o| tenant_retention : "keeps records for"
+    tenants ||--o{ shadow_studies : "evaluated its past in"
     tenants ||--|| audit_chain_heads : "chain head"
     tenants ||--o{ audit_log : "audit trail"
 ```
@@ -180,6 +182,9 @@ what they point to and so writes stay cheap: `security_events.tool_call_id`,
 | `0016_agent_identity` | `identity_issuers` and `agent_workloads` (with their row-level security), `agent_api_keys.certificate`, and `static_keys_allowed` on `tenants` and `agents`, which is true for all that exist: nothing changes for them |
 | `0017_single_sign_on` | `sso_providers` (with its row-level security); `users.sso_issuer` and `users.sso_subject`, who somebody is at the identity provider, and `users.mfa_challenge_method`; `users.password_hash` may be empty from now on; `user_sessions.method` and `user_sessions.factor`, how a session began. Nothing changes for the users that exist |
 | `0018_maintenance_runs` | `maintenance_runs`, for backups and the retention job |
+| `0019_open_subject` | `tool_calls.subject_sha256` with the unique index `uq_tool_calls_open_subject`. Calls that are under way at the update have none: for them, only the same operation is held back, as before |
+| `0020_shadow_studies` | `shadow_studies` (with its row-level security) and `tenant_retention.shadow_days`; the status `evaluation` of a tenant, with which people can sign in and agents cannot; and the application role can no longer change a tenant's status, name in web addresses or plan |
+| `0021_audit_key_versions` | `audit_chain_heads.key_version`, 1 for every trail that exists, which the application role cannot change; the trigger `audit_log_key_in_use`, which refuses an entry under any other version than the trail's; and the task `audit` of `maintenance_runs` |
 
 Apply them with `honeybee migrate` (the Compose `migrate` service runs it as `honeybee_owner`
 before the API starts). Each migration has a downgrade; downgrading `0002` removes the
@@ -208,6 +213,7 @@ transaction per tenant, and deletes at most `--limit` rows of each kind per tena
 | `usage_days` | Daily usage counters | 400 | 35 | 3650 |
 | `audit_days` | The oldest audit entries, up to the first entry inside the window | 400 | 90 | 3650 |
 | `sign_ins_days` | Dashboard sign-in sessions, counted from when they expired or were revoked | 30 | 1 | 365 |
+| `shadow_days` | Shadow evaluations, with their lines. Past their time they are gone from every answer of the API at once, whenever `prune` runs | 30 | 1 | 365 |
 
 - **The audit chain survives pruning.** A run that deletes anything appends a
   `retention.pruned` audit entry saying what it deleted, in the same transaction. When it
@@ -254,7 +260,7 @@ One row per customer organisation. Every other table hangs off it. Created by th
 | `id` | uuid | no | PK |
 | `slug` | varchar(63) | no | unique; Sign-in name (`^[a-z0-9][a-z0-9-]{1,62}$`) |
 | `name` | varchar(200) | no |  |
-| `status` | varchar(16) | no | `active` or `suspended`; a suspended tenant's agents are denied |
+| `status` | varchar(16) | no | `active`, `suspended` (its agents are denied) or `evaluation` (it can evaluate past refunds and nothing else, [ADR-0028](adr/0028-shadow-evaluations-know-no-names.md)). Only the schema owner can change it |
 | `kill_switch` | boolean | no | Tenant-wide emergency stop: every tool call is denied while set |
 | `kill_switch_reason` | text | yes |  |
 | `kill_switch_changed_at` | timestamptz | yes |  |
@@ -280,6 +286,7 @@ How many days each kind of record is kept, per tenant ([Retention](#retention)).
 | `usage_days` | integer | no | 35 to 3650 |
 | `audit_days` | integer | no | 90 to 3650 |
 | `sign_ins_days` | integer | no | 1 to 365 |
+| `shadow_days` | integer | no | 1 to 365 |
 | `updated_by` | varchar(128) | no | Who set the windows (`user:<id>`) |
 | `updated_at` | timestamptz | no |  |
 
@@ -611,10 +618,11 @@ The decision log: one row per gateway request, written before anything executes.
 | `args_redacted` | jsonb | no | Arguments with detected secrets and personal data masked |
 | `args_sha256` | varchar(64) | no | SHA-256 of the arguments in their RFC 8785 form, as the receipt states it (before `0012`: of Honeybee's own canonical form, which differs only for some numbers) |
 | `effect_sha256` | varchar(64) | yes | The operation, whoever asks for it: tenant, tool and identifying arguments. On calls that were let through, of tools with duplicate protection that can change something |
+| `subject_sha256` | varchar(64) | yes | What the operation is about, whichever tool asks: the tenant, the payment provider and the payment's one name there. On calls that were let through, rest on a payment's record and can change something |
 | `resource` | varchar(512) | yes |  |
 | `decision` | varchar(20) | no | `allow`, `deny`, `require_approval` |
 | `reason_codes` | text[] | no | Why, per policy layer |
-| `decision_detail` | jsonb | no | Reasons, matched rules, obligations, and what the decision rested on (`inputs`, for a [replay](api.md#replaying-past-work)). Masked, at most 24 KiB |
+| `decision_detail` | jsonb | no | Reasons, matched rules, obligations, what the decision rested on (`inputs`, for a [replay](api.md#replaying-past-work)), and what the look right before sending found (`confirmation`). Masked, at most 24 KiB |
 | `policy_version` | integer | yes | The version that decided |
 | `risk_score` | float | no |  |
 | `risk_level` | varchar(16) | no |  |
@@ -637,7 +645,7 @@ The decision log: one row per gateway request, written before anything executes.
 | `created_at` | timestamptz | no |  |
 | `completed_at` | timestamptz | yes |  |
 
-Constraints: `uq_tool_calls_agent_idempotency_key`: unique (agent_id, idempotency_key_sha256) where idempotency_key_sha256 IS NOT NULL. `uq_tool_calls_open_operation`: unique (tenant_id, effect_sha256) where status is `executing` or `unknown`: of one operation, the database admits one call without a known outcome.
+Constraints: `uq_tool_calls_agent_idempotency_key`: unique (agent_id, idempotency_key_sha256) where idempotency_key_sha256 IS NOT NULL. `uq_tool_calls_open_operation`: unique (tenant_id, effect_sha256) where status is `executing` or `unknown`: of one operation, the database admits one call without a known outcome. `uq_tool_calls_open_subject`: the same for (tenant_id, subject_sha256): one at a time on a payment.
 
 ### `approvals`
 
@@ -866,7 +874,7 @@ Tamper-evident, append-only audit trail (ADR-0005). Each entry's MAC covers the 
 | `target_id` | varchar(128) | yes |  |
 | `outcome` | varchar(16) | no |  |
 | `details` | jsonb | no | Redacted details of the action |
-| `key_version` | integer | no | Which audit key computed `mac` |
+| `key_version` | integer | no | Which version of the audit key computed `mac`. The trigger `audit_log_key_in_use` refuses any other than that of the trail's head |
 | `prev_mac` | varchar(64) | no | Previous entry's MAC (genesis value for the first) |
 | `mac` | varchar(64) | no | HMAC-SHA256 over the canonical entry and `prev_mac` |
 
@@ -882,6 +890,7 @@ The newest sequence number and MAC per tenant. Locked `FOR UPDATE` while appendi
 | `last_seq` | bigint | no |  |
 | `last_mac` | varchar(64) | no |  |
 | `updated_at` | timestamptz | no |  |
+| `key_version` | integer | no | The version of the audit key that this trail is under. Only `honeybee rotate-audit-key`, as the schema owner, changes it ([ADR-0029](adr/0029-the-audit-key-can-be-changed.md)) |
 
 ## Integrations and deception
 
@@ -947,12 +956,34 @@ Honeytokens, decoy documents and decoy tools (ADR-0008). Token values are never 
 
 Constraints: unique (tenant_id, token_mac).
 
+## Shadow evaluations
+
+### `shadow_studies`
+
+What the policy would have decided on a company's past refunds ([shadow-mode.md](shadow-mode.md)). No name of a payment or a
+customer is in it, and no line of the company's file: only the line's number, amount, time and verdicts. The application
+role can add and delete rows and cannot change one.
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `id` | uuid | no | PK |
+| `tenant_id` | uuid | no | → `tenants.id` |
+| `name` | varchar(200) | no | What somebody called it |
+| `created_at` | timestamptz | no | It ends `shadow_days` later |
+| `created_by` | varchar(128) | no | `user:<id>` |
+| `study` | jsonb | no | The settings: limits, words, what was the same for all lines |
+| `report` | jsonb | no | Counts, amounts and digests |
+| `lines` | jsonb | no | For each refund its line number, amount, time, what happened, and the verdicts with their reasons |
+
+Index `ix_shadow_studies_tenant_created` on (tenant_id, created_at).
+
 ## The deployment itself
 
 ### `maintenance_runs`
 
-One row for every backup and every run of the retention job that succeeded, from which the alerts
-`HoneybeeBackupOverdue` and `HoneybeePruneOverdue` know when the last one was
+One row for every backup, every run of the retention job that succeeded, and every time that all audit trails
+were verified. From these the alerts `HoneybeeBackupOverdue`, `HoneybeePruneOverdue`,
+`HoneybeeAuditTrailsUnverified` and `HoneybeeAuditTrailBroken` know when the last one was and what it found
 ([ADR-0024](adr/0024-a-backup-is-a-program-that-runs-as-superuser.md)). It is about the deployment and holds
 nothing of a tenant's, so it has no `tenant_id` and no row-level security. The application role can only read
 it: a compromised API cannot pretend that there is a backup.
@@ -960,9 +991,9 @@ it: a compromised API cannot pretend that there is a backup.
 | Column | Type | Null | Notes |
 |---|---|---|---|
 | `id` | bigint | no | PK |
-| `task` | varchar(16) | no | `backup` or `prune` |
+| `task` | varchar(16) | no | `backup`, `prune` or `audit` |
 | `started_at` | timestamptz | no |  |
 | `finished_at` | timestamptz | no |  |
-| `details` | jsonb | no | Of a backup the file's name and size; of the retention job how many tenants and rows |
+| `details` | jsonb | no | Of a backup the file's name and size; of the retention job how many tenants and rows; of `audit` how many trails and entries, and how many trails were not whole |
 
 Index `ix_maintenance_runs_task_finished` on (task, finished_at).

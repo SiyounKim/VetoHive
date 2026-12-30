@@ -23,7 +23,11 @@ def _migration() -> ModuleType:
 
 
 def test_the_migration_checks_the_bounds_the_api_enforces() -> None:
-    assert {name: (low, high) for name, (_, low, high) in RETENTION_BOUNDS.items()} == _migration().BOUNDS
+    bounds = {name: (low, high) for name, (_, low, high) in RETENTION_BOUNDS.items()}
+    low, high = bounds.pop("shadow")  # which came later
+    assert bounds == _migration().BOUNDS
+    later = MIGRATION.with_name("0020_shadow_studies.py").read_text(encoding="utf-8")
+    assert f'"shadow_days BETWEEN {low} AND {high}"' in later
 
 
 def test_every_default_lies_within_its_bounds() -> None:
@@ -37,7 +41,8 @@ def test_the_api_the_model_and_the_pruner_name_the_same_windows() -> None:
     assert windows <= {c.name for c in TenantRetention.__table__.columns}
     for name, (_, low, high) in RETENTION_BOUNDS.items():
         field = RetentionBody.model_fields[f"{name}_days"]
-        assert field.is_required(), name  # a change states every window
+        # A change states every window. Clients that are older than the last one do not know it: it stays.
+        assert field.is_required() == (name != "shadow"), name
         limits = {type(m).__name__: m for m in field.metadata}
         assert (limits["Ge"].ge, limits["Le"].le) == (low, high), name
 
