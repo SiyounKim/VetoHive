@@ -5,6 +5,7 @@ import { StatusBadge } from "@/components/badges";
 import { JsonBlock } from "@/components/untrusted";
 import { Button, Card, EmptyState, ErrorBanner, Field, FilterBar, Input, KeyValues, Loading, LoadMore, Mono, PageHeader, Refetch, Table, Td } from "@/components/ui";
 import { api } from "@/lib/api";
+import { verdict } from "@/lib/audit";
 import { usePaged } from "@/lib/use-paged";
 import { useSearchState } from "@/lib/use-search-state";
 import { fmtDateTime, fmtInt } from "@/lib/format";
@@ -16,6 +17,7 @@ function Verify() {
   const [result, setResult] = useState<AuditVerification | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  const found = result && verdict(result);
 
   async function verify() {
     setBusy(true);
@@ -43,17 +45,19 @@ function Verify() {
         on the server and detects modified, deleted or reordered entries.
       </p>
       <ErrorBanner error={error} title="Verification failed to run" />
-      {result && (
+      {result && found && (
         <div role="status" aria-live="polite">
           <KeyValues
             items={[
-              ["Result", result.ok ? <StatusBadge key="ok" tone="good" label="Intact" /> : <StatusBadge key="bad" tone="critical" label="Broken" />],
+              ["Result", <StatusBadge key="result" tone={found.tone} label={found.label} />],
               ["Entries checked", fmtInt(result.checked)],
               ["Head sequence", result.head_seq ?? "–"],
-              ...(result.ok ? [] : ([["First failing entry", result.failed_seq ?? "–"], ["Error", result.error ?? "–"]] as [string, string | number][])),
+              ...(result.ok ? [] : ([["At entry", result.failed_seq ?? "–"], ["Finding", result.error ?? "–"]] as [string, string | number][])),
+              ...(result.key_versions.length > 0 ? ([["Versions of the key", result.key_versions.join(", ")]] as [string, string][]) : []),
               ["Verified", fmtDateTime(result.verified_at)],
             ]}
           />
+          {found.meaning && <p className="mt-3 text-sm">{found.meaning}</p>}
         </div>
       )}
     </Card>

@@ -518,7 +518,7 @@ Tenant configuration: agents, how they sign in, grants, tools, connector secrets
 
 | Route | Permission | Purpose |
 |---|---|---|
-| `GET /v1/admin/tenant` | `metrics:read` | Tenant name, status (`active`, `suspended`, or `evaluation`), plan, kill-switch state, whether a second factor is required (`mfa_required`), and whether an API key alone is enough for agents (`static_keys_allowed`) |
+| `GET /v1/admin/tenant` | `metrics:read` | Tenant name, status (`active`, `suspended`, or `evaluation`), plan, kill-switch state, whether a second factor is required (`mfa_required`), and whether an API key alone is enough for agents (`static_keys_allowed`). It is not if `static_keys_allowed_by_operator` is false, whatever the tenant says |
 | `PUT /v1/admin/tenant/mfa` | `tenant:manage` | `{"required"}`: require a second factor from every user of the tenant. Turning it on needs a verified second factor on the caller's own session (`409 mfa_not_enabled`); the answer counts the active users who have none yet (`users_without_mfa`). Turning it off raises a medium `authentication_weakened` event. Audited with the old and new value |
 | `POST /v1/admin/tenant/kill-switch` | `tenant:kill_switch` | Engage or release the tenant-wide emergency stop (`{"enabled", "reason"}`). Engaging denies every tool call and cancels pending approvals |
 | `POST /v1/admin/tenant/delegation-secret` | `tenant:manage` | Create or rotate the HS256 secret the customer's backend signs user-context tokens with. Shown once; tokens signed with the previous secret stop working |
@@ -546,7 +546,7 @@ Tenant configuration: agents, how they sign in, grants, tools, connector secrets
 | `GET /v1/admin/identity-issuers` | `agents:read` | The issuers whose tokens the tenant accepts from its agents, with the number of workloads of each, and the `audience` that the tokens have to be issued for |
 | `POST /v1/admin/identity-issuers` | `identity:write` | Accept an issuer's tokens (administrators only). Its keys are read once before it is saved ([below](#agents-that-prove-who-they-are)) |
 | `PATCH /v1/admin/identity-issuers/{issuer_id}` | `identity:write` | `{"enabled", "name", "max_lifetime_minutes", "jwks"}`: switch an issuer off, and with it every workload that it vouches for, or on again; or replace its keys, if they were given (`409 keys_are_read` if it publishes them). The issuer itself cannot be changed: add another |
-| `PUT /v1/admin/tenant/static-keys` | `tenant:manage` | `{"allowed"}`: whether an API key alone is enough for the tenant's agents. If not, keys that are bound to no certificate stop working at once; the answer counts them (`keys_refused`). Allowing them again raises a medium `authentication_weakened` event |
+| `PUT /v1/admin/tenant/static-keys` | `tenant:manage` | `{"allowed"}`: whether an API key alone is enough for the tenant's agents. If not, keys that are bound to no certificate stop working at once; the answer counts them (`keys_refused`). Allowing them again raises a medium `authentication_weakened` event, and is `409 static_keys_not_allowed` where [whoever runs the installation](configuration.md#gateway) accepts none |
 | `POST /v1/admin/agents/{agent_id}/grants` | `grants:write` | Time-limited extra capability (tools × resources) for `duration_minutes`, at most the policy's `max_grant_duration_hours`, with a reason |
 | `POST /v1/admin/grants/{grant_id}/revoke` | `grants:revoke` | Revoke a grant |
 | `GET /v1/admin/tools` | `tools:read` | Registered tools |
@@ -904,7 +904,7 @@ Investigation, approvals and reporting for the dashboard and the SOC.
 | `GET /v1/admin/llm-requests` | `llm_requests:read` | LLM proxy log; filters `agent_id`, `outcome`, `provider` |
 | `GET /v1/admin/agents/{agent_id}/sessions` | `agents:read` | An agent's information-flow sessions and their labels, and `carried_over`: which labels and classifications count in its other sessions now, each with `until`, under the active policy's window (`window_minutes`, `signed_sessions`) |
 | `GET /v1/admin/audit` | `audit:read` | The tamper-evident audit log; filters `action`, `actor_id` |
-| `GET /v1/admin/audit/verify` | `audit:read` | Recompute the tenant's HMAC chain up to the stored chain head, from one snapshot: `ok`, entries checked, the first sequence number checked (`first_seq`, above 1 once pruning has deleted the oldest entries) and the first failing one (`failed_seq`) if any |
+| `GET /v1/admin/audit/verify` | `audit:read` | Recompute the tenant's HMAC chain up to the stored chain head, from one snapshot: `ok`, entries checked, the first sequence number checked (`first_seq`, above 1 once pruning has deleted the oldest entries), the versions of the audit key that the kept entries are under (`key_versions`), and, if it is not `ok`, what was found (`error`) at which entry (`failed_seq`). [recovery.md](recovery.md#when-an-audit-trail-does-not-verify) says what each finding means and what to do |
 | `GET /v1/admin/overview` | `metrics:read` | Dashboard counters for the last `hours` |
 | `GET /v1/admin/usage` | `metrics:read` | Daily usage per agent: tool calls, decisions, LLM tokens and cost |
 | `GET /v1/admin/detection-metrics` | `metrics:read` | Detection counts by category and detector, and triage outcomes (false-positive share) |

@@ -862,6 +862,9 @@ class AuditChainHead(Base):
     )
     last_seq: Mapped[int] = mapped_column(BigInteger, default=0)
     last_mac: Mapped[str] = mapped_column(String(64))
+    # The version of the audit key that this chain is under. A trigger refuses an entry under any other, and
+    # only the owner of the schema can change it (migration 0021).
+    key_version: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"))
     updated_at: Mapped[datetime] = mapped_column(server_default=func.now())
 
 
@@ -1063,11 +1066,12 @@ class DeceptionAsset(Base):
     last_triggered_at: Mapped[datetime | None]
 
 
-MAINTENANCE_TASKS = ("backup", "prune")
+MAINTENANCE_TASKS = ("backup", "prune", "audit")
 
 
 class MaintenanceRun(Base):
-    """A backup, or a run of the retention job, that succeeded (:mod:`honeybee.maintenance`)."""
+    """A backup, a run of the retention job, or a look at every audit trail, that was made to the end
+    (:mod:`honeybee.maintenance`)."""
 
     __tablename__ = "maintenance_runs"
     __table_args__ = (
@@ -1079,7 +1083,8 @@ class MaintenanceRun(Base):
     task: Mapped[str] = mapped_column(String(16))
     started_at: Mapped[datetime]
     finished_at: Mapped[datetime]
-    details: Mapped[dict[str, Any]]  # of a backup its file and size, of the retention job the rows deleted
+    # Of a backup its file and size, of the retention job the rows deleted, of "audit" the trails not whole.
+    details: Mapped[dict[str, Any]]
 
 
 TENANT_SCOPED_TABLES: tuple[str, ...] = tuple(

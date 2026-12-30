@@ -125,6 +125,14 @@ audit chain, given the id that `create-tenant` printed:
 docker compose run --rm ops verify-audit --tenant-id <tenant id>
 ```
 
+And this says what is still missing before real systems are connected, as far as the settings and the database can tell:
+one line for each point, with what to do about it. It ends with status 2 while anything is missing.
+[pilot-readiness.md](pilot-readiness.md) has the rest of the list:
+
+```bash
+docker compose run --rm ops check-readiness
+```
+
 Stop the stack with `docker compose down`. Add `--volumes` to delete the database as well.
 
 ### An organization that only evaluates
@@ -173,6 +181,9 @@ docker compose logs retention
   the next run picks it up.
 - It exits with status 4, deleting nothing, when the clock of the machine that runs it is more
   than five minutes from the database's: the cutoffs come from that clock.
+- Afterwards it verifies every audit trail from end to end, prints how many trails and entries that were, and
+  names those that are not whole. The alerts `HoneybeeAuditTrailBroken` and `HoneybeeAuditTrailsUnverified` rest on
+  that ([ADR-0029](adr/0029-the-audit-key-can-be-changed.md)). A run with `--tenant-id` or `--dry-run` leaves it out.
 - A run that deletes anything writes a `retention.pruned` audit entry. When it deletes audit
   entries, that entry is the checkpoint `verify-audit` starts from
   ([ADR-0005](adr/0005-tamper-evident-audit-chain.md)).
@@ -410,6 +421,14 @@ secrets:
 
 When every agent has a workload or a bound key, say that a key alone is no longer enough, for the tenant
 (Tenant page) or agent by agent. The Agents pages show when each key was used last.
+
+**For the whole installation**, set `HONEYBEE_STATIC_KEYS_ALLOWED=false` where you start it, for example in
+`deploy/.env`. Then no agent of any tenant signs in with a key alone, no administrator can allow it for theirs, and nobody can
+make such a key. `honeybee check-readiness` counts the keys that would stop working. Look at that first:
+
+```bash
+docker compose run --rm ops check-readiness
+```
 
 ### Protected resources
 
@@ -686,7 +705,7 @@ This publishes Grafana on <http://127.0.0.1:3001> (user `admin`, password in
      it comes to the verdicts that that page names.
    - Run `netcheck`: the gateway only, and no raw sockets.
 3. **Alert rules.**
-   - Prometheus loads every rule in the rules file (28 today), all healthy, and their
+   - Prometheus loads every rule in the rules file (30 today), all healthy, and their
      `promtool` unit tests pass.
    - The critical-event alert fires for the demo's decoy and honeytoken use.
 4. **Grafana and Jaeger.**

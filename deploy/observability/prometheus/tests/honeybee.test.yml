@@ -497,6 +497,46 @@ tests:
           Until it does, records are kept for longer than the tenants have decided, and the database grows.'
 - interval: 1m
   input_series:
+  # Two processes read the same run. The one that was stopped for a while still says what it read before.
+  - series: honeybee_audit_trails_broken{job="honeybee", instance="api-gateway:8000"}
+    values: 0x9 2x20
+  - series: honeybee_audit_trails_broken{job="honeybee", instance="api-admin:8000"}
+    values: 0x30
+  alert_rule_test:
+  - eval_time: 9m
+    alertname: HoneybeeAuditTrailBroken
+    exp_alerts: []
+  - eval_time: 11m
+    alertname: HoneybeeAuditTrailBroken
+    exp_alerts:
+    - exp_labels:
+        severity: critical
+      exp_annotations:
+        summary: 2 audit trails do not verify
+        description: 'When every trail was last verified, entries of some had been changed or taken away, or their end
+          does not fit (T25, RR-43). The log of the service "retention" names them. Keep the database as it is, and
+          compare it with your copies: docs/recovery.md, "When an audit trail does not verify". It stays until they
+          are whole or pruned, so silence it once somebody is on it.'
+- interval: 1m
+  input_series:
+  # Never: as after an update from a version that did not do it.
+  - series: honeybee_maintenance_last_success_timestamp_seconds{job="honeybee", instance="api-gateway:8000", task="audit"}
+    values: 0x3200
+  alert_rule_test:
+  - eval_time: 50h
+    alertname: HoneybeeAuditTrailsUnverified
+    exp_alerts: []
+  - eval_time: 51h
+    alertname: HoneybeeAuditTrailsUnverified
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+      exp_annotations:
+        summary: The audit trails have not been verified for two days
+        description: 'The service "retention" does it once a day (honeybee prune, RR-43): its log says why it does not.
+          Until it does, nobody would notice that somebody has changed one.'
+- interval: 1m
+  input_series:
   - series: honeybee_security_events_total{job="honeybee", instance="api-gateway:8000", category="honeytoken_use",
       severity="critical"}
     values: 0x4 1x10

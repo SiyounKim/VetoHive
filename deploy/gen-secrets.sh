@@ -5,11 +5,21 @@
 # was initialised with. To start over, delete deploy/secrets/ together with the database volume
 # (docker compose down -v).
 #
+#   gen-secrets.sh --new-audit-key    also adds a version to the audit key, beside those that are there. That
+#                                     alone changes nothing: docs/recovery.md, "Changing the audit key".
+#
 # The directory is 0700, so other users of this machine cannot open the files. The files
 # themselves are 0644: Compose bind-mounts each one into the containers that list it, unchanged,
 # and those containers run as their own unprivileged users. Each container gets only the
 # secrets its service lists.
 set -eu
+
+new_audit_key=no
+case "${1:-}" in
+  "") ;;
+  --new-audit-key) new_audit_key=yes ;;
+  *) echo "usage: gen-secrets.sh [--new-audit-key]" >&2; exit 2 ;;
+esac
 
 cd "$(dirname "$0")"
 dir=secrets
@@ -73,6 +83,14 @@ esac
 # Application keys (honeybee gen-secrets prints the same kinds of values).
 secret api_key_pepper hex 32 >/dev/null
 secret audit_hmac_key hex 32 >/dev/null
+if [ "$new_audit_key" = yes ]; then
+  file="$dir/audit_hmac_key"
+  ring="$(cat "$file")"
+  printf '%s' "$ring" | grep -Eq '^[1-9][0-9]*:' || ring="1:$ring"  # one key alone is version 1
+  version=$(($(printf '%s\n' "$ring" | tr ',' '\n' | cut -d: -f1 | sort -n | tail -n 1) + 1))
+  (umask 022 && printf '%s,%s:%s\n' "$ring" "$version" "$(hex 32)" > "$file.tmp") && mv "$file.tmp" "$file"
+  echo "added version $version to $file" >&2
+fi
 secret honeytoken_hmac_key hex 32 >/dev/null
 secret encryption_keys key_ring >/dev/null  # "version:base64(32 bytes)"
 secret receipt_signing_key b64 32 >/dev/null  # raw Ed25519 private key: any 32 random bytes

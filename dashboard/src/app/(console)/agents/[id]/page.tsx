@@ -122,7 +122,7 @@ export default function AgentDetailPage() {
               ["Environment", a.environment],
               ["Roles", <Chips key="r" items={a.roles} empty="no roles" />],
               ["Requires end-user context", a.requires_user_context ? "Yes" : "No"],
-              ["An API key alone", a.static_keys_allowed ? "Is enough, unless the organization says otherwise" : "Is not enough for this agent"],
+              ["An API key alone", a.static_keys_allowed ? "Is enough, unless the organization or whoever runs this installation says otherwise" : "Is not enough for this agent"],
               ["Restricted mode", a.restricted_mode ? "On: every write or irreversible operation needs approval" : "Off"],
               ["Rate limit", a.rate_limit_per_minute ? `${fmtInt(a.rate_limit_per_minute)} calls per minute` : "Tenant default"],
               ["Daily LLM token budget", a.daily_token_budget ? fmtInt(a.daily_token_budget) : "Policy default"],

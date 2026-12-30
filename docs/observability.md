@@ -91,7 +91,8 @@ reveals nothing about a single tenant.
 | `honeybee_webhook_pending` | | Notifications, all tenants, that an enabled webhook has not taken yet |
 | `honeybee_webhook_oldest_seconds` | | Age of the oldest of them, by the database clock (0 when none wait) |
 | `honeybee_worker_last_pass_timestamp_seconds` | `worker` (`event-outbox`, `open-calls`, `webhooks`, `maintenance`) | When a background worker of this process last finished a pass without an error (Unix time). Absent until then, and in a process without background tasks |
-| `honeybee_maintenance_last_success_timestamp_seconds` | `task` (`backup`, `prune`) | When the deployment's last [backup](recovery.md) was made, and when what is past its [retention](deployment.md#retention) was last deleted (Unix time; 0 if never). Read from the database once a minute by processes with background tasks |
+| `honeybee_maintenance_last_success_timestamp_seconds` | `task` (`backup`, `prune`, `audit`) | When the deployment's last [backup](recovery.md) was made, when what is past its [retention](deployment.md#retention) was last deleted, and when every audit trail was last verified (Unix time; 0 if never). Read from the database once a minute by processes with background tasks |
+| `honeybee_audit_trails_broken` | | How many audit trails were not whole when all of them were last verified. Read at the same time |
 | `honeybee_response_actions_total` | `action`, `status` | Automated response actions |
 | `honeybee_llm_requests_total` | `outcome` | Proxied LLM requests |
 | `honeybee_llm_tokens_total` | `provider`, `direction` | Tokens reported by providers |
@@ -138,7 +139,7 @@ they fail. The health checks of the containers ask `/readyz`, so `docker compose
 
 ## Alerts
 
-`deploy/observability/prometheus/rules/honeybee.yml` holds 28 rules. Severity `critical`
+`deploy/observability/prometheus/rules/honeybee.yml` holds 30 rules. Severity `critical`
 means act now; `warning` means a control is degraded or a limit is close. The RR references
 point to the residual risks in the [threat model](threat-model.md) that an alert watches.
 
@@ -167,6 +168,8 @@ point to the residual risks in the [threat model](threat-model.md) that an alert
 | `HoneybeeBackgroundJobStopped` | critical | No API process has finished a pass of a background job for 5 minutes, or none runs it, for 2 minutes | RR-11, RR-12, RR-25 |
 | `HoneybeeBackupOverdue` | warning | No backup of the database has been put on record for 26 hours, or ever | RR-33 |
 | `HoneybeePruneOverdue` | warning | What is past its retention has not been deleted for two days, or ever | RR-36 |
+| `HoneybeeAuditTrailBroken` | critical | An audit trail was not whole when all of them were last verified: entries were changed or taken away ([what to do](recovery.md#when-an-audit-trail-does-not-verify)) | T25, T132 |
+| `HoneybeeAuditTrailsUnverified` | warning | The audit trails have not been verified for two days, or ever | RR-43 |
 | `HoneybeeCriticalSecurityEvent` | critical | Any critical security event in the last 5 minutes, such as decoy or honeytoken use | Attacks |
 | `HoneybeeResourceRefusedGateway` | warning | In the last 10 minutes, a protected resource refused the gateway's authorization (401 or 403): usually a signing key or credential out of step after a rotation, or a request altered on its way | RR-24, T70 |
 | `HoneybeeAuthenticationFailuresHigh` | warning | More than one failed authentication per second, for 10 minutes | Credential guessing |
@@ -179,8 +182,8 @@ The Compose stack has no Alertmanager. Firing alerts show in Prometheus and in G
 "Firing alerts" tile, which counts the firing `Honeybee*` alerts. To send notifications, add Alertmanager and an `alerting` section to
 `prometheus.yml`.
 
-**Rule tests.** `deploy/observability/prometheus/tests/honeybee.test.yml` holds 32 `promtool`
-test groups that cover all 28 alerts. Each alert is tested both firing and staying silent.
+**Rule tests.** `deploy/observability/prometheus/tests/honeybee.test.yml` holds 34 `promtool`
+test groups that cover all 30 alerts. Each alert is tested both firing and staying silent.
 One group shows the zero-start problem: a counter first scraped at 1 raises no alert. Run the
 tests from `deploy/`, with the observability overlay in `COMPOSE_FILE`:
 
@@ -188,7 +191,7 @@ tests from `deploy/`, with the observability overlay in `COMPOSE_FILE`:
 docker compose run --rm -T --no-deps --entrypoint promtool --workdir /etc/prometheus/tests prometheus test rules honeybee.test.yml
 ```
 
-They passed with promtool 2.45.3 here, most recently in C7 with all 32 groups. CI runs them
+They passed with promtool 2.45.3 here, most recently in C9 with all 34 groups. CI runs them
 with Prometheus 3.17.0, and also checks that the critical-event alert fires on the demo stack.
 
 ## Grafana dashboard

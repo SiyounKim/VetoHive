@@ -158,18 +158,21 @@ def test_prune_reports_each_tenant_as_json_and_refuses_a_zero_limit(tmp_path: Pa
 DEVELOPMENT = {"HONEYBEE_ENV": "development", "HONEYBEE_DATABASE_OWNER_URL": TEST_DB_OWNER_URL}
 
 
-def _runs_on_record() -> list[tuple[object, ...]]:
-    return _sql("SELECT details FROM maintenance_runs WHERE task = 'prune' ORDER BY id")
+def _runs_on_record(task: str = "prune") -> list[tuple[object, ...]]:
+    return _sql("SELECT details FROM maintenance_runs WHERE task = :task ORDER BY id", task=task)
 
 
 def test_only_a_whole_run_of_prune_is_put_on_record(migrated_db: str) -> None:
-    before = _runs_on_record()
+    before, looked = _runs_on_record(), _runs_on_record("audit")
     for part in (["--dry-run"], ["--tenant-id", str(uuid.uuid4())]):
         _cli(["prune", *part], DEVELOPMENT)
-    assert _runs_on_record() == before
+    assert (_runs_on_record(), _runs_on_record("audit")) == (before, looked)
     assert _cli(["prune"], DEVELOPMENT).returncode == 0
     [(details,)] = _runs_on_record()[len(before) :]
     assert isinstance(details, dict) and set(details) == {"tenants", "rows"}
+    [(found,)] = _runs_on_record("audit")[len(looked) :]  # and with it, every audit trail was verified
+    assert isinstance(found, dict) and set(found) == {"trails", "entries", "broken"}
+    assert found["trails"] == details["tenants"]
 
 
 def test_the_retention_service_needs_no_more_than_the_owner_url_and_the_audit_key(migrated_db: str) -> None:
@@ -189,7 +192,7 @@ def test_prune_goes_on_by_itself_when_the_last_run_is_long_enough_ago(migrated_d
 
     def runs_within(seconds: float) -> int:
         """How many runs the service makes, that is started and stopped again."""
-        before = len(_runs_on_record())
+        before, looked = len(_runs_on_record()), len(_runs_on_record("audit"))
         service = subprocess.Popen(
             [sys.executable, "-m", "honeybee.cli", "prune", "--every-hours", "24"],
             cwd=BACKEND, env={"PATH": os.environ.get("PATH", "")} | DEVELOPMENT,
@@ -197,18 +200,24 @@ def test_prune_goes_on_by_itself_when_the_last_run_is_long_enough_ago(migrated_d
         )  # fmt: skip
         try:
             deadline = time.monotonic() + seconds
-            while time.monotonic() < deadline and len(_runs_on_record()) == before:
+            while time.monotonic() < deadline and len(_runs_on_record("audit")) == looked:
                 time.sleep(0.2)
             time.sleep(0.5)  # it does not begin another one right after it
             assert service.poll() is None
-            return len(_runs_on_record()) - before
+            made = len(_runs_on_record()) - before
+            assert len(_runs_on_record("audit")) - looked == made
+            return made
         finally:
             service.kill()
             service.wait()
 
-    _sql("UPDATE maintenance_runs SET finished_at = finished_at - interval '25 hours' WHERE task = 'prune'")
-    assert runs_within(20) == 1
-    assert runs_within(4) == 0  # started again, it knows when the last one was
+    for task in ("prune", "audit"):  # it goes on when either was made that long ago
+        _sql(
+            "UPDATE maintenance_runs SET finished_at = finished_at - interval '25 hours' WHERE task = :task",
+            task=task,
+        )
+        assert runs_within(20) == 1
+        assert runs_within(4) == 0  # started again, it knows when the last one was
 
 
 @pytest.mark.parametrize(

@@ -120,6 +120,8 @@ async def get_tenant(request: Request, p: UserPrincipal = Depends(require("metri
         "delegation_configured": bool(t.delegation_secret_enc),
         "mfa_required": t.mfa_required,
         "static_keys_allowed": t.static_keys_allowed,
+        # False: not for any organization of this installation, whatever the one above says.
+        "static_keys_allowed_by_operator": services.settings.static_keys_allowed,
     }
 
 
@@ -804,7 +806,8 @@ async def create_key(
         agent = await _agent_or_404(tx, agent_id)
         tenant = await tx.get(Tenant, p.tenant_id)
         assert tenant is not None
-        if body.certificate is None and not (tenant.static_keys_allowed and agent.static_keys_allowed):
+        allowed = services.settings.static_keys_allowed and tenant.static_keys_allowed
+        if body.certificate is None and not (allowed and agent.static_keys_allowed):
             raise ApiError(
                 409,
                 "static_keys_not_allowed",

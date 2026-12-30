@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -39,6 +40,27 @@ def server_programs() -> Path | None:
     return found[-1].parent if found else None
 
 
+@dataclass
+class Standby:
+    """A second database server that has whatever the first one has."""
+
+    deployment: Deployment
+    data: Path
+    port: int
+
+    def start(self) -> None:
+        self.deployment.pg_ctl(self.data, "-l", str(self.data / "log"), "start")
+
+    def stop(self) -> None:
+        self.deployment.pg_ctl(self.data, "-m", "immediate", "stop", check=False)
+
+    def promote(self) -> None:
+        self.deployment.pg_ctl(self.data, "promote")
+
+    def superuser(self, sql: str, database: str = "honeybee") -> str:
+        return self.deployment.superuser(sql, database, port=self.port)
+
+
 class Deployment:
     def __init__(self, directory: Path, programs: Path) -> None:
         self.directory = directory
@@ -48,6 +70,7 @@ class Deployment:
         self.port = free_port()
         self._socket = directory / "socket"
         self._data = directory / "data"
+        self._standby: Standby | None = None
         self._programs = programs
         # PostgreSQL refuses to run as root.
         self._server_user: dict[str, Any] = (
@@ -127,10 +150,7 @@ class Deployment:
                 "ssl = on\nssl_cert_file = 'postgres_tls.crt'\nssl_key_file = 'postgres_tls.key'\n"
                 "fsync = off\nfull_page_writes = off\nshared_buffers = 32MB\nmax_connections = 60\n"
             )
-        subprocess.run(  # noqa: S603
-            [self._programs / "pg_ctl", "-D", self._data, "-l", self._data / "log", "-w", "start"],
-            cwd="/", env=env, **own,
-        )  # fmt: skip
+        self.pg_ctl(self._data, "-l", str(self._data / "log"), "start")
         self.run(
             "sh", "postgres/init/01-roles.sh", POSTGRES_USER="postgres", HONEYBEE_DB_NAME="honeybee",
             PGHOST=str(self._socket), PGPORT=str(self.port),
@@ -139,13 +159,37 @@ class Deployment:
         )  # fmt: skip
         self.compose("up", "-d", "--wait", "postgres")
 
-    def stop_database(self) -> None:
+    def pg_ctl(self, data: Path, *args: str, check: bool = True) -> None:
         subprocess.run(  # noqa: S603
-            [self._programs / "pg_ctl", "-D", self._data, "-m", "immediate", "-w", "stop"],
-            cwd="/", env={"PATH": self.env["PATH"]}, capture_output=True, timeout=60, check=False, **self._server_user,
+            [self._programs / "pg_ctl", "-D", data, "-w", *args], cwd="/", check=check, timeout=60,
+            env={"PATH": self.env["PATH"], "LC_ALL": "C.UTF-8"}, capture_output=True, **self._server_user,
         )  # fmt: skip
 
-    def superuser(self, sql: str, database: str = "honeybee") -> str:
+    def stop_database(self) -> None:
+        """As if the machine had lost its power."""
+        self.pg_ctl(self._data, "-m", "immediate", "stop", check=False)
+
+    def add_standby(self) -> Standby:
+        """Copies the server while it runs, and starts the copy, which follows the original from then on."""
+        with (self._data / "pg_hba.conf").open("a") as rules:
+            rules.write("local replication postgres trust\n")
+        self.superuser("SELECT pg_reload_conf()")
+        self._standby = Standby(self, self.directory / "standby", free_port())
+        self._standby.data.mkdir(mode=0o700)
+        if self._server_user:
+            shutil.chown(self._standby.data, "postgres", "postgres")
+        subprocess.run(  # noqa: S603
+            [self._programs / "pg_basebackup", "-h", self._socket, "-p", str(self.port), "-U", "postgres",
+             "-D", self._standby.data, "-R", "-X", "stream", "--checkpoint=fast", "--no-sync"],
+            cwd="/", env={"PATH": self.env["PATH"], "LC_ALL": "C.UTF-8"}, check=True, capture_output=True,
+            timeout=60, **self._server_user,
+        )  # fmt: skip
+        with (self._standby.data / "postgresql.conf").open("a") as conf:
+            conf.write(f"port = {self._standby.port}\n")
+        self._standby.start()
+        return self._standby
+
+    def superuser(self, sql: str, database: str = "honeybee", *, port: int | None = None) -> str:
         argv = [
             "psql",
             "-X",
@@ -160,7 +204,7 @@ class Deployment:
             "-c",
             sql,
         ]
-        return self.run(*argv, PGHOST=str(self._socket), PGPORT=str(self.port)).stdout.strip()
+        return self.run(*argv, PGHOST=str(self._socket), PGPORT=str(port or self.port)).stdout.strip()
 
     def databases(self) -> set[str]:
         names = self.superuser("SELECT datname FROM pg_database WHERE NOT datistemplate", "postgres")
@@ -174,18 +218,18 @@ class Deployment:
         # Newer versions put a random word around it.
         return re.sub(r"^\\(un)?restrict .*$", "", done.stdout, flags=re.MULTILINE)
 
-    def url(self, role: str = "app", database: str = "honeybee") -> str:
+    def url(self, role: str = "app", database: str = "honeybee", *, port: int | None = None) -> str:
         password = (self.secrets / f"db_{role}_password").read_text().strip()
-        return f"postgresql+asyncpg://honeybee_{role}:{password}@localhost:{self.port}/{database}"
+        return f"postgresql+asyncpg://honeybee_{role}:{password}@localhost:{port or self.port}/{database}"
 
-    def settings(self) -> Settings:
-        """For an API in the test's own process: this database and these keys."""
+    def settings(self, *, port: int | None = None) -> Settings:
+        """For an API in the test's own process: this database, at this port, and these keys."""
         keys = ("api_key_pepper", "audit_hmac_key", "honeytoken_hmac_key", "encryption_keys")
         values: dict[str, Any] = {name: (self.secrets / name).read_text().strip() for name in keys}
         return Settings(
             env="test",
-            database_url=self.url(),
-            database_owner_url=self.url("owner"),
+            database_url=self.url(port=port),
+            database_owner_url=self.url("owner", port=port),
             database_tls="verify-full",
             database_ca_file=self.secrets / "data_ca.crt",
             redis_url=None,
@@ -211,5 +255,7 @@ def new_deployment(*, secrets: bool = True) -> Iterator[Deployment]:
             deployment.run("sh", "gen-secrets.sh")
         yield deployment
     finally:
+        if deployment._standby is not None:
+            deployment._standby.stop()
         deployment.stop_database()
         shutil.rmtree(directory)

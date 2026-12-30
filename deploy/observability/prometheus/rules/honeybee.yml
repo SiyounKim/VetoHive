@@ -304,6 +304,29 @@ groups:
             not. Until it does, records are kept for longer than the tenants have decided, and the
             database grows.
 
+      - alert: HoneybeeAuditTrailBroken
+        expr: max(honeybee_audit_trails_broken) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $value }} audit trails do not verify"
+          description: >-
+            When every trail was last verified, entries of some had been changed or taken away, or their
+            end does not fit (T25, RR-43). The log of the service "retention" names them. Keep the database
+            as it is, and compare it with your copies: docs/recovery.md, "When an audit trail does not
+            verify". It stays until they are whole or pruned, so silence it once somebody is on it.
+
+      - alert: HoneybeeAuditTrailsUnverified
+        expr: time() - max(honeybee_maintenance_last_success_timestamp_seconds{task="audit"}) > 50 * 3600
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: The audit trails have not been verified for two days
+          description: >-
+            The service "retention" does it once a day (honeybee prune, RR-43): its log says why it does
+            not. Until it does, nobody would notice that somebody has changed one.
+
   - name: honeybee-security
     rules:
       - alert: HoneybeeCriticalSecurityEvent

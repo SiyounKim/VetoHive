@@ -42,8 +42,12 @@ start() {
 
 # An older version ignores the protections that came after it. What of them is in use here is said before.
 ask_what_opens() {
+  local status=0
   step "What ${1:0:12} does not know, and is in use here"
-  docker compose run --rm -T ops check-rollback --to "$(schema_of "$1")" || [ "$anyway" = yes ] ||
+  docker compose run --rm -T ops check-rollback --to "$(schema_of "$1")" || status=$?
+  [ "$status" -ne 3 ] ||
+    die "nothing has changed. That version cannot be used with this database: see what \"breaks\" (docs/recovery.md)"
+  [ "$status" -eq 0 ] || [ "$anyway" = yes ] ||
     die "nothing has changed. Going back would open what is listed. If you accept that, say --anyway as well"
 }
 

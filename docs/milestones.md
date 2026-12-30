@@ -37,7 +37,8 @@ runs.
 | C4 | `8e396ec` | Dependencies and vulnerabilities: every accepted flaw, every severe finding and every open update judged, and the remedies tried on branches of their own | 2,810 passed |
 | C6 | `01d2b13` | Authorization: only what the company's own finance system has signed authorizes a refund, and nothing on a support ticket does | 2,961 passed |
 | C7 | `c108637` | Freshness: every record shows that it is of now, and everything a decision rests on is asked for again right before anything is sent | 3,030 passed |
-| C9 | (this commit) | Pilot readiness, first part: what the gateway would have decided on a company's past refunds, from an export, without connecting anything | 3,179 passed |
+| C9 | `5ae4ef3` | Pilot readiness, first part: what the gateway would have decided on a company's past refunds, from an export, without connecting anything | 3,179 passed |
+| C9 | (this commit) | Pilot readiness, second part: an audit key that can be changed, trails that are verified daily, keys alone refused for a whole installation, a second database server and a second gateway that take over, and a review of what a pilot still needs | 3,230 passed |
 
 P1 to P6 are the priorities of the milestone "security hardening and benchmark improvement". The entries of
 P1 to P5 have eight parts each: changes, test results, measurements before and after, remaining risks,
@@ -53,11 +54,14 @@ needs besides (C9).
 
 ## C9 contents
 
-**A company can see what the gateway would have decided on its past refunds, from an export of its books and without
-connecting, installing or executing anything.** Commit: see the table above. How to use it: [shadow-mode.md](shadow-mode.md).
+**First part (`5ae4ef3`): a company can see what the gateway would have decided on its past refunds, from an export of its
+books and without connecting, installing or executing anything.** How to use it: [shadow-mode.md](shadow-mode.md).
 Why it is built this way: [ADR-0028](adr/0028-shadow-evaluations-know-no-names.md).
 
-### What changed
+**Second part: what else a pilot needs was gone through, and what could be closed here was closed.** The review, with
+what is still missing: [pilot-readiness.md](pilot-readiness.md).
+
+### What changed: past refunds
 
 | Asked for | What there is | Shown by |
 |---|---|---|
@@ -69,19 +73,41 @@ Why it is built this way: [ADR-0028](adr/0028-shadow-evaluations-know-no-names.m
 | Auditability | Making, exporting and deleting an evaluation is on the audit trail, with digests of what went in and what came out. The same file gives the same digests with the console and with the command | `backend/tests/integration/test_shadow.py` |
 | Business impact reports that can be exported | A page, a table and JSON: refunds and money by verdict at each stage, reasons, what the export lacks, two lists to look up, and time and money from the company's own figures, as a range | `backend/tests/unit/test_shadow.py` |
 
+### What changed: running it
+
+| Reviewed | What there is now | Shown by (`backend/tests/`) | What is missing |
+|---|---|---|---|
+| High availability | No new code was needed. A second PostgreSQL server and a second copy of the gateway take over, and nothing that was let through is forgotten or made twice, if replication is synchronous. With a standby that lags, it is, and a test shows it | `integration/test_availability.py`: two real servers, two real processes | The Compose deployment is one machine |
+| Backup and recovery | As in C3. A restored database names the trails that are still under an older audit key | `integration/test_backup.py`, `integration/test_audit_key.py` | A restore by the company's own people with the real key; a place off the machine |
+| Changing the audit key | The key has versions. The first entry under a new one seals all before it, the old version is good for nothing then, and the database refuses entries under it. One command changes it while the gateway runs ([ADR-0029](adr/0029-the-audit-key-can-be-changed.md), T132) | `integration/test_audit_key.py`, `unit/test_settings.py` | Heads that leave the deployment by themselves; a key management service |
+| Audit trails | Every trail is verified once a day. A broken one is a critical alert, and none verified for two days a warning | `integration/test_audit_key.py`, `deploy/observability/prometheus/tests/` | |
+| Strong agent authentication | `HONEYBEE_STATIC_KEYS_ALLOWED=false`: no API key that is bound to nothing works, for any organization, and no administrator can allow it again | `integration/test_agent_identity.py` | Never tried with a real Kubernetes, cloud or SPIRE |
+| Operational readiness | `honeybee check-readiness` says what the settings and the database can tell, and what to do about each point | `integration/test_readiness.py` | People: whom the alerts reach, who approves, who holds the recovery key |
+
 ### Test results
 
-- **Backend:** 3,179 passed. `ruff` and `mypy --strict` clean.
-- **Safeguards:** six more are removed one at a time, 99 in all, with 166 tests. All removals were noticed.
-- **Dashboard:** 221 unit tests and 43 browser tests.
-- The two programs that read a company's file, in the browser and in the command, were compared on 40,000 random tables: no
-  difference.
+| | First part | Second part |
+|---|---|---|
+| **Backend** (`ruff` and `mypy --strict` clean) | 3,179 passed | 3,230 passed |
+| **Safeguards** removed one at a time. All removals were noticed | 99, with 166 tests | 105, with 173 tests |
+| **Dashboard:** unit tests, browser tests | 221, 43 | 225, 43 |
+| **Alert rules,** groups of tests | 28, 32 | 30, 34 |
+
+The two programs that read a company's file, in the browser and in the command, were compared on 40,000 random tables: no
+difference.
+
+### Measurements
+
+- Each audit entry costs 0.27 ms more for the check in the database (mean 3.39 instead of 3.12 ms, 1,200 entries each
+  way in turns), on the development machine. The same machine verifies about 19,000 entries a second.
 
 ### Defects found on the way
 
 | Defect | What it meant | Now |
 |---|---|---|
 | Rules for a tool of the same name decided on the refunds of an evaluation (found with the demo company's policy, before anything was released) | Every refund was refused, because the rules asked for a record that these refunds do not have | The evaluation uses the workflow's own tool, or a name that the policy does not mention, and the report says which |
+| A setting that was refused at the start was repeated in the error (since M1) | The library that checks the settings shows the end of whatever was set last. That can be a key, and the error goes to a log | No value is repeated, whichever setting is wrong |
+| An encryption key without its version was repeated as a whole (since M1) | The same, with the key that protects every stored credential | The message says what is expected, and not what was there |
 
 ### Remaining risks
 
@@ -89,6 +115,12 @@ Why it is built this way: [ADR-0028](adr/0028-shadow-evaluations-know-no-names.m
 - **It measures no security.** It knows the refunds that reached the books, and not what an attacker would have tried.
 - **What is kept is not anonymous**: whoever knows an amount and a day finds the line.
 - **No real export has been tried.** All files were made up here.
+- **A new audit key seals what is there, not what should be** (RR-43). What somebody changed before, with the old key and the
+  owner's access, is sealed with the rest.
+- **The deployment is one machine** (RR-33). What was shown with two of everything has to be built where it will run, and a round
+  trip to a second server is part of every decision there. Nobody has measured it over a real distance.
+- **A key alone is still enough by default** (RR-30), because a new installation has no platform that it could trust yet.
+- **Nobody from outside has looked at any of this.**
 
 ### How to repeat it
 
@@ -96,6 +128,10 @@ From `backend/`, with PostgreSQL and Redis ([development.md](development.md)):
 
 ```bash
 uv run pytest -q tests/unit/test_shadow.py tests/integration/test_shadow.py
+```
+
+```bash
+uv run pytest -q tests/integration/test_availability.py tests/integration/test_audit_key.py tests/integration/test_readiness.py
 ```
 
 ## C7 contents

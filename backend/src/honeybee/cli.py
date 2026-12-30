@@ -30,9 +30,10 @@ import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from honeybee.config import JobSettings, StoreSettings, get_settings, load_file_secrets
+from honeybee.config import JobSettings, StoreSettings, audit_key_ring, get_settings, load_file_secrets
 
 if TYPE_CHECKING:
+    from honeybee.audit import AuditLogger
     from honeybee.db.session import Database
 
 
@@ -172,7 +173,7 @@ async def _create_tenant(args: argparse.Namespace, password: str) -> None:
     try:
         result = await provision_tenant(
             db,
-            AuditLogger({1: settings.audit_hmac_key.get_secret_value().encode()}),
+            AuditLogger(audit_key_ring(settings.audit_hmac_key)),
             slug=args.slug,
             name=args.name,
             admin_email=args.admin_email,
@@ -218,7 +219,7 @@ async def _activate_tenant(tenant_id: uuid.UUID) -> str:
     settings = get_settings()
     db = _database(_owner_url())
     try:
-        audit = AuditLogger({1: settings.audit_hmac_key.get_secret_value().encode()})
+        audit = AuditLogger(audit_key_ring(settings.audit_hmac_key))
         return await activate_tenant(db, audit, tenant_id, datetime.now(UTC))
     finally:
         await db.dispose()
@@ -238,9 +239,7 @@ async def _verify(tenant_id: uuid.UUID) -> bool:
     db = _database(settings.database_url.get_secret_value(), statement_timeout=None)
     try:
         async with db.tenant_tx(tenant_id, snapshot=True) as tx:
-            result = await AuditLogger({1: settings.audit_hmac_key.get_secret_value().encode()}).verify(
-                tx, tenant_id
-            )
+            result = await AuditLogger(audit_key_ring(settings.audit_hmac_key)).verify(tx, tenant_id)
     finally:
         await db.dispose()
     print(result.as_dict())
@@ -249,6 +248,70 @@ async def _verify(tenant_id: uuid.UUID) -> bool:
 
 def cmd_verify_audit(args: argparse.Namespace) -> None:
     sys.exit(0 if asyncio.run(_verify(uuid.UUID(args.tenant_id))) else 2)
+
+
+async def _rotate_audit_key(only: uuid.UUID | None) -> bool:
+    """Moves every audit trail to the newest version of the key, then verifies each from end to end."""
+    import json
+    from datetime import UTC, datetime
+
+    from honeybee.audit import AuditKeyError, AuditLogger
+    from honeybee.retention import tenant_ids
+    from honeybee.trails import TrailsBehindError, move_to_newest_key
+
+    audit = AuditLogger(audit_key_ring(get_settings().audit_hmac_key))
+    owner = _database(_owner_url(), statement_timeout=None)
+    whole = True
+    try:
+        tenants = [only] if only else await tenant_ids(owner)
+        now = datetime.now(UTC)
+        async for said in move_to_newest_key(owner, audit, tenants, now=now, named=only is not None):
+            print(json.dumps({"changed": said}, sort_keys=True), flush=True)
+        for tenant_id in tenants:
+            async with owner.tenant_tx(tenant_id, snapshot=True) as tx:
+                result = await audit.verify(tx, tenant_id)
+            whole = whole and result.ok
+            found = {"tenant_id": str(tenant_id), **result.as_dict()}
+            print(json.dumps({"verified": found}, sort_keys=True), flush=True)
+    except AuditKeyError as exc:
+        sys.exit(f"rotate-audit-key: {exc}. Name every version of the key that is still in use")
+    except TrailsBehindError as exc:
+        sys.exit(f"rotate-audit-key: {exc}")
+    finally:
+        await owner.dispose()
+    return whole
+
+
+def cmd_rotate_audit_key(args: argparse.Namespace) -> None:
+    only = uuid.UUID(args.tenant_id) if args.tenant_id else None
+    sys.exit(0 if asyncio.run(_rotate_audit_key(only)) else 2)
+
+
+async def _check_trails(db: Database, audit: AuditLogger, tenants: list[uuid.UUID]) -> None:
+    """Verifies every audit trail from end to end, and puts on record how many are not whole (an alert)."""
+    import json
+    from datetime import UTC, datetime
+
+    from honeybee.maintenance import record_run
+    from honeybee.trails import check
+
+    started = datetime.now(UTC)
+    found = await check(db, audit, tenants)
+    async with db.system_tx() as tx:
+        finished = datetime.now(UTC)
+        await record_run(tx, "audit", started_at=started, finished_at=finished, details=found.as_dict())
+    print(
+        json.dumps({"audit": found.as_dict() | {"waiting": len(found.waiting)}}, sort_keys=True), flush=True
+    )
+    for trail in found.broken:
+        print(f"prune: this audit trail is not whole: {json.dumps(trail)}", file=sys.stderr, flush=True)
+    if found.waiting:
+        print(
+            f"prune: {len(found.waiting)} audit trails wait for honeybee rotate-audit-key: there is a newer "
+            "version of the key",
+            file=sys.stderr,
+            flush=True,
+        )
 
 
 PRUNE_BUSY, PRUNE_CLOCK = 3, 4  # exit statuses: another run had a tenant, or the clocks disagree
@@ -266,7 +329,7 @@ async def _prune(args: argparse.Namespace, settings: JobSettings) -> tuple[int, 
     # As the schema owner: the application role cannot delete audit entries (ADR-0005). Without a limit
     # on a statement: the first run may have years to delete.
     db = _database(settings.database_owner_url.get_secret_value(), settings, statement_timeout=None)
-    audit = AuditLogger({1: settings.audit_hmac_key.get_secret_value().encode()})
+    audit = AuditLogger(audit_key_ring(settings.audit_hmac_key))
     started = datetime.now(UTC)
     skipped, deleted, more = 0, 0, False
     try:
@@ -291,13 +354,16 @@ async def _prune(args: argparse.Namespace, settings: JobSettings) -> tuple[int, 
                     details={"tenants": len(targets), "rows": deleted},
                 )  # fmt: skip
                 await forget_old_runs(tx, finished)
+            if not more:
+                await _check_trails(db, audit, targets)
     finally:
         await db.dispose()
     return PRUNE_BUSY if skipped else 0, more
 
 
 async def _prune_again_and_again(args: argparse.Namespace, settings: JobSettings) -> None:
-    """A run when the last one on record is that long ago, whoever made it, and so also after a restart."""
+    """A run when the last one on record is that long ago, whoever made it, and so also after a restart.
+    With it, every audit trail is verified: when that did not get done, both are done again."""
     from datetime import UTC, datetime
 
     from honeybee.maintenance import last_success
@@ -308,10 +374,12 @@ async def _prune_again_and_again(args: argparse.Namespace, settings: JobSettings
             db = _database(settings.database_owner_url.get_secret_value(), settings)
             try:
                 async with db.system_tx() as tx:
-                    last = (await last_success(tx))["prune"]
+                    made = await last_success(tx)
             finally:
                 await db.dispose()
-            age = (datetime.now(UTC) - last).total_seconds() if last else float("inf")
+            both = [made["prune"], made["audit"]]
+            ages = [(datetime.now(UTC) - last).total_seconds() if last else float("inf") for last in both]
+            age = max(ages)
             due_in = args.every_hours * 3600 - age
             if due_in > 0:
                 wait = due_in
@@ -357,19 +425,43 @@ def cmd_check_policies(args: argparse.Namespace) -> None:
     sys.exit(0 if asyncio.run(_check_policies(_owner_url())) else 2)
 
 
-async def _check_rollback(to: str) -> bool:
+async def _check_readiness(only: uuid.UUID | None) -> bool:
     import json
+    from datetime import UTC, datetime
 
-    from honeybee.rollback import losses
+    from honeybee.readiness import readiness
+    from honeybee.retention import tenant_ids
 
     owner = _database(_owner_url())
     try:
-        found = await losses(owner, to)
+        tenants = [only] if only else await tenant_ids(owner)
+        found = await readiness(owner, get_settings(), tenants=tenants, now=datetime.now(UTC))
+    finally:
+        await owner.dispose()
+    for finding in found:
+        print(json.dumps(finding.as_dict()))
+    return all(finding.ok for finding in found)
+
+
+def cmd_check_readiness(args: argparse.Namespace) -> None:
+    only = uuid.UUID(args.tenant_id) if args.tenant_id else None
+    sys.exit(0 if asyncio.run(_check_readiness(only)) else 2)
+
+
+async def _check_rollback(to: str) -> int:
+    import json
+
+    from honeybee.rollback import losses, of_settings
+
+    owner = _database(_owner_url())
+    try:
+        found = of_settings(get_settings(), to) + await losses(owner, to)
     finally:
         await owner.dispose()
     for loss in found:
         print(json.dumps(loss, sort_keys=True))
-    return all(loss["effect"] != "opens" for loss in found)
+    effects = {loss["effect"] for loss in found}
+    return 3 if "breaks" in effects else 2 if "opens" in effects else 0
 
 
 def cmd_check_rollback(args: argparse.Namespace) -> None:
@@ -378,7 +470,7 @@ def cmd_check_rollback(args: argparse.Namespace) -> None:
 
     if not (args.to.isdigit() and OLDEST <= args.to <= REVISION and len(args.to) == len(REVISION)):
         sys.exit(f"--to is the schema of the version to go back to, from {OLDEST} to {REVISION}")
-    sys.exit(0 if asyncio.run(_check_rollback(args.to)) else 2)
+    sys.exit(asyncio.run(_check_rollback(args.to)))
 
 
 async def _verify_restore(database: str | None, made_safe: bool) -> bool:
@@ -396,7 +488,7 @@ async def _verify_restore(database: str | None, made_safe: bool) -> bool:
         checks = await verify_database(
             owner,
             app,
-            AuditLogger({1: settings.audit_hmac_key.get_secret_value().encode()}),
+            AuditLogger(audit_key_ring(settings.audit_hmac_key)),
             KeyRing(parse_key_ring(settings.encryption_keys.get_secret_value())),
             made_safe=made_safe,
         )
@@ -421,7 +513,7 @@ async def _after_restore(database: str) -> None:
     from honeybee.retention import tenant_ids
 
     settings = get_settings()
-    audit = AuditLogger({1: settings.audit_hmac_key.get_secret_value().encode()})
+    audit = AuditLogger(audit_key_ring(settings.audit_hmac_key))
     owner = _database(_named(_owner_url(), database))  # which tenants there are: only it can see them all
     app = _database(_named(settings.database_url.get_secret_value(), database), statement_timeout=None)
     try:
@@ -449,7 +541,7 @@ async def _reset_password(tenant_id: uuid.UUID, email: str, password: str) -> di
     settings = get_settings()
     # The application role is enough: row-level security confines the change to this tenant.
     db = _database(settings.database_url.get_secret_value())
-    audit = AuditLogger({1: settings.audit_hmac_key.get_secret_value().encode()})
+    audit = AuditLogger(audit_key_ring(settings.audit_hmac_key))
     now = datetime.now(UTC)
     try:
         async with db.tenant_tx(tenant_id) as tx:
@@ -510,7 +602,7 @@ async def _reset_mfa(tenant_id: uuid.UUID, email: str) -> dict[str, object] | No
     settings = get_settings()
     # The application role is enough: row-level security confines the change to this tenant.
     db = _database(settings.database_url.get_secret_value())
-    audit = AuditLogger({1: settings.audit_hmac_key.get_secret_value().encode()})
+    audit = AuditLogger(audit_key_ring(settings.audit_hmac_key))
     now = datetime.now(UTC)
     try:
         async with db.tenant_tx(tenant_id) as tx:
@@ -565,7 +657,7 @@ async def _allow_passwords(tenant_id: uuid.UUID) -> dict[str, object]:
     settings = get_settings()
     # The application role is enough: row-level security confines the change to this tenant.
     db = _database(settings.database_url.get_secret_value())
-    audit = AuditLogger({1: settings.audit_hmac_key.get_secret_value().encode()})
+    audit = AuditLogger(audit_key_ring(settings.audit_hmac_key))
     now = datetime.now(UTC)
     try:
         async with db.tenant_tx(tenant_id) as tx:
@@ -669,7 +761,18 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--tenant-id", required=True)
     p.set_defaults(func=cmd_verify_audit)
 
-    p = sub.add_parser("prune", help="delete records older than each tenant's retention windows")
+    p = sub.add_parser(
+        "rotate-audit-key",
+        help="move every audit trail to the newest version of the audit key, and verify it; exit status 2 if "
+        "one does not verify",
+    )
+    p.add_argument("--tenant-id", help="only this tenant (default: every tenant)")
+    p.set_defaults(func=cmd_rotate_audit_key)
+
+    p = sub.add_parser(
+        "prune",
+        help="delete records older than each tenant's retention windows, then verify every audit trail",
+    )
     p.add_argument("--tenant-id", help="only this tenant (default: every tenant)")
     p.add_argument("--limit", type=int, default=50_000, help="most rows of each kind per tenant and run")
     p.add_argument("--dry-run", action="store_true", help="count what would be deleted, delete nothing")
@@ -687,8 +790,17 @@ def main(argv: list[str] | None = None) -> None:
     p.set_defaults(func=cmd_check_policies)
 
     p = sub.add_parser(
+        "check-readiness",
+        help="say what is missing before a real company's systems are connected, as far as the settings and "
+        "the database can tell; exit status 2 if anything is",
+    )
+    p.add_argument("--tenant-id", help="only this organization, and the deployment")
+    p.set_defaults(func=cmd_check_readiness)
+
+    p = sub.add_parser(
         "check-rollback",
-        help="say which protections an older version would ignore; exit status 2 if it would open a door",
+        help="say which protections an older version would ignore; exit status 2 if it would open a door, 3 "
+        "if that version cannot be used with this database at all",
     )
     p.add_argument("--to", required=True, metavar="SCHEMA", help="the schema of that version, e.g. 0015")
     p.set_defaults(func=cmd_check_rollback)

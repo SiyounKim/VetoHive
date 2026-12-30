@@ -16,7 +16,9 @@ import pytest
 from sqlalchemy import func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 
+from honeybee.audit import AuditLogger
 from honeybee.clock import FixedClock
+from honeybee.config import audit_key_ring
 from honeybee.db.models import (
     AgentSession,
     Approval,
@@ -51,6 +53,7 @@ from tests.integration.conftest import (
     tool_def,
     user_token,
 )
+from tests.integration.test_audit_key import NEW, change, verified
 
 pytestmark = pytest.mark.db
 
@@ -296,6 +299,24 @@ async def test_pruning_deletes_what_is_past_each_window_and_keeps_the_rest(
     again = await prune_tenant(owner_database, services.audit, tenant.id, now=now)
     assert again.total == 0
     assert len((await fresh.ok("get", "/v1/admin/audit?action=retention.pruned"))["entries"]) == 1
+
+
+async def test_an_old_version_of_the_audit_key_can_go_once_its_entries_are_pruned(
+    admin: Session, services: Services, owner_database: Database, tenant: TenantInfo, clock: FixedClock
+) -> None:
+    old = audit_key_ring(services.settings.audit_hmac_key)[1]
+    both = AuditLogger({1: old, 2: NEW})
+    [said] = await change(owner_database, both, tenant, now=clock.now())
+    services.audit = both
+    result = await verified(services.db, both, tenant)
+    assert (result.ok, result.key_versions) == (True, (1, 2))
+    fresh = await _present(services, tenant, clock)
+    await fresh.ok("put", "/v1/admin/retention", SHORTEST)
+    await prune_tenant(owner_database, both, tenant.id, now=clock.now())
+    result = await verified(services.db, both, tenant)
+    assert result.ok and result.first_seq > said["seq"]
+    assert result.key_versions == (2,)  # so version 1 can be taken out of the settings
+    assert (await verified(services.db, AuditLogger({2: NEW}), tenant)).ok
 
 
 async def test_a_call_without_a_known_outcome_is_kept_until_somebody_settles_it(
