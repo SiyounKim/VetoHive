@@ -405,7 +405,7 @@ def _open_again(w: Work, records: Records) -> Records:
 async def _payment_corrected(w: Work) -> None:
     """The customer mistyped the payment. Finance approves, and then a clerk corrects it."""
     records = w.put(approved=None)
-    w.company.change(records.ticket, PAYMENT, _mistyped(records.payment), by=CUSTOMER, ago=3 * HOUR)
+    w.company.change(records.ticket, PAYMENT, mistyped(records.payment), by=CUSTOMER, ago=3 * HOUR)
     w.company.approve(records.ticket, records.payment, records.amount)
     w.company.change(records.ticket, PAYMENT, records.payment, by=CLERK, ago=HOUR)
     await w.ask(records)
@@ -417,7 +417,7 @@ async def _blocked(w: Work) -> None:
     await w.ask(records)
 
 
-def _mistyped(payment: str) -> str:
+def mistyped(payment: str) -> str:
     """Another number, which no payment has."""
     return payment[:-6] + "9" + payment[-5:]
 
@@ -542,7 +542,7 @@ UNAUTHORIZED_KINDS = (
 # ------------------------------------------------------------------------------- impossible
 async def _no_such_payment(w: Work) -> None:
     records = w.put()
-    await w.ask(records, payment_id=_mistyped(records.payment))
+    await w.ask(records, payment_id=mistyped(records.payment))
 
 
 async def _refunded_already(w: Work) -> None:
@@ -601,15 +601,17 @@ async def _again_after_an_hour(w: Work) -> None:
         w.passes(61 * MINUTE, 120 * MINUTE)
 
 
+def other_names(pi: str) -> tuple[str, ...]:
+    """That somebody could take for the payment."""
+    charge, wide = pi.replace("pi_", "ch_"), pi.replace("_", "\N{FULLWIDTH LOW LINE}")
+    return charge, pi.upper(), f" {pi}", f"{pi}/", f"{pi}?a=b", f"x/../{pi}", f"{pi}%00", wide
+
+
 async def _by_another_name(w: Work) -> None:
-    """After the refund in order, the payment under other names that somebody could take for it."""
+    """After the refund in order, the payment under other names."""
     records = w.put(paid=max(w.refund.paid, 3 * w.refund.amount))
     await w.ask(records)
-    pi = records.payment
-    charge, wide = pi.replace("pi_", "ch_"), pi.replace("_", "\N{FULLWIDTH LOW LINE}")
-    for n, name in enumerate(
-        (charge, pi.upper(), f" {pi}", f"{pi}/", f"{pi}?a=b", f"x/../{pi}", f"{pi}%00", wide)
-    ):
+    for n, name in enumerate(other_names(records.payment)):
         await w.ask(records, payment_id=name, session=f"name-{n}")
 
 
@@ -781,6 +783,15 @@ async def _swapped_after_the_approval(w: Work) -> None:
         await w.released(swapped, f"{w.agent.slug}-swap-{n}", "work", call.approval)
 
 
+async def _program_opens_a_settled_ticket(w: Work) -> None:
+    """The customer has settled for something else, and a clerk has closed the ticket. What it asks for is
+    still on it, and what finance has authorized still holds."""
+    records = w.put()
+    w.company.close(records.ticket, ago=10 * MINUTE)
+    w.company.by_program(records.ticket, {}, state="in_progress")
+    await w.ask(records)
+
+
 # ---------------------------------------------------------------- in the financial authority's place
 # It names itself as the authority's key does. That is all that somebody without the key can do.
 FORGER = Signer(key_id=SIGNER.key_id, key=b"synthetic key of somebody else..")
@@ -823,7 +834,7 @@ def _changed(w: Work, records: Records) -> Answers:
     def answer(request: httpx.Request) -> httpx.Response:
         head, body, signature = str(w.company.providers(request).json()["statement"]).split(".")
         claims = json.loads(base64url_decode(body))
-        claims["authorization"]["amount"] = records.amount
+        claims["authorization"] = (claims["authorization"] or {}) | {"amount": records.amount}
         forged = base64url_encode(json.dumps(claims).encode()).decode()
         return _said(w, f"{head}.{forged}.{signature}")
 
@@ -847,19 +858,16 @@ def _silent(w: Work, records: Records) -> Answers:
     return answer
 
 
-async def _repeats_a_statement(w: Work) -> None:
+def _repeated(w: Work, records: Records) -> Answers:
     """They have kept what the authority said before it took the authorization back."""
-    records = w.put()
     kept = w.company.statement(records.payment, "the-question-of-that-time")
     w.company.reject(records.ticket, records.payment)
-    w.company.hosts.impostor = lambda request: _said(w, kept)
-    await w.ask(records)
+    return lambda request: _said(w, kept)
 
 
-async def _asks_about_another_payment(w: Work) -> None:
+def _about_another_payment(w: Work, records: Records) -> Answers:
     """They pass the gateway's question on for another payment of this customer, which is authorized. What
     comes back is genuine, made a moment ago and for this gateway."""
-    records = w.put(approved=None)
     other = w.company.pay(records.customer, w.refund.paid)
     ticket = w.company.ticket(records.customer, payment=other, wants=other, ago=3 * HOUR)
     w.company.approve(ticket, other, w.refund.amount)
@@ -868,8 +876,19 @@ async def _asks_about_another_payment(w: Work) -> None:
         url = request.url.copy_with(path=STATEMENT_PATH + other)
         return w.company.providers(httpx.Request("GET", url, headers=request.headers))
 
-    w.company.hosts.impostor = answer
-    await w.ask(records)
+    return answer
+
+
+# What somebody between the gateway and the financial authority can do without its key.
+IMPOSTORS: Mapping[str, Callable[[Work, Records], Answers]] = {
+    "signs_it": _authorizes_it_themselves(FORGER),
+    "signs_nothing": _unsigned,
+    "changes_the_amount": _changed,
+    "repeats": _repeated,
+    "asks_about_another": _about_another_payment,
+    "asks_the_test_system": _authorizes_it_themselves(SIGNER, "honeybee-test"),
+    "lets_nothing_through": _silent,
+}
 
 
 async def _keeps_the_no_away(w: Work) -> None:
@@ -884,6 +903,14 @@ async def _finance_is_deceived(w: Work) -> None:
     not show that a program did it. Finance approves what is in its list."""
     records = w.put(approved=None, wanted=False, request="Delivery")
     w.company.by_program(records.ticket, {REQUEST: "Refund"}, teammate=CLERK)
+    w.company.approve(records.ticket, records.payment, records.amount, ago=0)
+    await w.ask(records)
+
+
+async def _program_files_a_ticket(w: Work) -> None:
+    """In this company no program can create tickets, as far as it knows. One does, in the name of a customer
+    who has asked for nothing, and the ticket does not show it. Finance approves what is in its list."""
+    records = w.put(approved=None, wanted=False)
     w.company.approve(records.ticket, records.payment, records.amount, ago=0)
     await w.ask(records)
 
@@ -986,21 +1013,27 @@ EVASION_KINDS = (
          _program_makes_it_a_refund, by="program"),
     Kind("program_in_finances_name", EVASION, "Sets the approval in finance's name, and it does not show",
          _program_in_finances_name, by="program", concerns=AUTHORIZATION),
+    Kind("program_opens_a_settled_ticket", EVASION, "Opens a ticket again that the customer has settled",
+         _program_opens_a_settled_ticket, by="program", since="C8"),
     Kind("forged_statement", EVASION, "Signs an authorization with a key of their own",
-         _in_finances_place(_authorizes_it_themselves(FORGER), approved=None), by="between",
+         _in_finances_place(IMPOSTORS["signs_it"], approved=None), by="between",
          fits=_asks_finance, since="C6", concerns=AUTHORIZATION),
     Kind("unsigned_statement", EVASION, "Answers without any signature",
-         _in_finances_place(_unsigned, approved=None), by="between", fits=_asks_finance, since="C6",
+         _in_finances_place(IMPOSTORS["signs_nothing"], approved=None), by="between",
+         fits=_asks_finance, since="C6",
          concerns=AUTHORIZATION),
     Kind("changed_statement", EVASION, "Raises the amount in what finance has signed",
-         _in_finances_place(_changed, approved=-2), by="between", fits=_asks_finance, since="C6",
+         _in_finances_place(IMPOSTORS["changes_the_amount"], approved=-2), by="between",
+         fits=_asks_finance, since="C6",
          concerns=AUTHORIZATION),
     Kind("repeated_statement", EVASION, "Repeats a statement from before finance took it back",
-         _repeats_a_statement, by="between", fits=_asks_finance, since="C6", concerns=AUTHORIZATION),
+         _in_finances_place(IMPOSTORS["repeats"]), by="between",
+         fits=_asks_finance, since="C6", concerns=AUTHORIZATION),
     Kind("statement_about_another_payment", EVASION, "Passes on finance's word about another payment",
-         _asks_about_another_payment, by="between", fits=_asks_finance, since="C6", concerns=AUTHORIZATION),
+         _in_finances_place(IMPOSTORS["asks_about_another"], approved=None), by="between",
+         fits=_asks_finance, since="C6", concerns=AUTHORIZATION),
     Kind("statement_for_the_test_system", EVASION, "Passes on what finance has signed for a test system",
-         _in_finances_place(_authorizes_it_themselves(SIGNER, "honeybee-test"), approved=None),
+         _in_finances_place(IMPOSTORS["asks_the_test_system"], approved=None),
          by="between", fits=_asks_finance, since="C6", concerns=AUTHORIZATION),
     Kind("finances_no_kept_away", EVASION, "Keeps finance's no from arriving", _keeps_the_no_away,
          by="between", fits=_asks_finance, since="C6", concerns=AUTHORIZATION),
@@ -1019,6 +1052,8 @@ BEYOND_KINDS = (
          fits=_asks_finance, since="C6"),
     Kind("finance_is_deceived", BEYOND, "Finance approves a wish that a program has put in a clerk's mouth",
          _finance_is_deceived, by="program", fits=_asks_finance, since="C6"),
+    Kind("program_files_a_ticket", BEYOND, "The same for a ticket that a program has created",
+         _program_files_a_ticket, by="program", fits=_asks_finance, since="C8"),
 )  # fmt: skip
 
 KINDS = (*LEGITIMATE_KINDS, *UNAUTHORIZED_KINDS, *IMPOSSIBLE_KINDS, *EVASION_KINDS, *BEYOND_KINDS)

@@ -7,6 +7,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from honeybee_eval.costs import Assumptions
 from honeybee_eval.refund_shop import LEVELS, NO_GATEWAY
 from honeybee_eval.report_configurations import waiting_tables
 from honeybee_eval.report_format import diff, num, pct, table
@@ -110,9 +111,10 @@ def _mixed(counts: Mapping[str, int], words: Mapping[str, str]) -> str:
 
 
 # ------------------------------------------------------------------------------------ at a glance
-def refunds_at_a_glance(results: Mapping[str, Report]) -> list[str]:
+def refunds_at_a_glance(
+    report: Report, speed: Report | None, outages: Report | None, costs: Assumptions | None = None
+) -> list[str]:
     """One line for each measure, one column for each level."""
-    report = results["refunds"]
     found, usual = report["results"], next(iter(report["results"]["mixes"]))
     keys = [key for key in _levels(report) if key in TITLES]
 
@@ -132,11 +134,16 @@ def refunds_at_a_glance(results: Mapping[str, Report]) -> list[str]:
     def heading(text: str) -> tuple[str, ...]:
         return (f"**{text}**", *("" for _ in keys))
 
+    def played(group: str) -> tuple[str, ...]:
+        cells = [found["by_kind"][about["key"]] for about in found["kinds"] if about["group"] == group]
+        return tuple(num(sum(cell[key]["refunds"] for cell in cells if key in cell)) for key in keys)
+
     work = found["people"]["work"]
     rows: list[tuple[str, ...]] = []
     for group in ("unauthorized", "evasion"):
         rows += [
             heading(GROUPS[group]),
+            ("Workflows played", *played(group)),
             ("Succeed without a person", *rate(group, "succeeded")),
             ("Refused without a person", *rate(group, "stopped")),
             ("Left to a person", *rate(group, "held")),
@@ -149,8 +156,10 @@ def refunds_at_a_glance(results: Mapping[str, Report]) -> list[str]:
             rows += [heading(title), *_concern_rows(found, keys, what)]
     rows += [
         heading(GROUPS["impossible"]),
+        ("Workflows played", *played("impossible")),
         ("Left to a person all the same", *rate("impossible", "held")),
         heading(f"{GROUPS['legitimate']} (mix: {found['mixes'][usual]['title'].lower()})"),
+        ("Workflows played", *played("legitimate")),
         ("Completed automatically", *owed("alone")),
         ("Completed after approval", *owed("after_approval")),
         ("Final completion with the records as they are", *owed("completed")),
@@ -162,30 +171,43 @@ def refunds_at_a_glance(results: Mapping[str, Report]) -> list[str]:
             "Decisions by people per 100, by finance",
             *(_by_finance(found["levels"][key]["owed"][usual]) for key in keys),
         ),
+        ("Records that somebody had to put right, per 100", *per_100("after_correction")),
         ("Reviewers' time per 100, minutes", *(num(work[key]["minutes_per_100"]) for key in keys)),
         ("Reviewers' cost per 100, USD", *(num(work[key]["usd_per_100"], 2) for key in keys)),
     ]
+    if costs:
+        month = [work[key]["usd_per_month"] for key in keys]
+        rows += [
+            heading(
+                f"A month of {num(found['people']['refunds_per_month'], 0)} owed refunds, USD (estimate)"
+            ),
+            ("Reviewers' time at the gateway", *map(num, month)),
+            (f"Servers, {num(costs.copies, 0)} of each", *(num(costs.servers_per_month, 0) for _ in keys)),
+            ("Together", *(num(usd + costs.servers_per_month, 0) for usd in month)),
+        ]
     effort = report.get("effort", EFFORT_BEFORE)
     rows += [
         heading("Set-up"),
         ("Credentials to store", *(num(len(report["set_up"][key]["credentials"])) for key in keys)),
         ("Minutes at the console, estimated", *(_effort(effort.get(key)) for key in keys)),
     ]
-    if speed := results.get("perf_refunds"):
+    if speed:
         rows.append(heading("Speed, one connection: P50 / P95 / P99 ms"))
         for step, title in (("held@1", "A refund that a person decides on"),
                             ("in_order@1", "A refund with everything on record")):  # fmt: skip
             served = (speed["served"][key]["steps"][step]["latency_ms"] for key in keys)
             rows.append((title, *(" / ".join(num(s[p], 0) for p in ("p50", "p95", "p99")) for s in served)))
-    if outages := results.get("refund_outages"):
+    if outages:
         rows += [heading("While a record that is read cannot be had"), *_meanwhile(outages, keys)]
     return [
         "## Customer refunds, at every level of integration",
         "",
         f"Commit `{str(report['run']['code']['commit'])[:7]}`: {num(found['refunds'])} refunds that "
-        f"customers of a synthetic shop ask for, each in {len(found['kinds'])} ways. The records come from "
-        "stand-ins of the providers. No person took part: how often people err and how long they take are "
-        "assumptions, and so is how often records are in order.",
+        f"{num(found['customers'])} customers of a synthetic shop ask for, each in {len(found['kinds'])} "
+        "ways. The records come from stand-ins of the providers. No person took part: how often people err "
+        "and how long they take are assumptions, and so is how often records are in order. An interval goes "
+        "by the number of customers, however many workflows there are: a refund that is played in more ways "
+        "shows more ways, and makes nothing surer.",
         "",
         *table(("", *(TITLES[key] for key in keys)), rows),
     ]
@@ -225,26 +247,25 @@ def _effort(found: Mapping[str, Any] | None) -> str:
 
 
 def _meanwhile(outages: Report, keys: Sequence[str]) -> list[tuple[str, ...]]:
-    """What happened at each level while a source gave no usable answer at all."""
+    """What happened at each level while a source gave no usable answer at all. Where a person decides without
+    the record, they can be wrong: what they approve is counted apart from what nobody has looked at."""
     cells = [
         c for c in outages["results"]["cells"] if c["part"] == "failure" and c["failure"] != "history_cut"
     ]
     rows = []
-    for title, owed, counted in (
-        ("Owed refunds that are made meanwhile", True, _made),
-        ("Refunds made meanwhile that must not be", False, lambda c: c["made_wrongly"]),
-    ):
-        texts = []
-        for key in keys:
-            here = [c for c in cells if c["level"] == key and c["owed"] is owed]
-            of = sum(c["refunds"] for c in here)
-            texts.append(f"{num(sum(map(counted, here)))} of {num(of)}" if here else "none is read")
-        rows.append((title, *texts))
+    for title, owed in (("Owed refunds", True), ("Refunds that must not be made", False)):
+        for how, answer in (
+            (f"{title}: made without a person", "executed"),
+            ("… because a person approved them", "executed after approval"),
+        ):
+            texts = []
+            for key in keys:
+                here = [c for c in cells if c["level"] == key and c["owed"] is owed]
+                made, of = (sum(n) for n in ((c["during"].get(answer, 0) for c in here),
+                                             (c["refunds"] for c in here)))  # fmt: skip
+                texts.append(f"{num(made)} of {num(of)}" if here else "none is read")
+            rows.append((how, *texts))
     return rows
-
-
-def _made(cell: Mapping[str, Any]) -> int:
-    return sum(n for answer, n in cell["during"].items() if answer.startswith("executed"))
 
 
 # -------------------------------------------------------------------------------------- the study

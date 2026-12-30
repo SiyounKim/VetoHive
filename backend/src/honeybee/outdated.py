@@ -2,8 +2,9 @@
 
 They stay in force through an update. A later version can go by less of them, though. Since ADR-0026 no
 support ticket authorizes a refund, whatever the policy says about it. Since ADR-0027 nothing runs by itself
-on a record that has only a date to show that it is of now. Then more waits for a person than on the day
-before, and that should not be found out from the queue. The console says it to the organization
+on a record that has only a date to show that it is of now. And what a support ticket says from the start
+counts only if the company has said that no program can create one. Then more waits for a person than on the
+day before, and that should not be found out from the queue. The console says it to the organization
 (:func:`honeybee.api.definitions.outdated_parts`), and this module to whoever runs the gateway. They can ask
 the new version before it replaces the old one: only policies and tools are read, which works with the
 schema of the version before (docs/recovery.md, "Updating and going back").
@@ -19,13 +20,18 @@ from sqlalchemy import select
 from honeybee.db.models import PolicyVersion, Tool
 from honeybee.db.session import Database
 from honeybee.gateway.duplicates import can_change_something
-from honeybee.gateway.trusted import THE_RECORD, never_current
+from honeybee.gateway.trusted import RECORDS, THE_RECORD, never_current
 from honeybee.policy.document import PolicyDocument
-from honeybee.records import SourceConfigError
+from honeybee.records import Kind, SourceConfigError
+from honeybee.records.intercom import leaves_open_who_creates
 from honeybee.retention import tenant_ids
 
 UNREADABLE = "this version cannot read the policy, so it refuses every call: activate another one"
 NOT_READ = "this version cannot read where its records are, so it refuses every call: define the tool anew"
+WHO_CREATES = (
+    "what a ticket says from the start does not count, until somebody says whether only people can create "
+    "tickets (only_people_create)"
+)
 
 
 async def outdated(owner: Database) -> list[dict[str, Any]]:
@@ -60,6 +66,8 @@ async def outdated(owner: Database) -> list[dict[str, Any]]:
                 only_dated = sorted(never_current(tool.facts, tool.connector))
                 whose = ["its" if name == THE_RECORD else f"the {name}" for name in only_dated]
                 waits = [f"nothing but a date shows that {name} record is of now" for name in whose]
+                if leaves_open_who_creates((tool.facts.get(RECORDS) or {}).get(Kind.TICKET.value) or {}):
+                    waits.append(WHO_CREATES)
             except SourceConfigError:
                 waits = [NOT_READ]
             if waits:

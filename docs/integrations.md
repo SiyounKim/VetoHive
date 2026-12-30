@@ -214,12 +214,19 @@ refund, so you say which attributes hold what.
 | `customer` | `external_id` or `email` of the ticket's contact |
 | `request` | The attribute with what the customer wants, and its values that mean a refund |
 | `payment` | The attribute with the payment's id |
-| `bots_may_file` | Off: a request that a bot or an app has filed does not count, so an agent cannot file the request it then acts on |
+| `only_people_create` | Off: what a ticket says from the start does not count until a person has set it, because Intercom does not show who has created a ticket. Switch it on if no agent, bot or app of yours can create tickets |
+| `bots_may_file` | Off: a request that a bot or an app has set does not count, and a closed ticket that one has opened again does not count as open. So an agent cannot file the request it then acts on |
 | `approval` | Optional: the attribute in which your colleagues note a decision, its values, the amount with its currency and decimals, the first day, how many days it holds, and the ids of the teammates whose notes are read. **It authorizes nothing.** A refund that was turned down there is refused, and whoever decides here sees the note |
 
 - A note counts only when the ticket's history shows that a listed teammate made it. If anybody else
   changes the payment, the amount or the date after that, it is void.
 - Text on a ticket is never interpreted.
+- **Who has created a ticket is on record nowhere.** Intercom's answer does not say it, and what a ticket is given when
+  it is created is in no entry of its history. So you have to say whether anybody but people can create tickets. An
+  agent with a tool that creates tickets is such a program. If you say that only people can and a program can all the
+  same, its ticket counts as the customer's word, and only your finance stands between it and the refund.
+- **A ticket that was closed is open again only if the history shows that a person has opened it.** Otherwise a program
+  could take up a request that the customer has settled, while your finance's authorization still stands.
 - A ticket names one customer. A group ticket with several contacts names none, and a person decides.
 - The API returns up to 500 history entries. A longer history is not complete. Then it cannot be seen who filed the
   request, so unless `bots_may_file` is on, the request does not count, and a person decides.
@@ -265,6 +272,8 @@ the URL with `{id}` in it, and for each field where in the answer it is.
 - A 404 means "there is no such record". So the address must be that of the system itself. With `echo`, a 404
   repeats the value too.
 - An approval in such an answer is a note, as on any ticket, and authorizes nothing.
+- **For tickets, your service answers for who has filed a request.** The gateway cannot see it in such an answer. Leave
+  the request out if a program has filed it, or has opened the ticket again: then a person decides.
 - `refunds` of a payment source says where the list of refunds is. Without it, or when the list adds up to
   less than `refunded_amount`, what is left of an authorization is unknown.
 
@@ -355,6 +364,8 @@ The providers' documentation sites could not be opened from the environment this
   same. The providers' own client libraries read these headers
   ([`stripe-python`](https://github.com/stripe/stripe-python), [`intercom-node`](https://github.com/intercom/intercom-node)).
   Without them a person decides on every refund;
+- whether anything in Intercom's answer says who has created a ticket, and whom its history names when an app has opened
+  one again. The published example of a ticket has the first state set by a bot, and no word of its creator;
 - currencies for which Stripe's smallest unit is not the usual one.
 
 ## Asking the providers' own test environments
@@ -400,7 +411,7 @@ A test that fails with `[sandbox]` and passes with `[stand-in]` has found a diff
 - **It cannot make the provider check the decision.** Another company's API does not know our receipts. If
   the refund key leaks, its holder can make refunds without the gateway. Keep it here only, and rotate it.
 - **It cannot tell whether your finance was deceived.** Whoever can write tickets can file a request in a
-  colleague's name. If finance approves it, the refund is made. Let finance look at the case itself
+  colleague's name, or open a settled one again in it. If finance has approved it, the refund is made. Let finance look at the case itself
   ([RR-44](threat-model.md#8-residual-risks)).
 - **It is as safe as your finance system and its key.** Whoever takes them over can authorize up to your limit. Keep
   the limit where a wrong refund is bearable.

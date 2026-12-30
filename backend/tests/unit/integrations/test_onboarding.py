@@ -228,6 +228,16 @@ def test_a_tool_that_can_write_the_evidence_is_pointed_out() -> None:
     assert "evidence_writable" not in found(planned(), tools=[_tool(reader)])["warning"]
 
 
+def test_somebody_has_to_say_who_can_create_tickets() -> None:
+    """Intercom does not show it. Until somebody says that no program can, a person decides."""
+    assert POINTS["requests"].sources["ticket"]["only_people_create"] is False
+    not_said, said = found(planned()), found(planned(chosen(ticket={"only_people_create": True})))
+    assert "who_creates_tickets" in not_said["warning"] and "people_create_tickets" not in not_said["note"]
+    assert "who_creates_tickets" not in said["warning"] and "people_create_tickets" in said["note"]
+    whoever = found(planned(chosen(ticket={"bots_may_file": True})))
+    assert not {"who_creates_tickets", "people_create_tickets"} & (whoever["warning"] | whoever["note"])
+
+
 def test_no_tool_of_an_agent_leads_to_the_authority() -> None:
     """An agent that can write there could authorize its own refunds. That is a problem and no warning."""
     writer = planned().tool | {

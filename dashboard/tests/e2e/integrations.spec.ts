@@ -94,10 +94,20 @@ test("customer refunds are set up on a company's own records, tried out and save
   await expect(step(page, /Credentials/).getByText("Stored", { exact: true })).toHaveCount(4);
 
   const check = step(page, /one real case/);
-  for (const [name, value] of Object.entries(SHOP_ORDER)) await check.getByLabel(name, { exact: true }).fill(String(value));
-  await check.getByRole("button", { name: "Read the records" }).click();
-  await expect(check.getByText("Needs approval")).toBeVisible();
-  await expect(check.getByText("Confirmed", { exact: true })).toHaveCount(QUESTIONS);
+  const readOneCase = async (confirmed: number) => {
+    for (const [name, value] of Object.entries(SHOP_ORDER)) await check.getByLabel(name, { exact: true }).fill(String(value));
+    await check.getByRole("button", { name: "Read the records" }).click();
+    await expect(check.getByText("Needs approval")).toBeVisible();
+    await expect(check.getByText("Confirmed", { exact: true })).toHaveCount(confirmed);
+  };
+  // The support desk does not show who has created a ticket. So the company has to say who can: until then nothing
+  // confirms that the customer wants the refund.
+  await expect(page.getByText(/^Intercom does not show who has created a ticket/)).toBeVisible();
+  await readOneCase(QUESTIONS - 1);
+  await ticket.getByLabel("Only people can create tickets here").check();
+  await preview.click();
+  await expect(page.getByText(/^You say that no agent, bot or app can create tickets/)).toBeVisible();
+  await readOneCase(QUESTIONS);
   // The console words the questions as the workflow's catalogue does.
   const titles = await answers.locator("tbody td:first-child").allTextContents();
   expect(titles).toHaveLength(QUESTIONS);

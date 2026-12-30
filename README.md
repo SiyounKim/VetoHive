@@ -103,6 +103,7 @@ Then sign in at <http://127.0.0.1:3000> with organisation `acme`, that e-mail ad
 | [demo-scenario.md](docs/demo-scenario.md) | The synthetic end-to-end scenario |
 | [evaluation.md](docs/evaluation.md) | Method and results of the evaluation |
 | [evaluation-history.md](docs/evaluation-history.md) | What earlier runs of the evaluation found |
+| [independent-evaluation.md](docs/independent-evaluation.md) | For somebody from outside: what we claim, how to check each claim, and what we know to be weak |
 | [costs.md](docs/costs.md) | Estimated running costs |
 | [dependencies.md](docs/dependencies.md) | What the images contain, and the licences |
 | [vulnerability-review.md](docs/vulnerability-review.md) | The accepted exceptions, the severe findings of the image scan and the open updates, each with a recommendation |

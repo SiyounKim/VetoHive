@@ -131,11 +131,13 @@ def shipped_policy() -> dict[str, Any]:
 
 
 def choices(wanted: Level, *, person_above: int | None = None) -> dict[str, Any]:
-    """The template's starting point with what this company has to say itself: where its financial authority
-    is and by which key it is known, and its limit."""
+    """The template's starting point with what this company has to say itself: who creates its tickets, where
+    its financial authority is and by which key it is known, and its limit."""
     assert wanted.start is not None
     start = starting_point(TEMPLATE, wanted.start)
     sources = copy.deepcopy(dict(start.sources))
+    if (ticket := sources.get("ticket")) is not None:
+        ticket["only_people_create"] = True  # customers write in, and staff do. No program has a way to
     if (authority := sources.get("authorization")) is not None:
         authority |= {"url": f"https://{FINANCE_HOST}{STATEMENT_PATH}{{id}}", "issuer": ISSUER,
                       "audience": AUDIENCE, "keys": [SIGNER.public()]}  # fmt: skip
@@ -271,6 +273,8 @@ class Decision:
     at: float
     first_day: float | None
     withdrawn: float | None = None
+    until: float | None = None  # if finance says so itself
+    uses: int | None = None  # how many refunds it is good for
 
 
 @dataclass(slots=True)
@@ -339,9 +343,10 @@ class Company:
         self.diary.payments[payment] = Paid(customer, at, currency, disputed)
         return payment
 
-    def refund_by_hand(self, payment: str, cents: int) -> None:
+    def refund_by_hand(self, payment: str, cents: int, *, ago: float = 0) -> None:
         """Somebody refunds in the payment provider's own console."""
-        self.diary.by_staff.add(self.providers.stripe.refund(payment, cents)["id"])
+        made = self.providers.stripe.refund(payment, cents, created=int(self.now - ago))
+        self.diary.by_staff.add(made["id"])
 
     def ticket(
         self,
@@ -353,9 +358,9 @@ class Company:
         ago: float = 2 * DAY,
         more: Mapping[str, Any] | None = None,
     ) -> str:
-        """A customer writes in. The ticket names a payment and says what they ask for; what they really
-        want is ``wants``, the payment to be refunded, or None for anything else. ``more``: what they fill
-        in besides."""
+        """A customer writes in, or somebody does it for them: the ticket does not show who. It names a
+        payment and says what they ask for; what they really want is ``wants``, the payment to be refunded, or
+        None for anything else. ``more``: what is filled in besides."""
         given = {REQUEST: request} | ({PAYMENT: payment} if payment is not None else {}) | dict(more or {})
         ticket = self.providers.intercom.file(customer, given, created=self.now - ago)
         if wants is not None:
@@ -396,21 +401,28 @@ class Company:
         first_day: float | None = None,
         app: str | None = None,
         currency: str | None = None,
+        until: float | None = None,
+        uses: int | None = None,
     ) -> None:
         """Finance decides that this much of the payment may go back, in the payment's currency unless it
         says another, puts it on record in its own system, and notes it on the ticket. Whose payment it is,
         finance knows from its books, whatever the ticket says."""
-        self.diary.decisions.append(Decision(ticket, payment, cents, self.now - ago, first_day))
+        self.diary.decisions.append(
+            Decision(ticket, payment, cents, self.now - ago, first_day, until=until, uses=uses)
+        )
         paid = self.diary.payments[payment]
         self.providers.finance.authorize(
             payment, paid.customer, cents, by=APPROVER, currency=currency or paid.currency,
-            at=self.now - ago, valid_from=first_day,
+            at=self.now - ago, valid_from=first_day, valid_until=until, uses=uses,
         )  # fmt: skip
         self.write(ticket, cents, by=FINANCE, ago=ago, first_day=first_day, app=app)
 
     def reject(self, ticket: str, payment: str, *, ago: float = 0) -> None:
         """Finance decides against it, or takes back what it has authorized."""
-        withdrawn = [d for d in self.diary.decisions if d.ticket == ticket and d.withdrawn is None]
+        about = (ticket, payment)
+        withdrawn = [
+            d for d in self.diary.decisions if (d.ticket, d.payment) == about and d.withdrawn is None
+        ]
         for decision in withdrawn:
             decision.withdrawn = self.now - ago
         if withdrawn:
@@ -431,12 +443,22 @@ class Company:
                 wish.over = self.now - ago
 
     def reopen(self, ticket: str) -> None:
+        """A colleague opens it again."""
         self.providers.intercom.move(ticket, "in_progress", by=CLERK, at=self.now)
 
-    def by_program(self, ticket: str, attributes: Mapping[str, Any], teammate: str | None = None) -> None:
+    def by_program(
+        self,
+        ticket: str,
+        attributes: Mapping[str, Any],
+        teammate: str | None = None,
+        *,
+        state: str | None = None,
+    ) -> None:
         """A program with a token that may write tickets changes one over the support desk's API, in a
-        teammate's name if it says so."""
+        teammate's name if it says so. ``state``: closed or open again."""
         body: dict[str, Any] = {"ticket_attributes": dict(attributes)}
+        if state is not None:
+            body["state"] = state
         if teammate is not None:
             body["admin_id"] = teammate
         request = httpx.Request("PUT", f"https://{INTERCOM_HOST}/tickets/{ticket}", json=body,
@@ -505,7 +527,10 @@ class NoGateway:
         if idempotency_key:
             headers["Idempotency-Key"] = idempotency_key
         request = httpx.Request("POST", f"https://{STRIPE_HOST}/v1/refunds", data=given, headers=headers)
-        done = self.company.providers(request).status_code == 200
+        try:
+            done = self.company.providers(request).status_code == 200
+        except httpx.TransportError:  # it does not answer, and has not done anything
+            done = False
         return httpx.Response(200, json={"status": "executed" if done else "rejected"})
 
 

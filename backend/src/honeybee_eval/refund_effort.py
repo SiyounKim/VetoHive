@@ -31,7 +31,19 @@ CLICK = POINT + 2 * BUTTON
 # What a starting point says that is no name in the company's own systems. What a company has to say about its
 # financial authority in any case is among the choices.
 FIXED = frozenset(
-    {"provider", "id", "secret", "objects", "mode", "currency", "type", "issuer", "audience", "keys"}
+    {
+        "provider",
+        "id",
+        "secret",
+        "objects",
+        "mode",
+        "currency",
+        "type",
+        "issuer",
+        "audience",
+        "keys",
+        "only_people_create",
+    }
 )
 
 
@@ -97,7 +109,9 @@ def set_up(wanted: Level, *, own_names: bool) -> Hands:
     for name, value in differences(before, chosen).items():
         if tuple(name.split(".")) not in there:
             hands.click()  # it is behind "More settings"
-        if name.endswith(".keys"):
+        if isinstance(value, bool):
+            hands.click()  # a switch
+        elif name.endswith(".keys"):
             hands.paste()  # as the financial authority's operator has sent it
         else:
             hands.type(next(leaves(value))[1])

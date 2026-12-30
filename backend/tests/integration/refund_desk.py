@@ -27,6 +27,7 @@ TICKET: dict[str, Any] = {
     "secret": "intercom-read",
     "request": {"attribute": "Request type", "refund": ["Refund"]},
     "payment": "Payment ID",
+    "only_people_create": True,
 }
 NOTED: dict[str, Any] = {  # an approval that staff keep on the ticket
     "approval": {

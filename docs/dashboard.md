@@ -266,13 +266,13 @@ The kill-switch test runs last because it cancels pending approvals.
 ## Dependencies
 
 Versions are pinned exactly in `package.json` and the lockfile. Runtime dependencies are
-`next` 16.5.1, `react` and `react-dom` 19.3.1, all MIT. Development tools include:
+`next` 16.5.3, `react` and `react-dom` 19.3.1, all MIT. Development tools include:
 
-- TypeScript 6.0.3 and Playwright 1.63.0, both Apache-2.0;
+- TypeScript 6.0.3 and Playwright 1.66.1, both Apache-2.0;
 - `@axe-core/playwright` 4.14.1, MPL-2.0, used only in tests and not distributed;
-- Tailwind CSS 4.3.5, Vitest 5.1.2 and ESLint 10.16.0, all MIT.
+- Tailwind CSS 4.3.5, Vitest 5.1.2 and ESLint 10.17.0, all MIT.
 
-ESLint 10 arrived through Dependabot. Three plugins that `eslint-config-next` 16.5.1 bundles
+ESLint 10 arrived through Dependabot. Three plugins that `eslint-config-next` 16.5.3 bundles
 (`eslint-plugin-import`, `eslint-plugin-jsx-a11y` and `eslint-plugin-react`) still declare peer
 ranges that end at ESLint 9, so `npm ci` warns and overrides them. The rules the dashboard relies
 on still fire: `tests/unit/lint-rules.test.ts` lints a sample containing every forbidden construct

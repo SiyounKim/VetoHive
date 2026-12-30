@@ -892,6 +892,12 @@ Changes of the milestone "controlled pilot" (C6 and later):
     service performs it and compares the digest in the receipt, nothing changes.
 
   `check-policies` lists them as well, and so do `migrate` and `update.sh`.
+- **Somebody has to say whether only people can create tickets at Intercom** (C8). Intercom does not show who has created
+  one, so what a ticket says from the start counts only after that. **Until then people decide on every refund whose
+  request was on the ticket from the start,** which are most of them. If no agent, bot or app of yours can create
+  tickets, define the tool again with `only_people_create` on
+  ([integrations.md](integrations.md#intercom-intercom-support-tickets)); `check-policies` lists the tools concerned. A closed
+  ticket that a bot or an app has opened again does not count as open any more, and needs no setting.
 - **Every refund asks its records twice**, so expect twice as many reads at your providers for refunds that run by
   themselves, and one more round trip to them in how long a refund takes.
 - **An outage of the support desk or the CRM no longer refuses refunds:** a person decides on them, as they do when

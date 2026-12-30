@@ -8,10 +8,15 @@ deployment's scripts is left out of a copy.
 From ``backend/``, with the test database running (docs/development.md):
 
     uv run python -m tests.without_safeguards
+
+or only those whose risk or description contains a text, for example every one that has to do with finance:
+
+    uv run python -m tests.without_safeguards --only finance
 """
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import atexit
 import json
@@ -619,6 +624,29 @@ def _() -> None:
 )  # fmt: skip
 def _() -> None:
     intercom._Change.by_machine = property(lambda self: False)
+
+
+@without(
+    "T112", "a ticket that a bot or an app has opened again is open",
+    "unit/records/test_intercom.py::test_a_ticket_that_a_machine_has_opened_again_is_not_open",
+    "unit/records/test_intercom.py::test_who_has_opened_a_ticket_has_to_be_on_record",
+    "integration/test_refund_study.py::test_what_a_level_of_integration_does_with_a_refund",
+)  # fmt: skip
+def _() -> None:
+    intercom._opened_again = lambda parts: None
+
+
+@without(
+    "T112", "what a ticket says from the start is the customer's word, whoever has created it",
+    "unit/records/test_intercom.py::test_what_a_ticket_has_from_the_start_may_be_a_machines",
+)  # fmt: skip
+def _() -> None:
+    read = intercom.IntercomTickets.read
+
+    def takes_it(self: Any, source: Any, *rest: Any) -> Any:
+        return read(self, source.model_copy(update={"only_people_create": True}), *rest)
+
+    intercom.IntercomTickets.read = takes_it
 
 
 @without(
@@ -1416,11 +1444,11 @@ def run(tests: tuple[str, ...]) -> dict[str, list[str]]:
     return dict(results.found)
 
 
-def in_a_process(which: str) -> dict[str, list[str]]:
+def in_a_process(*which: str) -> dict[str, list[str]]:
     env = {**os.environ, "HONEYBEE_REQUIRE_DB_TESTS": "1", "HONEYBEE_BACKGROUND_TASKS_ENABLED": "false"}
     env.pop("HONEYBEE_ENV", None)
     done = subprocess.run(  # noqa: S603 (this file, with a number)
-        [sys.executable, "-m", "tests.without_safeguards", which], env=env, capture_output=True, text=True
+        [sys.executable, "-m", "tests.without_safeguards", *which], env=env, capture_output=True, text=True
     )
     if done.returncode:
         sys.exit(f"{which} ended with {done.returncode}:\n{done.stdout}\n{done.stderr}")
@@ -1428,23 +1456,38 @@ def in_a_process(which: str) -> dict[str, list[str]]:
     return found
 
 
+def about(text: str) -> list[int]:
+    """The numbers of the safeguards whose risk or description contains the text."""
+    return [n for n, s in enumerate(SAFEGUARDS) if text.lower() in f"{s.risk}: {s.without}".lower()]
+
+
 def main() -> int:
-    if len(sys.argv) > 1:  # in a process of its own
-        which = int(sys.argv[1])
-        if which >= 0:
-            SAFEGUARDS[which].remove()
-        tests = SAFEGUARDS[which].tests if which >= 0 else tuple({t: 0 for s in SAFEGUARDS for t in s.tests})
-        print("\n" + json.dumps(run(tests)))
+    parser = argparse.ArgumentParser(prog="python -m tests.without_safeguards", description=__doc__)
+    parser.formatter_class = argparse.RawDescriptionHelpFormatter
+    parser.add_argument("--only", default="", help="safeguards whose risk or description contains this text")
+    parser.add_argument("--without", type=int, help=argparse.SUPPRESS)  # one of them, in a process of its own
+    parser.add_argument("--with-everything", action="store_true", help=argparse.SUPPRESS)  # the same tests
+    args = parser.parse_args()
+    if args.without is not None:
+        SAFEGUARDS[args.without].remove()
+        print("\n" + json.dumps(run(SAFEGUARDS[args.without].tests)))
         return 0
-    everything = in_a_process("-1")
+    chosen = about(args.only)
+    named = tuple({t: 0 for n in chosen for t in SAFEGUARDS[n].tests})
+    if args.with_everything:
+        print("\n" + json.dumps(run(named)))
+        return 0
+    if not chosen:
+        parser.error(f"no safeguard is described with {args.only!r}")
+    everything = in_a_process("--with-everything", "--only", args.only)
     broken = [t for t, found in everything.items() if set(found) != {PASSED}]
-    named = len({t for s in SAFEGUARDS for t in s.tests})
-    if broken or len(everything) != named:
+    if broken or len(everything) != len(named):
         sys.exit(f"these have to pass first: {broken or 'some tests were not found'}")
-    print(f"All {named} tests pass with everything in place.\n")
+    print(f"All {len(named)} tests pass with everything in place.\n")
     missed = 0
-    for n, safeguard in enumerate(SAFEGUARDS):
-        found = in_a_process(str(n))
+    for n in chosen:
+        safeguard = SAFEGUARDS[n]
+        found = in_a_process("--without", str(n))
         print(f"{safeguard.risk}: {safeguard.without}")
         for test in safeguard.tests:
             results = found.get(f"tests/{test}", [])
@@ -1454,7 +1497,7 @@ def main() -> int:
             print(f"  {'fails' if ok else 'NOT NOTICED'} ({cases}): {test}")
             if not ok:
                 print(f"    {results}")
-    print(f"\n{len(SAFEGUARDS)} safeguards removed one at a time; tests that did not notice: {missed}")
+    print(f"\n{len(chosen)} safeguards removed one at a time; tests that did not notice: {missed}")
     return 1 if missed else 0
 
 
