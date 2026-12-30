@@ -7,6 +7,7 @@ separate networks keeps agents from reaching administrative endpoints at all.
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import json
 import re
@@ -35,6 +36,7 @@ from honeybee.api import (
     mcp,
     ops,
     replay,
+    shadow,
     sso,
     webhooks,
 )
@@ -267,6 +269,7 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
         app.include_router(webhooks.router)
         app.include_router(integrations.router)
         app.include_router(replay.router)
+        app.include_router(shadow.router)
         for module in enabled_modules(settings):
             app.include_router(module.router)
 
@@ -364,4 +367,5 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
 def _attach(app: FastAPI, services: Services) -> None:
     app.state.services = services
     app.state.gateway = GatewayService(services)
+    app.state.shadow_evaluation = asyncio.Lock()
     app.state.llm_proxy = LLMProxyService(services, app.state.gateway)

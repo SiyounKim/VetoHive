@@ -34,7 +34,7 @@ from honeybee.gateway.trusted import UNAVAILABLE, arguments_of, never_current
 from honeybee.policy import snapshot
 from honeybee.policy.document import PolicyDocument
 from honeybee.policy.engine import CompiledPolicy, DecisionResult, evaluate, looked_at
-from honeybee.policy.facts import PolicyInput, TrustedFacts, UserFacts
+from honeybee.policy.facts import EarlierCallFacts, PolicyInput, TrustedFacts, UserFacts
 from honeybee.records import (
     PERSON_INSTEAD,
     ConfiguredSource,
@@ -296,14 +296,17 @@ class Bench:
         now: datetime,
         *,
         errors: Sequence[str] = (),
+        earlier: EarlierCallFacts | None = None,
     ) -> DecisionResult:
-        """``errors``: what is wrong with the arguments, if that is to count (:meth:`problems_with`)."""
+        """``errors``: what is wrong with the arguments, if that is to count (:meth:`problems_with`).
+        ``earlier``: the same operation, if it was carried out shortly before."""
         args = dict(arguments)
         resource, _ = render_resource(self.tool.resource_template, args)
         call = policy_input(
             self.tenant, self.agent, self.tool, self.tool.name, args, op_hash="replay", now=now,
             resource=resource, errors=errors, user=self.user, user_error=None, grants=(),
             has_idempotency_key=True, facts=facts, contact_points=_points(args, self.tool, facts),
+            earlier_call=earlier,
         )  # fmt: skip
         return evaluate(call, self.policy)
 

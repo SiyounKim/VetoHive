@@ -179,10 +179,13 @@ async def _create_tenant(args: argparse.Namespace, password: str) -> None:
             admin_password=password,
             temporary_password_hours=None if args.no_password_change else settings.temporary_password_hours,
             plan=args.plan,
+            evaluation=args.evaluation,
         )
     finally:
         await db.dispose()
     print(f"tenant {args.slug} created: id={result.tenant_id} admin_user={result.admin_user_id}")
+    if args.evaluation:
+        print("it can run shadow evaluations, and connect nothing until honeybee activate-tenant")
     if not args.no_password_change:
         print(
             "the administrator has to choose their own password at the first sign-in, "
@@ -204,6 +207,28 @@ def cmd_create_tenant(args: argparse.Namespace) -> None:
         sys.exit(f"create-tenant: {exc}")
     except IntegrityError:
         sys.exit(f"tenant {args.slug!r} already exists; nothing was changed")
+
+
+async def _activate_tenant(tenant_id: uuid.UUID) -> str:
+    from datetime import UTC, datetime
+
+    from honeybee.audit import AuditLogger
+    from honeybee.bootstrap import activate_tenant
+
+    settings = get_settings()
+    db = _database(_owner_url())
+    try:
+        audit = AuditLogger({1: settings.audit_hmac_key.get_secret_value().encode()})
+        return await activate_tenant(db, audit, tenant_id, datetime.now(UTC))
+    finally:
+        await db.dispose()
+
+
+def cmd_activate_tenant(args: argparse.Namespace) -> None:
+    before = asyncio.run(_activate_tenant(uuid.UUID(args.tenant_id)))
+    if before != "evaluation":
+        sys.exit(f"activate-tenant: nothing was changed, its status is {before}")
+    print("it can connect its systems now")
 
 
 async def _verify(tenant_id: uuid.UUID) -> bool:
@@ -573,6 +598,23 @@ def cmd_allow_passwords(args: argparse.Namespace) -> None:
     print(json.dumps(asyncio.run(_allow_passwords(uuid.UUID(args.tenant_id))), sort_keys=True))
 
 
+def cmd_shadow(args: argparse.Namespace) -> None:
+    from honeybee.shadow import offline
+
+    offline.nothing_leaves()  # before anything of a company's is read
+    try:
+        if args.fields:
+            print(offline.fields())
+        elif args.example:
+            print("\n".join(map(str, offline.write_example(args.example))))
+        elif args.export and args.map and args.out:
+            print(offline.run(args.export, args.map, args.out, args.policy))
+        else:
+            sys.exit("shadow: name an export, and --map and --out. Or --example, or --fields")
+    except (offline.ShadowError, OSError) as exc:
+        sys.exit(f"shadow: {exc}")
+
+
 def cmd_gen_secrets(_: argparse.Namespace) -> None:
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
@@ -612,7 +654,16 @@ def main(argv: list[str] | None = None) -> None:
         help="the administrator chose this password: do not ask for a new one at the first sign-in",
     )
     p.add_argument("--plan", default="trial")
+    p.add_argument(
+        "--evaluation",
+        action="store_true",
+        help="only for shadow evaluations of past refunds: nothing can be connected or executed",
+    )
     p.set_defaults(func=cmd_create_tenant)
+
+    p = sub.add_parser("activate-tenant", help="let a tenant that only evaluated connect its systems")
+    p.add_argument("--tenant-id", required=True)
+    p.set_defaults(func=cmd_activate_tenant)
 
     p = sub.add_parser("verify-audit", help="verify a tenant's audit chain")
     p.add_argument("--tenant-id", required=True)
@@ -672,6 +723,18 @@ def main(argv: list[str] | None = None) -> None:
     )
     p.add_argument("--tenant-id", required=True)
     p.set_defaults(func=cmd_allow_passwords)
+
+    p = sub.add_parser(
+        "shadow",
+        help="say what the ready-made policy would have decided on past refunds, from a file and offline",
+    )
+    p.add_argument("export", nargs="?", type=Path, help="the refunds, a CSV file with one line for each")
+    p.add_argument("--map", type=Path, help="how to read it, and your limits (JSON, see docs/shadow-mode.md)")
+    p.add_argument("--out", type=Path, help="the directory to write the report to")
+    p.add_argument("--policy", type=Path, help="your own policy (JSON) instead of the one that comes with it")
+    p.add_argument("--example", type=Path, metavar="DIR", help="write made-up refunds to try it with")
+    p.add_argument("--fields", action="store_true", help="list what an export can say")
+    p.set_defaults(func=cmd_shadow)
 
     p = sub.add_parser("gen-secrets", help="print fresh production secrets")
     p.set_defaults(func=cmd_gen_secrets)

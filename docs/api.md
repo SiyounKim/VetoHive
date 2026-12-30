@@ -17,6 +17,7 @@ Related references: [policy-language.md](policy-language.md) (the policy documen
 - [Agent-facing API (gateway surface)](#agent-facing-api-gateway-surface)
 - [Dashboard sign-in](#dashboard-sign-in)
 - [Administration](#administration)
+- [Shadow evaluation](#shadow-evaluation)
 - [Operations](#operations)
 - [Incidents and response](#incidents-and-response)
 - [Webhooks](#webhooks)
@@ -99,6 +100,7 @@ Gateway decisions are not errors: a denied tool call is `403` with a decision bo
 |---|---|---|
 | Request body, all routes except the LLM proxy | 256 KiB | `HONEYBEE_MAX_REQUEST_BYTES` |
 | Request body, `POST /v1/llm/chat` | 4 MiB | `HONEYBEE_LLM_MAX_REQUEST_BYTES` |
+| Request body, `POST /v1/admin/policies/replay` and `POST /v1/admin/shadow/studies` | 4 MiB | — |
 | JSON nesting depth (gateway) | 32 | `HONEYBEE_MAX_JSON_DEPTH` |
 | Tool calls per agent per minute | 120 (or the agent's `rate_limit_per_minute`) | `HONEYBEE_DEFAULT_AGENT_RATE_PER_MINUTE` |
 | Tool calls per tenant per minute | 2,400 | `HONEYBEE_DEFAULT_TENANT_RATE_PER_MINUTE` |
@@ -422,7 +424,7 @@ JSON-RPC 2.0 over the MCP Streamable HTTP transport, with JSON responses (no eve
 | `GET /v1/auth/sso/{tenant}/callback` | public | Where the provider sends the browser back to. Always answers `303` with a page of the console, and with the `hb_session` cookie if the sign-in succeeded |
 | `POST /v1/auth/sso/connect` | session | `{"password"}`: like `start`, for a signed-in user who connects their account with their identity at the provider. A wrong password is `403 reauthentication_failed` and counts toward the lockout |
 | `POST /v1/auth/logout` | session | Revokes the session server-side and clears the cookie |
-| `GET /v1/auth/me` | session | The signed-in user, with `password_change_required`, `mfa` (`enabled`, `verified`, `required`, `setup_required`), `signed_in_with` (`password` or `sso`), `has_password` and `sso` (`available`, `connected`), and a fresh `csrf_token` |
+| `GET /v1/auth/me` | session | The signed-in user, with `password_change_required`, `mfa` (`enabled`, `verified`, `required`, `setup_required`), `signed_in_with` (`password` or `sso`), `evaluation_only` (the organization [only evaluates](#shadow-evaluation)), `has_password` and `sso` (`available`, `connected`), and a fresh `csrf_token` |
 | `POST /v1/auth/password` | session | `{"current_password", "new_password"}`: replaces the user's own password and signs out their other sessions (`sessions_revoked`). A wrong current password is `403 reauthentication_failed` and counts toward the lockout. The new one is refused if it is easy to guess (`422 weak_password`, with the reason) or the same as the current one (`422 password_unchanged`). At most 10 calls a minute per user |
 | `POST /v1/auth/mfa/setup` | session | A new TOTP secret for the signed-in user: `secret` (base32), `otpauth_uri` and `qr_svg` (an SVG data URI). Shown once, and nothing changes until `/v1/auth/mfa/enable`; calling again replaces it. `409 mfa_already_enabled` if the user already has a second factor |
 | `POST /v1/auth/mfa/enable` | session | `{"password", "code"}`: turns the second factor on when the password and a code from the new secret match. The current session counts as verified and the user's other sessions are signed out (`sessions_revoked`). A wrong password is `403 reauthentication_failed` and counts toward the lockout; a wrong code is `422 invalid_code` |
@@ -516,12 +518,12 @@ Tenant configuration: agents, how they sign in, grants, tools, connector secrets
 
 | Route | Permission | Purpose |
 |---|---|---|
-| `GET /v1/admin/tenant` | `metrics:read` | Tenant name, status, plan, kill-switch state, whether a second factor is required (`mfa_required`), and whether an API key alone is enough for agents (`static_keys_allowed`) |
+| `GET /v1/admin/tenant` | `metrics:read` | Tenant name, status (`active`, `suspended`, or `evaluation`), plan, kill-switch state, whether a second factor is required (`mfa_required`), and whether an API key alone is enough for agents (`static_keys_allowed`) |
 | `PUT /v1/admin/tenant/mfa` | `tenant:manage` | `{"required"}`: require a second factor from every user of the tenant. Turning it on needs a verified second factor on the caller's own session (`409 mfa_not_enabled`); the answer counts the active users who have none yet (`users_without_mfa`). Turning it off raises a medium `authentication_weakened` event. Audited with the old and new value |
 | `POST /v1/admin/tenant/kill-switch` | `tenant:kill_switch` | Engage or release the tenant-wide emergency stop (`{"enabled", "reason"}`). Engaging denies every tool call and cancels pending approvals |
 | `POST /v1/admin/tenant/delegation-secret` | `tenant:manage` | Create or rotate the HS256 secret the customer's backend signs user-context tokens with. Shown once; tokens signed with the previous secret stop working |
 | `GET /v1/admin/retention` | `audit:read` | How many days each kind of record is kept (`windows`), the `defaults` and `bounds`, who changed them last, and what the last pruning run deleted (`last_pruned`) ([database.md](database.md#retention)) |
-| `PUT /v1/admin/retention` | `tenant:manage` | Set every window at once (`decisions_days`, `events_days`, `incidents_days`, `llm_requests_days`, `usage_days`, `audit_days`, `sign_ins_days`). A window outside its bounds is a 422. Audited with the old and new windows and which ones got shorter. Records are deleted later, by `honeybee prune` |
+| `PUT /v1/admin/retention` | `tenant:manage` | Set every window at once (`decisions_days`, `events_days`, `incidents_days`, `llm_requests_days`, `usage_days`, `audit_days`, `sign_ins_days`, and `shadow_days`, which stays as it is where it is left out). A window outside its bounds is a 422. Audited with the old and new windows and which ones got shorter. Records are deleted later, by `honeybee prune` |
 | `GET /v1/admin/users` | `users:manage` | Dashboard users, with whether each has a second factor (`mfa_enabled`), a password (`has_password`) and an identity at the provider (`sso_connected`), and whether they still have to replace their password (`password_change_required`, `password_expires_at`) |
 | `POST /v1/admin/users` | `users:manage` | Create a user with roles and a temporary password, which expires (`password_expires_at`) and which the user has to replace at the first sign-in. `422 weak_password` if it is easy to guess. Without a password only where there is an identity provider (`422 password_required`), and with one only where passwords are accepted (`409 passwords_refused`) |
 | `PATCH /v1/admin/users/{user_id}` | `users:manage` | Change roles, name, status or `external_subject`, the name that your user tokens have for this person (an empty string removes it; without one, only the address tells that they would approve their own request). A disabled user's sessions stop working at once. Administrators cannot disable themselves or drop their own `admin` role, and somebody always stays one (`409 last_admin`) |
@@ -842,6 +844,46 @@ gateway's labels ([ADR-0016](adr/0016-memory-carries-its-provenance.md)):
   untrusted and raises a `memory_provenance` event. Whatever is neither covered nor listed in
   `plain` is dropped from a trusted entry and from the rest of the answer: nothing vouches for it.
 
+## Shadow evaluation
+
+What the policy would have decided on refunds of the past, from an export of the company's books
+([shadow-mode.md](shadow-mode.md)). Nothing is asked, sent or executed.
+
+| Route | Permission | Purpose |
+|---|---|---|
+| `GET /v1/admin/shadow/fields` | `shadow:read` | What an export can say about a refund (`columns`, with their words), the settings as JSON Schema, the stages, the words for each reason, and how many lines are taken (`max_lines`) |
+| `GET /v1/admin/shadow/example` | `shadow:read` | Made-up refunds to try it with (`csv`), and how to read them (`map`) |
+| `GET /v1/admin/shadow/studies` | `shadow:read` | The evaluations that are still kept, the newest first, each with its report |
+| `POST /v1/admin/shadow/studies` | `shadow:write` | Evaluate refunds against the active policy with the ready-made workflow in it, and keep the result (`201`). At most 5,000 lines and 10 evaluations a minute. `422 names_not_replaced` if a column for names has anything but whole numbers, `422 nothing_readable` if no line could be read, `409 too_many_studies` if 50 are kept. Audited with counts and digests |
+| `GET /v1/admin/shadow/studies/{study_id}` | `shadow:read` | One evaluation, with its settings (`study`) and when it ends (`expires_at`) |
+| `GET /v1/admin/shadow/studies/{study_id}/export` | `shadow:read` | `format`: `html` (a page without scripts), `csv` (every line with its verdicts), `json` (both). Always a file to keep. Audited |
+| `DELETE /v1/admin/shadow/studies/{study_id}` | `shadow:write` | Delete it at once, with its lines. Audited |
+
+The body of `POST` is a table: the columns once, then each refund with its line number in the company's own file.
+
+```json
+{
+  "study": {"name": "Refunds of the spring", "limits": {"currency": "usd", "person_above": 50000}},
+  "columns": ["at", "amount", "outcome", "payment.id", "payment.captured_amount", "authorization.status"],
+  "lines": [[2, 1772524800, "49.00", "made", 0, "49.00", "approved"],
+            [3, 1772528400, "75.50", "refused", 1, "120.00", null]]
+}
+```
+
+A cell is a text of at most 200 characters, a number, `true`, `false` or `null` (not known). Times are texts or seconds
+since 1970. `study` has the parts that the [settings file](shadow-mode.md#the-settings-file) describes. In `payment.id`,
+`payment.customer`, `ticket.customer`, `ticket.payment`, `authorization.customer` and `authorization.payment`, equal names
+have to have the same number, one count for payments and one for customers.
+
+The report has a format of its own (`format` 1): `input` (how many lines, how many could be read, what was wrong with
+the others, the digest), `tool`, `stages` (verdicts in lines and money, reasons, what is missing, comparison with what
+happened, time and money), `caveats`, and the digest of all results.
+
+**Organizations that only evaluate.** Where `status` is `evaluation`, only `shadow:read`, `shadow:write`,
+`users:manage`, `tenant:manage` and `audit:read` are granted, to administrators as well. Every other route answers
+`403 evaluation_only`, and `GET /v1/auth/me` names only what is left. Agents of such an organization are not accepted.
+`honeybee create-tenant --evaluation` makes one, and `honeybee activate-tenant` lifts it.
+
 ## Operations
 
 Investigation, approvals and reporting for the dashboard and the SOC.
@@ -956,12 +998,16 @@ the dashboard hiding a control is a convenience only.
 | `admin` | All permissions (`*`) |
 | `security_analyst` | Read access, plus `events:write`, `incidents:write`, `audit:read`, `agents:suspend`, `keys:revoke`, `grants:revoke`, `tenant:kill_switch`, `response:decide`, `tool_calls:reconcile` |
 | `approver` | `approvals:read`, `approvals:decide`, `agents:read`, `tools:read`, `events:read` |
-| `policy_author` | Read access, plus `policies:write`, `policies:simulate` |
+| `policy_author` | Read access, plus `policies:write`, `policies:simulate`, `shadow:read`, `shadow:write` |
 | `agent_manager` | Read access, plus `agents:write`, `keys:write`, `keys:revoke`, `tools:write`, `grants:write`, `grants:revoke` |
 | `viewer` | Read access |
+| `shadow_analyst` | `shadow:read`, `shadow:write` |
 
 Read access is `agents:read`, `tools:read`, `policies:read`, `approvals:read`, `events:read`,
 `incidents:read`, `tool_calls:read`, `llm_requests:read` and `metrics:read`.
+
+Shadow evaluations are not part of read access, because they hold a company's business figures. A `shadow_analyst` can
+see and make them, and nothing else.
 
 Only `admin` holds `tenant:manage`, `users:manage`, `identity:write`, `authorities:write`, `agents:reactivate`,
 `policies:activate`, `webhooks:manage` and `deception:manage`. Separation of duties follows from this: whoever writes

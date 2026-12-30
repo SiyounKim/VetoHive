@@ -127,6 +127,19 @@ docker compose run --rm ops verify-audit --tenant-id <tenant id>
 
 Stop the stack with `docker compose down`. Add `--volumes` to delete the database as well.
 
+### An organization that only evaluates
+
+For a prospect who wants to see what the gateway would have decided on their past refunds before anything is connected
+([shadow-mode.md](shadow-mode.md)):
+
+```bash
+docker compose run --rm ops create-tenant --slug prospect --name "A prospect" --admin-email lead@prospect.example --evaluation
+```
+
+Its people can sign in, evaluate and look after their accounts. Agents, tools, credentials, policies and connections are
+refused to everybody, administrators included. `activate-tenant --tenant-id <id>` lifts that, and nothing else does. The
+command `shadow` needs no deployment at all: the same image runs it on the prospect's own machine.
+
 ### Backups
 
 Nothing is backed up until you set it up, because the key that reads the backups has to go to a person and
@@ -669,13 +682,15 @@ This publishes Grafana on <http://127.0.0.1:3001> (user `admin`, password in
    - From the `ops` container, verify the tenant's audit chain, run `reset-mfa` for the
      administrator, who has no second factor, so nothing changes, and give them a temporary
      password with `reset-password`.
+   - Run the image by itself, without a network, on the made-up refunds of the [shadow evaluation](shadow-mode.md):
+     it comes to the verdicts that that page names.
    - Run `netcheck`: the gateway only, and no raw sockets.
 3. **Alert rules.**
-   - Prometheus loads every rule in the rules file (24 today), all healthy, and their
+   - Prometheus loads every rule in the rules file (28 today), all healthy, and their
      `promtool` unit tests pass.
    - The critical-event alert fires for the demo's decoy and honeytoken use.
 4. **Grafana and Jaeger.**
-   - Grafana is healthy, the provisioned dashboard has every panel in its file (29 today),
+   - Grafana is healthy, the provisioned dashboard has every panel in its file (30 today),
      and every data source Grafana provisions passes Grafana's health check.
    - Jaeger has traces from both APIs, with allow, deny and approval decisions. The test reads
      them through Jaeger's API v3 (`/api/v3/services` and `/api/v3/traces`): Jaeger 2.23.0 no

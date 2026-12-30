@@ -23,6 +23,7 @@ permission on every request, so a hand-crafted request gets the same answer as a
 | | Audit log | The hash-chained audit trail, with on-demand chain verification | `audit:read` |
 | Analyze | Usage and cost | Tool calls and LLM tokens per UTC day, estimated LLM cost by agent and by model | `metrics:read` |
 | | Detection | Findings by source (detectors and deterministic controls), why tool calls were denied, LLM proxy outcomes, and the share of analyst-labelled findings that were confirmed, with a 95% Wilson interval | `metrics:read` |
+| | Shadow evaluation | What the policy would have decided on refunds of the past, from a CSV file that is read in the browser. A form for the file, its columns and your limits; the evaluations that are kept; and for each a report with the verdicts at every stage, the reasons, what the file does not say, two lists to look up, time and money from your own figures, and the exports | `shadow:read`, `shadow:write` |
 | Administer | Users | Create users with a temporary password, change roles, enter the name that user tokens have for a person (so that nobody approves their own request), disable or enable accounts, reset a forgotten password, see who has a second factor and reset a lost one, see who comes through the identity provider and disconnect an account | `users:manage` |
 | | Tenant | Organization details, the tenant-wide kill switch, the two-factor requirement, how agents may sign in (whether an API key alone is enough, whose tokens are accepted, switching an issuer off), who signs people in (single sign-on, and whether passwords are still accepted), and how long each kind of record is kept (retention windows) | `metrics:read`, `tenant:kill_switch`, `tenant:manage`; `agents:read` to see the issuers and `identity:write` to switch them; `users:manage` to see the identity provider and `identity:write` to change it; `audit:read` to see the retention windows |
 | | Account security | Change the user's own password; turn their second factor on (QR code or key, then the password and a code) or off; connect the account with the user's identity at the provider | any signed-in user |
@@ -45,6 +46,11 @@ tool switched off and the policy a draft.
 past cases, and shows what this version would have allowed, held and refused, next to what happened. What
 contradicts a person's decision of the time comes first. What was left out is counted with the reason. A
 file is read in the browser and sent for this one answer; nobody stores it.
+
+**Evaluating past refunds** ([shadow-mode.md](shadow-mode.md)). The browser reads the file, sends the columns that
+somebody has picked, and puts numbers in the place of names. Before it sends anything, the page shows exactly what that
+will be. In an organization that only evaluates, the console has this page, the users, the audit log, the tenant settings and
+nothing else, and a line at the top says so.
 
 **Settling a call of unknown outcome.** The page of such a call asks for what the resource's own
 records say: it ran, or it had no effect. A note is required, and the entry goes into the audit log.

@@ -92,6 +92,7 @@ Then sign in at <http://127.0.0.1:3000> with organisation `acme`, that e-mail ad
 | [policy-language.md](docs/policy-language.md) | The policy document: fields, conditions, defaults and response rules |
 | [integrations.md](docs/integrations.md) | Refunds that rest on your payment, ticket and customer records: setting them up, trying them on past cases, and what was verified about each provider |
 | [financial-authority.md](docs/financial-authority.md) | For whoever runs a company's finance system: how it tells the gateway, in a signed statement, that a refund is authorized |
+| [shadow-mode.md](docs/shadow-mode.md) | What the gateway would have decided on your past refunds, from an export and without connecting anything |
 | [database.md](docs/database.md) | Every table and column, row-level security and roles |
 | [configuration.md](docs/configuration.md) | Every setting, with its default |
 | [deployment.md](docs/deployment.md) | Images, the Compose stack, network segmentation, TLS and secrets |

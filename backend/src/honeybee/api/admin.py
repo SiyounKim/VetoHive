@@ -229,9 +229,9 @@ async def rotate_delegation_secret(
 # ======================================================================================
 
 
-def _days(name: str) -> Any:
+def _days(name: str, default: Any = ...) -> Any:
     _, low, high = RETENTION_BOUNDS[name]
-    return Field(ge=low, le=high)
+    return Field(default, ge=low, le=high)
 
 
 class RetentionBody(_In):
@@ -242,6 +242,8 @@ class RetentionBody(_In):
     usage_days: int = _days("usage")
     audit_days: int = _days("audit")
     sign_ins_days: int = _days("sign_ins")
+    # Newer than the others. Whoever does not know of it does not change it.
+    shadow_days: int | None = _days("shadow", None)
 
 
 async def _retention_view(tx: AsyncSession, tenant_id: uuid.UUID) -> dict[str, Any]:
@@ -285,11 +287,11 @@ async def set_retention(
     """
     services = get_services(request)
     now = services.clock.now()
-    after = body.model_dump()
     async with services.db.tenant_tx(p.tenant_id) as tx:
         await tx.get(Tenant, p.tenant_id, with_for_update=True)  # serializes concurrent changes
         row = await tx.get(TenantRetention, p.tenant_id)
         before = RetentionWindows.of(row).as_dict()
+        after = before | body.model_dump(exclude_none=True)
         if row is None:
             tx.add(TenantRetention(tenant_id=p.tenant_id, updated_by=p.actor_id, updated_at=now, **after))
         else:

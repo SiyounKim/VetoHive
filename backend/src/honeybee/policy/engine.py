@@ -337,7 +337,7 @@ def _matches(m: RuleMatch, inp: PolicyInput) -> bool:
     return not (m.environments and inp.agent.environment not in m.environments)
 
 
-def _named(condition: Condition) -> str:
+def named(condition: Condition) -> str:
     """A condition as text, for people. Without the values that it met: those may be anybody's data."""
     plus = [] if condition.plus is None else ["plus", condition.plus]
     parts = [condition.attr, *plus, condition.op]
@@ -364,7 +364,7 @@ def _assess(workflow: Workflow, ctx: Mapping[str, Any]) -> EvidenceReport:
         verdict, consequence = (
             (REFUTED, evidence.refuted) if truth is Tri.FALSE else (UNKNOWN, evidence.unknown)
         )
-        unmet = tuple(_named(c) for c in evidence.conditions if evaluate_condition(c, ctx) is truth)
+        unmet = tuple(named(c) for c in evidence.conditions if evaluate_condition(c, ctx) is truth)
         answers.append(EvidenceAnswer(question, verdict, Decision(consequence), unmet))
     return EvidenceReport(workflow.id, tuple(answers))
 

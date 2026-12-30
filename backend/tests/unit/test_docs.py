@@ -474,6 +474,7 @@ def test_the_documents_count_the_alert_rules_and_their_tests_right() -> None:
         "architecture.md": f"{len(alerts)} alert rules have `promtool` tests, both firing and silent",
         "observability.md": f"holds {groups} `promtool` test groups that cover all {len(alerts)} alerts",
         "threat-model.md": f"{groups} `promtool` test groups test all {len(alerts)} alerts, firing and silent",
+        "deployment.md": f"loads every rule in the rules file ({len(alerts)} today)",
     }.items():
         assert stated in " ".join(_read(name).split()), name
 

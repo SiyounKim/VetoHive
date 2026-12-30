@@ -284,7 +284,7 @@ async def test_pruning_deletes_what_is_past_each_window_and_keeps_the_rest(
     assert entry["details"]["audit"]["through_seq"] == old_audit
     assert entry["details"]["deleted"] == report.deleted
     view = await fresh.ok("get", "/v1/admin/retention")
-    assert view["windows"] == SHORTEST
+    assert view["windows"] == SHORTEST | {"shadow_days": 30}  # which nobody has mentioned
     assert view["last_pruned"] == {
         "at": now.isoformat(),
         "audit_seq": entry["seq"],

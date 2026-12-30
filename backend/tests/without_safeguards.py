@@ -23,6 +23,7 @@ import tempfile
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -31,8 +32,10 @@ import pytest
 from sqlalchemy import select
 
 import honeybee.api.definitions as definitions
+import honeybee.api.deps as deps
 import honeybee.api.integrations as integrations
 import honeybee.api.ops as ops
+import honeybee.api.shadow as shadow_api
 import honeybee.app as app
 import honeybee.auth.agents as agents
 import honeybee.auth.sso as sso
@@ -66,6 +69,8 @@ import honeybee.retention as retention
 import honeybee.rollback as rollback
 import honeybee.security.issuers as issuers
 import honeybee.security.receipts as receipts
+import honeybee.shadow.files as shadow_files
+import honeybee.shadow.verdicts as verdicts
 import honeybee.tls as tls
 import honeybee.webhooks as webhooks
 import honeybee_demo.receipts as demo_receipts
@@ -1096,6 +1101,67 @@ def _() -> None:
         return True
 
     sso.an_admin_is_left = surely
+
+
+# --- T128 to T131: evaluations of a company's past work ---
+
+
+@without(
+    "T128", "the names of a company's customers are taken with its refunds, and kept",
+    "integration/test_shadow.py::test_names_are_refused_and_not_repeated",
+)  # fmt: skip
+def _() -> None:
+    known = shadow_api.BY_NAME.items()
+    shadow_api.BY_NAME = {name: replace(column, names=None) for name, column in known}
+
+
+@without(
+    "T128", "an evaluation stays until somebody deletes it",
+    "integration/test_shadow.py::test_an_evaluation_ends",
+)  # fmt: skip
+def _() -> None:
+    async def for_years(tx: Any, tenant_id: Any) -> timedelta:
+        return timedelta(days=3650)
+
+    shadow_api._window = for_years
+
+
+@without(
+    "T129", "an organization that only evaluates can connect its systems and agents",
+    "integration/test_shadow.py::test_an_organization_that_only_evaluates_can_connect_nothing",
+)  # fmt: skip
+def _() -> None:
+    deps.EVALUATION = SimpleNamespace(issuperset=lambda permissions: True)
+
+
+@without(
+    "T130", "what an export does not say counts as if it were in order",
+    "unit/test_shadow.py::test_what_the_export_does_not_say_is_neither_a_refusal_nor_a_success",
+)  # fmt: skip
+def _() -> None:
+    judged = verdicts.Stage._verdict
+
+    def hopeful(self: Any, result: Any, facts: Any) -> Any:
+        found = judged(self, result, facts)
+        return verdicts.Verdict(verdicts.RUNS) if found.verdict == verdicts.UNSAID else found
+
+    verdicts.Stage._verdict = hopeful
+
+
+@without(
+    "T130", "the rules for a tool that is called the same by chance decide on the refunds",
+    "unit/test_shadow.py::test_rules_for_another_tool_that_is_called_the_same_do_not_count",
+)  # fmt: skip
+def _() -> None:
+    verdicts.tool_name = lambda base: "payments.refund"
+
+
+@without(
+    "T131", "what somebody calls an evaluation is code in the page that others open",
+    "unit/test_shadow.py::test_the_page_runs_nothing_and_loads_nothing",
+)  # fmt: skip
+def _() -> None:
+    shadow_files.escape = str
 
 
 # --- RR-33: backups, restores, updates and the way back ---

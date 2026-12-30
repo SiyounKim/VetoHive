@@ -9,7 +9,7 @@ from fastapi import Depends, Request
 
 from honeybee.api.errors import ApiError
 from honeybee.auth.agents import AgentPrincipal, IdentityUnavailableError, authenticate_agent
-from honeybee.auth.rbac import has_permission
+from honeybee.auth.rbac import EVALUATION, has_permission
 from honeybee.auth.users import CSRF_HEADER, SESSION_COOKIE, UserPrincipal, resolve_session
 from honeybee.security.certificates import client_certificate
 from honeybee.services import Services
@@ -98,6 +98,12 @@ def require(*permissions: str) -> Callable[..., Coroutine[Any, Any, UserPrincipa
         if principal.mfa_setup_required:
             raise ApiError(
                 403, "mfa_required", "Your organization requires two-factor authentication: set it up first"
+            )
+        if principal.evaluation_only and not EVALUATION.issuperset(permissions):
+            raise ApiError(
+                403,
+                "evaluation_only",
+                "This organization only runs shadow evaluations: nothing can be connected or executed",
             )
         for permission in permissions:
             if not has_permission(principal.roles, permission):

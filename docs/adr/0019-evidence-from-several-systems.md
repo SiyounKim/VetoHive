@@ -147,3 +147,5 @@ books with the records as the providers give them today.
 - The adapters were written from published descriptions and tested against the examples in them, **never
   against the providers themselves** ([integrations.md](../integrations.md#what-was-verified)). The first
   pilot has to begin with a provider's test mode.
+- Since C9 a company can try the ready-made workflow on an export of its books before any of this is set up
+  ([ADR-0028](0028-shadow-evaluations-know-no-names.md)).

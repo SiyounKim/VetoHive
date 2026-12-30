@@ -20,7 +20,7 @@ from honeybee.api.errors import ApiError
 from honeybee.auth import mfa
 from honeybee.auth.credentials import CredentialError
 from honeybee.auth.passwords import change_password
-from honeybee.auth.rbac import permissions_for
+from honeybee.auth.rbac import in_evaluation, permissions_for
 from honeybee.auth.users import (
     SESSION_COOKIE,
     CodeChallenge,
@@ -72,13 +72,15 @@ class MfaDisableBody(_In):
 
 
 def _me(p: UserPrincipal) -> dict[str, Any]:
+    permissions = permissions_for(p.roles)
     return {
         "user_id": str(p.user_id),
         "tenant_id": str(p.tenant_id),
         "email": p.email,
         "display_name": p.display_name,
         "roles": sorted(p.roles),
-        "permissions": sorted(permissions_for(p.roles)),
+        "permissions": sorted(in_evaluation(permissions) if p.evaluation_only else permissions),
+        "evaluation_only": p.evaluation_only,
         "signed_in_with": p.signed_in_with,
         "has_password": p.has_password,
         "sso": {"available": p.sso_available, "connected": p.sso_connected},

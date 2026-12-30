@@ -20,7 +20,16 @@ from typing import Any, Literal
 from sqlalchemy import Select, select
 from sqlalchemy.orm import InstrumentedAttribute
 
-from honeybee.db.models import Agent, AgentApiKey, AgentWorkload, SsoProvider, Tenant, Tool, User
+from honeybee.db.models import (
+    Agent,
+    AgentApiKey,
+    AgentWorkload,
+    ShadowStudy,
+    SsoProvider,
+    Tenant,
+    Tool,
+    User,
+)
 from honeybee.db.session import Database
 from honeybee.retention import tenant_ids
 
@@ -105,6 +114,18 @@ LOSSES: tuple[Loss, ...] = (
             Tool.enabled, Tool.facts != {}, Tool.side_effect.not_in(("none", "read")),
             Tool.facts["records"].has_key("authorization").is_not(True),
         ),
+    ),
+    Loss(
+        "0020", "opens", "a shadow evaluation that is to be deleted when its time has passed",
+        "it stays in the database: that version does not know of it",
+        ShadowStudy.tenant_id,
+        select(ShadowStudy.id),
+    ),
+    Loss(
+        "0020", "stops", "an organization that only evaluates",
+        "its people cannot sign in",
+        Tenant.id,
+        select(Tenant.slug).where(Tenant.status == "evaluation"),
     ),
 )  # fmt: skip
 

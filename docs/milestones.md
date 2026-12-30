@@ -2,7 +2,7 @@
 
 Every number here comes from running the full backend suite (`uv run pytest -q`, unit tests
 plus integration tests against PostgreSQL 16 and Redis) at the named commit. Counts for M1–M3
-were re-run on 2026-12-15 in clean worktrees of those commits; M4 to M11, H1 to H3, P1 to P6 and C1 to C7 were
+were re-run on 2026-12-15 in clean worktrees of those commits; M4 to M11, H1 to H3, P1 to P6, C1 to C7 and C9 were
 run when the milestone was completed. From M8 on, the dashboard's own checks are listed in each
 milestone's contents. Nothing here is a benchmark: latency and detection-quality numbers
 belong to the evaluation ([evaluation.md](evaluation.md)) and are reported only from real
@@ -36,7 +36,8 @@ runs.
 | C3 | `83a83df` | Hardening for a pilot: used receipts that all copies of a service share, verified connections to the database and Valkey, short-lived identities for agents, single sign-on, encrypted backups with a tested restore, updates that go back by themselves | 2,804 passed |
 | C4 | `8e396ec` | Dependencies and vulnerabilities: every accepted flaw, every severe finding and every open update judged, and the remedies tried on branches of their own | 2,810 passed |
 | C6 | `01d2b13` | Authorization: only what the company's own finance system has signed authorizes a refund, and nothing on a support ticket does | 2,961 passed |
-| C7 | (this commit) | Freshness: every record shows that it is of now, and everything a decision rests on is asked for again right before anything is sent | 3,030 passed |
+| C7 | `c108637` | Freshness: every record shows that it is of now, and everything a decision rests on is asked for again right before anything is sent | 3,030 passed |
+| C9 | (this commit) | Pilot readiness, first part: what the gateway would have decided on a company's past refunds, from an export, without connecting anything | 3,179 passed |
 
 P1 to P6 are the priorities of the milestone "security hardening and benchmark improvement". The entries of
 P1 to P5 have eight parts each: changes, test results, measurements before and after, remaining risks,
@@ -49,6 +50,53 @@ vulnerabilities (C4), and the product's identity (C5).
 C6 to C9 are the phases of the milestone "controlled enterprise pilot", which starts from `a0b8b05`: who may authorize
 (C6), whether it is still true when the money leaves (C7), the evaluation on a release candidate (C8), and what a pilot
 needs besides (C9).
+
+## C9 contents
+
+**A company can see what the gateway would have decided on its past refunds, from an export of its books and without
+connecting, installing or executing anything.** Commit: see the table above. How to use it: [shadow-mode.md](shadow-mode.md).
+Why it is built this way: [ADR-0028](adr/0028-shadow-evaluations-know-no-names.md).
+
+### What changed
+
+| Asked for | What there is | Shown by |
+|---|---|---|
+| A shadow mode that executes nothing and needs no right to write | An evaluation is a function of a file and a policy. It has no client, no credential and no connection. An organization can be there for this alone: agents, tools, credentials and policies are then refused to everybody, administrators included | `backend/tests/unit/test_shadow.py`, `backend/tests/integration/test_shadow.py` |
+| Evaluation of past refunds | A CSV file with three columns that are needed and 25 that make the answer more definite. Every line goes through the gateway's own policy engine at four stages: with payment records alone, then with tickets, with the financial authority, and with customer records | Seventeen situations are put through the real gateway and through an evaluation, with the same outcome |
+| Data minimization | The file stays in the browser, or on the company's machine with the command `honeybee shadow`, which can open no connection. Names of customers and payments are numbers before anything is sent, and the server refuses anything else in their place | `dashboard/tests/unit/shadow.test.ts`, `dashboard/tests/e2e/shadow.spec.ts`; the smoke test runs the image without a network |
+| Retention controls | 30 days, 1 to 365 for each organization, or deleted at once | `backend/tests/integration/test_retention.py` |
+| Tenant isolation | Row-level security as for every other table, and a permission of its own | `backend/tests/integration/test_shadow.py` |
+| Auditability | Making, exporting and deleting an evaluation is on the audit trail, with digests of what went in and what came out. The same file gives the same digests with the console and with the command | `backend/tests/integration/test_shadow.py` |
+| Business impact reports that can be exported | A page, a table and JSON: refunds and money by verdict at each stage, reasons, what the export lacks, two lists to look up, and time and money from the company's own figures, as a range | `backend/tests/unit/test_shadow.py` |
+
+### Test results
+
+- **Backend:** 3,179 passed. `ruff` and `mypy --strict` clean.
+- **Safeguards:** six more are removed one at a time, 99 in all, with 166 tests. All removals were noticed.
+- **Dashboard:** 221 unit tests and 43 browser tests.
+- The two programs that read a company's file, in the browser and in the command, were compared on 40,000 random tables: no
+  difference.
+
+### Defects found on the way
+
+| Defect | What it meant | Now |
+|---|---|---|
+| Rules for a tool of the same name decided on the refunds of an evaluation (found with the demo company's policy, before anything was released) | Every refund was refused, because the rules asked for a record that these refunds do not have | The evaluation uses the workflow's own tool, or a name that the policy does not mention, and the report says which |
+
+### Remaining risks
+
+- **An evaluation is as good as the export** (RR-47). What it says about an authorization is taken as if finance had signed it.
+- **It measures no security.** It knows the refunds that reached the books, and not what an attacker would have tried.
+- **What is kept is not anonymous**: whoever knows an amount and a day finds the line.
+- **No real export has been tried.** All files were made up here.
+
+### How to repeat it
+
+From `backend/`, with PostgreSQL and Redis ([development.md](development.md)):
+
+```bash
+uv run pytest -q tests/unit/test_shadow.py tests/integration/test_shadow.py
+```
 
 ## C7 contents
 

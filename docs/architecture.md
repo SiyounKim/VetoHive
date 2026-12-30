@@ -115,13 +115,14 @@ Shared pieces:
 | `honeybee/records/` | Records of payments, tickets, customers and authorizations in one form, whoever keeps them, and an adapter per provider (`stripe.py`, `intercom.py`, `generic.py`), with the company's financial authority as one that has to sign what it says (`authority.py`). `gateway/lookups.py` asks the systems at the same time ([ADR-0019](adr/0019-evidence-from-several-systems.md), [ADR-0026](adr/0026-only-finance-authorizes.md)) |
 | `honeybee/integrations/` | The ready-made workflow for customer refunds: what to ask a company, the tool and the policy that come out, and what is wrong or risky with the choices ([integrations.md](integrations.md)). Nothing in it runs when a call is decided |
 | `honeybee/replay.py`, `honeybee/policy/snapshot.py` | Past calls and cases against another policy, as functions of data that is already here; and what the record of a decision keeps for that |
+| `honeybee/shadow/` | What the policy would have decided on a company's past refunds: reading an export (`lines.py`), the verdicts at each stage (`verdicts.py`), the report (`summary.py`, `files.py`), made-up refunds (`example.py`) and the command without a network (`offline.py`). Functions of a file and a policy; `honeybee/api/shadow.py` keeps the results ([shadow-mode.md](shadow-mode.md)) |
 | `honeybee/security/` | AES-256-GCM encryption, keyed hashes, user-context (delegation) tokens, decision receipts (`receipts.py`, [ADR-0013](adr/0013-receipts-state-the-whole-decision.md)), password strength and hashing, TOTP codes (RFC 6238), tokens that others sign and the keys that they publish (`issuers.py`), client certificates (`certificates.py`) |
 | `honeybee/db/` | Models and tenant-scoped transactions under row-level security; which version of the schema this code was written for, and which others it can work with (`schema.py`) |
 | `honeybee/audit.py` | The per-tenant HMAC chain |
 | `honeybee/ratelimit.py` | Rate limits in Valkey, with an in-process fallback |
 | `honeybee/egress.py` | Outbound HTTP pinned to a checked address, for connectors, webhooks and token issuers |
 | `honeybee/telemetry.py`, `metrics.py`, `logs.py` | Traces, Prometheus metrics and logs, all without content |
-| `honeybee/cli.py` | `serve`, `migrate`, `create-tenant`, `verify-audit`, `prune`, `reset-password`, `reset-mfa`, `allow-passwords`, `verify-restore`, `after-restore`, `check-rollback`, `check-policies`, `gen-secrets` |
+| `honeybee/cli.py` | `serve`, `migrate`, `create-tenant`, `activate-tenant`, `shadow`, `verify-audit`, `prune`, `reset-password`, `reset-mfa`, `allow-passwords`, `verify-restore`, `after-restore`, `check-rollback`, `check-policies`, `gen-secrets` |
 | `honeybee/serving.py`, `honeybee/tls.py` | The web server with its certificate and the clients' certificates; the certificate checks of the connections to PostgreSQL and Valkey ([ADR-0021](adr/0021-stores-are-verified-or-not-used.md)) |
 | `honeybee/retention.py`, `honeybee/maintenance.py` | Retention windows and the pruning run; when it and the last backup succeeded, for the alerts |
 | `honeybee/restore.py`, `honeybee/rollback.py`, `honeybee/outdated.py` | What a restored database has to pass, and what makes it harmless; which protections in use an older version would ignore; which parts of the active policies have no effect in this one, and which tools it no longer lets go by themselves ([recovery.md](recovery.md)) |
@@ -553,3 +554,4 @@ Licences of the runtime dependencies and images are listed in
 | [ADR-0025](adr/0025-the-python-in-the-api-image.md) | The Python in the API image | Proposed |
 | [ADR-0026](adr/0026-only-finance-authorizes.md) | Only the company's financial authority authorizes | Accepted |
 | [ADR-0027](adr/0027-records-are-of-now.md) | Records are of now, and are read again before anything is sent | Accepted |
+| [ADR-0028](adr/0028-shadow-evaluations-know-no-names.md) | A shadow evaluation knows no names and has nothing to act with | Accepted |

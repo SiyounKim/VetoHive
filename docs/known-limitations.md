@@ -212,5 +212,5 @@ The scope recorded in [requirements.md](requirements.md) defers these. None of t
 - multi-agent orchestration security;
 - large-scale deception;
 - custom model training;
-- SSO and SCIM;
+- SCIM and SAML (single sign-on is by OpenID Connect);
 - connectors for specific SIEM products; generic webhooks and the CEF and JSON export exist.

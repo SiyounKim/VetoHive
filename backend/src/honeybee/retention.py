@@ -48,6 +48,7 @@ from honeybee.db.models import (
     Incident,
     LlmRequest,
     SecurityEvent,
+    ShadowStudy,
     Tenant,
     TenantRetention,
     ToolCall,
@@ -80,6 +81,7 @@ class RetentionWindows:
     usage_days: int
     audit_days: int
     sign_ins_days: int
+    shadow_days: int
 
     @classmethod
     def defaults(cls) -> RetentionWindows:
@@ -283,6 +285,9 @@ async def prune_tenant(
             LlmRequest, LlmRequest.created_at < cut["llm_requests"], LlmRequest.created_at
         )
         report.deleted["usage_daily"] = await p.usage(cut["usage"])
+        report.deleted["shadow_studies"] = await p.rows(
+            ShadowStudy, ShadowStudy.created_at < cut["shadow"], ShadowStudy.created_at
+        )
         prefix = await p.audit_prefix(cut["audit"])
         report.deleted["audit_log"] = prefix[2] if prefix else 0
         report.audit_through_seq = prefix[0] if prefix else None

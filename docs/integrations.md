@@ -95,6 +95,10 @@ when most refunds are stopped right before they are sent (`HoneybeeCallsNotConfi
 
 ## Trying it on past refunds
 
+There are two ways. The **[shadow evaluation](shadow-mode.md)** takes an export of your books and needs none of the steps
+above: use it first, to see whether this is worth setting up. The **replay** below takes the answers of the systems
+themselves, or calls that came through the gateway, and tries one exact policy on them before you activate it.
+
 A replay decides on work that is done, and shows it next to what happened then. **Nothing is sent, refunded
 or activated**, and no provider is asked. It shows what would have run by itself, waited for a person or been
 refused, and it points out what a person should look at first: refunds that would run although somebody
