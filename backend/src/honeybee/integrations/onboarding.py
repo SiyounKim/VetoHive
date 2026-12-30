@@ -26,12 +26,13 @@ from pydantic import BaseModel
 
 from honeybee.db.models import Agent, Tool
 from honeybee.gateway.toolschema import definition_hash
+from honeybee.gateway.trusted import changes_at
 from honeybee.integrations.base import Sources, StartingPoint, Template
 from honeybee.integrations.refunds import REFUNDS
 from honeybee.policy.engine import DecisionResult
-from honeybee.policy.facts import TrustedFacts
 from honeybee.policy.glob import any_match
-from honeybee.records import ADAPTERS, FIELDS, Kind, acting_problem, stated
+from honeybee.records import ADAPTERS, FIELDS, NONCE_HEADER, Kind, acting_problem, stated
+from honeybee.records.authority import FinancialAuthority, thumbprint
 from honeybee.replay import Bench
 
 TEMPLATES: dict[str, Template[Any]] = {template.id: template for template in (REFUNDS,)}
@@ -214,6 +215,7 @@ def review(
     return [
         *_about_credentials(found, stored),
         *_about_tools(found, tools),
+        *_about_the_authority(found, tools),
         *_about_policy(found, agents),
         *_about_sources(found),
     ]
@@ -249,13 +251,26 @@ def _about_credentials(found: Plan, stored: Mapping[str, Credential]) -> Iterabl
             yield Finding(PROBLEM, "credential_refused", f"'{name}': {problem}")
         if use.kind is not None:
             continue
-        same = {n for n, other in stored.items() if other.fingerprint == credential.fingerprint}
-        for reader in sorted({u.name for u in used if u.kind is not None} & same):
+        for reader in sorted({u.name for u in used if u.kind is not None} & _same_as(credential, stored)):
             yield Finding(
                 PROBLEM,
                 "credential_shared",
                 f"'{name}' and '{reader}' are the same key. The one that reads must not be able to act",
             )
+    for use in used:
+        if use.kind is not Kind.AUTHORIZATION or use.name not in stored:
+            continue
+        same = _same_as(stored[use.name], stored) - {use.name}
+        for other in sorted({u.name for u in used if u.kind is not None} & same):
+            yield Finding(
+                PROBLEM,
+                "credential_shared",
+                f"'{use.name}' and '{other}' are the same key. Your financial authority needs one of its own",
+            )
+
+
+def _same_as(credential: Credential, stored: Mapping[str, Credential]) -> set[str]:
+    return {name for name, other in stored.items() if other.fingerprint == credential.fingerprint}
 
 
 def _about_tools(found: Plan, tools: Sequence[Tool]) -> Iterable[Finding]:
@@ -307,6 +322,32 @@ def _about_other_tools(found: Plan, writers: Iterable[Tool]) -> Iterable[Finding
             )
 
 
+def _about_the_authority(found: Plan, tools: Sequence[Tool]) -> Iterable[Finding]:
+    """Whether an agent could authorize itself, with this tool or with another, switched on or not."""
+    authority = found.sources.get(Kind.AUTHORIZATION)
+    if authority is None:
+        return
+    ours = (found.tool["name"], found.tool["connector"], found.tool["side_effect"])
+    others = [(t.name, t.connector, t.side_effect) for t in tools if t.name != ours[0]]
+    for name, connector, side_effect in (ours, *others):
+        if changes_at(connector, side_effect) == authority.address:
+            yield Finding(
+                PROBLEM,
+                "authority_writable",
+                f"'{name}' can change something at {authority.address}. A financial authority is where no "
+                "tool of an agent leads",
+            )
+    payment = found.sources[Kind.PAYMENT]
+    if not payment.adapter.lists_refunds(payment.source):
+        yield Finding(
+            WARNING,
+            "authorization_uncounted",
+            "The payment records do not list their refunds, so nobody here can tell what is left of an "
+            "authorization. A person decides on every refund for which your financial authority does not say "
+            "so itself (open_amount)",
+        )
+
+
 def _about_policy(found: Plan, agents: Sequence[Agent]) -> Iterable[Finding]:
     name = found.tool["name"]
     allowed = [
@@ -335,8 +376,31 @@ def _about_sources(found: Plan) -> Iterable[Finding]:
             f"{about.title}: the gateway cannot see what the credential may do. It needs: "
             f"{about.read_permission}. It must not have: {about.refuse_permission}",
         )
+        if configured.adapter.shown_by(source) is None:
+            yield Finding(
+                WARNING,
+                "not_current",
+                f"Nothing but a date shows that a {kind} record of {configured.host} is no older copy, so a "
+                "person decides on every call. Let the service repeat the value of the question's header "
+                f"{NONCE_HEADER} in its answer, and name that field (echo)",
+            )
         if getattr(source, "mode", None) == "live":
             yield Finding(NOTE, "live", f"The {kind} records are real ones")
+        if isinstance(source, FinancialAuthority):
+            keys = "; ".join(f"{jwk['kid']} ({thumbprint(jwk)})" for jwk in source.keys)
+            yield Finding(
+                NOTE,
+                "authority_keys",
+                "Whatever these keys have signed lets money go. Compare them, over another way than the one "
+                f"they came by, with those of the people who run {source.issuer}: {keys}",
+            )
+        elif "approval" in configured.adapter.states(source, kind):
+            yield Finding(
+                NOTE,
+                "approval_not_used",
+                f"What the {kind} says about an approval authorizes nothing: whoever can write there could "
+                "write one. Only your financial authority's statement does",
+            )
         read_as = getattr(source, "approval", None) or source
         money = getattr(read_as, "currency", None) or getattr(found.settings, "currency", None)
         if (getattr(read_as, "decimals", None) or 0) > 0 and money in WITHOUT_DECIMALS:
@@ -353,7 +417,9 @@ def rehearse(found: Plan, bench: Bench, now: datetime) -> list[dict[str, Any]]:
     """The template's examples, and what the bench's policy decides on each."""
     tried = []
     for example in found.template.examples(found.settings, found.sources, now):
-        facts = None if example.facts is None else TrustedFacts(example.facts, sha256=example.id)
+        facts = None
+        if example.facts is not None:
+            facts = bench.seen(example.facts, example.id, example.missing)
         result = bench.decide(example.arguments, facts, now)
         tried.append(
             {"id": example.id, "title": example.title, "arguments": example.arguments} | verdict_view(result)

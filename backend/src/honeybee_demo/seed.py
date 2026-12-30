@@ -555,6 +555,7 @@ async def seed(
     admin_password: str,
     services_url: str,
     services_token: str,
+    finance: shop.Finance,
     services_admin_token: str | None = None,
     llm_model: str | None = DEFAULT_LLM_MODEL,
     deception: bool = True,
@@ -563,8 +564,9 @@ async def seed(
 ) -> SeededTenant:
     """Configure ``tenant`` for the demo through Honeybee's admin API (``api``; nothing else).
 
-    ``services_url`` is where the *gateway* reaches the demo services. ``services`` (with the
-    operator token) is only needed to plant the decoy document.
+    ``services_url`` is where the *gateway* reaches the demo services, and ``finance`` what Acme's
+    administrator knows about the finance system. ``services`` (with the operator token) is only needed to
+    plant the decoy document.
     """
     admin = await AdminSession.login(api, tenant, admin_email, admin_password)
     existing = await admin.ok("GET", "/v1/admin/agents")
@@ -611,7 +613,7 @@ async def seed(
             admin, "assistant-bot", "LLM assistant", ["assistant"], LLM_AGENT_SCOPES,
             daily_token_budget=assistant_daily_tokens,
         )  # fmt: skip
-    await shop.connect(admin, services_url, tenant)
+    await shop.connect(admin, services_url, tenant, finance)
     delegation = await admin.ok("POST", "/v1/admin/tenant/delegation-secret")
 
     seeded = SeededTenant(

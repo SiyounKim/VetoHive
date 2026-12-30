@@ -153,6 +153,25 @@ def test_what_a_machine_has_filed_is_no_request(attribute: str, field: str, by: 
         assert field not in read(ticket(*history)).values, "in the same second: nobody can say who was last"
 
 
+@pytest.mark.parametrize(("attribute", "field"), [("Request type", "request"), ("Payment ID", "payment")])
+def test_a_history_that_is_cut_off_does_not_show_who_has_asked(attribute: str, field: str) -> None:
+    """A program could push the entry about its own change out of the 500 that are returned."""
+    by_person = change(attribute, ATTRIBUTES[attribute], APPROVED_AT - 40, author=COLLEAGUE)
+    assert field in read(ticket(by_person)).values
+    without = ticket(by_person)
+    del without["ticket_parts"]
+    no_date = ticket(by_person, {"type": "ticket_part", "part_type": "note", "created_at": None})
+    for cut in (ticket(by_person, total=501), ticket(total=1), without, no_date):
+        record = read(cut)
+        assert field not in record.values
+        assert any("history" in note and attribute in note for note in record.notes)
+        assert read(cut, source(bots_may_file=True)).values[field] == read(ticket()).values[field]
+    # Nothing is said about an attribute that is empty anyway.
+    assert read(ticket(total=1, attributes={"Request type": None, "Payment ID": ""})).notes == (
+        "The ticket's history is not complete, so it does not prove the approval",
+    )
+
+
 NOT_PROVEN = {
     "no entry in the history": (),
     "by somebody who is not on the list": (change("Refund approval", "Approved", APPROVED_AT, COLLEAGUE),),

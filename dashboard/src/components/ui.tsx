@@ -105,7 +105,7 @@ const CONTROL = "rounded-md border border-line bg-surface px-2.5 py-1.5 text-sm 
 
 export function Field({ label, hint, children, className }: { label: string; hint?: ReactNode; children: ReactNode; className?: string }) {
   return (
-    <label className={cx("flex flex-col gap-1 text-sm", className)}>
+    <label className={cx("flex max-w-full flex-col gap-1 text-sm", className)}>
       <span className="font-medium text-ink">{label}</span>
       {children}
       {hint && <span className="text-xs text-ink-2">{hint}</span>}
@@ -118,7 +118,7 @@ export function Input(props: InputHTMLAttributes<HTMLInputElement>) {
 }
 
 export function Select(props: SelectHTMLAttributes<HTMLSelectElement>) {
-  return <select {...props} className={cx(CONTROL, "pr-7", props.className)} />;
+  return <select {...props} className={cx(CONTROL, "max-w-full pr-7", props.className)} />;
 }
 
 export function Textarea(props: TextareaHTMLAttributes<HTMLTextAreaElement>) {

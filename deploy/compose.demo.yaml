@@ -21,6 +21,10 @@
 # The gateway and the demo services serve HTTPS with certificates from gen-secrets.sh's private
 # CA; every client here verifies them against secrets/tls_ca.crt (DEMO_CA_FILE). The gateway also asks
 # its clients for a certificate, which one key of support-bot is bound to.
+#
+# What Acme's finance has authorized is with demo-finance, a system of its own with a CA and a signing key of
+# its own (docs/financial-authority.md). Neither the services nor the gateway have that key.
+# secrets/demo_cas.crt holds both CAs, for those who talk to both.
 
 x-hardened: &hardened
   read_only: true
@@ -40,10 +44,10 @@ services:
   api-gateway:
     environment:
       HONEYBEE_ENV: development
-      HONEYBEE_CONNECTOR_PRIVATE_HOSTS: '["demo-services"]'  # the one private host the gateway may call
-      HONEYBEE_OUTBOUND_CA_FILE: /run/secrets/tls_ca.crt  # the demo services' certificates
+      HONEYBEE_CONNECTOR_PRIVATE_HOSTS: '["demo-services", "demo-finance"]'  # what the gateway may call
+      HONEYBEE_OUTBOUND_CA_FILE: /run/secrets/demo_cas.crt  # their certificates
       HONEYBEE_TLS_CLIENT_CA_FILE: /run/secrets/demo_agents_ca.crt  # whose client certificates count
-    secrets: [demo_agents_ca.crt]
+    secrets: [demo_agents_ca.crt, demo_cas.crt]
 
   api-admin:
     environment:
@@ -54,9 +58,9 @@ services:
       # The web shop's payment provider and support desk are stand-ins that demo-services shows. Real
       # ones are on the internet, where the admin API can ask them for an integration's check; for the
       # stand-ins it needs the resources network, which it is not on in compose.yaml.
-      HONEYBEE_CONNECTOR_PRIVATE_HOSTS: '["demo-services"]'
-      HONEYBEE_OUTBOUND_CA_FILE: /run/secrets/tls_ca.crt
-    secrets: [tls_ca.crt]
+      HONEYBEE_CONNECTOR_PRIVATE_HOSTS: '["demo-services", "demo-finance"]'
+      HONEYBEE_OUTBOUND_CA_FILE: /run/secrets/demo_cas.crt
+    secrets: [demo_cas.crt]
     networks: [resources]
 
   demo-services:  # the protected resources: a CRM, documents, email, payments, agent memory
@@ -88,6 +92,29 @@ services:
       start_period: 10s
     deploy: { resources: { limits: { memory: 256m, cpus: "0.5", pids: 64 } } }
 
+  demo-finance:  # Acme's finance: what it authorizes, signed with a key that only this container gets
+    <<: *demo
+    restart: unless-stopped
+    command: ["finance", "--host", "0.0.0.0", "--port", "8200"]
+    environment:
+      DEMO_FINANCE_KEY_FILE: /run/secrets/demo_finance_key.pem
+      DEMO_ADMIN_TOKEN_FILE: /run/secrets/demo_operator_token
+      DEMO_TLS_CERT_FILE: /run/secrets/demo_finance_tls.crt
+      DEMO_TLS_KEY_FILE: /run/secrets/demo_finance_tls.key
+    secrets: [demo_finance_key.pem, demo_operator_token, demo_finance_tls.crt, demo_finance_tls.key, demo_finance_ca.crt]
+    networks: [resources, operator]
+    healthcheck:
+      test:
+        - CMD
+        - /app/venv/bin/python
+        - -c
+        - "import ssl, urllib.request as u; c = ssl.create_default_context(cafile='/run/secrets/demo_finance_ca.crt'); u.build_opener(u.ProxyHandler({}), u.HTTPSHandler(context=c)).open('https://127.0.0.1:8200/health', timeout=3)"
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+    deploy: { resources: { limits: { memory: 192m, cpus: "0.25", pids: 64 } } }
+
   demo-seed:  # configure the tenant over the admin API; writes the agents' keys to the demo-state volume
     <<: *demo
     profiles: [demo]
@@ -101,14 +128,17 @@ services:
       - ${DEMO_ADMIN_EMAIL:-admin@acme-retail.example}
       - --services-url
       - https://demo-services:8100
+      - --finance-url
+      - https://demo-finance:8200
       - --out
       - /home/nonroot/demo/${DEMO_TENANT:-acme-demo}.json
     environment:
       HONEYBEE_DEMO_ADMIN_PASSWORD_FILE: /run/secrets/tenant_admin_password
       DEMO_SERVICE_TOKEN_FILE: /run/secrets/demo_service_token
       DEMO_ADMIN_TOKEN_FILE: /run/secrets/demo_operator_token
+      DEMO_FINANCE_PUBLIC_KEY_FILE: /run/secrets/demo_finance_key.pem.pub
       DEMO_CA_FILE: /run/secrets/tls_ca.crt
-    secrets: [tenant_admin_password, demo_service_token, demo_operator_token, tls_ca.crt]
+    secrets: [tenant_admin_password, demo_service_token, demo_operator_token, demo_finance_key.pem.pub, tls_ca.crt]
     volumes: ["demo-state:/home/nonroot"]
     networks: [admin, operator]
     depends_on:
@@ -128,18 +158,21 @@ services:
       - /home/nonroot/demo/${DEMO_TENANT:-acme-demo}.json
       - --services-admin-url
       - https://demo-services:8100
+      - --finance-admin-url
+      - https://demo-finance:8200
     environment:
       DEMO_ADMIN_TOKEN_FILE: /run/secrets/demo_operator_token
-      DEMO_CA_FILE: /run/secrets/tls_ca.crt
+      DEMO_CA_FILE: /run/secrets/demo_cas.crt
       DEMO_CLIENT_CERT_FILE: /run/secrets/demo_agent_tls.crt
       DEMO_CLIENT_KEY_FILE: /run/secrets/demo_agent_tls.key
-    secrets: [demo_operator_token, tls_ca.crt, demo_agent_tls.crt, demo_agent_tls.key]
+    secrets: [demo_operator_token, demo_cas.crt, demo_agent_tls.crt, demo_agent_tls.key]
     volumes: ["demo-state:/home/nonroot"]
     networks: [agents, admin, operator]
     depends_on:
       api-gateway: { condition: service_healthy }
       api-admin: { condition: service_healthy }
       demo-services: { condition: service_healthy }
+      demo-finance: { condition: service_healthy }
 
   netcheck:  # from the agents network: the gateway answers, nothing behind it does, no raw sockets
     <<: *demo
@@ -153,6 +186,7 @@ services:
       - api-admin:8000
       - dashboard:3000
       - demo-services:8100
+      - demo-finance:8200
       - postgres:5432
       - valkey:6379
       - pypi.org:443
@@ -161,7 +195,7 @@ services:
       api-gateway: { condition: service_healthy }
 
 networks:
-  operator: { internal: true }  # demo operator -> demo services (planting documents, impact check)
+  operator: { internal: true }  # demo operator -> demo services and finance (what an outsider or finance does)
 
 volumes:
   demo-state: {}
@@ -172,6 +206,12 @@ secrets:
   demo_operator_token: { file: ./secrets/demo_operator_token }
   demo_services_tls.crt: { file: ./secrets/demo_services_tls.crt }
   demo_services_tls.key: { file: ./secrets/demo_services_tls.key }
+  demo_finance_key.pem: { file: ./secrets/demo_finance_key.pem }
+  demo_finance_key.pem.pub: { file: ./secrets/demo_finance_key.pem.pub }
+  demo_finance_ca.crt: { file: ./secrets/demo_finance_ca.crt }
+  demo_finance_tls.crt: { file: ./secrets/demo_finance_tls.crt }
+  demo_finance_tls.key: { file: ./secrets/demo_finance_tls.key }
+  demo_cas.crt: { file: ./secrets/demo_cas.crt }
   demo_agents_ca.crt: { file: ./secrets/demo_agents_ca.crt }
   demo_agent_tls.crt: { file: ./secrets/demo_agent_tls.crt }
   demo_agent_tls.key: { file: ./secrets/demo_agent_tls.key }

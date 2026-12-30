@@ -17,7 +17,7 @@ from typing import Literal
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-REVISION = "0018"
+REVISION = "0020"
 
 # "behind": migrations are missing, so this code would ask for what is not there yet. "ahead": a later version
 # was here, and this one works. What it does not do is to keep the promises that it does not know of

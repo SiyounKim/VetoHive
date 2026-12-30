@@ -188,6 +188,22 @@ def inspection_incomplete(
     )
 
 
+def record_unverified(ctx: EventContext, kind: str, problem: str, action_taken: str) -> SecurityEvent:
+    """An answer came in the name of a system whose word lets money go, and it did not prove itself:
+    signed by nobody or by somebody else, made for another gateway, or for another question. Somebody has
+    forged or replayed it, or a key was changed without telling the gateway."""
+    return make_event(
+        ctx,
+        event_type="record_unverified",
+        category="evidence_forged",
+        severity=Severity.HIGH,
+        title=f"The {kind} record did not prove who made it",
+        description=problem[:1000],
+        evidence={"record": kind, "problem": problem[:300]},
+        action_taken=action_taken,
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class EventRef:
     """What consumers learn about a committed event without loading it (filtering, routing)."""

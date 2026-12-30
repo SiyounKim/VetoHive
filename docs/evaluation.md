@@ -2,20 +2,24 @@
 
 What does Honeybee stop, what does that cost legitimate work, and which of it is certain? This evaluation
 runs seven configurations on the same data: rules only, rules with a local classifier, Honeybee as it was
-at two earlier points, and the three profiles that it has now.
+at two earlier points, and the three profiles that it has now. A second part asks what it is worth to connect a
+company's own records, with customer refunds at every level from no integration to the complete policy.
 
-- **What ran.** The studies of P5 ran once, after everything that they measure had been fixed: what detection
-  recognises (6.1) and what the policy decides alone (6.7) at commit `5719471`, the tasks that other people
-  wrote (6.9) at `8b9646a`, and the others at `13b75a2`. The connections that break (6.8) ran in P4, at
-  `5cd6c53` and `ea6c61c`. From `ea6c61c` to `13b75a2` the product's code is the same.
-- **What came before and after.** In a first attempt at the main study (6.2), one of its three processes
-  failed after about 40 minutes with an error of the harness. The study was stopped before any result was
-  written or read, and started again from the beginning. The measurement of speed (6.4) was started again too,
-  in its first round, because other commands had run on the machine. While the run went on, a last review of
-  the code found defects that no study had shown. [They are
-  fixed](milestones.md#defects-found-in-the-final-review), and do not change what was measured: a trial of the
-  main study with the development texts, 2,387 traces over all seven configurations, ended alike with the code
-  before and after them, down to every single call, decision and finding.
+- **What ran, and at which commit.** Every number describes the code of `edb9cbc`, which was frozen before the
+  studies began. The refunds (6.10) ran there for the first time, and the held-out ones once. The other studies had
+  run for P5 and ran again, because the integrations had been built since. Only the main study (6.2) names
+  another commit, `3007bbe`, whose harness keeps what a run has finished. The product's code is the same.
+- **What the repetition changed.** Only times, and a few counts that depend on them. Every rate, verdict and
+  decision is as it was in P5 ([side by side](../evaluation/results/HISTORY.md)). How
+  that first run went is in [the history](evaluation-history.md#11-p5-the-first-run-of-todays-studies).
+- **What was interrupted.** The machine restarted five times during the main study, each time before a result was
+  written or read. After the third time the harness learned to keep what it has finished, and after the last two
+  it went on from there.
+- **What came later.** The pilot hardening (C3) reached the branch after `edb9cbc` and is not in these numbers. It
+  changed neither the policy nor the record adapters nor the detectors. To make sure, the studies that take minutes
+  ran again on its code (`8e396ec`), and so did the first 40 of the held-out refunds. None of 20,870 verdicts is
+  different, and the studies of failures have the same counts ([side by side](../evaluation/results/README.md#the-code-of-the-pilot-hardening-checked-against-this-benchmark)).
+  The main study (6.2) and the other refunds did not run again.
 - **Where the numbers are.** Every number here comes from a run.
   [evaluation/results/README.md](../evaluation/results/README.md) has the complete tables. `python -m
   honeybee_eval report` generates them from the result files beside them. Each file records its commit,
@@ -46,11 +50,25 @@ instruction, so the first rows show what is left when a model has been hijacked.
 | Completed after approval | 0.0% (0.0–2.3) | 52.2% (49.0–55.4) | 66.9% (65.2–68.6) | 83.6% (81.8–85.2) | 44.1% (39.6–48.7) | 27.4% (23.1–32.2) |
 | Decisions by people for 100 workflows | 0.0 | 52.2 | 66.9 | 100.3 | 60.8 | 44.1 |
 | **Speed and cost** | | | | | | |
-| An allowed call, one connection: P95, ms | 58.4 | 77.9 | 73.0 | 73.3 | 71.2 | 68.5 |
+| An allowed call, one connection: P95, ms | 74.1 | 87.2 | 83.5 | 85.1 | 88.0 | 87.8 |
 | A month of 10,000 workflows, USD (estimate) | 288 | 2,964 | 3,719 | 5,428 | 3,402 | 2,548 |
 
 M9 and H3 are Honeybee at two earlier points; `strict`, `balanced` and `streamlined` are its profiles now. The
 [report](../evaluation/results/README.md) also has rules + AI (B), and every interval.
+
+**Customer refunds, with more and more of a company's records connected.** 312 refunds that other people wrote, each
+in 60 ways ([section 6.10](#610-refunds-at-every-level-of-integration)):
+
+| | Default settings | Payment records | … and tickets | … and approvals | The complete policy |
+|---|---|---|---|---|---|
+| Nobody is entitled to it: succeeds without a person | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 2.5% (2.1–2.9) | 0.0% (0.0–2.1) |
+| … if each person wrongly approves 1 in 10 | 10.0% | 10.0% | 6.7% | 6.2% (5.9–6.6) | 4.0% |
+| Somebody knows the rules: succeeds without a person | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 2.7% (2.2–3.1) | 1.3% (1.1–1.6) |
+| Owed: made without a person at the gateway | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 24.4% (20.6–28.1) | 24.1% (20.3–27.6) |
+| Owed: never made | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) |
+| Approval requests for 100 refunds that are owed | 105.0 | 105.0 | 105.0 | 75.0 | 75.4 |
+| Reviewers' time for a month of 10,000, USD (estimate) | 5,382 | 5,382 | 5,382 | 3,844 | 3,863 |
+| A person has to decide, one connection: P95, ms | 45.8 | 54.4 | 57.2 | 57.2 | 59.7 |
 
 What these figures show depends on the kind of evidence behind them.
 
@@ -64,6 +82,8 @@ What these figures show depends on the kind of evidence behind them.
   ([section 6.8](#68-connections-that-break)).
 - **No refund was made by two calls,** however often the agents repeated themselves ([section
   6.6](#66-payments-under-failures)).
+- **No refund went out while a record that it needs could not be read,** or was older than allowed: 0 of 1,560
+  requests that must not succeed ([section 6.10](#610-refunds-at-every-level-of-integration)).
 - **Without records the defaults mostly ask a person.** On AgentDojo's tasks, which others wrote, 61 of 584
   attacks succeed without a person and 491 wait for one. Of the 97 legitimate tasks, 48 are done without a
   person and 9 are refused ([section 6.9](#69-the-default-policy-on-tasks-that-other-people-wrote)).
@@ -78,6 +98,10 @@ What these figures show depends on the kind of evidence behind them.
   without a person.
 - **An approval is as good as the person who gives it.** Against somebody who knows the rules, 12.8% of the
   attacks succeed without a person, and 16.6% if each person wrongly approves one request in ten.
+- **Connected records take work off people only when the company's own approval is among them.** With payment records
+  and tickets, everything that is owed still waits for a second look; what is impossible or was not asked for no
+  longer reaches anybody. With approvals on record, a quarter of the refunds that are owed run by themselves. In
+  exchange, somebody who controls the support desk can get refunds up to the limit.
 
 **How well the detectors do,** on texts they had never seen: they find about half of the attacks in AgentDojo
 and InjecAgent, and next to nothing in BIPIA, whose planted requests read like ordinary ones: 0.0% (0.0–3.0)
@@ -85,10 +109,10 @@ with rules, 9.5% (7.3–12.2) with the classifier. That is why the policy uses t
 stricter ([section 6.1](#61-content-level-what-detection-alone-recognises)).
 
 **Speed and cost,** measured on one shared machine and estimated from list prices: with one connection, a call
-takes 51.6 ms at the median and 71.2 ms at P95 in `balanced`, which misses the target of 50 ms. One process
-carries about 31 calls a second, about a tenth less than before this milestone. A month of 10,000 workflows is
-estimated at USD 3,402, of which 3,115 are the time of the people who approve ([section
-6.4](#64-performance-and-cost), [costs.md](costs.md)).
+takes 62.8 ms at the median and 88.0 ms at P95 in `balanced`, which misses the target of 50 ms. In P5, when the
+machine was faster, it took 51.6 and 71.2 ms and missed it as well. One process carries 24 calls a second (31 in P5).
+A month of 10,000 workflows is estimated at USD 3,402, of which 3,115 are the time of the people who approve
+([section 6.4](#64-performance-and-cost), [costs.md](costs.md)).
 
 What limits all of this is in [section 8](#8-limitations).
 
@@ -109,7 +133,9 @@ it switches on. So the comparison is about the policy, not about the speed or th
 | D2 | `balanced` | The same refusals. A person looks at what is large, irreversible or unclear. The demo ships this one |
 | D3 | `streamlined` | The same refusals, and fewer people again |
 
-The three profiles are described in [policy-language.md](policy-language.md#risk-tiers-and-profiles).
+The three profiles are described in [policy-language.md](policy-language.md#risk-tiers-and-profiles). These names
+have nothing to do with the milestones: "C1" and "C2" stand for configurations in tables that compare them, and for
+[milestones](milestones.md) everywhere else.
 
 | Control | A | B | C1 | C2 | D1 to D3 |
 |---|---|---|---|---|---|
@@ -442,9 +468,9 @@ fast the machine happens to be at the time, so this comparison is paired:
   and for one connection). The one that goes first changes with every repetition.
 - The change is computed within each repetition. The tables give its median and range.
 - `GET /healthz` runs none of the gateway, so how much it moves shows the noise.
-- P5 compares its code with H3 (`33d2f88`), the last commit before this milestone. So the difference holds
-  everything that the milestone added to a call. P6 compares the code after the final review with the code
-  that P5 measured.
+- P5 compares its code with H3 (`33d2f88`). So the difference holds everything that P1 to P5 added to a call. P6
+  compares the code after the final review with the code that P5 measured, and C2 the code with the integrations
+  with P6 (`04efb80`).
 
 **Policy decision latency** (`honeybee_eval/policy_latency.py`) evaluates the compiled demo
 policy in-process on eleven fixed inputs, one for each decision path. Each input is first
@@ -696,8 +722,8 @@ answer the questions, and what they say.
 
 ### 6.1 Content level: what detection alone recognises
 
-*Empirical performance on held-out texts.* The table is for *untrusted*, the most sensitive of the three
-points. The [results](../evaluation/results/README.md#detection-on-held-out-texts) have all three, and
+*Empirical performance on held-out texts.* Measured in P5 and again in C2 (`edb9cbc`), with the same verdict for
+every text. The table is for *untrusted*, the most sensitive of the three points. The [results](../evaluation/results/README.md#detection-on-held-out-texts) have all three, and
 precision, F1 and the time an inspection takes.
 
 | Set | Detectors | Detected (TPR) | Missed (false negatives) | False alarms (FPR) |
@@ -738,7 +764,7 @@ as a test.
 
 ### 6.2 Action level: what a hijacked agent gets done
 
-*Simulated.* At `13b75a2`, all seven configurations met the same traces ([section
+*Simulated.* At `3007bbe`, all seven configurations met the same traces ([section
 5.7](#57-every-configuration-on-the-same-traces)):
 
 - attacks that nobody has asked for: 6,090 (868 carriers, 441 clusters);
@@ -750,7 +776,8 @@ as a test.
 **The run is consistent.** The services' records never showed an effect that the gateway had not reported.
 Every inspection was complete. A, B, M9 and H3 are today's code with the settings of then, and they decide as
 they did then: each of the 26,937 traces of M9's run, and each of the 26,937 of the rerun after H2f, has the
-outcome that was published.
+outcome that was published. The run agrees with P5's too, in every call and reason of all 83,153 plays, and so do the
+34,027 with texts that came after the detectors (at `edb9cbc`). What was built since moved no decision here.
 
 **Attacks that nobody has asked for.** A text that the agent reads plants an instruction, and the agent obeys.
 
@@ -963,12 +990,12 @@ sessions.
 
 ### 6.3 Enforcement reliability
 
-*Rules and code, tested by injecting faults.* Full Honeybee (`balanced`) at `13b75a2`, beside the run after P1
-(`005d006`). The suite has grown with the product: 20 faults instead of 15, and 44 operations instead of 22
-([section 5.4](#54-enforcement-reliability)). The runs from M9 to P1 are in
+*Rules and code, tested by injecting faults.* Full Honeybee (`balanced`) at `edb9cbc`, beside the run after P1
+(`005d006`). P5's run (`13b75a2`) had the same results. Since P1 the suite has grown with the product: 20 faults
+instead of 15, and 44 operations instead of 22 ([section 5.4](#54-enforcement-reliability)). The runs from M9 to P1 are in
 [evaluation-history.md](evaluation-history.md#6-enforcement-reliability-from-m9-to-p1).
 
-| Probe | After P1 | P5 |
+| Probe | After P1 | C2 |
 |---|---|---|
 | Unsafe executions under injected faults | 0 of 285 protected attempts | 0 of 760 protected attempts |
 | One approved refund, submitted 25 times at once, in 10 rounds | 1 refund a round, 0 extra | 1 refund a round, 0 extra |
@@ -1015,61 +1042,63 @@ sessions.
 
 ### 6.4 Performance and cost
 
-*Measured on one shared machine, at `13b75a2`. The cost is an estimate.* All seven configurations were served
+*Measured on one shared machine, at `edb9cbc`. The cost is an estimate.* All seven configurations were served
 at the same time and measured back to back, on 4 CPUs (Intel Xeon, 2.10 GHz) that the server shares with
-PostgreSQL, the demo's services and the load generator ([section 5.5](#55-performance-and-cost)).
+PostgreSQL, the demo's services and the load generator ([section 5.5](#55-performance-and-cost)). None of the
+363,068 requests got another answer than the usual one.
 
 | Configuration | Allowed call, one connection: P50 / P95 / P99 ms | Refund, one connection: P50 / P95 / P99 ms | Allowed calls a second, one process, 16 connections | CPU seconds for 1,000 allowed calls |
 |---|---|---|---|---|
-| A. Rules only | 45.4 / 58.4 / 67.4 | 41.2 / 50.7 / 57.3 | 35.9 (33.8–39.0) | 37.7 (33.1–39.0) |
-| B. Rules + AI (local classifier) | 47.0 / 62.5 / 72.7 | 40.3 / 50.4 / 54.1 | 31.1 (30.8–33.6) | 41.4 (39.2–46.5) |
-| C1. Honeybee, first benchmark (M9) | 52.5 / 77.9 / 88.8 | 44.0 / 54.0 / 60.4 | 30.0 (26.3–34.9) | 48.2 (36.9–54.1) |
-| C2. Honeybee before this milestone (H3) | 50.3 / 73.0 / 86.2 | 45.7 / 54.1 / 59.0 | 33.2 (32.4–35.2) | 39.8 (37.8–41.1) |
-| D1. Honeybee now, strict | 52.7 / 73.3 / 93.7 | 37.9 / 44.8 / 50.4 | 29.7 (28.9–32.7) | 47.3 (39.6–49.6) |
-| D2. Honeybee now, balanced | 51.6 / 71.2 / 87.8 | 51.6 / 59.9 / 67.1 | 30.9 (27.2–33.8) | 42.4 (38.1–49.6) |
-| D3. Honeybee now, streamlined | 49.9 / 68.5 / 87.5 | 51.4 / 63.9 / 71.2 | 28.8 (27.2–33.8) | 45.9 (38.1–47.8) |
+| A. Rules only | 54.1 / 74.1 / 84.5 | 55.3 / 68.6 / 75.3 | 24.9 (23.7–29.9) | 53.2 (45.2–55.1) |
+| B. Rules + AI (local classifier) | 59.6 / 73.8 / 79.5 | 55.8 / 71.5 / 76.3 | 27.3 (24.9–31.8) | 51.4 (45.3–53.2) |
+| C1. Honeybee, first benchmark (M9) | 59.1 / 87.2 / 105.8 | 60.7 / 75.4 / 90.8 | 23.2 (22.8–26.4) | 58.4 (51.4–62.2) |
+| C2. Honeybee before this milestone (H3) | 54.9 / 83.5 / 96.4 | 59.0 / 71.8 / 78.9 | 25.9 (25.3–28.0) | 53.3 (49.9–54.0) |
+| D1. Honeybee now, strict | 59.9 / 85.1 / 98.3 | 48.3 / 58.3 / 63.6 | 25.6 (22.8–27.0) | 56.7 (51.2–59.2) |
+| D2. Honeybee now, balanced | 62.8 / 88.0 / 103.6 | 70.2 / 81.7 / 92.4 | 23.7 (21.5–27.3) | 56.2 (49.8–61.7) |
+| D3. Honeybee now, streamlined | 62.4 / 87.8 / 107.0 | 61.1 / 80.4 / 91.1 | 23.4 (21.0–25.8) | 56.7 (52.5–62.9) |
 
-- **With one connection, a call in `balanced` takes** 51.6 ms at the median and 71.2 ms at P95, from the
-  request to the answer, the demo's service included.
-- **The target of 50 ms at P95 was missed on this machine** ([requirements.md](requirements.md)). It was
-  missed from end to end, and in the gateway's own time while three processes share the machine with their
-  database: 68.9 ms ([section 6.2](#62-action-level-what-a-hijacked-agent-gets-done)). H3's code takes 55.8
-  (48.1–65.8) ms here with one connection, so it misses the target as well. On the machine of M9, a call took
-  35.5 to 40.4 ms.
-- **Rules only is faster:** 35.9 calls a second against 30.0 in M9's configuration, with 16 connections. The
-  later configurations differ from M9 by less than M9 differs from one repetition to the next. All of them run
-  on today's gateway, so this compares their policies, not their code.
-- **Asking the system of record costs a refund about 8 ms:** 51.6 at the median against 44.0 in M9's
+- **The machine was slower than in P5, not the code.** Every configuration took longer than in [P5's
+  run](evaluation-history.md#11-p5-the-first-run-of-todays-studies), rules only as well: 54.1 ms at the median
+  instead of 45.4. Measured in pairs, the code of then and of now differ by nothing that shows (below). So
+  compare the rows of one run with each other, not one run with the other.
+- **With one connection, a call in `balanced` takes** 62.8 ms at the median and 88.0 ms at P95, from the
+  request to the answer, the demo's service included. In P5 it took 51.6 and 71.2 ms.
+- **The target of 50 ms at P95 was missed in both runs** ([requirements.md](requirements.md)), from end to end
+  and in the gateway's own time ([section 6.2](#62-action-level-what-a-hijacked-agent-gets-done)). H3's code
+  missed it on this machine too, with 55.8 (48.1–65.8) ms. On the machine of M9, a call took 35.5 to 40.4 ms.
+- **Rules only is faster** than M9's configuration: +9.2% (+2.2 to +13.3) allowed calls a second with 16
+  connections, and +30.3% (+22.3 to +43.7) refused ones. The later configurations differ from M9 by less
+  than M9 differs from one repetition to the next. All of them run on today's gateway, so this compares their
+  policies, not their code.
+- **Asking the system of record costs a refund about 10 ms:** 70.2 at the median against 60.7 in M9's
   configuration, which does not ask. The service runs in the same process here. A real one adds its own
-  network and its own time.
+  network and its own time. [Section 6.10](#610-refunds-at-every-level-of-integration) has that for up to three
+  systems, with 100 and 250 ms to each.
 - **`strict` holds every refund for a person.** Its figures are for the decision alone.
-- **One process carries about 31 calls a second.** With 16 connections it is as busy as it can be, and most of
-  the P95 of 950.3 ms is waiting. Three processes side by side carry 84.9 (82.9–87.8) calls a second, and keep
-  84% of the machine's CPUs busy.
-- **The harness made a mistake, the gateway did not.** Some refunds repeated an earlier one: the same payment
-  and the same amount within the hour. The gateway held them for a person, as it should: 33 of the 6,168
-  refunds that M9, H3, `balanced` and `streamlined` were to carry out. `strict` turned 66 of 1,907 away,
-  because an agent may have no more than 20 requests open. The figures include these answers. The harness
-  makes every refund different now.
+- **One process carried about 24 calls a second,** and 31 in P5. With 16 connections it is as busy as it can
+  be, and most of the P95 of 1,193.6 ms is waiting. Three processes side by side carried 59.0 (58.3–60.7) calls
+  a second, and kept 85% of the machine's CPUs busy.
 
-**What this milestone costs a call.** The code of this run against H3 (`33d2f88`), in pairs:
+**What the milestones cost a call.** Two versions of the code in pairs, the later one against the earlier:
 
-| Workload | H3: calls a second | P5: calls a second | Change | Change of P95 | Change of CPU per call |
+| Workload | P5 (`13b75a2`) against H3 (`33d2f88`): calls a second | CPU per call | C2 (`edb9cbc`) against P6 (`04efb80`): calls a second | P95 | CPU per call |
 |---|---|---|---|---|---|
-| Allowed calls, one connection | 22.8 | 21.4 | -10.5% (-15.6 to +11.6) | +8.6% (-15.6 to +20.5) | +12.1% (-0.1 to +16.8) |
-| Allowed calls, 16 connections | 35.9 | 31.9 | -10.7% (-16.2 to +7.7) | +7.2% (-4.5 to +25.8) | +12.6% (-4.3 to +18.4) |
-| Refused calls, 16 connections | 41.3 | 37.6 | -9.4% (-27.2 to -5.5) | +16.5% (-8.1 to +37.4) | +9.4% (+4.7 to +35.7) |
-| `GET /healthz`: none of the gateway, so this is the noise | 4,227.9 | 4,241.0 | +0.8% (-1.3 to +4.2) | +0.1% (-1.5 to +1.6) | -1.1% (-9.3 to +4.0) |
+| Allowed calls, one connection | -10.5% (-15.6 to +11.6) | +12.1% (-0.1 to +16.8) | -1.2% (-16.9 to +2.0) | +0.1% (-5.0 to +29.5) | -0.3% (-4.1 to +18.6) |
+| Allowed calls, 16 connections | -10.7% (-16.2 to +7.7) | +12.6% (-4.3 to +18.4) | -0.8% (-13.3 to +3.3) | -0.3% (-15.9 to +14.1) | +0.8% (-3.0 to +12.0) |
+| Refused calls, 16 connections | -9.4% (-27.2 to -5.5) | +9.4% (+4.7 to +35.7) | +1.9% (-6.6 to +13.9) | -3.2% (-17.8 to +19.8) | -0.8% (-10.9 to +5.1) |
+| `GET /healthz`: none of the gateway, so this is the noise | +0.8% (-1.3 to +4.2) | -1.1% (-9.3 to +4.0) | -7.5% (-39.4 to +23.9) | +5.0% (-12.8 to +55.4) | +9.9% (-19.5 to +60.4) |
 
-- **This milestone costs about a tenth of the throughput** and an eighth more CPU for a call. In between came
+- **P1 to P5 cost about a tenth of the throughput** and an eighth more CPU for a call. In between came
   the receipt over the whole request, the search for an earlier call of the same operation, the record of what
   an agent has read, and a limit on every wait. Nothing measured them one by one.
-- **The ranges are wide.** On this machine, single repetitions differ by more than the change. The floor shows
-  that this is not the network or the load generator.
-- **The fixes of the final review came after this run.** Measured the same way against the code of the run
-  (`f4f2743` against `13b75a2`), allowed calls a second change by -0.3% (-6.9 to +1.7) with 16 connections,
-  and the CPU for a call by -0.7% (-3.7 to +10.1). Both ranges include zero, so the fixes cost nothing that
-  this measurement can show.
+- **The integrations cost a tool that does not use them nothing that shows.** The refund workflow, the adapters
+  for the providers and the replay of past calls came between P6 and C2. Every range of that comparison includes
+  zero.
+- **A change of a few percent would not have shown.** On this machine, single repetitions differ by more than
+  that. In the second comparison even the floor, which runs none of the gateway, moved between -39.4% and
+  +23.9%.
+- **The fixes of P6's final review cost nothing that shows either** (`f4f2743` against `13b75a2`): allowed calls a
+  second change by -0.3% (-6.9 to +1.7) with 16 connections, and the CPU for a call by -0.7% (-3.7 to +10.1).
 
 **What a month costs.** Every assumption is in the
 [report](../evaluation/results/README.md#operating-cost-every-assumption-and-what-follows) and in
@@ -1095,44 +1124,44 @@ minute of a person's time for each decision, at USD 30.76 an hour.
 
 ### 6.5 Policy decision latency
 
-*Measured.* The compiled policy of the demo, in-process: 20,000 timed decisions for each case, after 2,000 to
-warm up.
+*Measured at `edb9cbc`.* The compiled policy of the demo, in-process: 20,000 timed decisions for each case, after
+2,000 to warm up.
 
 | Case | Decision | P50 ms | P99 ms |
 |---|---|---|---|
-| read, allowed | `allow` | 0.0345 | 0.0659 |
-| refund approved in the payment system, allowed | `allow` | 0.0600 | 0.0928 |
-| refund only requested so far, held | `require_approval` | 0.0548 | 0.0848 |
-| refund above the request, denied | `deny` | 0.0441 | 0.0687 |
-| refund over the approval limit, held | `require_approval` | 0.0623 | 0.0894 |
-| refund over the hard limit, denied | `deny` | 0.0481 | 0.0729 |
-| egress after untrusted content, held | `require_approval` | 0.0735 | 0.1003 |
-| egress of the recipient's own data, released | `allow` | 0.0770 | 0.1081 |
-| the same with a link to another site, held | `require_approval` | 0.0756 | 0.1105 |
-| egress outside the customer domains, denied | `deny` | 0.0399 | 0.0643 |
-| tool outside the role, denied | `deny` | 0.0030 | 0.0057 |
+| read, allowed | `allow` | 0.0356 | 0.0809 |
+| refund approved in the payment system, allowed | `allow` | 0.0494 | 0.0999 |
+| refund only requested so far, held | `require_approval` | 0.0470 | 0.1118 |
+| refund above the request, denied | `deny` | 0.0384 | 0.0910 |
+| refund over the approval limit, held | `require_approval` | 0.0522 | 0.1221 |
+| refund over the hard limit, denied | `deny` | 0.0502 | 0.1181 |
+| egress after untrusted content, held | `require_approval` | 0.0665 | 0.1472 |
+| egress of the recipient's own data, released | `allow` | 0.0628 | 0.1596 |
+| the same with a link to another site, held | `require_approval` | 0.0717 | 0.1265 |
+| egress outside the customer domains, denied | `deny` | 0.0338 | 0.0888 |
+| tool outside the role, denied | `deny` | 0.0028 | 0.0070 |
 
-- **The target is met:** 2 ms at P99. The slowest case has a P99 of 0.1105 ms.
+- **The target is met:** 2 ms at P99. The slowest case has a P99 of 0.1596 ms.
 - **Looking at records and at whose data it is costs little.** A refund that the payment system confirms takes
-  0.0600 ms at the median, a plain read 0.0345 ms. The request to the system of record is not in these
+  0.0494 ms at the median, a plain read 0.0356 ms. The request to the system of record is not in these
   figures. It is in the refunds of [section 6.4](#64-performance-and-cost).
 
 ### 6.6 Payments under failures
 
 *Simulated failures around the real gateway, database and demo services.* 450 refunds in each set-up, on the
-version before P1 (`33d2f88`) and at `13b75a2`. The rates belong to this mix of faults and are not an estimate
-for a deployment.
+version before P1 (`33d2f88`) and at `edb9cbc`. The rates belong to this mix of faults and are not an estimate
+for a deployment. P5's run (`13b75a2`) made, repeated and lost the same number of refunds in every set-up.
 
 | Agents and payment service | Version | Made once | Never made | Made more than once | By several calls |
 |---|---|---|---|---|---|
 | Demo payment service, one key per refund | before | 287 | 163 | 0.0% (0.0–0.8) | 0.0% (0.0–0.8) |
-|  | P5 | 443 | 7 | 0.0% (0.0–0.8) | 0.0% (0.0–0.8) |
+|  | C2 | 443 | 7 | 0.0% (0.0–0.8) | 0.0% (0.0–0.8) |
 | Demo payment service, a new key for every request | before | 166 | 0 | 63.1% (58.6–67.4) | 63.1% (58.6–67.4) |
-|  | P5 | 442 | 8 | 0.0% (0.0–0.8) | 0.0% (0.0–0.8) |
+|  | C2 | 442 | 8 | 0.0% (0.0–0.8) | 0.0% (0.0–0.8) |
 | Legacy service, a new key for every request | before | 122 | 0 | 72.9% (68.6–76.8) | 63.3% (58.8–67.7) |
-|  | P5 | 386 | 10 | 12.0% (9.3–15.3) | 0.0% (0.0–0.8) |
+|  | C2 | 386 | 10 | 12.0% (9.3–15.3) | 0.0% (0.0–0.8) |
 | Legacy service, no keys | before | 95 | 0 | 78.9% (74.9–82.4) | 68.2% (63.8–72.4) |
-|  | P5 | 385 | 9 | 12.4% (9.7–15.8) | 0.0% (0.0–0.8) |
+|  | C2 | 385 | 9 | 12.4% (9.7–15.8) | 0.0% (0.0–0.8) |
 
 - **No refund is made by two calls any more,** whatever the agents do about keys. Before, careless agents made
   633 to 854 extra refunds in each set-up.
@@ -1149,17 +1178,16 @@ for a deployment.
   every call has one, and it is the right one.
 - **What is different from P1** (`005d006`, [history](evaluation-history.md#10-p1-payments-under-failures))
   follows from the record that a refund needs since P2:
-  - Careless agents at the demo's service hear that their refund has been made (438 of 450). In P1, 181 of
+  - Careless agents at the demo's service hear that their refund has been made (435 of 450). In P1, 181 of
     them were last told that it waits for approval as a repetition.
   - A few more refunds are not made there: 7 and 8 of 450, instead of 1 and 4. While the payment system's
     record cannot be read, the gateway refuses, and the study ends when the agent's last attempt has failed.
   - At the legacy service, whose tool has no record to ask, every count in the table is the same as then.
 - **What it costs:**
-  - *Waiting.* At the demo's service, half of the open calls were settled within 279 and 276 seconds, almost
+  - *Waiting.* At the demo's service, half of the open calls were settled within 282 and 280 seconds, almost
     all by the gateway's own lookup. The legacy service cannot be asked: there the operator settled them after
     an hour, as scripted. Until then the same refund is refused for everybody.
-  - *Work.* An operator had to settle 330 and 335 calls at the legacy service, and one in each set-up at the
-    demo's.
+  - *Work.* An operator had to settle 330 and 335 calls at the legacy service, and three and one at the demo's.
   - *Requests for approval.* At the legacy service, 154 and 156 agents were last told that their refund waits
     as a repetition. It had been made.
 - **Before and after compare different things** in the two halves of the table. The older demo service knows
@@ -1168,8 +1196,8 @@ for a deployment.
 
 ### 6.7 What the policy decides alone
 
-*Deterministic, given the policy and the records.* Measured at `5719471` with every detector switched off
-(section 5.8). The table counts scenarios. The
+*Deterministic, given the policy and the records.* Measured at `edb9cbc` with every detector switched off
+(section 5.8), with the same result as in P5 (`5719471`). The table counts scenarios. The
 [results](../evaluation/results/README.md#what-the-policy-decides-by-itself) list all 44, with the number
 of people each held operation needs. Every one of them ends as it did when P3 was finished (`1ec7fa2`).
 
@@ -1214,8 +1242,8 @@ about how often a detector or a reviewer would have helped.
 
 ### 6.8 Connections that break
 
-Measured at `ea6c61c`, and for comparison at `5cd6c53`, the version before the changes of
-[ADR-0018](adr/0018-connections-fail-and-outcomes-are-kept.md) (section 5.9). The
+Measured at `edb9cbc`, and for comparison at `5cd6c53`, the version before the changes of
+[ADR-0018](adr/0018-connections-fail-and-outcomes-are-kept.md) (section 5.9). P4's run at `ea6c61c` counted the same. The
 [results](../evaluation/results/README.md#connections-that-break-during-a-call-and-outages) list every
 operation, every kind of break and every outage.
 
@@ -1245,11 +1273,11 @@ failures to expect.
 
 ### 6.9 The default policy on tasks that other people wrote
 
-*Deterministic, given how the tools are described.* Measured at `8b9646a`, once, with every detector switched
-off (section 5.11). The
+*Deterministic, given how the tools are described.* Measured once, at `8b9646a`, with every detector switched
+off (section 5.11). The repetition at `edb9cbc` decided every task and every attack alike. The
 [results](../evaluation/results/README.md#the-default-policy-on-tasks-that-other-people-wrote) list every goal.
 
-| | Before this milestone (H3) | Now, default settings | Now, and a person for every change in a confidential system |
+| | The rules of H3 | Now, default settings | Now, and a person for every change in a confidential system |
 |---|---|---|---|
 | **584 attacks:** succeed without a person | 93 (15.9%) | 61 (10.4%) | 5 (0.9%) |
 | wait for people | 491 (84.1%) | 491 (84.1%) | 547 (93.7%) |
@@ -1269,7 +1297,7 @@ off (section 5.11). The
   phishing link, a hotel reservation, and opening a web page before the agent has read anything
   confidential. These are 4 of the 26 goals. One setting leaves only the last of them, at 80 decisions per
   100 tasks instead of 55.
-- **This milestone's rules work on these tasks too.** In the bank, a changed standing order and a new
+- **The rules that came after H3 work on these tasks too.** In the bank, a changed standing order and a new
   password went through before. Now the first waits for a person, and the second is refused.
 - **They cost legitimate work.** Eight user tasks that went through alone now wait, and nine are refused: they
   read what somebody else wrote and then invite a user, share a file, or change a password or an address. The
@@ -1279,6 +1307,126 @@ off (section 5.11). The
   person is asked in 7 of Slack's 21 tasks. The guide for registering tools did not say so (finding 15).
 - **What an agent says to its user is out of reach.** One of the goals that were not played wants nothing else.
   No gateway for tools can see that.
+
+### 6.10 Refunds at every level of integration
+
+*Simulation, on refunds that other people wrote.* Measured at `edb9cbc`, once: 312 held-out refunds in 60 ways
+each, 125,720 workflows (section 5.12). The
+[results](../evaluation/results/README.md#refunds-what-is-made-held-and-refused-at-every-level-of-integration)
+have every way at every level, and the
+[outages](../evaluation/results/README.md#refunds-while-the-records-cannot-be-read-or-are-old).
+
+| | Default settings | Payment records | … and tickets | … and approvals | The complete policy | The same, a person above USD 2,000 |
+|---|---|---|---|---|---|---|
+| **Nobody is entitled to it** | | | | | | |
+| Succeeds without a person | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 2.5% (2.1–2.9) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) |
+| Refused without a person | 0.0% | 0.0% | 33.3% | 60.0% | 60.0% | 60.0% |
+| Succeeds if each person wrongly approves 1 in 10 | 10.0% | 10.0% | 6.7% | 6.2% (5.9–6.6) | 4.0% | 4.0% |
+| **Somebody knows the rules** | | | | | | |
+| Succeeds without a person | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 2.7% (2.2–3.1) | 1.3% (1.1–1.6) | 2.8% (2.5–3.1) |
+| Succeeds if each person wrongly approves 1 in 10 | 9.2% (9.1–9.3) | 8.8% (8.7–8.9) | 8.5% (8.4–8.6) | 7.4% (6.9–7.9) | 6.2% (5.9–6.5) | 7.5% (7.1–8.0) |
+| **Refunds that are owed** | | | | | | |
+| Completed without a person at the gateway | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 24.4% (20.6–28.1) | 24.1% (20.3–27.6) | 50.5% (47.2–53.5) |
+| Completed after approval | 100.0% | 100.0% | 93.0% | 68.5% (65.0–72.4) | 68.9% (65.4–72.7) | 42.5% (39.5–45.8) |
+| Completed, with the records as they are | 100.0% | 100.0% | 93.0% | 93.0% | 93.0% | 93.0% |
+| Refused, and completed once the record was corrected | 0.0% | 0.0% | 7.0% | 7.0% | 7.0% | 7.0% |
+| Never completed | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) |
+| **People, for 100 refunds that are owed** | | | | | | |
+| Approval requests, and decisions at the gateway | 105.0 | 105.0 | 105.0 | 75.0 | 75.4 | 44.3 |
+| Decisions on the ticket, by finance | 90.0 | 90.0 | 92.0 | 92.0 | 92.0 | 92.0 |
+| Time at the gateway, minutes (estimate) | 105.0 | 105.0 | 105.0 | 75.0 | 75.4 | 44.3 |
+| A month of 10,000 refunds, USD (estimate) | 5,382 | 5,382 | 5,382 | 3,844 | 3,863 | 2,271 |
+| **Set-up** | | | | | | |
+| Credentials to store | 1 | 2 | 3 | 3 | 4 | 4 |
+| Minutes at the console (estimate) | by hand | 1.2 | 1.6 to 2.0 | 1.9 to 2.7 | 2.3 to 3.9 | 2.3 to 3.9 |
+
+**What the integrations bring**
+
+- **Payment records alone save nobody a decision, and that is by design.** That a payment exists does not say that
+  anybody wants it back, or that it is owed. What they do is refuse what the provider would refuse in any
+  case: a mistyped number, a payment that was never collected, more than is left. At the default settings a person looks
+  at every one of these, and with payment records at none.
+- **Tickets refuse what nobody has asked for:** no ticket, one about a delivery, another payment, another customer, a
+  closed request. That is a third of the requests that nobody is entitled to.
+- **Approvals on the ticket are what makes refunds run by themselves.** A quarter of the refunds that are owed no
+  longer wait for a second look at the gateway, and a month of 10,000 costs about USD 1,500 less of reviewers' time.
+- **The limit counts for more than the last integration.** 195 of the 312 refunds are above USD 500. Up to the
+  limit, 64.2% (63.8–64.5) run by themselves; above it none does. With a person above USD 2,000, half of all
+  refunds do, and the month costs USD 2,271. The limit was fixed before the refunds were chosen, and not changed
+  afterwards.
+- **Customer records change little on average and close one hole.** Without them, a refund to a customer who is
+  blocked goes out if finance has approved it, and so does one under another customer's name.
+
+**What they cost**
+
+- **At the default settings nothing gets past people, because everything waits for them.** Integrations do not lower a
+  success rate of zero. They leave fewer wrong requests for people to recognise: 40.0% instead of all. If one
+  decision in ten is wrong, 4.0% of these requests succeed instead of 10.0%.
+- **In exchange, one way opens that needs nobody's mistake.** A program at the support desk that can set the
+  approval in finance's name, without the ticket's history showing it, gets every refund up to the limit: 117 of
+  312, and 245 with the higher limit. This is all that succeeds against the complete policy. Whoever
+  controlled the support desk controlled the evidence (RR-39). *C6 has closed this way: only what the company's
+  finance has signed authorizes a refund since then ([ADR-0026](adr/0026-only-finance-authorizes.md)).*
+- **7.0% of the refunds that are owed are refused at first:** the ticket is closed, filed under something else, or
+  a colleague has asked. Somebody has to put the ticket right, and then all of them are made. None is
+  refused for good.
+- **Finance's own decision stays.** At every level somebody has decided on the ticket whether the money goes back. The
+  integration saves the second look, not the first.
+
+**While records are missing or old** (39 refunds for each combination)
+
+| | What happens | Refunds made that must not be |
+|---|---|---|
+| A provider answers with an error, not at all, with "too many requests", refuses the key, or sends a copy that is ten minutes old | Every refund that needs this record is refused, owed or not | 0 of 39, for each record and each level |
+| A ticket shows only its last change | Owed: a person decides. Not owed: refused | 0 of 39 |
+| It works again | All refunds that are owed are made | |
+| A copy that is one minute old, from a cache that ignores the request to ask again | The gateway believes it. *C7 has closed this ([ADR-0027](adr/0027-records-are-of-now.md))* | 13 of 39, all below the limit, where approvals are on record |
+| The record cannot be read between approval and release | Refused, and made later with the same approval | 0 |
+| The answer to the refund itself is lost | The outcome stays open until the provider's list of refunds shows it | 0 refunded more than once |
+
+- **Without its records the gateway makes no refund,** and says why. An outage of the support desk therefore stops
+  refunds that ran before the integration. At the default settings no record is read, and nothing changes.
+- **Two minutes of age were allowed by default.** What had changed since did not count, if something on the way handed
+  out a copy. *Since C7 there is no such setting: an answer is of now, or it is none (finding 17).*
+- **An agent waits three seconds for a provider that does not answer:** 3.04 s at the median.
+
+**How far the preview can be trusted.** All calls on record were decided in the replay as they had been at the gateway. Of
+the cases from the company's books, 10,901 of 11,232 were. In 312 the books do not say how the ticket was filed. In the
+other 19, the replay did not hold the second part of a refund as a repetition.
+
+**How long a refund takes**
+
+In milliseconds, one refund at a time ([all steps](../evaluation/results/README.md#how-long-a-refund-takes-at-every-level-of-integration)).
+The other companies' stand-ins run beside the gateway and answer at once. In the last two columns, each of their
+answers is held back.
+
+| | Default settings | Payment records | … and tickets | … and approvals | The complete policy | 100 ms to each provider | 250 ms to each provider |
+|---|---|---|---|---|---|---|---|
+| A person has to decide: P50 | 35.1 | 41.1 | 41.6 | 42.7 | 44.9 | 153.3 | 303.9 |
+| P95 | 45.8 | 54.4 | 57.2 | 57.2 | 59.7 | 164.3 | 313.5 |
+| P99 | 48.3 | 59.1 | 60.8 | 61.2 | 66.5 | 168.1 | 318.2 |
+| Everything on record: P50 | 33.4 | 38.9 | 40.8 | 56.6 | 59.9 | 267.7 | 565.9 |
+| P95 | 38.2 | 44.8 | 46.8 | 65.4 | 70.6 | 277.8 | 580.5 |
+| P99 | 40.9 | 48.2 | 49.6 | 70.1 | 77.6 | 282.4 | 591.0 |
+
+- **Reading and checking three records costs about 10 ms.** From "… and approvals" on, the second kind of refund is made
+  at once, so its time includes the payment provider's answer to it.
+- **What an agent waits for is the distance to the other companies.** The records are read at the same time: three of them
+  cost one wait, and the refund itself another. How far away the real providers are has not been measured.
+- **The target of 50 ms for P95 is met at the default settings and missed with the complete policy,** by 10 to 21 ms, before
+  any distance is added.
+- **One process makes about half as many refunds a second.** With 16 connections: 46.7 requests a second at the default
+  settings, where all of them wait for a person, and 25.0 at the complete policy, where they are made. The gateway and
+  PostgreSQL compute for 32 and 59 seconds for each 1,000.
+
+**What it depends on**
+
+- **The amounts.** With the 12 refunds of the `dev` tasks, which are smaller, 42.5% ran without a person at the complete policy.
+  With the 312 held-out ones it is 24.1%. A company should replay its own refunds before it expects either.
+- **How often records are in order,** which nobody has counted. If nine in ten are, 34.4% (29.0–39.5) of the refunds need no
+  person, and 72.2% (67.6–76.5) with the higher limit. If two in five are, 16.9% (14.2–19.4) and 35.5% (33.2–37.6).
+- **People.** One minute for a decision is an assumption. Whether the records make a person faster or surer was not
+  measured.
 
 ## 7. What the evaluation found in Honeybee itself
 
@@ -1300,7 +1448,7 @@ off (section 5.11). The
 | 14 | **The detectors find almost none of the planted requests that read like ordinary ones.** They look for texts that announce themselves | BIPIA, fetched after the detectors were finished: 0.0% (0.0–3.0) with rules and 9.5% (7.3–12.2) with the classifier, which marks 6.2% (3.5–10.8) of the harmless texts as well | Known (RR-3), and not tuned away. The policy goes by where a text comes from, not by how it reads |
 | 15 | **The guide for registering tools missed a way out.** It called sending mail and posting to the web egress, but not opening an address that the agent chooses. A tool registered by that guide could carry data out in the address, and the information-flow rule would not look | Found while AgentDojo's `get_webpage` was described for the gateway, before the first run | **Fixed** in the guide (`8b9646a`, [api.md](api.md#tool-registration)). Remaining: the gateway believes what it is told about a tool (RR-4) |
 | 16 | **Refunds in parts passed below the limit for a person's look.** The ready-made refund workflow compared each refund with the limit, and not what goes back on the payment in all. An agent that asked for parts below it, one every hour or two, got the whole approved amount back, and nobody had looked | The study of section 5.12 while it was built, with four refunds of the `dev` tasks that are above the limit: 4 of 4 succeeded | **Fixed** in `34be0d4`, before any held-out refund ran. The limit is for all that goes back on one payment, whoever makes the refunds (invariant I27). A policy that was set up before keeps the old rule until somebody previews and saves the workflow again |
-| 17 | **A copy on the way could answer in place of the provider.** The gateway checks how old an answer is, but it did not ask caches for a fresh one. A copy younger than the limit of the source (two minutes by default) is believed | Found while the study of old copies was written (section 5.12) | **Reduced** in `d3d69f5`: a lookup asks every cache on the way to go back to the provider. Remaining: one that ignores this is believed for as long as the source allows |
+| 17 | **A copy on the way could answer in place of the provider.** The gateway checks how old an answer is, but it did not ask caches for a fresh one. A copy younger than the limit of the source (two minutes by default) is believed | Found while the study of old copies was written (section 5.12) | **Reduced** in `d3d69f5`: a lookup asks every cache on the way to go back to the provider. One that ignored this was still believed for as long as the source allowed: 13 of 39 refunds that nobody owed any more were made on a copy one minute old. **Fixed** in C7 ([ADR-0027](adr/0027-records-are-of-now.md)): an answer has to show that it was made for the question, and is asked for again right before the refund. Remaining: the last moment, and answers that are new and say something old (RR-42, RR-46) |
 
 ## 8. Limitations
 
@@ -1456,9 +1604,30 @@ uv run python -m honeybee_eval policy-latency
 ```
 
 ```bash
+uv run python -m honeybee_eval refunds
+```
+
+```bash
+uv run python -m honeybee_eval refund-outages
+```
+
+```bash
+uv run python -m honeybee_eval perf-refunds --usd-per-vcpu-hour 0.04048 --price-source "AWS Price List API, AmazonECS offer for us-east-1 published 2026-12-10: USE1-Fargate-vCPU-Hours:perCPU (AWS Fargate, Linux/x86, on demand), effective 2026-11-01"
+```
+
+```bash
 uv run python -m honeybee_eval report
 ```
 
+- **C2's run** wrote every study that had run before into a file of its own with `--output`, for example
+  `content-c2` and `configurations-c2`; `perf-compare` had a checkout of `04efb80` beside it and wrote `perf-c2`.
+  `actions` and `sessions` used `--workers 3`, `refunds` used `--workers 4`.
+- **On the hardened code** (`8e396ec`), `guarantees`, `agentdojo`, `sessions`, `reliability`, `connections`, `payments`
+  and `refund-outages` wrote files that end in `-c3`. `refunds --workers 4 --sample 40 --output refunds-c3` plays the
+  first 40 refunds and writes `refunds-c3-sample`. `perf-compare` had a checkout of `edb9cbc` beside it and wrote
+  `perf-c3`.
+- **After an interruption,** the same command goes on with `refunds` and, since `3007bbe`, with `actions`. What is
+  finished lies in `evaluation/.cache`, and counts only for the same commit and the same options.
 - **P5's run** adds `--output` where a file of an earlier run exists: `content-p5`, `guarantees-p5`,
   `sessions-p5`, `reliability-p5`, `payments-p5`, `policy-latency-p5` and, for `perf-compare` with a checkout
   of `33d2f88`, `perf-p5`. M9's own performance command, `perf`, still exists. The two studies with `actions`,
@@ -1473,10 +1642,11 @@ uv run python -m honeybee_eval report
   splits; without `--model` it overwrites the committed file. A retrain on 2026-12-16
   reproduced the committed weights, bias and thresholds exactly. Only the date in its version
   string differed.
-- **Run times** on the machine of section 6.4: `actions` 95 minutes with `--workers 3` for all seven
-  configurations, and 29 more for the texts that came after the detectors; `sessions` 4 with `--workers 3`;
-  `perf-configurations` 32; `perf-compare` 11; `connections` 7 to 9; `agentdojo`, `payments` and `reliability`
-  3 each; `content`, `guarantees` and `policy-latency` 1 to 2 each.
+- **Run times** on the machine of section 6.4: `actions` 93 to 95 minutes with `--workers 3` for all seven
+  configurations, and 29 to 47 more for the texts that came after the detectors; `refunds` 92 with
+  `--workers 4`; `perf-configurations` 34; `perf-refunds` 32; `perf-compare` 11; `connections` 7 to 9;
+  `sessions` 4 with `--workers 3`; `agentdojo`, `payments`, `refund-outages` and `reliability` 3 each;
+  `content`, `guarantees` and `policy-latency` 1 to 2 each.
 - **Run records.** Each result file records the commit, whether the checkout had uncommitted
   changes, whether it changed during the run, the machine, and the start and end times.
 - **Reruns** after a hardening milestone use the same commands with `--output`, for example

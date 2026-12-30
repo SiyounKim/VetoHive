@@ -243,7 +243,8 @@ async def test_every_claim_must_be_there_and_in_the_known_version() -> None:
     v = verifier_for()
     auth = decision()
     genuine = claims_of(SIGNER.sign(auth, SENT))
-    assert genuine.keys() == CLAIMS
+    # A receipt has a number, too. Nobody has to insist on it: it is there so that no two are alike.
+    assert genuine.keys() == CLAIMS | {"jti"}
     for claim in sorted(CLAIMS - {"kid", "v"}):
         partial = {k: c for k, c in genuine.items() if k != claim}
         assert await code_of(v, SIGNER.sign_claims(partial), arriving(auth)) == "receipt_invalid", claim

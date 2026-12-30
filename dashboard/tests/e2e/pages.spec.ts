@@ -17,6 +17,8 @@ const PAGES: [string, string | RegExp][] = [
   ["/audit", "Audit log"],
   ["/usage", "Usage and cost"],
   ["/detection", "Detection"],
+  ["/shadow", "Shadow evaluation"],
+  ["/shadow/new", "New shadow evaluation"],
   ["/settings/users", "Users"],
   ["/settings/tenant", "Tenant"],
   ["/settings/account", "Account security"],

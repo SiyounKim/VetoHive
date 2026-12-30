@@ -270,6 +270,13 @@ def test_a_receipt_is_for_one_request(change: dict[str, Any], claim: str) -> Non
         )
 
 
+def test_no_receipt_is_like_another() -> None:
+    """A resource accepts each one once, and the gateway asks about the same record twice in a moment."""
+    signer = ReceiptSigner.from_b64(None)
+    asked = {signer.sign(DECISION, SENT, question="facts") for _ in range(50)}
+    assert len({receipt.partition(".")[0] for receipt in asked}) == 50
+
+
 def test_receipts_say_what_they_are_for_and_for_how_long() -> None:
     signer = ReceiptSigner.from_b64(None)
 

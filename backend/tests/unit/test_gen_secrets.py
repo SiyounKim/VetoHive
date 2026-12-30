@@ -9,10 +9,14 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+import yaml
 
 from honeybee.config import check_redis_url
 from honeybee.security.certificates import client_certificate
+from honeybee.security.issuers import signing_key
 from honeybee.tls import outbound_ssl_context, store_ssl_context
+from honeybee_demo.__main__ import finance_key, finance_public_key
+from honeybee_demo.authority import Signer
 from honeybee_demo.platform import CERTIFICATE_NAME
 
 SCRIPT = Path(__file__).resolve().parents[3] / "deploy" / "gen-secrets.sh"
@@ -21,7 +25,10 @@ SERVERS = {  # certificate -> (its CA, the name that clients connect to)
     "demo_services_tls": ("tls_ca.crt", "demo-services"),
     "postgres_tls": ("data_ca.crt", "postgres"),
     "valkey_tls": ("data_ca.crt", "valkey"),
+    "demo_finance_tls": ("demo_finance_ca.crt", "demo-finance"),
 }
+FINANCE = {"demo_finance_ca.crt", "demo_finance_tls.crt", "demo_finance_tls.key", "demo_finance_key.pem",
+           "demo_finance_key.pem.pub"}  # fmt: skip
 
 pytestmark = pytest.mark.skipif(shutil.which("openssl") is None, reason="the script needs openssl")
 
@@ -74,9 +81,10 @@ def test_every_server_shows_a_certificate_that_its_clients_accept(
         other = next(host for _, host in SERVERS.values() if host != name)
         with pytest.raises(ssl.SSLCertVerificationError, match="not valid for"):
             handshake(own, secrets, certificate, other)
-        # Agents and resources have tls_ca.crt. It vouches for no store, and data_ca.crt for nothing else.
-        wrong_ca = "data_ca.crt" if ca == "tls_ca.crt" else "tls_ca.crt"
-        for stranger in (store_ssl_context(secrets / wrong_ca), outbound_ssl_context()):
+        # Agents and resources have tls_ca.crt. It vouches for no store and not for finance, and the other CAs
+        # for nothing else either.
+        others = [store_ssl_context(secrets / one) for one in {ca for ca, _ in SERVERS.values()} - {ca}]
+        for stranger in (*others, outbound_ssl_context()):
             with pytest.raises(ssl.SSLCertVerificationError):
                 handshake(stranger, secrets, certificate, name)
     assert not list(secrets.glob("*ca*.key"))  # nobody can issue another one
@@ -103,6 +111,36 @@ def test_an_agent_of_the_demo_has_a_certificate_with_the_name_that_its_key_is_bo
     for certificate, ca in (("demo_services_tls", for_clients), ("demo_agent_tls", secrets / "tls_ca.crt")):
         with pytest.raises(ssl.SSLError):
             handshake(agent(certificate), secrets, "gateway_tls", "api-gateway", client_ca=ca)
+
+
+def test_the_demos_finance_has_a_key_that_nobody_else_gets_and_the_gateway_reads_the_other_half(
+    generate: Callable[[], tuple[Path, str]],
+) -> None:
+    secrets, _ = generate()
+    both = outbound_ssl_context(secrets / "demo_cas.crt")  # for those who talk to the services and to finance
+    handshake(both, secrets, "demo_services_tls", "demo-services")
+    handshake(both, secrets, "demo_finance_tls", "demo-finance")
+    signer = Signer(key=finance_key(secrets / "demo_finance_key.pem"))
+    public = finance_public_key(secrets / "demo_finance_key.pem.pub")
+    assert public == signer.public() | {"kid": public["kid"]}
+    assert signing_key(public) is not None
+    demo = yaml.safe_load((SCRIPT.parent / "compose.demo.yaml").read_text())["services"]
+    holders = {name for name, service in demo.items() if "demo_finance_key.pem" in service.get("secrets", [])}
+    assert holders == {"demo-finance"}
+
+
+def test_an_installation_from_before_the_demo_had_finance_keeps_its_certificates(
+    generate: Callable[[], tuple[Path, str]],
+) -> None:
+    """An update runs the script. The agents of an installation must not have to learn about another CA because
+    the demo has got another service."""
+    secrets, _ = generate()
+    first = {path.name: path.read_bytes() for path in secrets.iterdir()}
+    for name in FINANCE | {"demo_cas.crt"}:
+        (secrets / name).unlink()
+    generate()
+    second = {path.name: path.read_bytes() for path in secrets.iterdir()}
+    assert {name for name in first if first[name] != second[name]} == FINANCE | {"demo_cas.crt"}
 
 
 def test_what_exists_is_kept_and_what_is_missing_comes_with_its_own_ca(

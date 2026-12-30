@@ -1,7 +1,10 @@
 # ADR-0019: An operation rests on evidence from several systems
 
 **Status:** Accepted · **Date:** 2026-12-25 · Builds on
-[ADR-0015](0015-trusted-records-and-release-rules.md)
+[ADR-0015](0015-trusted-records-and-release-rules.md) · **Changed by
+[ADR-0026](0026-only-finance-authorizes.md):** an approval on a ticket no longer answers the fourth and fifth
+question. Only the company's financial authority does, in a statement that it signs. What stands below about approvals
+on tickets is how it was from C1 to C5
 
 ## Context
 With ADR-0015 a tool can name one address that answers what the company's records say about a call, and
@@ -144,3 +147,5 @@ books with the records as the providers give them today.
 - The adapters were written from published descriptions and tested against the examples in them, **never
   against the providers themselves** ([integrations.md](../integrations.md#what-was-verified)). The first
   pilot has to begin with a provider's test mode.
+- Since C9 a company can try the ready-made workflow on an export of its books before any of this is set up
+  ([ADR-0028](0028-shadow-evaluations-know-no-names.md)).

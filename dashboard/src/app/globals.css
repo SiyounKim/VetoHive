@@ -147,6 +147,7 @@ body {
 .viz-grid { stroke: var(--grid); stroke-width: 1; shape-rendering: crispEdges; }
 .viz-baseline { stroke: var(--baseline); stroke-width: 1; shape-rendering: crispEdges; }
 .viz-tick { fill: var(--ink-2); font-size: 11px; font-variant-numeric: tabular-nums; }
+.viz-label { fill: var(--ink); font-size: 12px; }
 .viz-track { fill: var(--grid); }
 .viz-mark { transition: opacity 120ms ease; }
 .viz-dim .viz-mark { opacity: 0.35; }

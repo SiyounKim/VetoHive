@@ -30,6 +30,8 @@ export interface Me {
   /** Someone else chose the password: the API answers 403 to all but the auth routes until it is changed. */
   password_change_required: boolean;
   mfa: MfaState;
+  /** The organization has no agents and no operations, only shadow evaluations. */
+  evaluation_only: boolean;
   signed_in_with: "password" | "sso";
   /** Somebody who comes through the identity provider need not have one. */
   has_password: boolean;
@@ -74,7 +76,7 @@ export interface Tenant {
   static_keys_allowed: boolean;
 }
 
-export const RETENTION_KINDS = ["decisions", "events", "incidents", "llm_requests", "usage", "audit", "sign_ins"] as const;
+export const RETENTION_KINDS = ["decisions", "events", "incidents", "llm_requests", "usage", "audit", "sign_ins", "shadow"] as const;
 export type RetentionKind = (typeof RETENTION_KINDS)[number];
 export type RetentionWindows = Record<`${RetentionKind}_days`, number>;
 
@@ -434,6 +436,8 @@ export interface PolicyVersion {
   activated_by: string | null;
   activated_at: string | null;
   document?: Record<string, unknown>;
+  /** What in it does not have the effect that it seems to have, in words. Said of one version, and of the active one. */
+  outdated?: string[];
 }
 
 export interface AuditEntry {

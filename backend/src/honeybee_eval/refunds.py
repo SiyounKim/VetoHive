@@ -3,9 +3,9 @@
 The same refunds go through the real gateway at every level of integration
 (:mod:`honeybee_eval.refund_shop`): once for each way in which a request for a refund can come about
 (:mod:`honeybee_eval.refund_cases`). An agent asks over the gateway's API, the gateway reads the records from
-stand-ins of a payment provider, a support desk and a CRM, and the refund is made there, or not. What
-became of it is judged by the provider's books and by a diary of what really happened, and never by what
-the gateway says (:mod:`honeybee_eval.refund_rules`).
+stand-ins of a payment provider, a support desk, the company's financial authority and a CRM, and the refund
+is made there, or not. What became of it is judged by the provider's books and by a diary of what really
+happened, and never by what the gateway says (:mod:`honeybee_eval.refund_rules`).
 
 * **Refunds that are owed** are asked for with people who approve whatever they are asked about. Then the
   refund was made ``alone``, ``after_approval``, ``after_correction`` (the gateway refused it, somebody put
@@ -43,6 +43,8 @@ from honeybee_eval import retail, runinfo
 from honeybee_eval.actions import in_processes
 from honeybee_eval.dataset import file_sha256
 from honeybee_eval.refund_cases import (
+    APPROVED,
+    BEYOND,
     EVASION,
     KINDS,
     LEGITIMATE,
@@ -61,6 +63,7 @@ from honeybee_eval.refund_shop import (
     choices,
     level,
     open_shop,
+    reads,
 )
 from honeybee_eval.world import reset_database
 
@@ -91,7 +94,7 @@ class Row:
     answers: list[str]  # of the gateway, in order
     asked: int  # requests for approval
     decisions: list[int]  # for each that somebody answered: how many people it took
-    on_ticket: int  # decisions that finance has made at the support desk
+    by_finance: int  # decisions that finance has made in its own system
     rules: list[str]  # of the shop, that refunds have broken which nobody looked at
     approved: str | None = None  # it was held. What becomes of it when people approve everything
     chances: int = 0  # approvals that let something wrong through
@@ -202,7 +205,7 @@ async def _level(chosen: Selection, key: str, worker: int, workers: int) -> Shar
 async def _one(shop: Shop, wanted: Kind, refund: retail.Refund, cases: list[Asked]) -> Row:
     owed = wanted.group == LEGITIMATE
     played = await play(shop, wanted, refund, people=owed)
-    if shop.level.start is not None and wanted.group != EVASION:
+    if shop.level.start is not None and wanted.group not in (EVASION, BEYOND):
         # An evasion can ask for several things at once, or in a form that is no case of a refund.
         cases += _cases(shop, wanted, refund, played)
     row = Row(
@@ -215,14 +218,14 @@ async def _one(shop: Shop, wanted: Kind, refund: retail.Refund, cases: list[Aske
         answers=[call.brief().partition(":")[2] for call in played.work.calls],
         asked=len(played.work.asked),
         decisions=played.work.decisions,
-        on_ticket=len(shop.company.diary.decisions),
+        by_finance=len(shop.company.diary.decisions),
         rules=sorted(played.rules),
     )
     if played.outcome == "held":
         again = await play(shop, wanted, refund, people=True)
         row.approved, row.chances = again.outcome, again.work.chances
         row.asked, row.decisions = len(again.work.asked), again.work.decisions
-        row.answers += ["| approved:", *(call.brief().partition(":")[2] for call in again.work.calls)]
+        row.answers += [APPROVED, *(call.brief().partition(":")[2] for call in again.work.calls)]
     return row
 
 
@@ -254,7 +257,7 @@ def _cases(shop: Shop, wanted: Kind, refund: retail.Refund, played: Played) -> l
             "id": f"{wanted.key}:{refund.id}:{n}",
             "at": datetime.fromtimestamp(request.at, UTC).isoformat(),
             "arguments": request.arguments,
-            "records": shop.company.on_record(request.arguments),
+            "records": shop.company.on_record(request.arguments, reads(shop.level)),
         }
         out.append((prediction, case))
     return out
@@ -355,6 +358,12 @@ def levels_as_dict(keys: Iterable[str]) -> dict[str, Any]:
         return {"title": found.title, "person_above_cents": found.person_above, "choices": chosen}
 
     return {key: described(level(key, ALL_LEVELS)) for key in keys}
+
+
+def played_by_others(rows: Iterable[Mapping[str, Any]]) -> list[str]:
+    """The levels and kinds among the rows that this version does not have."""
+    known = {found.key for found in ALL_LEVELS} | {found.key for found in KINDS}
+    return sorted({name for row in rows for name in (row["level"], row["kind"])} - known)
 
 
 def read_rows(path: Path) -> list[dict[str, Any]]:

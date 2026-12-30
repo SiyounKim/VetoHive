@@ -190,7 +190,8 @@ async def test_migrations_go_to_the_verified_database_only(tmp_path: Path, migra
         assert refused.returncode != 0 and "CERTIFICATE_VERIFY_FAILED" in refused.stderr
         assert not front.encrypted
         done = await migrate(front, pki.ca_file)
-        assert (done.returncode, done.stdout) == (0, "migrations applied\n"), done.stderr
+        # Then it names the policies with parts that have no effect. Other tests have left some.
+        assert (done.returncode, done.stdout.split("\n")[0]) == (0, "migrations applied"), done.stderr
         assert b"honeybee_owner" in front.encrypted and front.versions == {"TLSv1.3"}
 
 

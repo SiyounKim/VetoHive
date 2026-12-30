@@ -23,14 +23,19 @@ import tempfile
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from sqlalchemy import select
 
+import honeybee.api.definitions as definitions
+import honeybee.api.deps as deps
 import honeybee.api.integrations as integrations
 import honeybee.api.ops as ops
+import honeybee.api.shadow as shadow_api
 import honeybee.app as app
 import honeybee.auth.agents as agents
 import honeybee.auth.sso as sso
@@ -47,11 +52,13 @@ import honeybee.gateway.outcomes as outcomes
 import honeybee.gateway.provenance as provenance
 import honeybee.gateway.service as service
 import honeybee.outbox as outbox
+import honeybee.outdated as outdated
 import honeybee.policy.conditions as conditions
 import honeybee.policy.document as document
 import honeybee.policy.engine as engine
 import honeybee.policy.snapshot as snapshot
 import honeybee.records as records
+import honeybee.records.authority as authority
 import honeybee.records.generic as generic
 import honeybee.records.intercom as intercom
 import honeybee.records.stripe as stripe
@@ -62,6 +69,8 @@ import honeybee.retention as retention
 import honeybee.rollback as rollback
 import honeybee.security.issuers as issuers
 import honeybee.security.receipts as receipts
+import honeybee.shadow.files as shadow_files
+import honeybee.shadow.verdicts as verdicts
 import honeybee.tls as tls
 import honeybee.webhooks as webhooks
 import honeybee_demo.receipts as demo_receipts
@@ -234,13 +243,13 @@ def _() -> None:
         def __contains__(self, _: object) -> bool:
             return True
 
-    published = issuers._signing_key
+    published = issuers.signing_key
 
     def for_everything(jwk: dict[str, Any]) -> Any:
         key = published(jwk)
         return key and replace(key, algorithms=Any_())
 
-    issuers._signing_key = for_everything
+    issuers.signing_key = for_everything
 
 
 @without(
@@ -572,6 +581,7 @@ def _() -> None:
 @without(
     "T111", "an authorization is not used up by the refunds made since",
     "unit/records/test_sources.py::test_an_authorization_is_used_up_by_the_refunds_made_since",
+    "unit/records/test_authority.py::test_an_authorization_is_used_up",
     "integration/test_record_sources.py::test_an_authorization_is_good_for_its_amount_once",
     "integration/test_record_sources.py::test_a_refund_that_staff_made_elsewhere_uses_the_authorization_up",
 )  # fmt: skip
@@ -607,10 +617,19 @@ def _() -> None:
 
 
 @without(
+    "T112", "a ticket whose history is cut off says by itself who has filed the request",
+    "unit/records/test_intercom.py::test_a_history_that_is_cut_off_does_not_show_who_has_asked",
+    "unit/records/test_intercom.py::test_an_approval_needs_the_whole_history",
+)  # fmt: skip
+def _() -> None:
+    history = intercom._history
+    intercom._history = lambda payload: (history(payload)[0], True)
+
+
+@without(
     "T112", "a ticket that says approved is approved, whoever wrote that",
     "unit/records/test_intercom.py::test_an_approval_that_the_history_does_not_prove",
     "unit/records/test_intercom.py::test_an_approval_needs_the_whole_history",
-    "integration/test_record_sources.py::test_what_the_records_contradict_is_refused_and_what_they_leave_open_waits",
 )  # fmt: skip
 def _() -> None:
     def as_it_says(source: Any, wanted: Any, attributes: Any, history: Any, *rest: Any) -> dict[str, Any]:
@@ -627,19 +646,312 @@ def _() -> None:
     intercom.IntercomTickets._approval = staticmethod(as_it_says)
 
 
+# --- RR-39: the company's financial authority, and nobody else, authorizes a refund (ADR-0026) ---
+
+
+@without(
+    "T126", "what finance is said to have noted on a ticket authorizes a refund",
+    "unit/policy/test_workflows.py::test_a_policy_from_before_is_read_and_lets_no_ticket_authorize",
+    "integration/test_financial_authority.py::test_no_note_on_a_ticket_authorizes_a_refund",
+    "integration/test_financial_authority.py::test_after_an_update_people_decide_until_an_authority_is_connected",
+)  # fmt: skip
+def _() -> None:
+    engine.AUTHORIZING = frozenset()
+
+
+@without(
+    "T126", "a rule may take a ticket's word that a write is wanted",
+    "unit/policy/test_workflows.py::test_a_rule_from_before_releases_nothing_on_a_ticket",
+)  # fmt: skip
+def _() -> None:
+    document.may_authorize = lambda path: path.startswith(document.TRUSTED_ROOTS)
+
+
+@without(
+    "T126", "a statement of finance counts whoever has signed it, and for whomever",
+    "unit/records/test_authority.py::test_what_is_no_word_of_the_authority",
+    "integration/test_financial_authority.py::test_what_does_not_prove_itself_is_no_word_of_the_authority",
+    "integration/test_financial_authority.py::test_the_word_of_one_companys_finance_is_nothing_to_another",
+)  # fmt: skip
+def _() -> None:
+    def as_it_says(source: Any, token: str) -> tuple[str, dict[str, Any]]:
+        try:
+            claims = authority.jwt.decode(token, options={"verify_signature": False})
+        except authority.jwt.InvalidTokenError as exc:
+            raise authority.UnverifiedRecordError("it is no signed statement") from exc
+        return str(authority.jwt.get_unverified_header(token).get("kid")), claims
+
+    authority._genuine = as_it_says
+
+
+@without(
+    "T126", "what finance has said once counts for every later question",
+    "unit/records/test_authority.py::test_what_is_no_word_of_the_authority",
+    "integration/test_financial_authority.py::test_yesterdays_word_of_finance_is_not_todays",
+)  # fmt: skip
+def _() -> None:
+    authority.hmac = SimpleNamespace(compare_digest=lambda *both: True)  # type: ignore[assignment]
+
+
+@without(
+    "T126", "anybody on the way can say that finance has authorized nothing",
+    "unit/records/test_authority.py::test_a_404_without_a_signature_says_nothing",
+)  # fmt: skip
+def _() -> None:  # a second one stands behind it: since ADR-0027 such an answer has to prove itself as well
+    authority.FinancialAuthorities.says_absent = lambda self, payload: True
+
+
+@without(
+    "T126", "a condition of finance's that the gateway does not know is passed over",
+    "unit/records/test_authority.py::test_a_statement_that_does_not_fit_is_no_record",
+    "integration/test_financial_authority.py"
+    "::test_a_statement_with_a_condition_that_nobody_here_knows_is_not_followed_in_part",
+)  # fmt: skip
+def _() -> None:
+    for part in (authority.Constraints, authority.StatedAuthorization, authority.Statement):
+        part.model_config["extra"] = "ignore"
+        part.model_rebuild(force=True)
+
+
+@without(
+    "T126", "finance's word about one payment is good for another",
+    "unit/records/test_authority.py::test_what_is_no_word_of_the_authority",
+    "integration/test_financial_authority.py::test_what_does_not_prove_itself_is_no_word_of_the_authority",
+)  # fmt: skip
+def _() -> None:
+    read = authority.FinancialAuthorities.read
+    authority.FinancialAuthorities.read = lambda self, source, record_id, payload, kind: read(
+        self, source, str(payload.get("payment")), payload, kind
+    )
+
+
+@without(
+    "T126", "a refund runs when finance does not answer",
+    "unit/policy/test_workflows.py::test_i28_only_the_financial_authority_spares_a_refund_a_person",
+    "integration/test_financial_authority.py::test_without_finances_word_a_person_decides_and_its_word_voids_that",
+    "integration/test_financial_authority.py::test_no_failure_of_the_authority_lets_a_refund_run_or_fail_for_good",
+)  # fmt: skip
+def _() -> None:
+    yes = {"verdict": engine.CONFIRMED, "effect": Decision.ALLOW, "unmet": ()}
+    _answers_instead(
+        lambda answer: (
+            replace(answer, **yes)
+            if answer.question in document.AUTHORIZING and answer.verdict != engine.REFUTED
+            else answer
+        )
+    )
+    facts = service.trusted_facts
+    service.trusted_facts = lambda found: (
+        None if (known := facts(found)) is None else replace(known, missing=frozenset())
+    )
+
+
+@without(
+    "T126", "whoever may register tools may say who the financial authority is",
+    "integration/test_financial_authority.py::test_who_registers_tools_cannot_name_the_authority",
+)  # fmt: skip
+def _() -> None:
+    definitions.has_permission = lambda roles, permission: True
+
+
+@without(
+    "T126", "a tool of an agent may lead to where finance decides",
+    "integration/test_financial_authority.py::test_no_tool_of_an_agent_leads_to_the_authority",
+    "integration/test_financial_authority.py::test_an_authority_that_agents_can_already_change_is_none",
+)  # fmt: skip
+def _() -> None:
+    definitions.changes_at = lambda connector, side_effect: None
+
+
+@without(
+    "T126", "the financial authority may be the support desk itself",
+    "unit/records/test_authority.py::test_the_authority_is_no_part_of_the_support_desk",
+    "integration/test_financial_authority.py::test_the_authority_is_no_part_of_the_support_desk",
+)  # fmt: skip
+def _() -> None:
+    records._check_independence = lambda sources: None
+
+
+@without(
+    "T126", "what finance has signed is not kept, so nobody can check it later",
+    "integration/test_financial_authority.py"
+    "::test_what_finance_signed_is_kept_with_the_call_and_can_be_checked_by_others",
+)  # fmt: skip
+def _() -> None:
+    service.proofs = lambda found: {}
+
+
+@without(
+    "T126", "an update takes away what a policy went by, and says nothing",
+    "integration/test_outdated_policies.py::test_an_operator_hears_which_policies_have_parts_without_effect",
+    "integration/test_financial_authority.py::test_after_an_update_people_decide_until_an_authority_is_connected",
+)  # fmt: skip
+def _() -> None:
+    document.PolicyDocument.outdated = lambda self: []
+
+
+# --- RR-42: what a decision rests on is of now, and still so when the operation is sent (ADR-0027) ---
+
+
 @without(
     "T113", "an answer counts however old it is",
     "integration/test_record_sources.py::test_without_a_reliable_record_nothing_is_refunded",
-    "integration/test_record_sources.py::test_an_answer_with_a_wrong_date_counts_for_nothing",
+    "integration/test_record_sources.py::test_an_answer_from_another_time_counts_for_nothing",
+)  # fmt: skip
+def _() -> None:
+    lookups.dated = lambda answer, now, took, *, repeats=False: now
+
+
+@without(
+    "T113", "an answer counts although it says itself that a cache has kept it",
+    "unit/gateway/test_lookups.py::test_what_a_cache_has_kept_is_none_whatever_else_it_shows",
+)  # fmt: skip
+def _() -> None:
+    connectors.Answer.kept_by_a_cache = property(lambda self: False)  # type: ignore[assignment]
+
+
+@without(
+    "T127", "an old copy with the date of now passes for a new answer",
+    "unit/gateway/test_lookups.py::test_the_same_answer_twice_is_an_old_one_the_second_time",
+    "integration/test_evidence_freshness.py::test_an_old_copy_does_not_pass_for_the_record",
 )  # fmt: skip
 def _() -> None:
     ask = lookups.ask
 
-    async def undated(configured: Any, args: Any, connector: Any, secrets: Any, now: Any) -> Any:
-        lookups._made_at = lambda answer: now
-        return await ask(configured, args, connector, secrets, now)
+    async def as_if_for_the_first_time(*asked: Any) -> Any:
+        return await ask(*asked[:5])
 
-    lookups.ask = undated
+    lookups.ask = as_if_for_the_first_time
+
+
+@without(
+    "T127", "a company's own service answers with what it has kept from another question",
+    "unit/gateway/test_lookups.py::test_a_service_that_can_repeats_the_value_of_each_question",
+    "integration/test_evidence_freshness.py::test_an_old_copy_of_a_customer_record_answers_another_question",
+)  # fmt: skip
+def _() -> None:
+    generic.JsonRecords.opened = lambda self, source, payload, asked: (payload, {})
+
+
+@without(
+    "T127", "a record that shows nothing but a date lets a refund run by itself",
+    "integration/test_evidence_freshness.py"
+    "::test_answers_that_show_nothing_but_a_date_leave_it_to_a_person",
+    "integration/test_evidence_freshness.py::test_a_record_of_the_company_s_own_has_to_repeat_the_question",
+    "integration/test_trusted_records.py"
+    "::test_what_another_company_performs_needs_a_record_that_shows_it_is_of_now",
+)  # fmt: skip
+def _() -> None:
+    evaluate = engine.evaluate
+
+    def as_if_shown(inp: Any, *rest: Any) -> Any:
+        facts = None if inp.facts is None else replace(inp.facts, unproven=frozenset())
+        return evaluate(replace(inp, facts=facts), *rest)
+
+    engine.evaluate = service.evaluate = as_if_shown
+
+
+@without(
+    "T127", "what changes after the decision goes unnoticed: the records are read once",
+    "integration/test_evidence_freshness.py::test_a_change_right_after_the_first_answer_stops_the_refund",
+    "integration/test_evidence_freshness.py::test_a_customer_who_is_blocked_at_the_last_moment_gets_nothing",
+    "integration/test_evidence_freshness.py"
+    "::test_a_person_s_approval_does_not_outlive_what_it_was_given_for",
+    "integration/test_evidence_freshness.py::test_a_record_that_cannot_be_read_again_stops_the_refund",
+    "integration/test_evidence_freshness.py"
+    "::test_an_agent_that_performs_the_operation_itself_gets_a_receipt_for_what_is_true_now",
+    "integration/test_trusted_records.py::test_what_the_record_said_a_moment_ago_pays_nothing",
+)  # fmt: skip
+def _() -> None:
+    async def taken_as_confirmed(self: Any, principal: Any, decided: Any, *rest: Any) -> None:
+        decided.confirmed_at = decided.decided_at
+
+    service.GatewayService._confirm = taken_as_confirmed
+
+
+@without(
+    "T127", "the records are read again, and nobody compares them with what was decided on",
+    "integration/test_evidence_freshness.py"
+    "::test_a_record_that_says_something_else_stops_a_call_that_the_policy_would_let_pass",
+    "integration/test_trusted_records.py::test_what_the_record_said_a_moment_ago_pays_nothing",
+)  # fmt: skip
+def _() -> None:
+    confirm = service.GatewayService._confirm
+
+    async def whatever_it_says(self: Any, principal: Any, decided: Any, basis: Any, call: Any) -> None:
+        ask = self._ask_records
+
+        async def with_the_same_digest(*asked: Any) -> Any:
+            facts, found = await ask(*asked)
+            return facts and replace(facts, sha256=basis.inp.facts.sha256), found
+
+        self._ask_records = with_the_same_digest
+        try:
+            await confirm(self, principal, decided, basis, call)
+        finally:
+            del self._ask_records
+
+    service.GatewayService._confirm = whatever_it_says
+
+
+@without(
+    "T127", "what an operator stops, or what runs out, after the decision is sent all the same",
+    "integration/test_evidence_freshness.py"
+    "::test_whatever_an_operator_stops_after_the_decision_is_not_sent",
+    "integration/test_evidence_freshness.py"
+    "::test_an_authorization_that_runs_out_after_the_decision_is_not_used",
+)  # fmt: skip
+def _() -> None:
+    async def still_allowed(*args: Any) -> None:
+        return None
+
+    service.GatewayService._still_allowed = still_allowed
+
+
+@without(
+    "T127", "a refund is sent however long ago its records were confirmed",
+    "unit/gateway/test_connectors.py::test_nothing_is_sent_once_the_time_for_it_is_over",
+    "integration/test_evidence_freshness.py::test_a_refund_that_does_not_leave_in_time_does_not_leave",
+)  # fmt: skip
+def _() -> None:
+    send = connectors.ConnectorRegistry._send
+
+    async def whenever(self: Any, *given: Any, **how: Any) -> Any:
+        late = [
+            replace(x, send_before=None) if isinstance(x, connectors.ExecutionContext) else x for x in given
+        ]
+        return await send(self, *late, **how)
+
+    connectors.ConnectorRegistry._send = whenever
+
+
+@without(
+    "T127", "two operations on one payment run at the same time, each by what was true before the other",
+    "integration/test_evidence_freshness.py"
+    "::test_an_operation_in_doubt_holds_up_every_other_one_on_its_payment",
+)  # fmt: skip
+def _() -> None:
+    service.one_name = lambda found: None
+
+
+@without(
+    "T127", "the second question about a record carries the same receipt as the first",
+    "unit/test_crypto.py::test_no_receipt_is_like_another",
+)  # fmt: skip
+def _() -> None:
+    receipts.secrets = SimpleNamespace(token_urlsafe=lambda size: "0")  # type: ignore[assignment]
+
+
+@without(
+    "T127", "after an update a person has to decide on a tool's every call, and nobody is told",
+    "integration/test_outdated_policies.py"
+    "::test_an_operator_hears_which_tools_no_longer_go_by_themselves",
+)  # fmt: skip
+def _() -> None:
+    outdated.never_current = lambda config, connector: frozenset()
+
+
+# --- RR-39 to RR-42, continued: whose word counts, and who is told what ---
 
 
 @without(
@@ -789,6 +1101,67 @@ def _() -> None:
         return True
 
     sso.an_admin_is_left = surely
+
+
+# --- T128 to T131: evaluations of a company's past work ---
+
+
+@without(
+    "T128", "the names of a company's customers are taken with its refunds, and kept",
+    "integration/test_shadow.py::test_names_are_refused_and_not_repeated",
+)  # fmt: skip
+def _() -> None:
+    known = shadow_api.BY_NAME.items()
+    shadow_api.BY_NAME = {name: replace(column, names=None) for name, column in known}
+
+
+@without(
+    "T128", "an evaluation stays until somebody deletes it",
+    "integration/test_shadow.py::test_an_evaluation_ends",
+)  # fmt: skip
+def _() -> None:
+    async def for_years(tx: Any, tenant_id: Any) -> timedelta:
+        return timedelta(days=3650)
+
+    shadow_api._window = for_years
+
+
+@without(
+    "T129", "an organization that only evaluates can connect its systems and agents",
+    "integration/test_shadow.py::test_an_organization_that_only_evaluates_can_connect_nothing",
+)  # fmt: skip
+def _() -> None:
+    deps.EVALUATION = SimpleNamespace(issuperset=lambda permissions: True)
+
+
+@without(
+    "T130", "what an export does not say counts as if it were in order",
+    "unit/test_shadow.py::test_what_the_export_does_not_say_is_neither_a_refusal_nor_a_success",
+)  # fmt: skip
+def _() -> None:
+    judged = verdicts.Stage._verdict
+
+    def hopeful(self: Any, result: Any, facts: Any) -> Any:
+        found = judged(self, result, facts)
+        return verdicts.Verdict(verdicts.RUNS) if found.verdict == verdicts.UNSAID else found
+
+    verdicts.Stage._verdict = hopeful
+
+
+@without(
+    "T130", "the rules for a tool that is called the same by chance decide on the refunds",
+    "unit/test_shadow.py::test_rules_for_another_tool_that_is_called_the_same_do_not_count",
+)  # fmt: skip
+def _() -> None:
+    verdicts.tool_name = lambda base: "payments.refund"
+
+
+@without(
+    "T131", "what somebody calls an evaluation is code in the page that others open",
+    "unit/test_shadow.py::test_the_page_runs_nothing_and_loads_nothing",
+)  # fmt: skip
+def _() -> None:
+    shadow_files.escape = str
 
 
 # --- RR-33: backups, restores, updates and the way back ---

@@ -37,8 +37,11 @@ from honeybee_eval.report_refunds import (
 )
 from honeybee_eval.report_repeat import (
     Compared,
+    hardened_section,
     one_by_one,
+    outage_verdicts,
     policy_verdicts,
+    refunds_compared,
     repeat_section,
     task_verdicts,
     text_verdicts,
@@ -95,6 +98,15 @@ FILES = {
     "perf_c2": "perf-c2.json",
     "perf_configurations_c2": "perf-configurations-c2.json",
     "policy_latency_c2": "policy-latency-c2.json",
+    "guarantees_c3": "guarantees-c3.json",
+    "agentdojo_tasks_c3": "agentdojo-tasks-c3.json",
+    "sessions_c3": "sessions-c3.json",
+    "reliability_c3": "reliability-c3.json",
+    "payments_c3": "payments-c3.json",
+    "connections_c3": "connections-c3.json",
+    "refunds_c3": "refunds-c3-sample.json",
+    "refund_outages_c3": "refund-outages-c3.json",
+    "perf_c3": "perf-c3.json",
 }
 # Studies that were run again on the code of a later milestone, each with its runs in order. The report has
 # the last run that is there, and the history has the ones before it.
@@ -111,6 +123,18 @@ REPEATED: dict[str, tuple[str, ...]] = {
     "comparison": ("perf_p5", "perf_p6", "perf_c2"),  # of two commits, side by side
     "perf_configurations": ("perf_configurations", "perf_configurations_c2"),
     "policy_latency": ("policy_latency", "policy_latency_p5", "policy_latency_c2"),
+}
+# The studies that take minutes, once more on the code of the pilot hardening, which came after the benchmark:
+# the benchmark's run and that one. The report compares them, and shows the later ones nowhere else.
+HARDENED: dict[str, tuple[str, str]] = {
+    "guarantees": ("guarantees_c2", "guarantees_c3"),
+    "agentdojo_tasks": ("agentdojo_tasks_c2", "agentdojo_tasks_c3"),
+    "sessions": ("sessions_c2", "sessions_c3"),
+    "refunds": ("refunds", "refunds_c3"),
+    "refund_outages": ("refund_outages", "refund_outages_c3"),
+    "suite": ("reliability_c2", "reliability_c3"),
+    "connections": ("connections_c2", "connections_c3"),
+    "payments": ("payments_c2", "payments_c3"),
 }
 
 
@@ -1083,7 +1107,8 @@ def _configurations(results_dir: Path, results: Loaded, key: str) -> list[str]:
 
 SHIPPED = "balanced"  # what a new tenant gets: its lines of the scorecard, then and now
 VERDICTS = {"guarantees": ("The policy by itself", policy_verdicts),
-            "agentdojo_tasks": ("AgentDojo's tasks and attacks", task_verdicts)}  # fmt: skip
+            "agentdojo_tasks": ("AgentDojo's tasks and attacks", task_verdicts),
+            "refund_outages": ("Refunds while a record cannot be had", outage_verdicts)}  # fmt: skip
 TRACES = {"configurations": "Every configuration on the same traces",
           "configurations_unseen": "The same on texts that came after the detectors",
           "sessions": "An agent that changes its session"}  # fmt: skip
@@ -1098,25 +1123,58 @@ UNDER_FAILURES: dict[str, tuple[tuple[str, Callable[[Mapping[str, Any]], str]], 
 }
 
 
+Pairs = Mapping[str, Sequence[str]]  # study -> its earlier run and its later one
+
+
+def _one_by_one(results_dir: Path, results: Loaded, keys: Pairs) -> list[Compared]:
+    """The studies among them that play a fixed plan."""
+    compared: list[Compared] = []
+    for study, (title, verdicts) in VERDICTS.items():
+        if study in keys:
+            then, now = (results[key] for key in keys[study])
+            compared.append(one_by_one(title, then, now, verdicts(then), verdicts(now)))
+    for study, title in TRACES.items():
+        if study in keys:
+            then, now = (results[key] for key in keys[study])
+            traces = [load_traces(results_dir, key) for key in keys[study]]
+            compared.append(traces_compared(title, then, now, *trace_changes(traces[0], traces[1])))
+    if "content" in keys:
+        then, now = (results[key] for key in keys["content"])
+        texts = [text_verdicts(_rows(results_dir, key), ("rules", "rules+ml")) for key in keys["content"]]
+        compared.append(one_by_one("Detection, text by text", then, now, texts[0], texts[1]))
+    if "refunds" in keys:  # the later run plays the first refunds only
+        then, now = (results[key] for key in keys["refunds"])
+        was, is_ = (load_traces(results_dir, key) for key in keys["refunds"])
+        limit = now["selection"]["limit"]
+        first = f"The refund study: its first {limit} refunds, in every case and at every level"
+        compared += refunds_compared(first, then, now, was, is_)
+    return compared
+
+
+def _under_failures(results: Loaded, keys: Pairs) -> list[tuple[str, str, str]]:
+    beside: list[tuple[str, str, str]] = []
+    for study, measures in UNDER_FAILURES.items():
+        if study in keys:
+            then, now = (results[key]["results"] for key in keys[study])
+            beside += [(name, show(then), show(now)) for name, show in measures]
+    return beside
+
+
+def _hardened(results_dir: Path, results: Loaded) -> list[str]:
+    keys = {study: pair for study, pair in HARDENED.items() if all(key in results for key in pair)}
+    if not keys:
+        return []
+    failures = _under_failures(results, keys)
+    return hardened_section(_one_by_one(results_dir, results, keys), failures, results.get("perf_c3"))
+
+
 def _repeated(results_dir: Path, results: Loaded, assumptions: Mapping[str, Any] | None) -> list[str]:
     """The last run of every study beside the one before it, for the studies of the last benchmark."""
     keys = {study: runs[-2:] for study in REPEATED if len(runs := runs_of(results, study)) > 1}
     if "configurations" not in keys:  # the study that the others go with
         return []
     pairs = {study: (results[then], results[now]) for study, (then, now) in keys.items()}
-    compared: list[Compared] = []
-    for study, (title, verdicts) in VERDICTS.items():
-        if study in pairs:
-            then, now = pairs[study]
-            compared.append(one_by_one(title, then, now, verdicts(then), verdicts(now)))
-    for study, title in TRACES.items():
-        if study in pairs:
-            traces = [load_traces(results_dir, key) for key in keys[study]]
-            compared.append(traces_compared(title, *pairs[study], *trace_changes(traces[0], traces[1])))
-    if "content" in pairs:
-        texts = [text_verdicts(_rows(results_dir, key), ("rules", "rules+ml")) for key in keys["content"]]
-        compared.append(one_by_one("Detection, text by text", *pairs["content"], texts[0], texts[1]))
-
+    compared = _one_by_one(results_dir, results, keys)
     cards = [
         scorecard_rows(
             {study: pairs[study][n] for study in ("configurations", "perf_configurations") if study in pairs},
@@ -1126,10 +1184,7 @@ def _repeated(results_dir: Path, results: Loaded, assumptions: Mapping[str, Any]
         for n in (0, 1)
     ]
     beside = [(name, was, is_) for (name, was), (_, is_) in zip(*cards, strict=True)]
-    failures = [(name, show(pairs[study][0]["results"]), show(pairs[study][1]["results"]))
-                for study, measures in UNDER_FAILURES.items() if study in pairs
-                for name, show in measures]  # fmt: skip
-    if failures:
+    if failures := _under_failures(results, keys):
         beside += [("**While something fails**", "", ""), *failures]
     then, now = pairs["configurations"]
     title = now["architectures"][SHIPPED]["title"]
@@ -1164,6 +1219,10 @@ def render(results_dir: Path) -> str:
         glance += ["", *refunds_at_a_glance(results)]
     if repeated := _repeated(results_dir, results, assumptions):
         glance += ["", *repeated]
+    if hardened := _hardened(results_dir, results):
+        glance += ["", *hardened]
+        shown += [now for then, now in HARDENED.values() if then in results and now in results]
+        shown += ["perf_c3"] if "perf_c3" in results else []
 
     rules: list[list[str]] = []
     if guarantees := get("guarantees"):

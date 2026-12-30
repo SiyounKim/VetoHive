@@ -31,8 +31,10 @@ from honeybee.replay import (
     replay_case,
     summary,
 )
+from honeybee_demo.authority import AuthorityLike
 from honeybee_demo.providers import IntercomLike, StripeLike
-from tests.integration.refund_desk import APPROVER, CLERK, COMPLETE, template
+from tests.authority import FINANCE
+from tests.integration.refund_desk import CLERK, COMPLETE, template
 
 NOW = datetime(2026, 12, 25, 9, 0, tzinfo=UTC)
 DAY = 86_400
@@ -50,16 +52,16 @@ class Books:
     def __init__(self) -> None:
         self.now = NOW.timestamp() - 10 * DAY
         self.stripe, self.intercom = StripeLike(lambda: self.now), IntercomLike(lambda: self.now)
+        self.finance = AuthorityLike(lambda: self.now, FINANCE)
 
     def refund(
-        self, *, approved: str | None = "50", wanted: int = 5_000, made: bool = True
+        self, *, approved: int | None = 5_000, wanted: int = 5_000, made: bool = True
     ) -> tuple[Case, Callable[[], Case]]:
         payment = self.stripe.pay("cus_ada", 10_000)
         ticket = self.intercom.file("cus_ada", {"Request type": "Refund", "Payment ID": payment})
         self.now += DAY
         if approved is not None:
-            self.intercom.set(ticket, "Refund amount", approved, by=APPROVER)
-            self.intercom.set(ticket, "Refund approval", "Approved", by=APPROVER)
+            self.finance.authorize(payment, "cus_ada", approved, by="controller-7")
         self.now += 3_600
         at = datetime.fromtimestamp(self.now, UTC)
         if made:  # what the company did at the time is on record by the day of the import
@@ -70,7 +72,10 @@ class Books:
         def imported() -> Case:
             expand = ["latest_charge", "latest_charge.refunds"]
             answers = {Kind.PAYMENT: self.stripe._read("payment_intents", payment, expand).body,
-                       Kind.TICKET: self.intercom._shown(ticket)}  # fmt: skip
+                       Kind.TICKET: self.intercom._shown(ticket),
+                       Kind.AUTHORIZATION: {"payment": payment,
+                                            "authorization": self.finance.authorizations.get(payment)},
+            }  # fmt: skip
             before = Before.APPROVED if made else Before.REFUSED
             return Case(payment, at, args, before, copy.deepcopy(answers))
 
@@ -97,9 +102,19 @@ def test_what_the_records_do_not_settle_waits_for_a_person() -> None:
     answers = {a.question: a.verdict for a in entry.result.evidence[0].answers}
     assert answers["payment_exists"] == answers["customer_intent"] == "confirmed"
     assert answers["financial_authorization"] == "unknown"
-    case, _ = books.refund(approved="10")
+    case, _ = books.refund(approved=1_000)
     entry = replay_case(case, bench(), SOURCES)
-    assert entry.result is not None and entry.result.decision is not Decision.ALLOW
+    assert entry.result is not None and entry.result.decision is Decision.DENY
+
+
+def test_a_case_from_before_there_was_an_authority_is_judged_as_one_that_a_person_decides_on() -> None:
+    """Most past refunds have no signed statement. Leaving them out would hide what the change costs."""
+    case, _ = Books().refund()
+    records = {kind: record for kind, record in case.records.items() if kind is not Kind.AUTHORIZATION}
+    entry = replay_case(Case("c", case.at, case.arguments, case.before, records), bench(), SOURCES)
+    assert entry.result is not None and entry.result.decision is Decision.REQUIRE_APPROVAL
+    assert "records_unconfirmed" in entry.result.reason_codes
+    assert entry.notes == ("authorization: it is not in the case, so a person decides",)
 
 
 def test_a_case_whose_records_cannot_be_read_is_left_out() -> None:
@@ -108,9 +123,16 @@ def test_a_case_whose_records_cannot_be_read_is_left_out() -> None:
     entry = replay_case(Case("c", case.at, case.arguments, case.before, other), bench(), SOURCES)
     assert (entry.result, entry.left_out) == (None, "unusable_record")
     assert entry.notes == ("payment: wrong_record: the answer is about another payment",)
+    # Of a payment, nobody can say what is left without its record. Any other is for a person to look at, here
+    # as at the gateway.
     only = {Kind.PAYMENT: case.records[Kind.PAYMENT]}
     entry = replay_case(Case("c", case.at, case.arguments, case.before, only), bench(), SOURCES)
-    assert (entry.left_out, entry.notes) == ("unusable_record", ("ticket: it is not in the case",))
+    assert entry.result is not None and entry.result.decision is Decision.REQUIRE_APPROVAL
+    assert entry.result.reason_codes == ["records_unconfirmed", "evidence_missing"]
+    assert "ticket: it is not in the case, so a person decides" in entry.notes
+    rest = {kind: record for kind, record in case.records.items() if kind is not Kind.PAYMENT}
+    entry = replay_case(Case("c", case.at, case.arguments, case.before, rest), bench(), SOURCES)
+    assert (entry.result, entry.left_out) == (None, "unusable_record")
     # That there is no such ticket is an answer, and the policy refuses.
     none = {**case.records, Kind.TICKET: None}
     entry = replay_case(Case("c", case.at, case.arguments, case.before, none), bench(), SOURCES)

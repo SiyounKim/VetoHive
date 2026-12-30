@@ -27,9 +27,13 @@ Honeybee bounds what an agent can do; it does not make a manipulated agent safe.
   - Everything below that classification rests on the agent's permission and the information-flow rules. Keep no-approval limits low.
 - **Trusted records have to exist.** A tool without a record to ask leaves only a person. The system of record becomes part of the decision: while it cannot be read, these calls are refused.
   - Without records and rules, the default settings mostly ask. On tasks that other people wrote, 10.4% of the attacks succeeded without a person, 84.1% waited for one, and half of the legitimate tasks went through alone ([evaluation.md](evaluation.md#69-the-default-policy-on-tasks-that-other-people-wrote)).
-- **Evidence is as good as the control over who can write it** (RR-39). A refund that rests on a ticket is
-  authorized by whoever can set the approval there in a listed approver's name: with their account, or with a
-  token that may write tickets. No agent may have one (SA-9), and high amounts always need a person here.
+- **What your finance authorizes is made, also when finance was deceived** (RR-44). Nothing on a ticket authorizes
+  a refund any more, in whoever's name (ADR-0026). But whoever can write tickets can file a *request* in a
+  colleague's name, and whoever has the key of your financial authority needs nobody. High amounts always need a
+  person here.
+- **Somebody has to build the financial authority's side**: one address that signs a small answer
+  ([financial-authority.md](financial-authority.md)). Without it, a person decides on every refund. While it does
+  not answer, a person decides without knowing what it would have said (RR-45).
 - **A payment provider cannot check a decision** (RR-40). It knows no receipts, so the refund credential must
   exist nowhere else.
 - **A mail that a release rule lets through is read by nobody** (RR-38).
@@ -108,9 +112,15 @@ Honeybee bounds what an agent can do; it does not make a manipulated agent safe.
     published descriptions. The first pilot has to start in a provider's test mode.
   - There are two adapters and one for any JSON API. Refunds through Stripe can be made; for other payment
     providers the refund goes through your own service.
-  - A decision takes as long as the slowest system, and refunds stop while one does not answer.
+  - A decision takes as long as the slowest system, and a refund that runs asks every system twice. Without the
+    payment provider nothing is refunded; without one of the others people decide.
   - A refund that a provider has accepted can still fail there later. The gateway records that it was accepted.
-  - Between reading the records and making the refund, somebody can refund the same payment (RR-42).
+  - Records are read again right before a refund is sent. In the moment between that and its arrival, somebody can
+    still refund the same payment or take an authorization back, and nobody sees it (RR-42).
+  - An answer can be new and what it says old: a provider's own copy that lags behind, or a service of the company that
+    repeats the question's value on something it has kept (RR-46).
+  - A CRM or payment system that can show nothing but a date lets nothing run by itself. Somebody has to put a small
+    service in front of it ([integrations.md](integrations.md#records-of-now)).
 - **A replay shows the policy, not the whole gateway.** It leaves out rate limits, what detectors would find
   today, and what an agent would have done after another answer. It knows calls only from C1 on, as far as
   their record says what counted.
@@ -165,8 +175,8 @@ The reference deployment is one Docker Compose host. [deployment.md](deployment.
 - **Two links without TLS inside the stack.** The admin API behind the dashboard and the telemetry services run on internal networks that no agent or resource joins (RR-35).
 - **Private CAs, renewed by hand.** Renewal replaces the CA (RR-34).
 - **Agents share one network with the gateway.** A container run without the agent template can still spoof ARP (RR-30).
-- **Image scans find known vulnerabilities only.** Severe ones without a fix are listed and do not fail the run, so someone has to read them. A pinned image keeps its vulnerabilities until its pin is updated, and the scans run on GitHub, not in a deployment (RR-29).
-- **Python fixes reach the API image late.** It uses Debian's Python 3.13.5, and Debian ships some of Python's security fixes late or not at all. The scan lists such findings without failing (RR-29).
+- **Image scans find known vulnerabilities only.** Severe ones without a fix are listed and do not fail the run, so someone has to read them ([vulnerability-review.md](vulnerability-review.md) did so on 2026-12-28). A pinned image keeps its vulnerabilities until its pin is updated, and the scans run on GitHub, not in a deployment (RR-29).
+- **Python fixes reach the API image late.** It uses Debian's Python 3.13.5, and Debian ships some of Python's security fixes late or not at all. The scan lists such findings without failing (RR-29). [ADR-0025](adr/0025-the-python-in-the-api-image.md) proposes to change that.
 - **Monitoring gaps.** Prometheus and Jaeger have no sign-in (RR-32). An alert can miss an event in the first scrape after a process starts (RR-31).
 - **No Kubernetes manifests.** Multi-host deployments must rebuild the network segmentation themselves.
 
@@ -187,7 +197,7 @@ The reference deployment is one Docker Compose host. [deployment.md](deployment.
 - What the business's records say is a premise of the evaluation, not a finding: nobody has asked for the operations that the planted text wants, and the everyday work is on record. The adaptive attacks and the workflows with incomplete records test what happens where that does not hold.
 - The rules of the demo's policy were written with the scenarios in mind. Only the texts are held out.
 - Reviewers are simulated. How often people err, and how long they take, are assumptions.
-- The performance runs shared one 4-vCPU machine with every other service. With one connection, a call took 71.2 ms at P95 there, which misses the target of 50 ms, and one gateway process was busy at about 31 calls a second ([evaluation.md](evaluation.md#64-performance-and-cost)). Measure on your own machines before you size a deployment.
+- The performance runs shared one 4-vCPU machine with every other service. With one connection, a call took 88.0 ms at P95 there, which misses the target of 50 ms, and one gateway process was busy at about 24 calls a second ([evaluation.md](evaluation.md#64-performance-and-cost)). Measure on your own machines before you size a deployment.
 - The cost figures in [costs.md](costs.md) are estimates built on those runs.
 
 ## Licensing
@@ -202,5 +212,5 @@ The scope recorded in [requirements.md](requirements.md) defers these. None of t
 - multi-agent orchestration security;
 - large-scale deception;
 - custom model training;
-- SSO and SCIM;
+- SCIM and SAML (single sign-on is by OpenID Connect);
 - connectors for specific SIEM products; generic webhooks and the CEF and JSON export exist.

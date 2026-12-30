@@ -8,6 +8,8 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
+from honeybee.gateway.connectors import ConnectorConfigError
+from honeybee.gateway.trusted import validate_facts
 from honeybee.records import (
     ADAPTERS,
     FIELDS,
@@ -19,6 +21,7 @@ from honeybee.records import (
     combine,
     is_provider_host,
     parse_sources,
+    unproven,
 )
 from honeybee.records.base import amount, moment
 from tests.unit.records.samples import APPROVED_AT, PAID_AT
@@ -93,8 +96,6 @@ def test_three_sources_of_one_tool() -> None:
         ({"payment": STRIPE | {"secret": "RK-1"}}, "never the secret itself"),
         ({"payment": STRIPE | {"id": "$.payment"}}, "records.payment.id"),
         ({"payment": STRIPE | {"customer": "description"}}, "records.payment.customer"),
-        ({"payment": STRIPE | {"max_age_seconds": 301}}, "at most 300 for a payment"),
-        ({"payment": STRIPE | {"max_age_seconds": 1}}, "records.payment.max_age_seconds"),
         ({"payment": STRIPE | {"timeout_seconds": 11}}, "records.payment.timeout_seconds"),
         ({"customer": CRM | {"fields": {"status": "s"}}}, "fields.id is required"),
         ({"customer": CRM | {"fields": {"id": "a", "vip": "b"}}}, "a customer has id, status"),
@@ -117,6 +118,23 @@ def test_a_source_that_cannot_work_is_refused(config: Any, said: str | None) -> 
     with pytest.raises(SourceConfigError) as caught:
         parse_sources(config, NO_HOSTS)
     assert said in str(caught.value)
+
+
+def test_a_tool_of_an_older_version_is_read_without_the_setting_that_is_none_any_more() -> None:
+    """How old an answer may be. A new definition with it is refused (honeybee.gateway.trusted), but what is
+    stored must not stop working because of a setting that only made it less strict."""
+    assert one("payment", STRIPE | {"max_age_seconds": 300}).source == one("payment", STRIPE).source
+    schema = {"properties": {"payment_id": {"type": "string"}}, "required": ["payment_id"]}
+    with pytest.raises(ConnectorConfigError, match="max_age_seconds is no setting any more"):
+        validate_facts({"records": {"payment": STRIPE | {"max_age_seconds": 300}}}, schema)
+
+
+def test_what_can_show_that_it_is_of_now() -> None:
+    """A provider numbers its answers, the authority repeats the question's value, and any other system can
+    do so as well. With nothing but a date, a person decides on what rests on it."""
+    sources = {"payment": STRIPE, "ticket": ASKED, "customer": CRM}
+    assert unproven(parse_sources(sources, NO_HOSTS)) == {Kind.CUSTOMER}
+    assert unproven(parse_sources(sources | {"customer": CRM | {"echo": "nonce"}}, NO_HOSTS)) == set()
 
 
 @pytest.mark.parametrize(

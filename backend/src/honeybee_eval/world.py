@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import base64
 import copy
+import gc
 import json
 import os
 import secrets
@@ -652,6 +653,11 @@ async def open_world(
     await owner_db.dispose()  # no connection stays open: several worlds may share the server
     app = create_app(settings, svc)
     api = httpx.ASGITransport(app=app, raise_app_exceptions=raise_app_exceptions)
+    if quick:
+        # In a process that has built several apps, a full garbage collection takes as long as a transaction
+        # may be idle with the quick limits. So one now, and later ones leave out what is alive already.
+        gc.collect()
+        gc.freeze()
     try:
         async with (
             httpx.AsyncClient(transport=api, base_url="http://testserver") as gateway,
@@ -719,6 +725,8 @@ async def open_world(
                 tools=frozenset(tool["name"] for tool in tools),
             )
     finally:
+        if quick:
+            gc.unfreeze()
         await svc.webhooks.aclose()
         await connectors.aclose()
         if svc.redis is not None:

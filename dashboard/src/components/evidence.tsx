@@ -2,7 +2,10 @@ import { DecisionBadge, StatusBadge } from "./badges";
 import type { Tone } from "./icons";
 import { Mono } from "./ui";
 import { fmtDateTime, fmtMs, humanize } from "@/lib/format";
-import { QUESTION, recordFields, type EvidenceReport, type Finding, type Source, type Verdict, type Verdicts } from "@/lib/integrations";
+import {
+  QUESTION, recordFields, shownBy,
+  type Confirmation, type EvidenceReport, type Finding, type Source, type Verdict, type Verdicts,
+} from "@/lib/integrations";
 import type { Values } from "@/lib/schema";
 import { revealInvisible } from "@/lib/text";
 
@@ -42,8 +45,13 @@ export function Evidence({ reports }: { reports: EvidenceReport[] }) {
 const RESULT: Record<Source["result"], { tone: Tone; label: string }> = {
   found: { tone: "good", label: "Found" },
   not_found: { tone: "neutral", label: "No such record" },
+  stale: { tone: "critical", label: "Not from now" },
+  unverified: { tone: "critical", label: "Not proven to be theirs" },
   unavailable: { tone: "critical", label: "No usable answer" },
 };
+
+/** What an answer that did not prove itself means for the person who has to decide without it. */
+const UNVERIFIED = "Something answered in their name and could not prove it. Ask them yourself, in another way, before you approve.";
 
 /** Which systems were asked, since when their answers hold, and what they say (`facts`, by kind of record). */
 export function Sources({ sources, facts = {} }: { sources: Record<string, Source>; facts?: Values }) {
@@ -59,9 +67,10 @@ export function Sources({ sources, facts = {} }: { sources: Record<string, Sourc
           <span className="block text-xs text-ink-2">
             {humanize(s.provider)}, {s.host}
             {s.as_of && ` · as of ${fmtDateTime(s.as_of)}`}
+            {shownBy(s) && ` · ${shownBy(s)}`}
             {s.milliseconds !== undefined && ` · answered in ${fmtMs(s.milliseconds)}`}
           </span>
-          {[...(s.problem ? [s.problem] : []), ...(s.notes ?? [])].map((line) => (
+          {[...(s.problem ? [s.problem] : []), ...(s.result === "unverified" ? [UNVERIFIED] : []), ...(s.notes ?? [])].map((line) => (
             <span key={line} className="block text-xs text-ink">
               {revealInvisible(line)}
             </span>
@@ -79,6 +88,37 @@ export function Sources({ sources, facts = {} }: { sources: Record<string, Sourc
         </li>
       ))}
     </ul>
+  );
+}
+
+const CONFIRMED: Record<Confirmation["result"], { tone: Tone; label: string }> = {
+  confirmed: { tone: "good", label: "Nothing had changed" },
+  records_changed: { tone: "critical", label: "A record said something else" },
+  facts_unavailable: { tone: "critical", label: "A record could not be read again" },
+  decision_outdated: { tone: "critical", label: "No longer allowed" },
+};
+
+/** The second look, between the decision and the operation (ADR-0027). */
+export function LastLook({ found }: { found: Confirmation }) {
+  const { tone, label } = CONFIRMED[found.result] ?? { tone: "neutral", label: humanize(found.result) };
+  return (
+    <div className="space-y-2 text-sm">
+      <p className="flex flex-wrap items-center gap-2">
+        <StatusBadge tone={tone} label={label} />
+        <span className="text-xs text-ink-2">asked again {fmtDateTime(found.at)}</span>
+      </p>
+      {found.detail && <p className="text-ink">{revealInvisible(humanize(found.detail))}</p>}
+      {found.result !== "confirmed" && <p className="text-ink-2">The operation was not sent. The agent may call again, and is then answered by what holds at that time.</p>}
+      <ul className="space-y-1 text-xs text-ink-2">
+        {Object.entries(found.sources ?? {}).map(([kind, s]) => (
+          <li key={kind}>
+            <span className="font-medium text-ink">{humanize(kind)}</span> {(RESULT[s.result]?.label ?? humanize(s.result)).toLowerCase()}
+            {shownBy(s) && ` · ${shownBy(s)}`}
+            {s.problem && ` · ${revealInvisible(s.problem)}`}
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 

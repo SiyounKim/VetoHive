@@ -5,6 +5,7 @@ import { useParams, useRouter } from "next/navigation";
 import { useAuth } from "@/components/auth";
 import { DecisionBadge, StateBadge } from "@/components/badges";
 import { ConfirmDialog } from "@/components/dialog";
+import { OutdatedParts } from "@/components/outdated";
 import { ReplayCard } from "@/components/replay";
 import { JsonBlock } from "@/components/untrusted";
 import { Button, Card, Chips, ErrorBanner, Field, Input, Loading, Mono, Notice, PageHeader, Select, Textarea } from "@/components/ui";
@@ -266,6 +267,7 @@ export default function PolicyVersionPage() {
         }
       />
       {notice && <Notice tone="success">{notice}</Notice>}
+      {p.outdated && p.outdated.length > 0 && <OutdatedParts title="Parts of this policy have no effect" parts={p.outdated} />}
       <div className="grid gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
         <div className="space-y-4">
           {editing ? (
@@ -295,6 +297,7 @@ export default function PolicyVersionPage() {
         onClose={() => setConfirm(false)}
       >
         It replaces the active policy for every agent in this tenant immediately. The document is validated again first.
+        {p.outdated && p.outdated.length > 0 && " Parts of it have no effect: the page says which, and what happens instead."}
       </ConfirmDialog>
     </>
   );

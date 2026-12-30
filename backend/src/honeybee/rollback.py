@@ -20,7 +20,16 @@ from typing import Any, Literal
 from sqlalchemy import Select, select
 from sqlalchemy.orm import InstrumentedAttribute
 
-from honeybee.db.models import Agent, AgentApiKey, AgentWorkload, SsoProvider, Tenant, User
+from honeybee.db.models import (
+    Agent,
+    AgentApiKey,
+    AgentWorkload,
+    ShadowStudy,
+    SsoProvider,
+    Tenant,
+    Tool,
+    User,
+)
 from honeybee.db.session import Database
 from honeybee.retention import tenant_ids
 
@@ -87,6 +96,36 @@ LOSSES: tuple[Loss, ...] = (
         "they cannot sign in: an administrator has to give them one",
         User.tenant_id,
         select(User.id).where(User.password_hash.is_(None), User.status == "active"),
+    ),
+    # Of ADR-0026, which came without a migration, and of ADR-0027.
+    Loss(
+        "0019", "stops", "a tool that asks a financial authority",
+        "each of its calls is refused: that version does not know what a financial authority is",
+        Tool.tenant_id,
+        select(Tool.name).where(Tool.enabled, Tool.facts["records"].has_key("authorization")),
+    ),
+    Loss(
+        "0019", "opens", "a tool that is decided on with records",
+        "nobody asks for them again before anything is sent, an answer that a cache has kept for two "
+        "minutes is believed, an approval that somebody has noted on a ticket counts as one, and two tools "
+        "can be let through for the same payment at the same time",
+        Tool.tenant_id,
+        select(Tool.name).where(
+            Tool.enabled, Tool.facts != {}, Tool.side_effect.not_in(("none", "read")),
+            Tool.facts["records"].has_key("authorization").is_not(True),
+        ),
+    ),
+    Loss(
+        "0020", "opens", "a shadow evaluation that is to be deleted when its time has passed",
+        "it stays in the database: that version does not know of it",
+        ShadowStudy.tenant_id,
+        select(ShadowStudy.id),
+    ),
+    Loss(
+        "0020", "stops", "an organization that only evaluates",
+        "its people cannot sign in",
+        Tenant.id,
+        select(Tenant.slug).where(Tenant.status == "evaluation"),
     ),
 )  # fmt: skip
 

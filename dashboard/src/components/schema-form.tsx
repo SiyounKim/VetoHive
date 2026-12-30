@@ -7,13 +7,19 @@ import { Field, Input, Select, Textarea } from "./ui";
 
 /**
  * A form made of a JSON Schema. Fields that have to be filled in, or that a starting point has filled in,
- * are shown first; the rest is behind "More settings". The API checks everything again.
+ * are shown first; the rest is behind "More settings", unless `flat`. The API checks everything again.
  */
-export function SchemaFields({ schema, defs, values, onChange }: { schema: Schema; defs: Defs; values: Values; onChange: (values: Values) => void }) {
+export function SchemaFields({ schema, defs, values, onChange, flat = false }: {
+  schema: Schema;
+  defs: Defs;
+  values: Values;
+  onChange: (values: Values) => void;
+  flat?: boolean;
+}) {
   // Decided once: a field must not jump to another place while somebody types in it.
   const [first] = useState(() => new Set(Object.keys(values)));
   const fields = fieldsOf(schema, defs);
-  const main = fields.filter((f) => f.required || first.has(f.name));
+  const main = fields.filter((f) => flat || f.required || first.has(f.name));
   const more = fields.filter((f) => !main.includes(f));
   const controls = (list: FieldSpec[]) => (
     <div className="grid gap-3 md:grid-cols-2">

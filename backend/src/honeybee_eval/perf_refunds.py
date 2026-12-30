@@ -1,6 +1,6 @@
 """How long a refund takes at every level of integration (``python -m honeybee_eval perf-refunds``).
 
-Before it decides, the gateway reads no record, one, two or three, each at another company. Here equal
+Before it decides, the gateway reads no record, or one to four, each at another company. Here equal
 refunds go to a gateway at every level (:mod:`honeybee_eval.refund_shop`) over real HTTP. As in
 :mod:`honeybee_eval.perf_configurations`, every level is served at the same time by a process of its own, only
 one of them has work at any moment, and the one that goes first changes from step to step. A change
@@ -11,20 +11,25 @@ no agent asks for more than 20, as many as may wait for people. Two kinds of ref
 
 * ``held``: above the limit for a person's look. Every level answers alike that somebody has to decide, so
   the difference between two levels is what reading and checking the records costs.
-* ``in_order``: below the limit, with everything on record. Without approvals on record somebody has to
-  decide on these too. With them the gateway makes the refund, and the time includes the payment
-  provider's answer to it.
+* ``in_order``: below the limit, with everything on record. Without the financial authority somebody has to
+  decide on these too. With it the gateway makes the refund, and the time includes the payment provider's
+  answer to it.
 
-The stand-ins of the payment provider, the support desk and the CRM answer at once, in the gateway's own
-process. So none of the time is a network's, and their computing time counts as the gateway's. Real ones are
-as far away as the internet makes them. The complete policy is therefore served twice more, with every answer
-of another company held back by a fixed time (``DELAYS_MS``). The gateway reads the records at the same time:
-three of them should cost one wait, and the refund another.
+The stand-ins of the payment provider, the support desk, the financial authority and the CRM answer at once,
+in the gateway's own process. So none of the time is a network's, and their computing time, with the
+authority's signature, counts as the gateway's. Real ones are as far away as the internet makes them. The
+complete policy is therefore served twice more, with every answer of another company held back by a fixed time
+(``DELAYS_MS``). The gateway reads the records at the same time: all of them should cost one wait, reading
+them again another, and the refund a third.
+
+The stand-ins also note how long it takes from the gateway's last look at a payment and its authorization to
+the arrival of the refund. What changes in between is seen by nobody (ADR-0027).
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import time
 from collections import deque
@@ -41,7 +46,7 @@ AMOUNTS = {"held": 123_450, "in_order": 12_345}  # cents, on either side of the 
 PER_AGENT = 20
 DELAYS_MS = (100, 250)
 REFERENCE = LEVELS[0].key
-EXECUTED_FROM = "approvals"  # the first level at which a refund in order needs no person
+EXECUTED_FROM = "authorizations"  # the first level at which a refund in order needs no person
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,8 +104,11 @@ def on_record(company: Company, cents: int) -> list[str]:
     return [payment, ticket, customer]
 
 
-async def serve(served: Served, port: int, state: Path, agents: dict[str, int]) -> None:
-    """The gateway at one level until stdin closes. ``agents``: how many ask for each kind of refund."""
+async def serve(
+    served: Served, port: int, state: Path, moments: list[tuple[float, float]], agents: dict[str, int]
+) -> None:
+    """The gateway at one level until stdin closes. ``agents``: how many ask for each kind of refund.
+    ``moments`` gets how long ago the last look at each payment was when its refund came."""
     async with open_shop(level(served.level), production_pool=True) as shop:
         company = shop.company
         company.providers.requests = deque(maxlen=1)  # type: ignore[assignment]  # nobody reads them here
@@ -112,6 +120,7 @@ async def serve(served: Served, port: int, state: Path, agents: dict[str, int]) 
             for workload, cents in AMOUNTS.items()
         }
         company.hosts.seconds = served.delay_ms / 1000
+        company.hosts.moments = moments
         await perf.listen(shop.world, port, state, {"refunds": known, "takes": sorted(shop.arguments)})
 
 
@@ -122,11 +131,14 @@ def _serve_main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--delay-ms", type=int, default=0)
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--state", type=Path, required=True)
+    parser.add_argument("--moments", type=Path, required=True)
     for workload in AMOUNTS:
         parser.add_argument(f"--{workload.replace('_', '-')}", type=int, required=True)
     args = parser.parse_args(argv)
     agents = {workload: getattr(args, workload) for workload in AMOUNTS}
-    perf.run_server(serve(Served(args.level, args.delay_ms), args.port, args.state, agents))
+    served, moments = Served(args.level, args.delay_ms), list[tuple[float, float]]()
+    perf.run_server(serve(served, args.port, args.state, moments, agents))
+    args.moments.write_text(json.dumps(moments), encoding="utf-8")
     return 0
 
 
@@ -153,6 +165,18 @@ def agents_needed(steps: Sequence[Step], repetitions: int) -> dict[str, int]:
     }
 
 
+def last_look(
+    moments: Sequence[tuple[float, float]], windows: Sequence[tuple[float, float]]
+) -> dict[str, Any] | None:
+    """From the last look at a payment to its refund, for the refunds that arrived in one of ``windows``."""
+    found = sorted(ago * 1000 for at, ago in moments if any(a <= at <= b for a, b in windows))
+    if not found:
+        return None
+    cuts = perf.percentiles(found)
+    named = {f"p{n}": round(cuts[n - 1], 2) for n in (50, 95, 99)}
+    return {"refunds": len(found), **named, "longest": round(found[-1], 2)}
+
+
 async def run(
     *,
     served: Sequence[Served] = SERVED,
@@ -172,18 +196,25 @@ async def run(
     running: dict[str, perf.ServerProcess] = {}
     waiting: dict[tuple[str, str], Iterator[list[bytes]]] = {}
     windows: dict[str, dict[str, list[perf.Window]]] = {k: {s.key: [] for s in steps} for k in by_key}
+    when: dict[tuple[str, str], list[tuple[float, float]]] = {}
+    moments = {key: work_dir / f"moments-{key}.json" for key in by_key}
 
     async def window(key: str, step: Step) -> perf.Window:
         server = running[key]
         sequences = [next(waiting[key, step.workload]) for _ in range(step.agents)]
         found, sent = by_key[key], [perf.Target(server.port, server.pid, sequences)]
-        return await perf.run_window(
+        began = time.perf_counter()
+        done = await perf.run_window(
             sent, step.workload, step.connections, found.seconds(step), found.status(step.workload), once=True
         )
+        when.setdefault((key, step.key), []).append((began, time.perf_counter()))
+        return done
 
     try:
         for key, found in by_key.items():
-            named = ["--level", found.level, "--delay-ms", str(found.delay_ms), *given]
+            named = ["--level", found.level, "--delay-ms", str(found.delay_ms),
+                     "--moments", str(moments[key]), *given]  # fmt: skip
+            moments[key].unlink(missing_ok=True)
             running[key] = perf.launch("honeybee_eval.perf_refunds", f"refunds-{key}", named, work_dir)
             waiting |= {(key, w): prepared(running[key], w) for w in AMOUNTS}
             progress(f"{key}: serving")
@@ -201,6 +232,7 @@ async def run(
         progress(f"servers stopped (exit {codes})")
 
     summaries = {k: {s: [w.summary() for w in ws] for s, ws in by.items()} for k, by in windows.items()}
+    looked = {key: json.loads(path.read_text(encoding="utf-8")) for key, path in moments.items()}
     return {
         "plan": {
             "steps": [{"key": s.key, "workload": s.workload, "connections": s.connections,
@@ -223,6 +255,7 @@ async def run(
                         "status": found.status(s.partition("@")[0]),
                         "windows": ws,
                         "latency_ms": pooled(windows[key][s]),
+                        "last_look_ms": last_look(looked[key], when[key, s]),
                         "summary": perf.summarize(ws, usd_per_vcpu_hour),
                         "change_percent": perf.paired_change(summaries[REFERENCE][s], ws)
                         if key != REFERENCE and REFERENCE in by_key

@@ -93,6 +93,7 @@ class Unverified:
     algorithm: str
     key_id: str | None
     claims: Mapping[str, Any]
+    type: str | None = None  # what kind of token it says it is
 
 
 # --- Tokens ---------------------------------------------------------------------------
@@ -124,7 +125,8 @@ def read(token: str) -> Unverified:
         raise TokenError("malformed")
     if "crit" in header or "b64" in header:  # extensions that a verifier has to understand
         raise TokenError("malformed")
-    return Unverified(algorithm, key_id, claims)
+    kind = header.get("typ")
+    return Unverified(algorithm, key_id, claims, kind if isinstance(kind, str) else None)
 
 
 def verify(
@@ -194,7 +196,7 @@ def key_set(document: Any) -> KeySet:
             raise IssuerError("keys_unreadable", "not a JSON Web Key Set")
         if "d" in jwk or jwk.get("kty") == "oct":
             raise IssuerError("keys_private", "the set contains a secret key")
-        signing = _signing_key(jwk)
+        signing = signing_key(jwk)
         key_id = jwk.get("kid")
         if signing is None or not (key_id is None or isinstance(key_id, str)):
             continue
@@ -206,14 +208,15 @@ def key_set(document: Any) -> KeySet:
     return found
 
 
-def _signing_key(jwk: dict[str, Any]) -> SigningKey | None:
+def signing_key(jwk: Mapping[str, Any]) -> SigningKey | None:
+    """The public key in a JSON Web Key, None when it does not verify signatures."""
     if jwk.get("use", "sig") != "sig" or "verify" not in jwk.get("key_ops", ["verify"]):
         return None
     kind: Any = {"RSA": RSAAlgorithm, "EC": ECAlgorithm, "OKP": OKPAlgorithm}.get(str(jwk.get("kty")))
     if kind is None:
         return None
     try:
-        key = kind.from_jwk(jwk)
+        key = kind.from_jwk(dict(jwk))
     except (jwt.InvalidKeyError, ValueError, TypeError, KeyError):
         return None
     algorithms: tuple[str, ...]

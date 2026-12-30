@@ -143,10 +143,71 @@ groups:
           summary: "Most operations that rest on your records are refused: the records cannot be read"
           description: >-
             Of the last 15 minutes' lookups, more than half got no usable answer, so those calls were
-            denied with facts_unavailable and nothing was carried out (RR-39). A credential that expired
+            denied with facts_unavailable and nothing was carried out (T118). A credential that expired
             or was changed at the provider is the usual reason, then an outage there.
             honeybee_record_lookups_total and the console's Integrations page say which system it is,
             and the API logs say why.
+
+      - alert: HoneybeeRecordNotProven
+        expr: sum by (kind) (increase(honeybee_record_lookups_total{result="unverified"}[15m])) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "Something answered in the place of your financial authority and could not prove it"
+          description: >-
+            The answer was not signed with a key that is on record, or it was meant for another gateway,
+            another question or another payment (T126). Nothing was done on its word: a person decides on
+            these calls. If finance has just changed its key, enter the new one. If not, somebody may be
+            answering in its place: ask finance in another way before anybody approves, and look at the
+            security events with the category evidence_forged.
+
+      - alert: HoneybeeRecordsIncomplete
+        expr: |
+          sum(increase(honeybee_facts_lookups_total{result="incomplete"}[15m])) > 2.5
+            and
+          sum(increase(honeybee_facts_lookups_total{result="incomplete"}[15m]))
+            > 0.5 * sum(increase(honeybee_facts_lookups_total[15m]))
+        labels:
+          severity: warning
+        annotations:
+          summary: "People decide on most operations that rest on your records: one of the records is missing"
+          description: >-
+            Of the last 15 minutes' operations, more than half had no answer that can be relied on from a
+            system whose word a person can replace, so they wait for approval (RR-45). They are not lost,
+            and nothing runs by itself. honeybee_record_lookups_total and the console's Integrations page
+            say which system it is, and the API logs say why.
+
+      - alert: HoneybeeRecordsNotCurrent
+        expr: sum by (kind, provider) (increase(honeybee_record_lookups_total{result="stale"}[15m])) > 2.5
+        labels:
+          severity: warning
+        annotations:
+          summary: "Old answers instead of {{ $labels.kind }} records ({{ $labels.provider }}): they count for nothing"
+          description: >-
+            At least three answers in 15 minutes were made before their question, or nothing in them says
+            when (T127). Without a payment record the calls are refused, and without another one people
+            decide. Something on the way keeps answers although it is asked not to, a clock is more than two
+            seconds off, or the system reads from a copy of its data that lags. The detail page of a call
+            says which, under Records. Whoever could put such copies there could hide a change: find out who
+            answers.
+
+      - alert: HoneybeeCallsNotConfirmed
+        expr: |
+          sum(increase(honeybee_confirmations_total{result!="confirmed"}[15m])) > 2.5
+            and
+          sum(increase(honeybee_confirmations_total{result!="confirmed"}[15m]))
+            > 0.5 * sum(increase(honeybee_confirmations_total[15m]))
+        labels:
+          severity: warning
+        annotations:
+          summary: "Most operations that were let through were stopped right before they were sent"
+          description: >-
+            Of the last 15 minutes' operations that the policy let through, more than half were not sent,
+            because their records said something else a moment later, could not be read again, or the policy
+            no longer allowed them (T127). Nothing was carried out, and the agents may ask again. Once is a
+            coincidence. This often, a field of a record changes with every question, so that nothing can
+            ever run, or somebody changes records while decisions are made. honeybee_confirmations_total
+            and the detail page of a call say which.
 
       - alert: HoneybeeCallOutcomeUnknown
         expr: sum by (instance) (increase(honeybee_security_events_total{category="outcome_unknown"}[15m])) > 0

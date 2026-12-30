@@ -71,13 +71,6 @@ export function fmtRelative(iso: string | null | undefined, now: number = Date.n
   return new Intl.RelativeTimeFormat("en-US", { numeric: "auto" }).format(value, unit as Intl.RelativeTimeFormatUnit);
 }
 
-/** A length of time in the largest unit that says it exactly. */
-export function fmtDuration(seconds: number): string {
-  const units: [number, string][] = [[86_400, "day"], [3600, "hour"], [60, "minute"]];
-  const [size, name] = units.find(([s]) => seconds >= s && seconds % s === 0) ?? [1, "second"];
-  return fmtCount(seconds / size, name);
-}
-
 /** "1 key", "2 keys". */
 export function fmtCount(n: number, name: string): string {
   return `${INT.format(n)} ${name}${n === 1 ? "" : "s"}`;

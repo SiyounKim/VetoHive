@@ -127,6 +127,19 @@ docker compose run --rm ops verify-audit --tenant-id <tenant id>
 
 Stop the stack with `docker compose down`. Add `--volumes` to delete the database as well.
 
+### An organization that only evaluates
+
+For a prospect who wants to see what the gateway would have decided on their past refunds before anything is connected
+([shadow-mode.md](shadow-mode.md)):
+
+```bash
+docker compose run --rm ops create-tenant --slug prospect --name "A prospect" --admin-email lead@prospect.example --evaluation
+```
+
+Its people can sign in, evaluate and look after their accounts. Agents, tools, credentials, policies and connections are
+refused to everybody, administrators included. `activate-tenant --tenant-id <id>` lifts that, and nothing else does. The
+command `shadow` needs no deployment at all: the same image runs it on the prospect's own machine.
+
 ### Backups
 
 Nothing is backed up until you set it up, because the key that reads the backups has to go to a person and
@@ -411,8 +424,13 @@ Providers on the internet are reached over `egress`, from both APIs. The demo ov
 on `resources`, because the stand-ins of its providers are there.
 
 Serve them over HTTPS. The gateway verifies their certificates by name, against the public
-roots plus `HONEYBEE_OUTBOUND_CA_FILE` (the demo overlay sets it to `tls_ca.crt`, because the
-demo services' certificate comes from the deployment's CA).
+roots plus `HONEYBEE_OUTBOUND_CA_FILE` (the demo overlay sets it to `demo_cas.crt`, because the certificate of the
+demo services comes from the deployment's CA, and that of the demo's finance system from one of its own).
+
+**Your financial authority** ([financial-authority.md](financial-authority.md)) is one more system that both APIs have
+to reach, and that no agent may. If it is inside your network, its host name goes into
+`HONEYBEE_CONNECTOR_PRIVATE_HOSTS`. Run it apart from the support desk and from everything that agents use: what
+protects refunds is that nobody gets at both.
 
 What a resource should do, most important first. The demo's payment service does all of it
 ([demo-scenario.md](demo-scenario.md)):
@@ -507,8 +525,9 @@ internal networks (RR-35).
   certificates, valid for 397 days and also good for `localhost` and `127.0.0.1`. Agents, resources and
   Prometheus trust `tls_ca.crt`. Only Honeybee's own processes trust `data_ca.crt`, which vouches for the
   database and Valkey. Each CA's name constraints limit it to its servers' names, so even a leaked CA
-  could not vouch for anyone else's, and its key is deleted once the certificates are issued. A third CA,
-  `demo_agents_ca.crt`, vouches for the client certificate of one agent of the demo, and for no server.
+  could not vouch for anyone else's, and its key is deleted once the certificates are issued. Two more are for the
+  demo: `demo_agents_ca.crt` vouches for the client certificate of one agent, and for no server;
+  `demo_finance_ca.crt` for the server of Acme's finance, which has nothing to do with the deployment.
 
 | File | Used by | Holds |
 |---|---|---|
@@ -516,6 +535,8 @@ internal networks (RR-35).
 | `gateway_tls.crt`, `gateway_tls.key` | `api-gateway` | Its certificate and key |
 | `demo_services_tls.crt`, `demo_services_tls.key` | `demo-services` | Its certificate and key |
 | `demo_agents_ca.crt` | `api-gateway`, in the demo only | The CA certificate for the clients of the demo (public) |
+| `demo_finance_tls.crt`, `demo_finance_tls.key`, `demo_finance_ca.crt` | `demo-finance` | Its certificate and key, and the CA that has issued it |
+| `demo_cas.crt` | both APIs and `demo-run`, in the demo only | `tls_ca.crt` and `demo_finance_ca.crt` together (public) |
 | `demo_agent_tls.crt`, `demo_agent_tls.key` | `demo-run` | The client certificate of the demo's support bot, and its key |
 | `data_ca.crt` | both APIs, `migrate`, `retention`, `ops`, `backup`, `valkey` (its health check) | The CA certificate for the two stores (public) |
 | `postgres_tls.crt`, `postgres_tls.key` | `postgres` | Its certificate and key |
@@ -574,6 +595,7 @@ are close to expiry. To start over, delete `deploy/secrets/` together with the d
 | `db_backup_password` | `backup` | Password of the role that makes the backups |
 | `backup_recipient.asc`, `backup_signing_key.asc`, `backup_signer.asc` | `backup` (the first two) | Public part of the key that reads the backups; the key that signs them, and its public part. Made by `backup/setup.sh`. The key that reads them is not here ([recovery.md](recovery.md#setting-up-backups)) |
 | `demo_service_token`, `demo_operator_token` | the demo only | The demo services' credential, which only the gateway holds, and the demo operator's token |
+| `demo_finance_key.pem`, `demo_finance_key.pem.pub` | `demo-finance` (the key), `demo-seed` (its public half) | The key with which the demo's finance signs what it authorizes. No process of Honeybee gets it |
 | `tls_ca.crt`, `data_ca.crt`, `*_tls.crt`, `*_tls.key` | see [TLS](#tls) | The deployment's CAs and server certificates |
 
 How they are handled:
@@ -618,7 +640,7 @@ urllib for the API (with proxies disabled) and Node's `fetch` for the dashboard.
 | Agent error details | Coarse reason codes | Detailed (RR-14) |
 | Mock LLM provider | Refused at start-up | Allowed (the demo's assistant uses it) |
 | `HONEYBEE_COOKIE_SECURE` | `true` | `false` on the admin API (the scripted analyst signs in over plain HTTP inside the network) |
-| Private hosts the gateway may call | none | `demo-services` |
+| Private hosts the gateway may call | none | `demo-services`, `demo-finance` |
 
 Production mode refuses to start with development keys or passwords, keys shorter than 32
 characters, an insecure cookie, plain-HTTP provider URLs or the mock LLM provider. Never use the
@@ -653,20 +675,22 @@ This publishes Grafana on <http://127.0.0.1:3001> (user `admin`, password in
    - PostgreSQL and Valkey refuse everybody who comes without TLS, every connection to the database
      has it, and Honeybee refuses a database that its CA does not vouch for.
 2. **Demo stack.**
-   - Create a tenant, then seed it and run the scenario: all 45 steps must come out as
+   - Create a tenant, then seed it and run the scenario: all 48 steps must come out as
      expected. The gateway and the demo services talk HTTPS, and the services check every
      receipt against the request it came with. One agent's key works only with its client certificate.
    - Replace the demo services' container: the receipts that they had used are still on record.
    - From the `ops` container, verify the tenant's audit chain, run `reset-mfa` for the
      administrator, who has no second factor, so nothing changes, and give them a temporary
      password with `reset-password`.
+   - Run the image by itself, without a network, on the made-up refunds of the [shadow evaluation](shadow-mode.md):
+     it comes to the verdicts that that page names.
    - Run `netcheck`: the gateway only, and no raw sockets.
 3. **Alert rules.**
-   - Prometheus loads every rule in the rules file (24 today), all healthy, and their
+   - Prometheus loads every rule in the rules file (28 today), all healthy, and their
      `promtool` unit tests pass.
    - The critical-event alert fires for the demo's decoy and honeytoken use.
 4. **Grafana and Jaeger.**
-   - Grafana is healthy, the provisioned dashboard has every panel in its file (29 today),
+   - Grafana is healthy, the provisioned dashboard has every panel in its file (30 today),
      and every data source Grafana provisions passes Grafana's health check.
    - Jaeger has traces from both APIs, with allow, deny and approval decisions. The test reads
      them through Jaeger's API v3 (`/api/v3/services` and `/api/v3/traces`): Jaeger 2.23.0 no
@@ -822,6 +846,44 @@ Changes of the milestone "pilot hardening" (C3):
   database is away ([observability.md](observability.md)). An orchestrator then waits for the migrations by
   itself.
 
+Changes of the milestone "controlled pilot" (C6 and later):
+
+- **An approval on a support ticket no longer authorizes a refund** (C6,
+  [ADR-0026](adr/0026-only-finance-authorizes.md)), in every tenant, whenever its policy was written. **Refunds that ran
+  by themselves on such an approval wait for a person from this update on**, until the company connects its
+  financial authority ([financial-authority.md](financial-authority.md)). Nothing else changes for them. Tell the
+  people who decide in the console before you update. Which policies it concerns:
+
+  ```bash
+  docker compose run --rm ops check-policies
+  ```
+
+  `migrate` prints the same when it has run, the console says it at the policy and at the tool, and from this version on
+  `update.sh` asks before it replaces anything ([recovery.md](recovery.md#updating-and-going-back)).
+- **Whoever sets up such tools needs a new permission** for the part about finance, `authorities:write`, which only
+  administrators have.
+- **A record that has only a date to show that it is of now runs nothing by itself any more** (C7,
+  [ADR-0027](adr/0027-records-are-of-now.md)). Stripe, Intercom and a financial authority need nothing. **People decide on
+  every call of these tools from this update on,** until the service repeats the value of the question
+  ([integrations.md](integrations.md#records-of-now)):
+  - tools with a record from a plain JSON API (`json`) without `echo`, typically the CRM;
+  - tools with a record of your own (`facts.url`) without `echo`, if another company performs the operation. Where your own
+    service performs it and compares the digest in the receipt, nothing changes.
+
+  `check-policies` lists them as well, and so do `migrate` and `update.sh`.
+- **Every refund asks its records twice**, so expect twice as many reads at your providers for refunds that run by
+  themselves, and one more round trip to them in how long a refund takes.
+- **An outage of the support desk or the CRM no longer refuses refunds:** a person decides on them, as they do when
+  finance does not answer. Without the payment provider nothing is refunded, as before.
+- **Agents get two new answers**, `409 records_changed` and `409 decision_outdated`: the call was not made, and may be made
+  again ([api.md](api.md#right-before-a-call-is-sent)).
+- **One operation at a time on a payment**, whichever tool asks. Migration `0019` adds what that needs. A call whose
+  outcome nobody knows holds up every other one on its payment, so settle those that are open.
+- **`max_age_seconds` of a source means nothing any more.** Tools that have it keep working, and new definitions with it
+  are refused.
+- **Receipts have a new claim, `jti`.** A service that checks them as [api.md](api.md) describes needs no change. One that
+  refuses claims that it does not know has to learn this one first.
+
 ## Image updates
 
 Every third-party image is written as `name:tag@sha256:<digest>`, in the Dockerfiles' `FROM`
@@ -908,10 +970,14 @@ What a scan does not show:
 
 - It finds known vulnerabilities in packages that the scanner recognises. Code compiled into a
   binary without package data can go unnoticed.
-- It says nothing about whether the vulnerable code can be reached. Checking that takes a person.
-  A good start is which libraries the running process has loaded (`/proc/<pid>/maps` on the host):
-  of the 39 severe findings without a fix that the API image had on 2026-12-22, 14 were in
-  libraries it never loads.
+- It says nothing about whether the vulnerable code can be reached. That has to be read, finding by
+  finding: [vulnerability-review.md](vulnerability-review.md) does so for 2026-12-28. A good start is
+  which libraries the running process has loaded (`/proc/<pid>/maps` on the host): of the 42 severe
+  findings without a fix in the API image, 16 were in libraries it never loads. The smoke test checks
+  that this stays so.
+- It knows what the public databases know. A project can publish a security fix that none of them lists
+  yet, and Dependabot then proposes it as an ordinary update, a week later. Read the release notes of
+  its weekly proposals, and merge security fixes first.
 - "No fix" means that the package's publisher has none. The API image takes Python from Debian,
   which ships some of Python's own security fixes late or not at all. Those findings are listed
   and do not fail the run, so read them (RR-29).
@@ -925,7 +991,9 @@ What a scan does not show:
 | Both images build (amd64) | Here, Docker 29.9.3 | Passed (M10; in H1, from the base images pinned by digest in the `FROM` lines; in H2) |
 | Smoke test with `SMOKE_E2E=1`, Grafana checks skipped | Here, with local stand-ins for the Docker Hub images | H1: passed. The gateway answered over HTTPS only, refused plain HTTP and exported its certificate's expiry. Also: 22 of 22 scenario steps in each of two runs, 9 of 9 network checks (raw sockets refused), 11 of 11 alert rules, the Jaeger checks against the stand-in, and 22 of 22 browser tests over HTTPS. M10: passed, with 7 of 7 network checks |
 | The third-party pins are multi-platform indexes (amd64 and arm64), and their tags have not moved | Here, for the 4 gcr.io pins; in CI, for every pin (the pins job; 10 since H2) | Passed (the registry check of `image_pins.py`; in CI at `605b83b`) |
-| Smoke test with the real `postgres`, `valkey`, `prom/prometheus`, `grafana/grafana` and `jaegertracing/jaeger` images | CI only (GitHub-hosted ubuntu-24.04) | H2: passed at `605b83b` on 2026-12-22, every check included ([milestones.md](milestones.md#h2-contents)). H1: passed at `20a71e2` on 2026-12-16, every check included: the pinned images, raw sockets refused, Grafana, Jaeger itself and 22 of 22 browser tests over HTTPS ([milestones.md](milestones.md#h1-contents)). M10: passed at `66085f7`, after two failed runs ([milestones.md](milestones.md#m10-contents)) |
+| Smoke test with the real `postgres`, `valkey`, `prom/prometheus`, `grafana/grafana` and `jaegertracing/jaeger` images | CI only (GitHub-hosted ubuntu-24.04) | C3: passed at `83a83df` on 2026-12-28, every check included: PostgreSQL and Valkey refuse connections without TLS, 45 of 45 scenario steps, used receipts that outlive a container, 24 of 24 alert rules, Grafana, Jaeger, and 36 of 36 browser tests ([milestones.md](milestones.md#c3-contents)). H2: passed at `605b83b` on 2026-12-22, every check included ([milestones.md](milestones.md#h2-contents)). H1: passed at `20a71e2` on 2026-12-16, every check included: the pinned images, raw sockets refused, Grafana, Jaeger itself and 22 of 22 browser tests over HTTPS ([milestones.md](milestones.md#h1-contents)). M10: passed at `66085f7`, after two failed runs ([milestones.md](milestones.md#m10-contents)) |
+| Backup, restore, a new machine, an update, and the way back after one that fails (`recovery-test.sh`) | CI only, with the real images | C3: passed at `83a83df` on 2026-12-28 ([recovery.md](recovery.md) has the times) |
+| Sign-in with OpenID Connect at a real Keycloak 26.8.4 | Here and in CI | C3: passed at `83a83df` |
 
 Docker Hub refused pulls from this development environment (HTTP 429). The local runs
 therefore used stand-ins:

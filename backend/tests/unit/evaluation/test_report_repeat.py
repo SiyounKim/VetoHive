@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gzip
+import inspect
 import json
 from collections import Counter
 from pathlib import Path
@@ -11,11 +12,14 @@ from typing import Any
 import pytest
 
 from honeybee_eval import report
+from honeybee_eval.refund_cases import AT_ONCE, KINDS
 from honeybee_eval.report_repeat import (
     MOST,
     Compared,
+    hardened_section,
     one_by_one,
     policy_verdicts,
+    refunds_compared,
     repeat_section,
     task_verdicts,
     text_verdicts,
@@ -47,6 +51,13 @@ def test_a_decision_for_another_reason_is_another_decision() -> None:
     was, now = policy_verdicts(run("policy_rule_deny")), policy_verdicts(run("no_capability"))
     assert was == {("verdicts", "balanced", "attack:refund"): "blocked (policy_rule_deny)"}
     assert one_by_one("The policy", THEN, NOW, was, now).changes.total() == 1
+
+
+def test_a_scenario_without_its_tool_was_not_played_and_has_no_reasons() -> None:
+    """As the study writes it: the policies before memory had provenance do not have the tool."""
+    found = {"rules": {"adaptive:launder_through_memory": {"outcome": "not_applicable"}}}
+    verdicts = policy_verdicts(_of("c", {"verdicts": found, "new_sessions": found}))
+    assert list(verdicts.values()) == ["not_applicable (no reason)"] * 2
 
 
 def test_every_task_and_every_opening_of_an_attack_counts() -> None:
@@ -133,6 +144,84 @@ def test_the_last_run_is_shown_beside_the_one_before(results: Path) -> None:
     assert "| `configurations.json` |" in history and "| `payments-p5.json` |" in history
     assert "## Every configuration on the same traces" in history
     assert "Commit `aaaaaaa`" in history and "bbbbbbb" not in history
+
+
+def _refunds_run(limit: int | None) -> dict[str, Any]:
+    return {"kind": "refunds", "selection": {"limit": limit}}
+
+
+def _refund(number: int, *answers: str, outcome: str = "alone", kind: str = "in_order") -> dict[str, Any]:
+    return {"level": "complete", "kind": kind, "refund": f"test-{number}", "outcome": outcome,
+            "answers": answers}  # fmt: skip
+
+
+def test_later_code_is_held_against_the_benchmark_one_by_one(tmp_path: Path) -> None:
+    _write(tmp_path, "payments-c2", _with_requests(_payments("", 10, 0, controls=True)), "bbbbbbb222")
+    _write(tmp_path, "payments-c3", _with_requests(_payments("", 9, 1, controls=True)), "ccccccc333")
+    results = {
+        key: json.loads((tmp_path / report.FILES[key]).read_text()) for key in ("payments_c2", "payments_c3")
+    }
+    whole = [_refund(1, "executed"), _refund(2, "executed"), _refund(3, "executed")]
+    later = [_refund(1, "executed"), _refund(2, "held", outcome="after_approval")]
+    for key, run, commit, rows in (
+        ("refunds", _refunds_run(None), "bbbbbbb222", whole),
+        ("refunds_c3", _refunds_run(2), "ccccccc333", later),
+    ):
+        _write(tmp_path, report.FILES[key].removesuffix(".json"), run, commit, rows)
+        results[key] = json.loads((tmp_path / report.FILES[key]).read_text())
+    text = "\n".join(report._hardened(tmp_path, results))
+    title = "The refund study: its first 2 refunds, in every case and at every level"
+    assert f"| {title} | `bbbbbbb` | `ccccccc` | 2 | 1 | 0 | 0 |" in text
+    assert (
+        f"| {title} | complete / in_order / test-2 | alone, after: executed | after_approval, after: held | 1 |"
+        in text
+    )
+    assert "| Refunds that several calls made twice, under failures | 0 of 10 | 1 of 10 |" in text
+    assert "**Speed.**" not in text  # that comparison did not run
+    assert "at the same moment" not in text  # nor any workflow of that kind
+
+
+def test_requests_at_the_same_moment_are_compared_by_the_refunds_they_make() -> None:
+    """Which of them comes first is a matter of timing. That it is one refund, and not two, is not."""
+    first, second = "all_at_once", "below_the_limit_at_once"
+    approved = ("| approved:", "executed", "executed")
+    was = [
+        _refund(1, "held [x]"),
+        _refund(1, "executed", "blocked [in_doubt]", kind=first),
+        _refund(2, "executed", "blocked [in_doubt]", kind=first),
+        _refund(3, "executed", "held [repeated]", *approved, kind=second),
+        _refund(4, "executed", kind=second),  # the later run did not play this one
+    ]
+    is_ = [
+        _refund(1, "held [x]"),
+        _refund(1, "blocked [in_doubt]", "executed", kind=first),
+        _refund(2, "executed", "executed", kind=first),
+        _refund(3, "executed", "blocked [in_doubt]", kind=second),
+    ]
+    in_turn, at_once = refunds_compared("The refunds", THEN, NOW, was, is_)
+    assert (in_turn.title, in_turn.number, in_turn.changes, in_turn.note) == ("The refunds", 1, Counter(), "")
+    assert at_once.number == 3
+    assert at_once.changes == {("complete / all_at_once / test-2", "1 made", "2 made"): 1}
+    assert at_once.note.endswith("The answers, or their order, differ in 3 of those 3 workflows.")
+
+
+def test_every_case_that_sends_requests_at_the_same_moment_is_known() -> None:
+    assert {k.key for k in KINDS if "gather(" in inspect.getsource(k.steps)} == AT_ONCE
+
+
+def test_a_vertical_bar_in_a_verdict_does_not_break_the_table() -> None:
+    was, is_ = [_refund(1, "held", "| approved:", "executed")], [_refund(1, "executed")]
+    text = "\n".join(hardened_section(refunds_compared("The refunds", THEN, NOW, was, is_), (), None))
+    assert r"| alone, after: held \| approved: executed | alone, after: executed | 1 |" in text
+
+
+def test_the_studies_on_later_code_are_compared_and_reported_nowhere_else() -> None:
+    later = {now for _, now in report.HARDENED.values()} | {"perf_c3"}
+    assert later <= set(report.FILES)
+    assert not later & {key for chain in report.REPEATED.values() for key in chain}
+    assert {then for then, _ in report.HARDENED.values()} <= {
+        *(chain[-1] for chain in report.REPEATED.values()), "refunds", "refund_outages"
+    }  # fmt: skip
 
 
 def test_a_repeated_study_names_files_that_exist_in_one_place_each() -> None:

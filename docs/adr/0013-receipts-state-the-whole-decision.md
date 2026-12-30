@@ -49,6 +49,11 @@ The operation hash stays as it is: approvals are bound to it.
 and the receipt kind `facts` for the gateway's question about such a record
 ([ADR-0015](0015-trusted-records-and-release-rules.md)).
 
+**Added on 2026-12-29:** the claim `jti`, an identifier of the receipt. The gateway asks about the same
+record twice now, before the decision and right before it sends the call
+([ADR-0027](0027-records-are-of-now.md)). Without `jti`, two such receipts of the same second were the same
+bytes, and a resource that accepts each receipt once left the second question unanswered.
+
 ### Alternatives considered
 - **HTTP Message Signatures (RFC 9421)** sign the parts of a request in a standard way, but say
   nothing about the decision. A second signed object for tenant, user, arguments, policy and approval

@@ -31,6 +31,8 @@ writes need a record of the business or a person, memory carries its provenance,
 need several people (RR-1, RR-3, RR-9, RR-28). Policies state by risk when a person is asked. Notifications
 survive a restart, ordinary work can go on while a classifier is down, and broken connections leave no
 contradictions behind (RR-11, RR-12, RR-26). Every configuration has been measured on the same traces.
+The milestone after it (C1 to C4) added refunds that rest on a company's own records, the hardening that a
+pilot needs before it sees real data, and a judgement on every accepted flaw.
 
 What matters most now, in this order:
 
@@ -48,8 +50,9 @@ What matters most now, in this order:
 4. **What the first pilot has to try in its own surroundings:** a restore with the real recovery key (RR-33),
    sign-in at the company's identity provider (RR-7), and its agents' platform as an issuer of tokens (RR-30).
    All three have been tested against stand-ins of our own.
-5. **Python from upstream in the API image** (RR-29), instead of Debian's 3.13.5, so its security fixes arrive
-   when Python releases them.
+5. **A current Python in the API image** (RR-29) instead of Debian's 3.13.5, so that its security fixes arrive
+   when Python releases them. [ADR-0025](adr/0025-the-python-in-the-api-image.md) proposes how, and a prototype
+   has passed CI. It waits for a decision.
 
 ## Enforcement
 
@@ -58,8 +61,8 @@ What matters most now, in this order:
 | Next | Try agent sign-in with a real Kubernetes cluster and with SPIRE | RR-30, [deployment.md](deployment.md#agent-identity) |
 | Next | Try the adapters in the providers' test modes, and settle what their descriptions leave open | RR-41, [integrations.md](integrations.md#what-was-verified) |
 | Then | Adapters for further payment, support and CRM systems, and ready-made workflows for other operations (cancelling an order, changing payout details, mail to a customer) | RR-1, [evaluation.md](evaluation.md#69-the-default-policy-on-tasks-that-other-people-wrote) |
-| Then | Shadow mode: decide with a second policy beside the active one, for what a replay of records cannot show | [ADR-0019](adr/0019-evidence-from-several-systems.md) |
-| Later | Ask an approver again through a second channel before an approval on a ticket counts | RR-39 |
+| Then | A second policy that decides beside the active one on live calls, for what a replay of records and an evaluation of past refunds cannot show | [ADR-0019](adr/0019-evidence-from-several-systems.md) |
+| Then | Reserve an authorization at finance's system before the refund and settle it afterwards, for a customer who needs the last moment closed too | RR-42, [ADR-0027](adr/0027-records-are-of-now.md) |
 | Then | A warning at registration when a tool takes an address and is not marked as egress | RR-4 |
 | Then | Let the agent's runtime mark the messages of a prompt that it did not get through the gateway | RR-27 |
 | Then | A policy switch that stops LLM use in restricted mode | RR-20 |
@@ -128,6 +131,8 @@ None of this is certification. Honeybee makes no compliance claim until an accre
 | Then | TLS for the admin API behind the dashboard and for the telemetry links, for deployments on several hosts | RR-35 |
 | Then | Replicated PostgreSQL with point-in-time recovery, for a deployment without a managed database, and persistent trace storage | RR-33, [recovery.md](recovery.md#what-can-be-lost-and-how-long-it-takes) |
 | Then | Certificates from the organisation's PKI or ACME, with automatic renewal | RR-34 |
+| Then | Node.js 24 in the dashboard image, before 22 stops getting fixes at the end of April 2027 | RR-29 |
+| Then | A weekly look at what the projects themselves announce, for the few packages that face the network: the databases that CI asks can be weeks behind | RR-29, [vulnerability-review.md](vulnerability-review.md#advisories-that-no-scan-reported) |
 | Later | Sign-in for Prometheus and Jaeger, or no published ports | RR-32 |
 
 ## Dashboard

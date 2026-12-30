@@ -4,7 +4,7 @@ Honeybee is a security gateway and control plane for enterprise AI agents. Agent
 
 It assumes that any agent, model response, document or tool output may be compromised. A model can recommend; only the policy engine authorises, and protected operations fail closed.
 
-**Status:** a reference implementation, built and tested in milestones M0 to M11, H1 to H3, P1 to P6 and C1 ([milestones.md](docs/milestones.md)).
+**Status:** a reference implementation, built and tested in milestones M0 to M11, H1 to H3, P1 to P6 and C1 to C4 ([milestones.md](docs/milestones.md)).
 
 - It has not been deployed publicly.
 - It is not certified against any standard, and it has had no independent security review.
@@ -16,7 +16,7 @@ It assumes that any agent, model response, document or tool output may be compro
 |---|---|
 | **A. Gateway** | A tool-call API, an MCP endpoint, and an LLM proxy for OpenAI, Anthropic, Gemini and OpenAI-compatible local servers. It executes approved tool calls with credentials the agent never sees, and signs a receipt bound to each request |
 | **B. Policy engine** | A pure, deterministic engine over versioned JSON policies. Layers: per-role capabilities, delegated user permissions, argument rules, information-flow labels, risk thresholds and approvals bound to the exact operation |
-| **Integrations** | Customer refunds that run only when a company's own records confirm six things: the payment, the customer's request, eligibility, the authorization, the timing and the amount left. Ready-made for Stripe-compatible payments, Intercom-compatible tickets and any JSON API, with a guided set-up and a replay of past cases that changes nothing |
+| **Integrations** | Customer refunds that run only when a company's own records confirm six things: the payment, the customer's request, eligibility, the authorization, the timing and the amount left. Only the company's own finance system can authorize one, in a statement that it signs. Ready-made for Stripe-compatible payments, Intercom-compatible tickets and any JSON API, with a guided set-up and a replay of past cases that changes nothing |
 | **C. Detection** | Rules for direct and indirect prompt injection, DLP, tool-call risk, memory poisoning, behavioural anomalies and honeytokens. An optional local classifier and an optional LLM classifier can only raise risk |
 | **D. Deception** (optional) | Decoy tools and documents carrying honeytokens, isolated from production and holding no real data |
 | **E. Response** | Incidents, restricted mode, grant revocation, suspension, a tenant kill switch, webhooks and a SIEM export (CEF or JSON) tagged with MITRE ATLAS and OWASP IDs. No action ever reaches outside the organisation |
@@ -51,10 +51,11 @@ Seven configurations met the same held-out texts and requests ([evaluation.md](d
 | Decisions by people for 100 workflows | 0.0 | 52.2 | 60.8 |
 
 - **What makes the difference is what the gateway knows about the business.** It asks the payment system and the customer system whether anybody wanted the operation. It refuses what nobody asked for, and lets more of the rest go ahead alone. People still decide more often than in M9, because closing an account now takes two of them. With every detector switched off, none of the first group of attacks succeeds either.
+- **Connected records take work off people once the company's own approval is among them.** On 312 refunds that other people wrote ([τ-bench](https://github.com/sierra-research/tau-bench)), a person decides on every one at the default settings. With the payment, ticket, approval and customer records connected, 24.1% (20.3–27.6) of the refunds that are owed are made without that person, and none that nobody is entitled to. In that run (C2) a program at the support desk that can set an approval unseen got every refund up to the company's limit ([evaluation.md](docs/evaluation.md#610-refunds-at-every-level-of-integration)). Since C6 a ticket authorizes nothing ([ADR-0026](docs/adr/0026-only-finance-authorizes.md)), and the figures have to be measured again.
 - **On a tenant's first day it mostly asks.** Without records and rules, the defaults let 61 of 584 attacks through on tasks that other people wrote ([AgentDojo](https://github.com/ethz-spylab/agentdojo)), and left 491 to a person. They completed 48 of 97 legitimate tasks without a person and refused 9.
 - **An approval is as good as the person who gives it.** If each person wrongly approves one request in ten, 16.6% of the attacks by somebody who knows the rules succeed, instead of 12.8%.
 - **The detectors miss a lot.** In BIPIA, a public set whose planted requests read like ordinary ones, the rules find 0.0% (0.0–3.0) and the classifier 9.5% (7.3–12.2). Their findings can only make a decision stricter.
-- **Speed and cost.** The test machine also ran the database and the load. A call took 51.6 ms there at the median and 71.2 ms at P95 with one connection, which misses the target of 50 ms at P95. One process carried about 31 calls a second. A month of 10,000 workflows is estimated at USD 3,402, of which 3,115 are the time of the people who approve ([costs.md](docs/costs.md)).
+- **Speed and cost.** The test machine also ran the database and the load. A call took 62.8 ms there at the median and 88.0 ms at P95 with one connection, which misses the target of 50 ms at P95. One process carried about 24 calls a second. A month of 10,000 workflows is estimated at USD 3,402, of which 3,115 are the time of the people who approve ([costs.md](docs/costs.md)).
 
 ## Quick start
 
@@ -90,6 +91,8 @@ Then sign in at <http://127.0.0.1:3000> with organisation `acme`, that e-mail ad
 | [api.md](docs/api.md) | Every REST route, with the permission it requires |
 | [policy-language.md](docs/policy-language.md) | The policy document: fields, conditions, defaults and response rules |
 | [integrations.md](docs/integrations.md) | Refunds that rest on your payment, ticket and customer records: setting them up, trying them on past cases, and what was verified about each provider |
+| [financial-authority.md](docs/financial-authority.md) | For whoever runs a company's finance system: how it tells the gateway, in a signed statement, that a refund is authorized |
+| [shadow-mode.md](docs/shadow-mode.md) | What the gateway would have decided on your past refunds, from an export and without connecting anything |
 | [database.md](docs/database.md) | Every table and column, row-level security and roles |
 | [configuration.md](docs/configuration.md) | Every setting, with its default |
 | [deployment.md](docs/deployment.md) | Images, the Compose stack, network segmentation, TLS and secrets |
@@ -101,6 +104,7 @@ Then sign in at <http://127.0.0.1:3000> with organisation `acme`, that e-mail ad
 | [evaluation-history.md](docs/evaluation-history.md) | What earlier runs of the evaluation found |
 | [costs.md](docs/costs.md) | Estimated running costs |
 | [dependencies.md](docs/dependencies.md) | What the images contain, and the licences |
+| [vulnerability-review.md](docs/vulnerability-review.md) | The accepted exceptions, the severe findings of the image scan and the open updates, each with a recommendation |
 | [known-limitations.md](docs/known-limitations.md) | What Honeybee does not do yet |
 | [roadmap.md](docs/roadmap.md) | Planned work, by priority |
 | [development.md](docs/development.md) | Setting up, testing and changing the code |

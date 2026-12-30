@@ -50,11 +50,21 @@ from honeybee.gateway.toolschema import definition_hash
 from honeybee.gateway.trusted import RECORDS
 from honeybee.integrations import onboarding
 from honeybee.integrations.base import Template
-from honeybee.integrations.onboarding import LEVELS, PROBLEM, TEMPLATES, Credential, Finding, Plan, Use
+from honeybee.integrations.onboarding import (
+    LEVELS,
+    NOTE,
+    PROBLEM,
+    TEMPLATES,
+    Credential,
+    Finding,
+    Plan,
+    Use,
+)
 from honeybee.jsonutil import bounded, scrub
 from honeybee.policy.document import PolicyDocument
 from honeybee.policy.glob import any_match
 from honeybee.records import SourceConfigError, combine, parse_sources
+from honeybee.records.authority import FinancialAuthority, thumbprint
 from honeybee.replay import Bench
 from honeybee.security.crypto import DecryptionError
 from honeybee.services import Services
@@ -144,6 +154,10 @@ async def _review(
     findings = [
         *onboarding.review(found, stored, tools, agents),
         *onboarding.about_examples(tried, found.template.questions),
+        *(
+            Finding(NOTE, "policy_outdated", f"In the policy that this builds on, {t}")
+            for t in document.outdated()
+        ),
     ]
     return sorted(findings, key=lambda f: LEVELS.index(f.level)), tried, tools
 
@@ -208,6 +222,8 @@ def _integration(
         "execution_mode": tool.execution_mode,
         # Without a workflow in the active policy, nothing says what the records have to say.
         "workflows": [w.id for w in policy.workflows if any_match(w.tools, tool.name)],
+        # Those that still let a ticket say who authorized it, which it cannot: a person decides on each.
+        "outdated": [w.id for w in policy.workflows if any_match(w.tools, tool.name) and not w.independent],
         "acts_through": {
             "host": urlsplit(str(connector.get("url", ""))).hostname,
             "credential": _credential(acting, secrets),
@@ -222,20 +238,25 @@ def _integration(
     except SourceConfigError as exc:  # the operator has withdrawn the consent to a host, say
         return out | {"problem": str(exc)}
     for kind, configured in sources.items():
+        shown_by = configured.adapter.shown_by(configured.source)
         seen = answers.get((tool.name, kind.value), {"answers": {}, "last_at": None})
-        out["sources"].append(
-            {
-                "kind": kind.value,
-                "provider": configured.adapter.provider,
-                "title": configured.adapter.about.title,
-                "host": configured.host,
-                "argument": configured.source.id,
-                "credentials": [_credential(n, secrets) for n in sorted(configured.source.secrets())],
-                "max_age_seconds": configured.source.max_age_seconds,
-                "last_24h": seen["answers"],
-                "last_at": iso(seen["last_at"]),
-            }
-        )
+        view = {
+            "kind": kind.value,
+            "provider": configured.adapter.provider,
+            "title": configured.adapter.about.title,
+            "host": configured.host,
+            "argument": configured.source.id,
+            "credentials": [_credential(n, secrets) for n in sorted(configured.source.secrets())],
+            # By what its answers show that they are of now. None: by a date only, so a person decides.
+            "shown_by": shown_by.value if shown_by is not None else None,
+            "last_24h": seen["answers"],
+            "last_at": iso(seen["last_at"]),
+        }
+        if isinstance(configured.source, FinancialAuthority):
+            view["keys"] = [
+                {"kid": key["kid"], "thumbprint": thumbprint(key)} for key in configured.source.keys
+            ]
+        out["sources"].append(view)
     return out
 
 

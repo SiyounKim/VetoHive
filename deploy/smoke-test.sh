@@ -20,6 +20,8 @@
 #     after their container was replaced;
 #   * the demo tenant's audit chain verifies after the scenario, and the break-glass
 #     second-factor reset reaches the database from the ops container (verify-audit, reset-mfa);
+#   * the image evaluates a file of past refunds on its own, without a network, and comes to the
+#     verdicts that docs/shadow-mode.md names;
 #   * an agent container on the agents network reaches the gateway and nothing else, and cannot
 #     open raw sockets (netcheck);
 #   * the alert rules load and pass their unit tests, and the critical-event alert fires after
@@ -32,7 +34,9 @@
 #   * with SMOKE_E2E=1, the dashboard's Playwright suite passes against the containers, for a
 #     tenant of its own, seeded and run through the scenario once (this also checks that a
 #     second scenario run against the same demo services holds). Needs dashboard/node_modules
-#     and Playwright's Chromium.
+#     and Playwright's Chromium;
+#   * after all of that, neither API has loaded a library whose known vulnerabilities the review
+#     calls irrelevant because nothing loads it (docs/vulnerability-review.md).
 #
 # Usage, from anywhere (the images honeybee-api:local and honeybee-dashboard:local must exist,
 # for example from `docker compose build` in deploy/):
@@ -284,9 +288,11 @@ PY
 }
 
 e2e_dir=""
+shadow_dir=""
 cleanup() {
   local status=$?
   [ -z "$e2e_dir" ] || rm -rf "$e2e_dir"
+  [ -z "$shadow_dir" ] || rm -rf "$shadow_dir"
   if [ "$status" -ne 0 ]; then
     step "Failed: service status and recent logs"
     docker compose ps -a || true
@@ -391,6 +397,24 @@ case "$reset" in
   *) echo "  unexpected reset-password output" >&2; exit 1 ;;
 esac
 
+step "Shadow evaluation: a file and the image, without a network"
+# As docs/shadow-mode.md gives it to a company that only wants to try it. The digest of the verdicts on that
+# page is the last one there, and backend/tests/unit/test_shadow.py holds it to the code.
+shadow_dir=$(mktemp -d)
+shadow() {
+  docker run --rm --network none --read-only --cap-drop ALL --user "$(id -u):$(id -g)" \
+    -v "$shadow_dir:/data" "${HONEYBEE_API_IMAGE:-honeybee-api:local}" shadow "$@"
+}
+shadow --example /data >/dev/null
+said=$(shadow /data/refunds.csv --map /data/map.json --out /data/report)
+echo "$said" | sed 's/^/  /'
+want=$(grep -oE '[0-9a-f]{64}' ../docs/shadow-mode.md | tail -n 1)
+case "$said" in
+  *"verdicts $want"*) ;;
+  *) echo "  not the verdicts that docs/shadow-mode.md names" >&2; exit 1 ;;
+esac
+[ -s "$shadow_dir/report/report.html" ] && [ -s "$shadow_dir/report/lines.csv" ]
+
 step "Network segmentation: what an agent container can reach"
 docker compose run --rm -T netcheck
 
@@ -444,5 +468,31 @@ else
       npx playwright test --trace off
   )
 fi
+
+step "Libraries: what the vulnerability review says no API ever loads"
+# Reads the memory maps of the running processes, after everything above has gone through them. Expat cannot
+# be judged this way: Debian links it into Python itself. That nothing imports the module that calls it is
+# checked by backend/tests/unit/test_module_isolation.py.
+for service in api-gateway api-admin; do
+  docker compose exec -T "$service" /app/venv/bin/python - "$service" <<'PY'
+import pathlib
+import re
+import sys
+
+NEVER = ("sqlite3", "gssapi_krb5", "krb5", "k5crypto", "ncursesw", "tinfo", "panelw", "readline")
+libraries = set()
+for process in pathlib.Path("/proc").glob("[0-9]*"):
+    try:
+        program, *arguments = (process / "cmdline").read_bytes().split(b"\0")
+        if b"python" in program and b"honeybee.cli" in arguments:
+            libraries |= set(re.findall(r"/([^/\n]+\.so[.0-9]*)$", (process / "maps").read_text(), re.M))
+    except OSError:
+        continue  # it has ended, or belongs to somebody else
+found = sorted(name for name in libraries if name.startswith(tuple(f"lib{one}.so" for one in NEVER)))
+ok = "libc.so.6" in libraries and not found  # libc: the maps were read
+print(f"  {'ok  ' if ok else 'FAIL'} {sys.argv[1]}: {len(libraries)} libraries loaded; of the others: {found or 'none'}")
+sys.exit(0 if ok else 1)
+PY
+done
 
 step "All checks passed"

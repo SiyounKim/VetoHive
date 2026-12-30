@@ -17,6 +17,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from honeybee.api.errors import ApiError
+from honeybee.auth.rbac import has_permission
 from honeybee.auth.users import UserPrincipal
 from honeybee.db.models import PolicyVersion, Tenant, Tool
 from honeybee.detection.base import DetectionContext, RiskAssessment, Surface
@@ -31,7 +32,7 @@ from honeybee.gateway.toolschema import (
     check_resource_template,
     definition_hash,
 )
-from honeybee.gateway.trusted import validate_facts
+from honeybee.gateway.trusted import authority_of, changes_at, validate_facts
 from honeybee.policy.document import PolicyDocument
 from honeybee.policy.engine import CompiledPolicy
 from honeybee.services import Services
@@ -155,6 +156,48 @@ async def _store_events(
     await store(tx, events_from_findings(ctx, risk.findings, surface="tool_description"))
 
 
+async def _keep_authorities_apart(
+    tx: AsyncSession, p: UserPrincipal, defn: Mapping[str, Any], before: Mapping[str, Any] | None = None
+) -> None:
+    """The word of a company's financial authority lets money go (ADR-0026). So who may name one, or change
+    a tool that acts on its word, is a permission of its own, which registering tools does not include. And no
+    tool leads to where that word is kept: an agent that could write there would authorize itself."""
+    authority = authority_of(defn["facts"])
+    if (authority or authority_of((before or {}).get("facts"))) and not has_permission(
+        p.roles, "authorities:write"
+    ):
+        raise ApiError(
+            403,
+            "forbidden",
+            "Missing permission authorities:write: this tool acts on the word of your financial authority",
+        )
+    writes_at = changes_at(defn["connector"], defn["side_effect"])
+    if authority is None and writes_at is None:
+        return
+    # Two tools saved at the same time must see each other.
+    await tx.get(Tenant, p.tenant_id, with_for_update={"key_share": True})
+    others = [t for t in (await tx.execute(select(Tool))).scalars() if t.name != defn["name"]]
+    others_there = [
+        t.name for t in others if authority and changes_at(t.connector, t.side_effect) == authority
+    ]
+    if authority is not None and (writes_at == authority or others_there):
+        who = "This tool" if writes_at == authority else f"'{others_there[0]}'"
+        raise ApiError(
+            409,
+            "authority_writable",
+            f"{who} can change something at {authority}. A financial authority is where no tool of an agent "
+            "leads",
+        )
+    relying = [t.name for t in others if writes_at is not None and authority_of(t.facts) == writes_at]
+    if relying:
+        raise ApiError(
+            409,
+            "authority_writable",
+            f"{writes_at} is the financial authority that '{relying[0]}' relies on. No tool of an agent may "
+            "change something there",
+        )
+
+
 async def add_tool(
     services: Services,
     tx: AsyncSession,
@@ -166,6 +209,7 @@ async def add_tool(
     is_decoy: bool = False,
 ) -> Tool:
     """Stores a checked definition. Raises ``IntegrityError`` when the name is taken."""
+    await _keep_authorities_apart(tx, p, defn)
     tool = Tool(
         id=uuid.uuid4(),
         tenant_id=p.tenant_id,
@@ -196,7 +240,10 @@ async def change_tool(
     acknowledged: bool = False,
 ) -> None:
     """Stores a checked change of a locked tool. ``enabled``: None leaves it as it is."""
-    new_hash = definition_hash(definition_of(tool) | dict(updates))
+    before = definition_of(tool)
+    new_hash = definition_hash(before | dict(updates))
+    if new_hash != tool.definition_hash:
+        await _keep_authorities_apart(tx, p, before | dict(updates), before)
     for k, v in updates.items():
         setattr(tool, k, v)
     if new_hash != tool.definition_hash:
@@ -228,7 +275,16 @@ def policy_view(v: PolicyVersion, *, document: bool = False) -> dict[str, Any]:
     }
     if document:
         out["document"] = v.document
+        out["outdated"] = outdated_parts(v.document)
     return out
+
+
+def outdated_parts(document: Mapping[str, Any]) -> list[str]:
+    """What in a stored policy does not do what it seems to (:meth:`PolicyDocument.outdated`)."""
+    try:
+        return PolicyDocument.model_validate(document).outdated()
+    except ValidationError:
+        return []  # it cannot be activated, which says why
 
 
 def problems_of(exc: ValidationError) -> list[dict[str, Any]]:
@@ -244,6 +300,17 @@ def parse_policy(document: Mapping[str, Any]) -> PolicyDocument:
         return PolicyDocument.model_validate(document)
     except ValidationError as exc:
         raise ApiError(422, "invalid_policy", "Policy document is invalid", details=problems_of(exc)) from exc
+
+
+def refuse_outdated(doc: PolicyDocument) -> None:
+    """A new policy says nothing that has no effect: whoever wrote it would rely on that."""
+    if found := doc.outdated():
+        raise ApiError(
+            422,
+            "outdated_policy",
+            "Parts of this policy would not do what they seem to",
+            details=[{"loc": [], "type": "outdated", "message": text} for text in found],
+        )
 
 
 async def chosen_policy(

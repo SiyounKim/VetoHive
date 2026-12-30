@@ -10,7 +10,10 @@ before it acts, that this decision covers what it is about to do:
   resource can refuse the call when its records say something else by now
   (:mod:`honeybee.gateway.trusted`);
 * which call: tool call id (``tc``) and the idempotency key sent along (``key``);
-* until when: ``iat`` and ``exp``.
+* until when: ``iat`` and ``exp``;
+* which receipt: ``jti``, another one each time. A resource accepts a receipt once, and the gateway asks
+  about the same record twice, before a decision and after it (ADR-0027). Without it, the receipts of two
+  such questions within one second would be the same, and the second question would go unanswered.
 
 Two kinds share this format and one key, told apart by ``mod``:
 
@@ -36,6 +39,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import secrets
 import time
 from dataclasses import dataclass
 from typing import Literal
@@ -165,6 +169,7 @@ class ReceiptSigner:
             "v": RECEIPT_VERSION,
             "mod": mode,
             "kid": self.key_id,
+            "jti": secrets.token_urlsafe(12),
             "iat": now,
             "exp": now + int(min(max(ttl_seconds, 1), RECEIPT_TTL_SECONDS)),
             **authorization.claims(),

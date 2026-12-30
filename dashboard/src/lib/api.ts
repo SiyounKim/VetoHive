@@ -121,6 +121,7 @@ export const api = {
   post: <T>(path: string, body: unknown = {}) => request<T>("POST", withQuery(path), body),
   patch: <T>(path: string, body: unknown) => request<T>("PATCH", withQuery(path), body),
   put: <T>(path: string, body: unknown) => request<T>("PUT", withQuery(path), body),
+  delete: <T>(path: string) => request<T>("DELETE", withQuery(path)),
 };
 
 export function errorMessage(err: unknown): string {

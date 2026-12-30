@@ -92,6 +92,8 @@ class AgentStatus(StrEnum):
 class TenantStatus(StrEnum):
     ACTIVE = "active"
     SUSPENDED = "suspended"
+    # People sign in to run shadow evaluations. No agent gets in, and nothing can be connected (ADR-0028).
+    EVALUATION = "evaluation"
 
 
 class ApprovalStatus(StrEnum):

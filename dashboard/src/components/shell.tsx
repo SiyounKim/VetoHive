@@ -16,8 +16,8 @@ interface NavItem {
   href: string;
   label: string;
   icon: ReactNode;
-  /** null: every signed-in user (their own account). */
-  permission: string | null;
+  /** Any of these will do. null: every signed-in user (their own account). */
+  permission: string | readonly string[] | null;
 }
 
 const NAV: { section: string; items: NavItem[] }[] = [
@@ -45,13 +45,14 @@ const NAV: { section: string; items: NavItem[] }[] = [
     items: [
       { href: "/usage", label: "Usage and cost", icon: Icon.usage, permission: "metrics:read" },
       { href: "/detection", label: "Detection", icon: Icon.detection, permission: "metrics:read" },
+      { href: "/shadow", label: "Shadow evaluation", icon: Icon.shadow, permission: "shadow:read" },
     ],
   },
   {
     section: "Administer",
     items: [
       { href: "/settings/users", label: "Users", icon: Icon.users, permission: "users:manage" },
-      { href: "/settings/tenant", label: "Tenant", icon: Icon.tenant, permission: "metrics:read" },
+      { href: "/settings/tenant", label: "Tenant", icon: Icon.tenant, permission: ["metrics:read", "tenant:manage"] },
       { href: ACCOUNT_PATH, label: "Account security", icon: Icon.account, permission: null },
     ],
   },
@@ -79,9 +80,14 @@ export function useShell() {
   return useContext(ShellContext);
 }
 
+// Where people land who may not see the overview. Whoever only evaluates begins there, not in the audit log.
+const LANDING = ["Monitor", "Analyze", "Govern", "Administer"];
+
+const opens = (item: NavItem, can: (p: string) => boolean) => item.permission === null || [item.permission].flat().some(can);
+
 export function firstAllowedPath(can: (p: string) => boolean): string | null {
-  for (const group of NAV) for (const item of group.items) if (item.permission !== null && can(item.permission)) return item.href;
-  return null;
+  const items = LANDING.flatMap((name) => NAV.find((group) => group.section === name)?.items ?? []);
+  return items.find((item) => item.permission !== null && opens(item, can))?.href ?? null;
 }
 
 function isActive(pathname: string, href: string): boolean {
@@ -97,7 +103,7 @@ export function Shell({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (heldBack) router.replace(ACCOUNT_PATH);
   }, [heldBack, router]);
-  const visible = (item: NavItem) => (item.permission === null ? true : !step && can(item.permission));
+  const visible = (item: NavItem) => item.permission === null || (!step && opens(item, can));
   const tenant = useApi<Tenant>(!step && can("metrics:read") ? "/v1/admin/tenant" : null, undefined, { refreshMs: 30_000 });
   const pending = useApi<{ approvals: Approval[] }>(
     !step && can("approvals:read") ? "/v1/admin/approvals" : null,
@@ -176,6 +182,13 @@ export function Shell({ children }: { children: ReactNode }) {
             <Link href="/settings/tenant" className="ml-auto text-link underline decoration-1 underline-offset-2 hover:decoration-2">
               Manage
             </Link>
+          </div>
+        )}
+        {user.evaluation_only && (
+          <div role="region" aria-label="Evaluation only" className="flex flex-wrap items-center gap-2 border-b border-line bg-raised px-6 py-2 text-sm text-ink">
+            <StatusGlyph tone="info" className="h-4 w-4" />
+            <strong className="font-semibold">Evaluation only:</strong>
+            <span>this organization has no agents and no connected systems. Nothing here can carry out an operation.</span>
           </div>
         )}
         <header className="flex flex-wrap items-center justify-end gap-4 border-b border-line bg-surface px-6 py-2">
