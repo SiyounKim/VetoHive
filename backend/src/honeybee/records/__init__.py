@@ -42,9 +42,9 @@ from pydantic import ValidationError
 
 from honeybee.records.authority import FinancialAuthorities
 from honeybee.records.base import (
+    CLOCK_OFF_SECONDS,
     FIELDS,
     FOUND,
-    MAX_AGE_SECONDS,
     NONCE_HEADER,
     About,
     Adapter,
@@ -54,6 +54,7 @@ from honeybee.records.base import (
     Record,
     RecordRequest,
     Refund,
+    Shown,
     Source,
     UnusableRecordError,
     UnverifiedRecordError,
@@ -65,10 +66,12 @@ from honeybee.records.stripe import StripePayments
 
 __all__ = [
     "ADAPTERS",
+    "CLOCK_OFF_SECONDS",
     "FIELDS",
     "FOUND",
     "NONCE_HEADER",
     "PERSON_INSTEAD",
+    "RETIRED",
     "About",
     "Adapter",
     "Asked",
@@ -78,6 +81,7 @@ __all__ = [
     "Record",
     "RecordRequest",
     "Refund",
+    "Shown",
     "Source",
     "SourceConfigError",
     "UnusableRecordError",
@@ -89,6 +93,7 @@ __all__ = [
     "parse_sources",
     "record_before",
     "stated",
+    "unproven",
     "value_at",
 ]
 
@@ -101,9 +106,13 @@ ADAPTERS: dict[str, Adapter[Any]] = {
 CLOCKS_DIFFER_SECONDS = 300
 
 
-# Records whose question a person can answer instead. Without an answer about any other, the operation does
-# not take place, whoever wants it.
-PERSON_INSTEAD = frozenset({Kind.AUTHORIZATION})
+# Records whose question a person can answer instead: they can look for themselves, and take it on themselves.
+# What is left of a payment is no question for anybody's judgement. Without an answer about that, nothing
+# takes place, whoever wants it.
+PERSON_INSTEAD = frozenset(Kind) - {Kind.PAYMENT}
+# Settings that a stored tool of an older version may still have, and that count for nothing: how old an
+# answer might be. None is old enough to be told apart from now, so every answer is made anew (ADR-0027).
+RETIRED = frozenset({"max_age_seconds"})
 
 
 class SourceConfigError(ValueError):
@@ -147,10 +156,11 @@ def acting_problem(host: str | None, secret: str) -> str | None:
     return next((problem for problem in problems if problem is not None), None)
 
 
-def parse_sources(config: Any, own_hosts: frozenset[str]) -> dict[Kind, ConfiguredSource]:
+def parse_sources(config: Any, own_hosts: frozenset[str] | None) -> dict[Kind, ConfiguredSource]:
     """The sources that a tool's definition names. ``own_hosts``: the hosts that the operator of the
     gateway has allowed besides the providers' own, for a service with the same API. An administrator of a
-    tenant cannot name one, or a server of their choice could state that a payment exists."""
+    tenant cannot name one, or a server of their choice could state that a payment exists. None: that is
+    not looked at, by somebody who asks nobody."""
     if not isinstance(config, Mapping) or not config:
         raise SourceConfigError("records names a source for one of: " + ", ".join(Kind))
     sources: dict[Kind, ConfiguredSource] = {}
@@ -164,7 +174,7 @@ def parse_sources(config: Any, own_hosts: frozenset[str]) -> dict[Kind, Configur
             choices = ", ".join(a.provider for a in ADAPTERS.values() if kind in a.kinds)
             raise SourceConfigError(f"{where}.provider must be one of: {choices}")
         try:
-            source = adapter.settings.model_validate(dict(given))
+            source = adapter.settings.model_validate({k: v for k, v in given.items() if k not in RETIRED})
             if isinstance(source, JsonRecord):
                 source.check(kind)
         except ValidationError as exc:
@@ -173,8 +183,6 @@ def parse_sources(config: Any, own_hosts: frozenset[str]) -> dict[Kind, Configur
             raise SourceConfigError(f"{path}: {first['msg']}"[:500]) from exc
         except ValueError as exc:
             raise SourceConfigError(f"{where}.{exc}"[:500]) from exc
-        if source.max_age_seconds > MAX_AGE_SECONDS[kind]:
-            raise SourceConfigError(f"{where}.max_age_seconds: at most {MAX_AGE_SECONDS[kind]}")
         _check_host(where, adapter, source.host_url(), own_hosts)
         sources[kind] = ConfiguredSource(kind, adapter, source)
     if Kind.AUTHORIZATION in sources:
@@ -205,12 +213,14 @@ def _check_independence(sources: Mapping[Kind, ConfiguredSource]) -> None:
             )
 
 
-def _check_host(where: str, adapter: Adapter[Any], url: str, own_hosts: frozenset[str]) -> None:
+def _check_host(where: str, adapter: Adapter[Any], url: str, own_hosts: frozenset[str] | None) -> None:
     parts = urlsplit(url)
     host = (parts.hostname or "").lower()
     if not adapter.about.hosts:  # the company's own system
         if is_provider_host(host):
             raise SourceConfigError(f"{where}.url: {host} has an adapter of its own, use that")
+        return
+    if own_hosts is None:
         return
     plain = parts.scheme in ("http", "https") and not (parts.username or parts.query or parts.fragment)
     if host in adapter.about.hosts:
@@ -222,6 +232,12 @@ def _check_host(where: str, adapter: Adapter[Any], url: str, own_hosts: frozense
             f"{where}.base_url must be {official}. Another host needs the consent of the gateway's operator "
             "(HONEYBEE_CONNECTOR_PRIVATE_HOSTS)"
         )
+
+
+def unproven(sources: Mapping[Kind, ConfiguredSource]) -> frozenset[Kind]:
+    """The kinds whose answers have nothing but their date to show that they are of now, so that a person
+    decides about every operation that rests on them (ADR-0027)."""
+    return frozenset(kind for kind, c in sources.items() if c.adapter.shown_by(c.source) is None)
 
 
 def stated(sources: Mapping[Kind, ConfiguredSource]) -> dict[Kind, frozenset[str]]:

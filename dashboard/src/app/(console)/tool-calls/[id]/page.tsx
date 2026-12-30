@@ -5,13 +5,13 @@ import { useEffect, useState } from "react";
 import { useAuth } from "@/components/auth";
 import { DecisionBadge, SeverityBadge, StateBadge } from "@/components/badges";
 import { ConfirmDialog } from "@/components/dialog";
-import { Evidence, Sources } from "@/components/evidence";
+import { Evidence, LastLook, Sources } from "@/components/evidence";
 import { JsonBlock, UntrustedText } from "@/components/untrusted";
 import { Button, Card, Chips, EmptyState, ErrorBanner, KeyValues, Loading, Mono, Notice, PageHeader, Table, Td, TextLink } from "@/components/ui";
 import { api, apiPath } from "@/lib/api";
 import { useApi } from "@/lib/use-api";
 import { answerLabel, fmtDateTime, fmtMs, fmtRelative, humanize } from "@/lib/format";
-import type { EvidenceReport, Source } from "@/lib/integrations";
+import type { Confirmation, EvidenceReport, Source } from "@/lib/integrations";
 import type { Values } from "@/lib/schema";
 import type { ToolCallDetail } from "@/lib/types";
 
@@ -74,7 +74,13 @@ export default function ToolCallDetailPage() {
   const [notice, setNotice] = useState<string | null>(null);
 
   if (!call) return error ? <ErrorBanner error={error} title="Could not load the tool call" /> : <Loading />;
-  const detail = (call.decision_detail ?? {}) as { evidence?: EvidenceReport[]; sources?: Record<string, Source>; facts?: { values?: Values } };
+  const detail = (call.decision_detail ?? {}) as {
+    policy?: { evidence?: EvidenceReport[] };
+    sources?: Record<string, Source>;
+    facts?: { values?: Values };
+    confirmation?: Confirmation;
+  };
+  const evidence = detail.policy?.evidence ?? [];
 
   async function settle(note: string) {
     await api.post(apiPath`/v1/admin/tool-calls/${id}/reconcile`, { outcome: finding, note });
@@ -131,14 +137,19 @@ export default function ToolCallDetailPage() {
               ]}
             />
           </Card>
-          {detail.evidence && detail.evidence.length > 0 && (
+          {evidence.length > 0 && (
             <Card title="What the records confirmed">
-              <Evidence reports={detail.evidence} />
+              <Evidence reports={evidence} />
             </Card>
           )}
           {detail.sources && Object.keys(detail.sources).length > 0 && (
             <Card title="What the records said">
               <Sources sources={detail.sources} facts={detail.facts?.values} />
+            </Card>
+          )}
+          {detail.confirmation && (
+            <Card title="Right before it was to be sent">
+              <LastLook found={detail.confirmation} />
             </Card>
           )}
           <Card title="Arguments">

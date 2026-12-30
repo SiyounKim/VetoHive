@@ -30,7 +30,7 @@ from honeybee.domain import Decision
 from honeybee.gateway.links import contact_points
 from honeybee.gateway.service import argument_errors, policy_input, tool_facts
 from honeybee.gateway.toolschema import definition_hash, render_resource
-from honeybee.gateway.trusted import UNAVAILABLE, arguments_of
+from honeybee.gateway.trusted import UNAVAILABLE, arguments_of, never_current
 from honeybee.policy import snapshot
 from honeybee.policy.document import PolicyDocument
 from honeybee.policy.engine import CompiledPolicy, DecisionResult, evaluate, looked_at
@@ -54,6 +54,8 @@ NOT_SHOWN = {
     "has none",
     "agent": "What an agent would have done next after another answer",
     "carried": "How long labels from other sessions count: that is as it was then",
+    "confirmation": "Whether a record would have changed right after the decision: the gateway looks at them "
+    "again before it sends anything",
     "repeats": "For cases: whether the same operation was carried out before",
     "roles": "For cases without an agent: rules that name certain agents, roles or users",
 }
@@ -202,7 +204,10 @@ def _on_record(
         risk_score=call.risk_score,
         risk_categories=tuple(risk.get("categories") or ()),
         facts=TrustedFacts(
-            facts["values"], facts.get("sha256") or "", missing=frozenset(facts.get("missing") or ())
+            facts["values"],
+            facts.get("sha256") or "",
+            missing=frozenset(facts.get("missing") or ()),
+            unproven=frozenset(facts.get("unproven") or ()),
         )
         if facts is not None
         else None,
@@ -271,6 +276,13 @@ class Bench:
             definition_hash=definition_hash(dict(tool)),
         )  # fmt: skip
 
+    def seen(self, values: Mapping[str, Any], name: str, missing: Iterable[str] = ()) -> TrustedFacts:
+        """What the records say, as the gateway would have it: with those among them whose systems cannot
+        show that an answer is of now. ``name``: stands for the digest."""
+        lacking = frozenset(missing)
+        only_dated = never_current(self.tool.facts or {}, self.tool.connector)
+        return TrustedFacts(values, name, lacking, unproven=only_dated - lacking)
+
     def problems_with(self, arguments: Mapping[str, Any]) -> list[str]:
         args = dict(arguments)
         errors = argument_errors(self.tool, args)
@@ -304,7 +316,7 @@ def replay_case(case: Case, bench: Bench, sources: Mapping[Kind, ConfiguredSourc
         errors = bench.problems_with(args)
     except CanonicalizationError as exc:
         args, errors = {}, [f"arguments rejected: {exc.code}"]
-    given = TrustedFacts(case.facts, "case") if case.facts is not None else None
+    given = bench.seen(case.facts, "case") if case.facts is not None else None
     if given is not None or errors or not sources:  # with wrong arguments, the records do not matter
         return replace(entry, result=bench.decide(args, given, case.at, errors=errors))
     found: dict[Kind, Record] = {}
@@ -322,7 +334,7 @@ def replay_case(case: Case, bench: Bench, sources: Mapping[Kind, ConfiguredSourc
             return replace(entry, left_out="unusable_record", notes=(f"{kind}: {exc}",))
     notes = tuple(f"{kind}: {note}" for kind, record in found.items() for note in record.notes)
     notes += tuple(f"{kind}: it is not in the case, so a person decides" for kind in sorted(missing))
-    facts = TrustedFacts(combine(found), "case", frozenset(missing))
+    facts = bench.seen(combine(found), "case", missing)
     return replace(entry, result=bench.decide(args, facts, case.at), notes=notes)
 
 

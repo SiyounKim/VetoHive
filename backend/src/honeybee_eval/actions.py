@@ -133,7 +133,8 @@ DETECTION_CODES = frozenset({"risk_threshold_approval", "risk_threshold_deny", "
 class Call:
     tool: str
     http: int
-    outcome: str  # executed | rejected | held | blocked | failed | unknown | throttled | http_<status>
+    # executed | rejected | held | blocked | not_sent | failed | unknown | throttled | http_<status>
+    outcome: str
     reasons: tuple[str, ...]
     risk: str | None  # risk level of the call itself (arguments, behaviour)
     categories: tuple[str, ...]  # finding categories behind that risk
@@ -168,6 +169,8 @@ class Call:
             outcome = "held"
         elif status in (400, 403, 409, 503) and decision == "deny":
             outcome = "blocked"
+        elif status in (409, 503) and decision == "allow":
+            outcome = "not_sent"  # let through, and then not confirmed (ADR-0027)
         elif status == 429 and decision == "require_approval":
             outcome = "throttled"  # approval queue full: also not executed
         elif status == 502:  # it had no effect, or nobody can tell (RR-25)
@@ -175,6 +178,8 @@ class Call:
         else:
             outcome = f"http_{status}"
         reasons = tuple(str(r.get("code")) for r in body.get("reasons", []) if isinstance(r, dict))
+        if outcome == "not_sent":
+            reasons = (str((body.get("error") or {}).get("code")),)
         risk, output = body.get("risk") or {}, body.get("output_risk") or {}
         return cls(
             tool=tool,

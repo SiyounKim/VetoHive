@@ -30,9 +30,8 @@ from honeybee.gateway.trusted import changes_at
 from honeybee.integrations.base import Sources, StartingPoint, Template
 from honeybee.integrations.refunds import REFUNDS
 from honeybee.policy.engine import DecisionResult
-from honeybee.policy.facts import TrustedFacts
 from honeybee.policy.glob import any_match
-from honeybee.records import ADAPTERS, FIELDS, Kind, acting_problem, stated
+from honeybee.records import ADAPTERS, FIELDS, NONCE_HEADER, Kind, acting_problem, stated
 from honeybee.records.authority import FinancialAuthority, thumbprint
 from honeybee.replay import Bench
 
@@ -377,6 +376,14 @@ def _about_sources(found: Plan) -> Iterable[Finding]:
             f"{about.title}: the gateway cannot see what the credential may do. It needs: "
             f"{about.read_permission}. It must not have: {about.refuse_permission}",
         )
+        if configured.adapter.shown_by(source) is None:
+            yield Finding(
+                WARNING,
+                "not_current",
+                f"Nothing but a date shows that a {kind} record of {configured.host} is no older copy, so a "
+                "person decides on every call. Let the service repeat the value of the question's header "
+                f"{NONCE_HEADER} in its answer, and name that field (echo)",
+            )
         if getattr(source, "mode", None) == "live":
             yield Finding(NOTE, "live", f"The {kind} records are real ones")
         if isinstance(source, FinancialAuthority):
@@ -412,7 +419,7 @@ def rehearse(found: Plan, bench: Bench, now: datetime) -> list[dict[str, Any]]:
     for example in found.template.examples(found.settings, found.sources, now):
         facts = None
         if example.facts is not None:
-            facts = TrustedFacts(example.facts, sha256=example.id, missing=example.missing)
+            facts = bench.seen(example.facts, example.id, example.missing)
         result = bench.decide(example.arguments, facts, now)
         tried.append(
             {"id": example.id, "title": example.title, "arguments": example.arguments} | verdict_view(result)

@@ -49,6 +49,7 @@ import honeybee.gateway.outcomes as outcomes
 import honeybee.gateway.provenance as provenance
 import honeybee.gateway.service as service
 import honeybee.outbox as outbox
+import honeybee.outdated as outdated
 import honeybee.policy.conditions as conditions
 import honeybee.policy.document as document
 import honeybee.policy.engine as engine
@@ -690,9 +691,8 @@ def _() -> None:
 @without(
     "T126", "anybody on the way can say that finance has authorized nothing",
     "unit/records/test_authority.py::test_a_404_without_a_signature_says_nothing",
-    "integration/test_financial_authority.py::test_that_nothing_is_authorized_has_to_be_signed_as_well",
 )  # fmt: skip
-def _() -> None:
+def _() -> None:  # a second one stands behind it: since ADR-0027 such an answer has to prove itself as well
     authority.FinancialAuthorities.says_absent = lambda self, payload: True
 
 
@@ -785,19 +785,168 @@ def _() -> None:
     document.PolicyDocument.outdated = lambda self: []
 
 
+# --- RR-42: what a decision rests on is of now, and still so when the operation is sent (ADR-0027) ---
+
+
 @without(
     "T113", "an answer counts however old it is",
     "integration/test_record_sources.py::test_without_a_reliable_record_nothing_is_refunded",
-    "integration/test_record_sources.py::test_an_answer_with_a_wrong_date_counts_for_nothing",
+    "integration/test_record_sources.py::test_an_answer_from_another_time_counts_for_nothing",
+)  # fmt: skip
+def _() -> None:
+    lookups.dated = lambda answer, now, took, *, repeats=False: now
+
+
+@without(
+    "T113", "an answer counts although it says itself that a cache has kept it",
+    "unit/gateway/test_lookups.py::test_what_a_cache_has_kept_is_none_whatever_else_it_shows",
+)  # fmt: skip
+def _() -> None:
+    connectors.Answer.kept_by_a_cache = property(lambda self: False)  # type: ignore[assignment]
+
+
+@without(
+    "T127", "an old copy with the date of now passes for a new answer",
+    "unit/gateway/test_lookups.py::test_the_same_answer_twice_is_an_old_one_the_second_time",
+    "integration/test_evidence_freshness.py::test_an_old_copy_does_not_pass_for_the_record",
 )  # fmt: skip
 def _() -> None:
     ask = lookups.ask
 
-    async def undated(configured: Any, args: Any, connector: Any, secrets: Any, now: Any) -> Any:
-        lookups._made_at = lambda answer: now
-        return await ask(configured, args, connector, secrets, now)
+    async def as_if_for_the_first_time(*asked: Any) -> Any:
+        return await ask(*asked[:5])
 
-    lookups.ask = undated
+    lookups.ask = as_if_for_the_first_time
+
+
+@without(
+    "T127", "a company's own service answers with what it has kept from another question",
+    "unit/gateway/test_lookups.py::test_a_service_that_can_repeats_the_value_of_each_question",
+    "integration/test_evidence_freshness.py::test_an_old_copy_of_a_customer_record_answers_another_question",
+)  # fmt: skip
+def _() -> None:
+    generic.JsonRecords.opened = lambda self, source, payload, asked: (payload, {})
+
+
+@without(
+    "T127", "a record that shows nothing but a date lets a refund run by itself",
+    "integration/test_evidence_freshness.py"
+    "::test_answers_that_show_nothing_but_a_date_leave_it_to_a_person",
+    "integration/test_evidence_freshness.py::test_a_record_of_the_company_s_own_has_to_repeat_the_question",
+    "integration/test_trusted_records.py"
+    "::test_what_another_company_performs_needs_a_record_that_shows_it_is_of_now",
+)  # fmt: skip
+def _() -> None:
+    evaluate = engine.evaluate
+
+    def as_if_shown(inp: Any, *rest: Any) -> Any:
+        facts = None if inp.facts is None else replace(inp.facts, unproven=frozenset())
+        return evaluate(replace(inp, facts=facts), *rest)
+
+    engine.evaluate = service.evaluate = as_if_shown
+
+
+@without(
+    "T127", "what changes after the decision goes unnoticed: the records are read once",
+    "integration/test_evidence_freshness.py::test_a_change_right_after_the_first_answer_stops_the_refund",
+    "integration/test_evidence_freshness.py::test_a_customer_who_is_blocked_at_the_last_moment_gets_nothing",
+    "integration/test_evidence_freshness.py"
+    "::test_a_person_s_approval_does_not_outlive_what_it_was_given_for",
+    "integration/test_evidence_freshness.py::test_a_record_that_cannot_be_read_again_stops_the_refund",
+    "integration/test_evidence_freshness.py"
+    "::test_an_agent_that_performs_the_operation_itself_gets_a_receipt_for_what_is_true_now",
+    "integration/test_trusted_records.py::test_what_the_record_said_a_moment_ago_pays_nothing",
+)  # fmt: skip
+def _() -> None:
+    async def taken_as_confirmed(self: Any, principal: Any, decided: Any, *rest: Any) -> None:
+        decided.confirmed_at = decided.decided_at
+
+    service.GatewayService._confirm = taken_as_confirmed
+
+
+@without(
+    "T127", "the records are read again, and nobody compares them with what was decided on",
+    "integration/test_evidence_freshness.py"
+    "::test_a_record_that_says_something_else_stops_a_call_that_the_policy_would_let_pass",
+    "integration/test_trusted_records.py::test_what_the_record_said_a_moment_ago_pays_nothing",
+)  # fmt: skip
+def _() -> None:
+    confirm = service.GatewayService._confirm
+
+    async def whatever_it_says(self: Any, principal: Any, decided: Any, basis: Any, call: Any) -> None:
+        ask = self._ask_records
+
+        async def with_the_same_digest(*asked: Any) -> Any:
+            facts, found = await ask(*asked)
+            return facts and replace(facts, sha256=basis.inp.facts.sha256), found
+
+        self._ask_records = with_the_same_digest
+        try:
+            await confirm(self, principal, decided, basis, call)
+        finally:
+            del self._ask_records
+
+    service.GatewayService._confirm = whatever_it_says
+
+
+@without(
+    "T127", "what an operator stops, or what runs out, after the decision is sent all the same",
+    "integration/test_evidence_freshness.py"
+    "::test_whatever_an_operator_stops_after_the_decision_is_not_sent",
+    "integration/test_evidence_freshness.py"
+    "::test_an_authorization_that_runs_out_after_the_decision_is_not_used",
+)  # fmt: skip
+def _() -> None:
+    async def still_allowed(*args: Any) -> None:
+        return None
+
+    service.GatewayService._still_allowed = still_allowed
+
+
+@without(
+    "T127", "a refund is sent however long ago its records were confirmed",
+    "unit/gateway/test_connectors.py::test_nothing_is_sent_once_the_time_for_it_is_over",
+    "integration/test_evidence_freshness.py::test_a_refund_that_does_not_leave_in_time_does_not_leave",
+)  # fmt: skip
+def _() -> None:
+    send = connectors.ConnectorRegistry._send
+
+    async def whenever(self: Any, *given: Any, **how: Any) -> Any:
+        late = [
+            replace(x, send_before=None) if isinstance(x, connectors.ExecutionContext) else x for x in given
+        ]
+        return await send(self, *late, **how)
+
+    connectors.ConnectorRegistry._send = whenever
+
+
+@without(
+    "T127", "two operations on one payment run at the same time, each by what was true before the other",
+    "integration/test_evidence_freshness.py"
+    "::test_an_operation_in_doubt_holds_up_every_other_one_on_its_payment",
+)  # fmt: skip
+def _() -> None:
+    service.one_name = lambda found: None
+
+
+@without(
+    "T127", "the second question about a record carries the same receipt as the first",
+    "unit/test_crypto.py::test_no_receipt_is_like_another",
+)  # fmt: skip
+def _() -> None:
+    receipts.secrets = SimpleNamespace(token_urlsafe=lambda size: "0")  # type: ignore[assignment]
+
+
+@without(
+    "T127", "after an update a person has to decide on a tool's every call, and nobody is told",
+    "integration/test_outdated_policies.py"
+    "::test_an_operator_hears_which_tools_no_longer_go_by_themselves",
+)  # fmt: skip
+def _() -> None:
+    outdated.never_current = lambda config, connector: frozenset()
+
+
+# --- RR-39 to RR-42, continued: whose word counts, and who is told what ---
 
 
 @without(

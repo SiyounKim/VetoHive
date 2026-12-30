@@ -542,6 +542,14 @@ class ToolCall(Base):
             unique=True,
             postgresql_where=text("status IN ('executing', 'unknown') AND effect_sha256 IS NOT NULL"),
         ),
+        # Nor may two calls be under way that change something of the same payment, whichever tools they use.
+        Index(
+            "uq_tool_calls_open_subject",
+            "tenant_id",
+            "subject_sha256",
+            unique=True,
+            postgresql_where=text("status IN ('executing', 'unknown') AND subject_sha256 IS NOT NULL"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
@@ -575,6 +583,9 @@ class ToolCall(Base):
     # The operation, whoever asks for it: digest of the tool and its identifying arguments. Only for
     # tools that can change something and have duplicate protection (honeybee.gateway.duplicates).
     effect_sha256: Mapped[str | None] = mapped_column(String(64))
+    # The payment that the call can change something of, by the name that its provider has for it. Only for
+    # tools that name the payment's record.
+    subject_sha256: Mapped[str | None] = mapped_column(String(64))
     output_sha256: Mapped[str | None] = mapped_column(String(64))
     output_findings_count: Mapped[int] = mapped_column(Integer, default=0)
     output_quarantined: Mapped[bool] = mapped_column(Boolean, default=False)

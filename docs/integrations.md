@@ -2,8 +2,8 @@
 
 How to let agents make customer refunds that rest on your own records: what your payment provider, your
 support desk and your CRM have on file, and what your finance has authorized. Why it is built this
-way: [ADR-0019](adr/0019-evidence-from-several-systems.md) and
-[ADR-0026](adr/0026-only-finance-authorizes.md). The routes:
+way: [ADR-0019](adr/0019-evidence-from-several-systems.md),
+[ADR-0026](adr/0026-only-finance-authorizes.md) and [ADR-0027](adr/0027-records-are-of-now.md). The routes:
 [api.md](api.md#setting-up-a-workflow). The policy behind it:
 [policy-language.md](policy-language.md#workflows-that-need-evidence). What your finance system has to
 answer: [financial-authority.md](financial-authority.md).
@@ -15,6 +15,7 @@ answer: [financial-authority.md](financial-authority.md).
 - [Trying it on past refunds](#trying-it-on-past-refunds)
 - [Credentials](#credentials)
 - [Providers](#providers)
+- [Records of now](#records-of-now)
 - [What was verified](#what-was-verified)
 - [What it cannot do](#what-it-cannot-do)
 
@@ -34,8 +35,13 @@ each is answered on its own:
 
 A refund with six confirmed answers is made at once, as long as no more goes back on the payment than the
 limit that you set. Above it, in one refund or in several, a person decides in the console in any case. If the
-payment provider, the support desk or the CRM does not answer, nothing is refunded, and the agent can try again.
-If only your finance system does not answer, a person decides.
+payment provider does not answer, nothing is refunded, and the agent can try again. If your support desk, your CRM
+or your finance system does not answer, a person decides, and is told what is missing.
+
+**Right before the refund is sent, the gateway asks all of them again.** If anything that counts says something
+else by now, or cannot be read, nothing is sent: the authorization was taken back, a colleague has refunded the
+payment, the customer was blocked. The agent calls again, and is answered by what is true then. An old copy from a
+cache counts for nothing, whatever its date says ([Records of now](#records-of-now)).
 
 **An approval that somebody has noted on a ticket authorizes nothing.** Whoever can write tickets could set it, in
 anybody's name. It is shown to the person who decides, and a refund that was turned down there is refused.
@@ -80,9 +86,11 @@ same payment before counts), how many people
 (`people_needed`), how old a payment may be (`refund_days`), and whether refunds that nobody has asked for
 go to a person or are refused (`unasked`).
 
-**Notice when it stops working.** An expired credential or an outage at a provider stops every refund, and
-nobody is asked in its place. The page **Integrations** shows what the last day's lookups of each system came
-to, and the alert `HoneybeeRecordsUnavailable` fires when most of them fail
+**Notice when it stops working.** An expired credential or an outage at the payment provider stops every refund,
+and nobody is asked in its place. At one of the other systems it means that people decide on every refund. The page
+**Integrations** shows what the last day's lookups of each system came to, and alerts fire when most of them fail
+(`HoneybeeRecordsUnavailable`, `HoneybeeRecordsIncomplete`), when answers are old (`HoneybeeRecordsNotCurrent`), and
+when most refunds are stopped right before they are sent (`HoneybeeCallsNotConfirmed`)
 ([observability.md](observability.md#alerts)).
 
 ## Trying it on past refunds
@@ -118,8 +126,9 @@ There are two kinds of past work:
 
 **Read it with care.** A case is left out, with the reason, when its record does not say enough. These are
 not refusals, and a replay of which half is left out says little. A replay does not show rate limits, what the
-detectors would find today, whether the same refund was asked for twice, or what an agent would have done
-after another answer. A dispute on a payment is left open, since the provider does not say when it began.
+detectors would find today, whether the same refund was asked for twice, whether a record would have changed right
+after the decision, or what an agent would have done after another answer. A dispute on a payment is left open,
+since the provider does not say when it began.
 
 **Your customers' data.** Imported cases are used for this one answer and not stored or logged. The audit log
 keeps who made a replay, of which policy, and the counts. The gateway does not collect past records by itself:
@@ -159,11 +168,9 @@ gateway writes to one of the other systems. It does not know about credentials t
 
 ## Providers
 
-Every source takes `id` (the argument of the tool that names the record), `max_age_seconds` (120 by
-default) and `timeout_seconds` (3 by default, at most 10). The gateway keeps no copy of a record to decide on and tells
-caches on the way not to answer from theirs without asking (`Cache-Control: no-cache`). One that does so
-anyway is found out by the date of its answer: older than `max_age_seconds`, it counts as none. A younger
-copy is believed.
+Every source takes `id` (the argument of the tool that names the record) and `timeout_seconds` (3 by
+default, at most 10). The gateway keeps no copy of a record to decide on, and asks for each record twice: before
+the decision, and right before it sends a refund. What an answer has to show: [Records of now](#records-of-now).
 The settings, with their descriptions, are also in the console and at
 `GET /v1/admin/integrations/templates`.
 
@@ -241,12 +248,17 @@ the URL with `{id}` in it, and for each field where in the answer it is.
   "url": "https://crm.example.com/v1/customers/{id}",
   "auth": {"type": "bearer", "secret": "crm-read"},
   "fields": {"id": "customer.id", "status": "customer.state"},
-  "values": {"status": {"active": ["active"], "blocked": ["blocked", "fraud"], "closed": ["closed"]}}
+  "values": {"status": {"active": ["active"], "blocked": ["blocked", "fraud"], "closed": ["closed"]}},
+  "echo": "nonce"
 }
 ```
 
 - `values` says what your system's words mean. A word that is not listed means nothing.
-- A 404 means "there is no such record". So the address must be that of the system itself.
+- `echo` names the field in which your system repeats the header `Honeybee-Nonce` of the question. It shows that the
+  answer is of now. **Without it a person decides on every refund that rests on this record**
+  ([Records of now](#records-of-now)).
+- A 404 means "there is no such record". So the address must be that of the system itself. With `echo`, a 404
+  repeats the value too.
 - An approval in such an answer is a note, as on any ticket, and authorizes nothing.
 - `refunds` of a payment source says where the list of refunds is. Without it, or when the list adds up to
   less than `refunded_amount`, what is left of an authorization is unknown.
@@ -262,6 +274,52 @@ refuse. Nothing else changes ([development.md](development.md)).
 The request that its documentation describes, from the address of your deployment, with
 `User-Agent: honeybee-gateway/1.0`. Not who your agent, your user or your company is, and nothing about the
 decision. A refund carries the ticket's id and the gateway's id of the call in its metadata.
+
+## Records of now
+
+A refund rests on what is true when it is sent, not on what was true when somebody last looked. So:
+
+1. **An answer from before the question counts for nothing**: one with an older date (clocks may differ by two
+   seconds), one that a cache has kept by its own word (`Age`), and one whose record is of an earlier time by its own
+   word (`as_of`). The gateway asks caches not to answer (`Cache-Control: no-cache`), and does not rely on it.
+2. **An answer has to show that it was made for this question.** A date is not enough: anybody on the way can put a
+   new one on an old copy.
+3. **Everything is asked for again right before a refund is sent**, and the policy decides again on what the answers
+   say then.
+
+| System | How it shows that its answer is of now | What you have to do |
+|---|---|---|
+| Stripe | It numbers its answers (`Request-Id`). The second answer must not have the number of the first | Nothing |
+| Intercom | The same, with `X-Request-Id` | Nothing |
+| Your financial authority | It repeats the question's random value in what it signs | What [financial-authority.md](financial-authority.md) says |
+| Any JSON API | It repeats the question's random value in the field that `echo` names | Let it repeat the value, or put a small service in front of it that does |
+
+**A system that can only show a date does not run anything by itself.** What it says against a refund counts. What it
+says for one needs a person, who sees `records_not_current`. The preview warns, the page **Integrations** says for each
+system how it shows it, and `honeybee check-policies` lists the tools concerned.
+
+**A small service in front of a CRM** has one job: read the record from the CRM when it is asked, and only then, and
+answer with the value of the question in it. It must not repeat the value on something that it has kept. If your CRM
+offers a choice between a fast copy and the current record, take the current one. A `Date` or an `Age` of the CRM's
+own answer should be handed through: the gateway takes both at their word, and then finds out a copy that you did
+not know of.
+
+**What the gateway stops** right before it sends, always with nothing sent, and with neither the idempotency key nor an
+approval used up:
+
+| Code | What happened | What the agent should do |
+|---|---|---|
+| `409 records_changed` | A record says something else than a moment ago. The call's page names which | Call again |
+| `409 decision_outdated` | The records are the same, and the policy does not let the call through any more: a time has passed, a grant has ended, somebody has switched something off | Call again |
+| `503 facts_unavailable` | A record could not be read again | Try again after half a minute |
+| `503 decision_not_confirmed` | The gateway could not look, because of its database or a defect of its own | Try again after half a minute |
+
+A record that says something else each time it is read, such as one with a counter in a field that you have named, can
+never run by itself. `HoneybeeCallsNotConfirmed` fires then. Name only fields that mean something.
+
+**One refund at a time on a payment.** While one is under way, further ones on the same payment are refused
+(`operation_in_doubt`), whichever tool they come with and whichever of its names they use. So are they while nobody
+knows how one ended.
 
 ## What was verified
 
@@ -286,7 +344,12 @@ The providers' documentation sites could not be opened from the environment this
 - whether Stripe's `amount_refunded` counts refunds that are under way, and what a failed refund does to it
   (the adapter counts the larger of two sums, and a person decides when the listed refunds fall short of
   Stripe's sum);
-- how soon a refund shows up when the payment is read again, and the rate limits of either API;
+- how soon a refund shows up when the payment is read again, and the rate limits of either API: a refund that runs
+  reads each record twice;
+- that every answer of Stripe has a `Request-Id`, and every one of Intercom an `X-Request-Id`, and that no two are the
+  same. The providers' own client libraries read these headers
+  ([`stripe-python`](https://github.com/stripe/stripe-python), [`intercom-node`](https://github.com/intercom/intercom-node)).
+  Without them a person decides on every refund;
 - currencies for which Stripe's smallest unit is not the usual one.
 
 ## What it cannot do
@@ -301,6 +364,9 @@ The providers' documentation sites could not be opened from the environment this
 - **No exactly-once promise.** A call without an answer is never repeated by the gateway. It looks for the
   refund at the provider and otherwise asks a person
   ([ADR-0014](adr/0014-unknown-outcomes-are-reconciled.md)).
-- **A small gap stays** between reading the records and making the refund. If a colleague refunds the same
-  payment in that moment, the provider's own limit decides.
+- **A last moment stays** between the second look at the records and the refund: hundredths of a second for the gateway's
+  own work ([measured](evaluation.md)), and the way to the provider and back. Another company's API takes no refund "only if nothing has changed". If a colleague refunds the
+  same payment in that moment, the provider's own limit decides ([RR-42](threat-model.md#8-residual-risks)).
+- **It cannot see a provider's own copies.** If a provider answers from a copy of its data that lags behind, the answer
+  is new and what it says is not.
 - **It does not judge whether the customer is right.** That is what your finance does.

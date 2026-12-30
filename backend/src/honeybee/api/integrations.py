@@ -238,6 +238,7 @@ def _integration(
     except SourceConfigError as exc:  # the operator has withdrawn the consent to a host, say
         return out | {"problem": str(exc)}
     for kind, configured in sources.items():
+        shown_by = configured.adapter.shown_by(configured.source)
         seen = answers.get((tool.name, kind.value), {"answers": {}, "last_at": None})
         view = {
             "kind": kind.value,
@@ -246,7 +247,8 @@ def _integration(
             "host": configured.host,
             "argument": configured.source.id,
             "credentials": [_credential(n, secrets) for n in sorted(configured.source.secrets())],
-            "max_age_seconds": configured.source.max_age_seconds,
+            # By what its answers show that they are of now. None: by a date only, so a person decides.
+            "shown_by": shown_by.value if shown_by is not None else None,
             "last_24h": seen["answers"],
             "last_at": iso(seen["last_at"]),
         }

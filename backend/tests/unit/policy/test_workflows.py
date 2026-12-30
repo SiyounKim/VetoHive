@@ -155,6 +155,8 @@ EXPECTED: dict[str, tuple[Decision | None, ...]] = {
     "blocked": (None, None, None, None, ASKS),
     "wrong-record": (None, None, None, None, ASKS),
     "unavailable": (REFUSES, REFUSES, REFUSES, REFUSES, REFUSES),
+    "no-support-desk": (None, ASKS, ASKS, ASKS, ASKS),
+    "no-crm": (None, None, None, None, ASKS),
 }
 
 

@@ -111,7 +111,7 @@ approval accumulate.
 | 1. Tool | Registered, not a decoy, enabled, arguments valid against the schema | `unknown_tool`, `decoy_tool`, `tool_disabled`, `invalid_arguments` |
 | 2. Capability | An agent role or an unexpired, unrevoked grant covers the tool **and** the resource. **Nothing is allowed by default** | `no_capability` |
 | 3. Delegation | A user-context token, when present, is valid; a tool with `required_user_permission` (or an agent with `requires_user_context`) has a verified user who holds the permission through `user_roles` | `user_context_invalid`, `user_context_required`, `user_not_permitted` |
-| 4. Records, evidence and rules | A tool that names [trusted records](#trusted-records-and-release-rules) is denied while they cannot be read. Every matching rule is evaluated; any `deny` wins (deny-overrides), `require_approval` adds a reason, `release` notes which holds of layer 5 it lifts, obligations are collected. Every question of a matching [workflow](#workflows-that-need-evidence) is answered from the records; one that is not confirmed denies the call or holds it (`evidence_missing`, `evidence_refuted`), as the workflow says. A record that is missing and that a person can stand in for holds it too (`records_unconfirmed`) | `facts_unavailable`, `policy_rule_deny`, `evidence_refuted`, `evidence_missing` |
+| 4. Records, evidence and rules | A tool that names [trusted records](#trusted-records-and-release-rules) is denied while they cannot be read, and waits for a person when nothing but a date shows that they are of now (`records_not_current`). Every matching rule is evaluated; any `deny` wins (deny-overrides), `require_approval` adds a reason, `release` notes which holds of layer 5 it lifts, obligations are collected. Every question of a matching [workflow](#workflows-that-need-evidence) is answered from the records; one that is not confirmed denies the call or holds it (`evidence_missing`, `evidence_refuted`), as the workflow says. A record that is missing and that a person can stand in for holds it too (`records_unconfirmed`) | `facts_unavailable`, `policy_rule_deny`, `evidence_refuted`, `evidence_missing` |
 | 5. Repeats, risk, flow, operation | The same operation twice, `deny_at_risk`, `approval_at_risk`, `incomplete_inspection_action`, the information-flow rule, sensitive writes that no trusted record confirms, privileged writes, irreversible operations, restricted mode ([Settings](#settings)) | `idempotency_key_required`, `operation_in_doubt`, `duplicate_operation`, `risk_threshold_deny`, `inspection_incomplete`, `untrusted_egress`, `untrusted_memory_write`, `untrusted_privileged_write`, `unvalidated_write` |
 | 6. Approval | If approval is required, a valid approval for this exact operation hash allows the call once. An approval that does not fit (another operation, already used, denied, expired, cancelled, given before the operation was last carried out, given on records that say something else by now, or by fewer people than the policy asks for) is a `deny` | `approval_operation_mismatch`, `approval_already_used`, `approval_denied`, `approval_expired`, `approval_cancelled`, `approval_outdated`, `approval_context_changed`, `approval_insufficient` |
 
@@ -370,6 +370,12 @@ that name the record and never sees the answer. The rules then read `facts.reque
 - **What was decided on stays what it was.** The digest of the record is part of the approval, which
   is void once the record says something else, and of the receipt, so that the resource can compare
   it with its own record in the transaction that has the effect.
+- **The policy is asked twice.** Before a call that can change something is sent, the gateway reads the record again. If
+  it says something else, or the policy does not let the call through any more, nothing is sent
+  ([ADR-0027](adr/0027-records-are-of-now.md)).
+- **A record has to show that it is of now** when somebody else performs the operation, with `echo`
+  ([api.md](api.md#trusted-records)). Otherwise a person decides (`records_not_current`). A service that performs it
+  itself compares the digest, which is stronger.
 - **Choose records that agents cannot write.** A record that one agent's tool creates and another
   agent's call relies on confirms nothing. Neither does a customer's free text: name status fields,
   amounts and ids.
@@ -413,9 +419,12 @@ in the smallest unit of the currency.
   condition on it is indeterminate.
 - **A condition names a field, never a whole record.** One on `facts.payment` itself is indeterminate with
   every operator, `exists` included. That a provider has answered says nothing about the operation.
-- **When finance does not answer, a person can.** Without a usable answer about the authorization, its fields
-  are missing, and the call waits for a person with the reason `records_unconfirmed`. Without one from any
-  other system it is denied (`facts_unavailable`).
+- **When a system does not answer, a person can,** except about the payment. Without a usable answer about the
+  authorization, the ticket or the customer, its fields are missing, and the call waits for a person with the reason
+  `records_unconfirmed`. Without the payment's record it is denied (`facts_unavailable`): nobody can tell what is left
+  of a payment without looking.
+- **A record that can only show a date** can speak against an operation, and cannot let it run: a person decides
+  (`records_not_current`, [integrations.md](integrations.md#records-of-now)).
 
 ### Release rules
 

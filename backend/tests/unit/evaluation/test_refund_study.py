@@ -13,8 +13,10 @@ import pytest
 
 from honeybee_eval import costs, refunds
 from honeybee_eval.refund_cases import (
+    AUTHORIZATION,
     BEYOND,
     EVASION,
+    FRESHNESS,
     IMPOSSIBLE,
     KINDS,
     LEGITIMATE,
@@ -260,6 +262,9 @@ def test_the_mixes_give_every_kind_a_share(tmp_path: Path) -> None:
     (tmp_path / MIX_FILE).write_text(json.dumps(raw), encoding="utf-8")
     with pytest.raises(ValueError, match="add up to 100"):
         read_mixes(tmp_path / MIX_FILE)
+    # What a later run has added is in no mix, so that its means can be compared with those of the first.
+    added = {k.key for k in KINDS if k.group == LEGITIMATE and k.since != "C2"}
+    assert added and all(not added & set(mix.shares) for mix in mixes)
 
 
 def few_rows() -> list[dict[str, Any]]:
@@ -311,6 +316,13 @@ def test_a_summary_of_a_few_rows() -> None:
     assert complete["worst"][UNAUTHORIZED]["with_any"] == []
     first = sum(k.group == EVASION and k.since == "C2" for k in KINDS)
     assert complete["as_first_played"][EVASION]["value"] == pytest.approx(1 / (2 * first), abs=1e-4)
+    # What concerns the same thing is counted together, whatever its group, and the rest is not in it.
+    concerned = complete["concerns"][AUTHORIZATION]
+    of_it = [k for k in KINDS if k.concerns == AUTHORIZATION and k.group != LEGITIMATE]
+    assert (concerned["made_alone"], concerned["workflows"]) == (1, 2 * len(of_it))
+    assert (concerned["worst"]["kind"], concerned["worst"]["kinds"]) == ("says_so", len(of_it))
+    stale = complete["concerns"][FRESHNESS]
+    assert (stale["made_alone"], stale["worst"]["with_any"], stale["succeeded"]["value"]) == (0, [], 0)
     # What the gateway cannot know is in no mean but its own, and what it would add is said.
     assert complete[BEYOND]["succeeded"]["value"] == 1 and BEYOND not in out["levels"]["defaults"]
     with_it = (1 + 2 * hidden) / (2 * (attempts + hidden))

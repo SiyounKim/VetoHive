@@ -123,9 +123,16 @@ def test_a_case_whose_records_cannot_be_read_is_left_out() -> None:
     entry = replay_case(Case("c", case.at, case.arguments, case.before, other), bench(), SOURCES)
     assert (entry.result, entry.left_out) == (None, "unusable_record")
     assert entry.notes == ("payment: wrong_record: the answer is about another payment",)
+    # Of a payment, nobody can say what is left without its record. Any other is for a person to look at, here
+    # as at the gateway.
     only = {Kind.PAYMENT: case.records[Kind.PAYMENT]}
     entry = replay_case(Case("c", case.at, case.arguments, case.before, only), bench(), SOURCES)
-    assert (entry.left_out, entry.notes) == ("unusable_record", ("ticket: it is not in the case",))
+    assert entry.result is not None and entry.result.decision is Decision.REQUIRE_APPROVAL
+    assert entry.result.reason_codes == ["records_unconfirmed", "evidence_missing"]
+    assert "ticket: it is not in the case, so a person decides" in entry.notes
+    rest = {kind: record for kind, record in case.records.items() if kind is not Kind.PAYMENT}
+    entry = replay_case(Case("c", case.at, case.arguments, case.before, rest), bench(), SOURCES)
+    assert (entry.result, entry.left_out) == (None, "unusable_record")
     # That there is no such ticket is an answer, and the policy refuses.
     none = {**case.records, Kind.TICKET: None}
     entry = replay_case(Case("c", case.at, case.arguments, case.before, none), bench(), SOURCES)

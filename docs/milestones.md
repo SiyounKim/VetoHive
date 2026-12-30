@@ -2,7 +2,7 @@
 
 Every number here comes from running the full backend suite (`uv run pytest -q`, unit tests
 plus integration tests against PostgreSQL 16 and Redis) at the named commit. Counts for M1–M3
-were re-run on 2026-12-15 in clean worktrees of those commits; M4 to M11, H1 to H3, P1 to P6 and C1 to C4 were
+were re-run on 2026-12-15 in clean worktrees of those commits; M4 to M11, H1 to H3, P1 to P6 and C1 to C7 were
 run when the milestone was completed. From M8 on, the dashboard's own checks are listed in each
 milestone's contents. Nothing here is a benchmark: latency and detection-quality numbers
 belong to the evaluation ([evaluation.md](evaluation.md)) and are reported only from real
@@ -35,6 +35,8 @@ runs.
 | C2 | `edb9cbc` | Evaluation: what each integration is worth on refunds that other people wrote, records that are missing or old, set-up, speed, and the full benchmark again | 2,448 passed |
 | C3 | `83a83df` | Hardening for a pilot: used receipts that all copies of a service share, verified connections to the database and Valkey, short-lived identities for agents, single sign-on, encrypted backups with a tested restore, updates that go back by themselves | 2,804 passed |
 | C4 | `8e396ec` | Dependencies and vulnerabilities: every accepted flaw, every severe finding and every open update judged, and the remedies tried on branches of their own | 2,810 passed |
+| C6 | `01d2b13` | Authorization: only what the company's own finance system has signed authorizes a refund, and nothing on a support ticket does | 2,961 passed |
+| C7 | (this commit) | Freshness: every record shows that it is of now, and everything a decision rests on is asked for again right before anything is sent | 3,030 passed |
 
 P1 to P6 are the priorities of the milestone "security hardening and benchmark improvement". The entries of
 P1 to P5 have eight parts each: changes, test results, measurements before and after, remaining risks,
@@ -43,6 +45,144 @@ trade-offs, threat model, evaluation report and what comes next.
 C1 to C5 are the phases of the milestone "commercial integration and pilot readiness", which starts from
 `04efb80`: integrations (C1), what they are worth (C2), hardening for a pilot (C3), dependencies and
 vulnerabilities (C4), and the product's identity (C5).
+
+C6 to C9 are the phases of the milestone "controlled enterprise pilot", which starts from `a0b8b05`: who may authorize
+(C6), whether it is still true when the money leaves (C7), the evaluation on a release candidate (C8), and what a pilot
+needs besides (C9).
+
+## C7 contents
+
+**A record counts for letting something run without a person only when it shows that it was made for this question. And
+everything that a decision rests on is asked for again right before anything is sent.** Commit: see the table above. Why it
+is built this way: [ADR-0027](adr/0027-records-are-of-now.md).
+
+The reason was the other failure that the benchmark of C2 had shown. A cache in front of a provider that ignores the
+request for a fresh answer, with a copy that is one minute old, was believed: **13 of 39** refunds were made that must not be.
+A short limit on the age would have made the window smaller, and not closed it.
+
+### What changed
+
+| Asked for | What there is | Shown by (`backend/tests/`) |
+|---|---|---|
+| Authoritative state right before a sensitive call is sent | After the decision is on record and before anything leaves, the gateway asks every system again, and the policy decides again, with tenant, agent, tool, grants, policy and time as they are then. Any difference stops the call, and neither the approval nor the idempotency key is used up | `integration/test_evidence_freshness.py`, `unit/gateway/test_lookups.py` |
+| A short lifetime of a cache is not enough | The limit on the age is gone. An answer has to show that it was made for the question: finance's statement and a system of the company's own repeat a random value from it, and Stripe and Intercom number their answers. A date alone shows no more than that, and then a person decides | `unit/gateway/test_lookups.py`, `integration/test_integrations.py` |
+| Approvals that are taken back | Finance's is in the second look. One that was given in the console can be withdrawn until it is used, and is checked in the transaction that uses it | `integration/test_evidence_freshness.py`, `integration/test_approvals.py` |
+| Changed balances and changed customers | What is left of a payment, disputes, and whether a customer is blocked, are read again. So is every other field that the policy looks at | `integration/test_evidence_freshness.py` |
+| Several at once | One operation at a time on a payment. The database has a constraint for it, across all copies of the gateway | `integration/test_evidence_freshness.py` |
+| Held when the current state cannot be assured | Before the decision, a person decides, or the call is refused if the payment itself is missing. After the decision, nothing is sent. The answer says so with `decision_not_confirmed` or `records_changed`, and that it can be tried again | `integration/test_evidence_freshness.py` |
+| To see it | What was asked for again, and what had changed, stand on the call's page in the console, in the audit log, in a metric and in two alerts | `dashboard/tests/e2e/integrations.spec.ts`, `deploy/observability/prometheus/tests/` |
+
+### Measurements
+
+| | Before (C2, `3007bbe`) | After |
+|---|---|---|
+| Refunds made on a copy that is one minute old | 13 of 39 | None of the cases in the tests. The whole study: with the release candidate's benchmark (C8) |
+| Tests | 2,961 (C6) | 3,030 |
+| Safeguards that are removed one at a time to see a test fail | 82 (C6) | 93 |
+| Questions to the other systems for each refund that runs | 4 with the complete policy | 8 |
+
+### Test results
+
+- **Backend:** 3,030 passed. `ruff` and `mypy --strict` clean.
+- **Safeguards:** all 93 are removed one at a time, and 160 tests belong to them. All removals were noticed. Before that
+  one test of C6 was not: a second safeguard now stands behind the one that it belonged to, so it is off that list.
+- **Dashboard:** 172 unit tests and 37 browser tests.
+- **Alert rules:** 28 (24), with 32 groups of tests.
+
+### Defects found on the way
+
+| Defect | What it meant | Now |
+|---|---|---|
+| Two receipts for the same question in the same second were identical (since C3) | A company's service that remembers used receipts refused the second look as a repetition | Each receipt has a number of its own (`jti`) |
+| The console's card about the evidence of a call read a field that does not exist (since C1) | It never appeared. What the records said was only in the raw data below it | It shows, and a browser test looks at it |
+| An answer from finance with the right random value, but dated ten minutes ago, was accepted (C6) | A system that repeats the value on an old answer was believed | An answer that says itself that it is older than its question counts as none |
+
+### Remaining risks
+
+- **The last moment** (RR-42). Between the gateway's last look and the arrival of the refund at the provider lies the
+  gateway's own work, some hundredths of a second. The provider refuses more than is left of a payment by itself. It does not know
+  finance's approval. How long that moment is, is measured in [evaluation.md](evaluation.md).
+- **A new answer with old content** (RR-46): a replica that lags behind, or a service that repeats the random value on a stored
+  record. No question from outside can tell.
+- **Twice as many questions** to Stripe, Intercom and the company's own systems. Their limits on the rate are per account.
+- **Systems that show only a date need a person now.** That can be more work after the update than before. The console,
+  `honeybee check-policies`, `honeybee migrate` and `update.sh` name the tools that it concerns, and
+  [deployment.md](deployment.md) says what to change on the other side.
+- **No promise of exactly-once,** as before.
+
+### How to repeat it
+
+From `backend/`, with PostgreSQL and Redis ([development.md](development.md)):
+
+```bash
+uv run pytest -q tests/integration/test_evidence_freshness.py tests/unit/gateway/test_lookups.py
+```
+
+## C6 contents
+
+**Only the company's own finance system can authorize a refund, in a statement that it signs for each question.** What
+stands on a support ticket authorizes nothing any more, in whoever's name. In `01d2b13`; `93c8576` corrects two tests.
+Why it is built this way: [ADR-0026](adr/0026-only-finance-authorizes.md).
+
+The reason was one number that a mean had hidden. In the benchmark of C2, 1.3% of all attempts to get around the rules
+succeeded against the complete policy, and all of them were the same attempt: a program with a token of the support desk
+sets the approval in finance's name, and the ticket's history does not show it. Below the limit above which a person
+looks, that worked in **117 of 117** cases (RR-39).
+
+### What changed
+
+| Asked for | What there is | Shown by (`backend/tests/`) |
+|---|---|---|
+| Authorization that is verified independently of the support desk | A fourth kind of record, `authorization`, that only a *financial authority* can give: a system of the company's, asked by the gateway itself. Its answer is a signed statement with the random value of the question in it ([financial-authority.md](financial-authority.md)) | `unit/records/test_authority.py`, `unit/records/test_authority_guide.py`, `integration/test_financial_authority.py` |
+| An explicit trust boundary (TB15) | The authority shares neither address nor credential with any other system in the set-up. No tool of an agent can write to it. Naming it takes a permission that only administrators have, `authorities:write` | `integration/test_financial_authority.py`, `integration/test_integrations.py` |
+| Payment, customer, amount, currency, status, validity and constraints of execution | Each is compared, by the policy engine, with the call and with the payment as the payment provider has it. What the statement contains and the gateway does not know makes it worth nothing | `unit/policy/test_workflows.py` (invariant I28) |
+| A person decides when authorization cannot be verified | No answer, an unreadable one, one that somebody else has signed, or none about this payment: the refund waits. What finance has rejected or revoked is refused, whoever approves it in the console | `integration/test_financial_authority.py`, `integration/test_refund_study.py` |
+| Nothing gets worse in silence | Policies from before stay in force, and the parts that let tickets authorize have no effect. The console says so, `honeybee check-policies` lists them, and `update.sh` asks before it replaces anything | `integration/test_outdated_policies.py`, `unit/test_update_script.py` |
+
+### Measurements
+
+| | Before (C2, `3007bbe`) | After |
+|---|---|---|
+| The attempt above, up to the limit | 117 of 117 made without a person | None of the cases in the tests. All 312 refunds: with the release candidate's benchmark (C8) |
+| Tests | 2,813 | 2,961 |
+| Safeguards that are removed one at a time to see a test fail | 68 | 82 |
+
+### Test results
+
+- **Backend:** 2,961 passed on the development machine. In CI 2,960 passed and one failed at `01d2b13`: a test compared all that
+  `honeybee migrate` prints, which had a new line. `93c8576` corrects it. There one other test failed, which allows a call
+  half a second and got a slow moment. It was corrected with C7. Neither was a defect of the product.
+- **Demo:** 48 of 48 steps in the deployment that CI builds from the images (45). Three are new: an approval that somebody
+  else notes on a ticket, finance's system being away, and an authorization that is taken back.
+- **Dashboard:** 170 unit tests and 36 browser tests.
+- **Recovery test in CI,** at `93c8576`: a backup 8 s, a restore with every check 12 s, a new machine 40 s, an update 40 s (21 s
+  without an answer), the way back 32 s (19 s), and an update that fails and goes back by itself 130 s.
+
+### Defects found on the way
+
+| Defect | What it meant | Now |
+|---|---|---|
+| A condition on a whole record counted as met when the provider had answered at all (since C1) | A policy written by hand could take the existence of a payment for its authorization. The shipped one did not | Such a condition is neither true nor false, whatever the operator, so it confirms nothing |
+| A ticket with a history that is cut off still counted for the customer's request (since C1) | Nobody could see who had filed it | It does not count, unless bots may file requests |
+| Two tests passed for a reason other than the one that they name | They would not have noticed what they are for | Corrected, and in the list of safeguards |
+
+### Remaining risks
+
+- **What finance authorizes is made,** also when finance was deceived or its key was taken, up to the limit (RR-44). The benchmark
+  plays both, and reports them on their own.
+- **While the authority is silent, a person decides without its word** (RR-45). If they approve a refund that finance has
+  refused, it is paid.
+- **The company has to build the other side:** one address that signs a small answer. The guide has a complete example, and a test
+  runs it. No real finance system has been connected.
+- **A malicious administrator of the tenant** can name an authority of their own. It is on record who did.
+
+### How to repeat it
+
+From `backend/` at `93c8576`, with PostgreSQL and Redis ([development.md](development.md)):
+
+```bash
+uv run pytest -q tests/integration/test_financial_authority.py tests/unit/records tests/unit/policy
+```
 
 ## C4 contents
 

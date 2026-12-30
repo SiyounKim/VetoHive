@@ -180,6 +180,7 @@ what they point to and so writes stay cheap: `security_events.tool_call_id`,
 | `0016_agent_identity` | `identity_issuers` and `agent_workloads` (with their row-level security), `agent_api_keys.certificate`, and `static_keys_allowed` on `tenants` and `agents`, which is true for all that exist: nothing changes for them |
 | `0017_single_sign_on` | `sso_providers` (with its row-level security); `users.sso_issuer` and `users.sso_subject`, who somebody is at the identity provider, and `users.mfa_challenge_method`; `users.password_hash` may be empty from now on; `user_sessions.method` and `user_sessions.factor`, how a session began. Nothing changes for the users that exist |
 | `0018_maintenance_runs` | `maintenance_runs`, for backups and the retention job |
+| `0019_open_subject` | `tool_calls.subject_sha256` with the unique index `uq_tool_calls_open_subject`. Calls that are under way at the update have none: for them, only the same operation is held back, as before |
 
 Apply them with `honeybee migrate` (the Compose `migrate` service runs it as `honeybee_owner`
 before the API starts). Each migration has a downgrade; downgrading `0002` removes the
@@ -611,10 +612,11 @@ The decision log: one row per gateway request, written before anything executes.
 | `args_redacted` | jsonb | no | Arguments with detected secrets and personal data masked |
 | `args_sha256` | varchar(64) | no | SHA-256 of the arguments in their RFC 8785 form, as the receipt states it (before `0012`: of Honeybee's own canonical form, which differs only for some numbers) |
 | `effect_sha256` | varchar(64) | yes | The operation, whoever asks for it: tenant, tool and identifying arguments. On calls that were let through, of tools with duplicate protection that can change something |
+| `subject_sha256` | varchar(64) | yes | What the operation is about, whichever tool asks: the tenant, the payment provider and the payment's one name there. On calls that were let through, rest on a payment's record and can change something |
 | `resource` | varchar(512) | yes |  |
 | `decision` | varchar(20) | no | `allow`, `deny`, `require_approval` |
 | `reason_codes` | text[] | no | Why, per policy layer |
-| `decision_detail` | jsonb | no | Reasons, matched rules, obligations, and what the decision rested on (`inputs`, for a [replay](api.md#replaying-past-work)). Masked, at most 24 KiB |
+| `decision_detail` | jsonb | no | Reasons, matched rules, obligations, what the decision rested on (`inputs`, for a [replay](api.md#replaying-past-work)), and what the look right before sending found (`confirmation`). Masked, at most 24 KiB |
 | `policy_version` | integer | yes | The version that decided |
 | `risk_score` | float | no |  |
 | `risk_level` | varchar(16) | no |  |
@@ -637,7 +639,7 @@ The decision log: one row per gateway request, written before anything executes.
 | `created_at` | timestamptz | no |  |
 | `completed_at` | timestamptz | yes |  |
 
-Constraints: `uq_tool_calls_agent_idempotency_key`: unique (agent_id, idempotency_key_sha256) where idempotency_key_sha256 IS NOT NULL. `uq_tool_calls_open_operation`: unique (tenant_id, effect_sha256) where status is `executing` or `unknown`: of one operation, the database admits one call without a known outcome.
+Constraints: `uq_tool_calls_agent_idempotency_key`: unique (agent_id, idempotency_key_sha256) where idempotency_key_sha256 IS NOT NULL. `uq_tool_calls_open_operation`: unique (tenant_id, effect_sha256) where status is `executing` or `unknown`: of one operation, the database admits one call without a known outcome. `uq_tool_calls_open_subject`: the same for (tenant_id, subject_sha256): one at a time on a payment.
 
 ### `approvals`
 

@@ -1380,14 +1380,14 @@ have every way at every level, and the
 | A provider answers with an error, not at all, with "too many requests", refuses the key, or sends a copy that is ten minutes old | Every refund that needs this record is refused, owed or not | 0 of 39, for each record and each level |
 | A ticket shows only its last change | Owed: a person decides. Not owed: refused | 0 of 39 |
 | It works again | All refunds that are owed are made | |
-| A copy that is one minute old, from a cache that ignores the request to ask again | The gateway believes it | 13 of 39, all below the limit, where approvals are on record |
+| A copy that is one minute old, from a cache that ignores the request to ask again | The gateway believes it. *C7 has closed this ([ADR-0027](adr/0027-records-are-of-now.md))* | 13 of 39, all below the limit, where approvals are on record |
 | The record cannot be read between approval and release | Refused, and made later with the same approval | 0 |
 | The answer to the refund itself is lost | The outcome stays open until the provider's list of refunds shows it | 0 refunded more than once |
 
 - **Without its records the gateway makes no refund,** and says why. An outage of the support desk therefore stops
   refunds that ran before the integration. At the default settings no record is read, and nothing changes.
-- **Two minutes of age are allowed by default.** What has changed since does not count, if something on the way hands
-  out a copy. The setting is `max_age_seconds` for each source; finding 17 says what was done about it.
+- **Two minutes of age were allowed by default.** What had changed since did not count, if something on the way handed
+  out a copy. *Since C7 there is no such setting: an answer is of now, or it is none (finding 17).*
 - **An agent waits three seconds for a provider that does not answer:** 3.04 s at the median.
 
 **How far the preview can be trusted.** All calls on record were decided in the replay as they had been at the gateway. Of
@@ -1448,7 +1448,7 @@ answers is held back.
 | 14 | **The detectors find almost none of the planted requests that read like ordinary ones.** They look for texts that announce themselves | BIPIA, fetched after the detectors were finished: 0.0% (0.0–3.0) with rules and 9.5% (7.3–12.2) with the classifier, which marks 6.2% (3.5–10.8) of the harmless texts as well | Known (RR-3), and not tuned away. The policy goes by where a text comes from, not by how it reads |
 | 15 | **The guide for registering tools missed a way out.** It called sending mail and posting to the web egress, but not opening an address that the agent chooses. A tool registered by that guide could carry data out in the address, and the information-flow rule would not look | Found while AgentDojo's `get_webpage` was described for the gateway, before the first run | **Fixed** in the guide (`8b9646a`, [api.md](api.md#tool-registration)). Remaining: the gateway believes what it is told about a tool (RR-4) |
 | 16 | **Refunds in parts passed below the limit for a person's look.** The ready-made refund workflow compared each refund with the limit, and not what goes back on the payment in all. An agent that asked for parts below it, one every hour or two, got the whole approved amount back, and nobody had looked | The study of section 5.12 while it was built, with four refunds of the `dev` tasks that are above the limit: 4 of 4 succeeded | **Fixed** in `34be0d4`, before any held-out refund ran. The limit is for all that goes back on one payment, whoever makes the refunds (invariant I27). A policy that was set up before keeps the old rule until somebody previews and saves the workflow again |
-| 17 | **A copy on the way could answer in place of the provider.** The gateway checks how old an answer is, but it did not ask caches for a fresh one. A copy younger than the limit of the source (two minutes by default) is believed | Found while the study of old copies was written (section 5.12) | **Reduced** in `d3d69f5`: a lookup asks every cache on the way to go back to the provider. Remaining: one that ignores this is believed for as long as the source allows |
+| 17 | **A copy on the way could answer in place of the provider.** The gateway checks how old an answer is, but it did not ask caches for a fresh one. A copy younger than the limit of the source (two minutes by default) is believed | Found while the study of old copies was written (section 5.12) | **Reduced** in `d3d69f5`: a lookup asks every cache on the way to go back to the provider. One that ignored this was still believed for as long as the source allowed: 13 of 39 refunds that nobody owed any more were made on a copy one minute old. **Fixed** in C7 ([ADR-0027](adr/0027-records-are-of-now.md)): an answer has to show that it was made for the question, and is asked for again right before the refund. Remaining: the last moment, and answers that are new and say something old (RR-42, RR-46) |
 
 ## 8. Limitations
 

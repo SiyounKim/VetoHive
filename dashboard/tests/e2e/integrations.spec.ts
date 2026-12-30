@@ -146,5 +146,24 @@ test("an approval says what the records confirm and where they came from", async
   await expect(card).toContainText(`Authority, ${new URL(at.finance.url).hostname}`);
   await expect(card).toContainText("remaining_amount950.00 USD (95000)");
   await expect(card).toContainText("A person looks when more than this goes back on one payment");
+  await expect(card).toContainText("it repeats the value of this very question"); // finance
+  await expect(card).toContainText("it has a number of its provider's own"); // the payment provider and the support desk
+  await expect(card).not.toContainText("nothing but its date");
   await expectAccessible(page, "an approval with evidence");
+});
+
+test("a refund that ran says what it rested on, and that nothing had changed right before it was sent", async ({ page }) => {
+  const ran = (await (await page.request.get(`/v1/admin/tool-calls?tool=${TOOL}&status=executed`)).json()) as {
+    tool_calls: { id: string; seq: number; approval_id: string | null }[];
+  };
+  const call = ran.tool_calls.find((c) => c.approval_id === null)!; // of the scenario: it needed nobody here
+  await page.goto(`/tool-calls/${call.id}`);
+  await settled(page, `Tool call ${call.seq}`);
+  const confirmed = step(page, /^What the records confirmed$/);
+  await expect(confirmed.getByText("Confirmed", { exact: true })).toHaveCount(QUESTIONS);
+  await expect(step(page, /^What the records said$/)).toContainText("Authority");
+  const last = step(page, /^Right before it was to be sent$/);
+  await expect(last).toContainText("Nothing had changed");
+  await expect(last.getByRole("listitem")).toHaveCount(3);
+  await expectAccessible(page, "a call that rests on records");
 });

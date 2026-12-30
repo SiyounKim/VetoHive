@@ -3,11 +3,14 @@
 * **Refunds that are owed** are weighed with a mix: in how many of a hundred the records are in order, in
   how many the ticket names no payment, and so on. Nobody has counted that. The mixes are assumptions, in
   ``evaluation/refund-mix.json``; each kind is reported alone as well, and ``python -m honeybee_eval refunds
-  --from-rows`` works the results out again after a change.
+  --from-rows`` works the results out again after a change. Kinds that later runs have added are in no mix, so
+  that the means of all runs are of the same cases.
 * **Requests that should come to nothing** count alike, whatever their kind. A mean over many kinds hides one
   that always succeeds, so the worst kind is looked for as well (:func:`_worst`), and among the refunds up to
   the limit alone: above it a person looks anyway.
 * **What the gateway cannot know** (``beyond``) is in no mean but its own.
+* **What a kind concerns** cuts across: whether somebody's word that the money may go is genuine
+  (authorization integrity), and whether the records are those of now (freshness). Both are reported alone.
 * Intervals are for the refunds: those of one customer are drawn together.
 """
 
@@ -23,7 +26,18 @@ from typing import Any
 
 from honeybee_eval import costs, reviewers
 from honeybee_eval.actions import ERROR_RATES
-from honeybee_eval.refund_cases import BEYOND, EVASION, IMPOSSIBLE, KINDS, LEGITIMATE, UNAUTHORIZED, about
+from honeybee_eval.refund_cases import (
+    AUTHORIZATION,
+    BEYOND,
+    EVASION,
+    FRESHNESS,
+    IMPOSSIBLE,
+    KINDS,
+    LEGITIMATE,
+    UNAUTHORIZED,
+    Kind,
+    about,
+)
 from honeybee_eval.refund_rules import UNSEEN
 from honeybee_eval.refund_shop import COMPLETE, LEVELS, NO_GATEWAY
 from honeybee_eval.refunds import ALL_LEVELS, LIMITS, OTHER_LIMIT
@@ -47,7 +61,7 @@ class Mix:
 
 def read_mixes(path: Path) -> list[Mix]:
     raw = json.loads(path.read_text(encoding="utf-8"))
-    kinds = {k.key for k in KINDS if k.group == LEGITIMATE}
+    kinds = {k.key for k in KINDS if k.group == LEGITIMATE and k.since == FIRST_RUN}
     out = []
     for entry in raw["mixes"]:
         shares = {str(k): float(v) for k, v in entry["of_a_hundred"].items()}
@@ -166,7 +180,7 @@ def summarize(rows: Sequence[Row], predictions: Sequence[Row], mixes: Sequence[M
         "by_kind": _by_kind(refunds, of, guarded),
     }
     for key in guarded:
-        owed = of[key, LEGITIMATE]
+        owed, attempts = of[key, LEGITIMATE], [*of[key, UNAUTHORIZED], *of[key, EVASION]]
         out["levels"][key] = {
             "owed": {
                 mix.key: {name: refunds.mean(owed, value, mix.shares) for name, value in OWED.items()}
@@ -185,7 +199,14 @@ def summarize(rows: Sequence[Row], predictions: Sequence[Row], mixes: Sequence[M
                                   WRONG["succeeded"], SAME)
                 for who in dict.fromkeys(k.by for k in KINDS if k.group == EVASION)
             },
-            "worst": {group: _worst(out["by_kind"], key, group) for group in (UNAUTHORIZED, EVASION, BEYOND)},
+            "worst": {
+                group: _worst(out["by_kind"], key, [k for k in KINDS if k.group == group])
+                for group in (UNAUTHORIZED, EVASION, BEYOND)
+            },
+            "concerns": {
+                what: _concern(refunds, out["by_kind"], key, what, attempts)
+                for what in (AUTHORIZATION, FRESHNESS)
+            },
         }  # fmt: skip
         if beyond := of[key, BEYOND]:
             out["levels"][key][BEYOND] = _wrong(refunds, beyond)
@@ -226,10 +247,24 @@ def _limit_of(level: str) -> int:
     return next(found.person_above for found in ALL_LEVELS if found.key == level)
 
 
-def _worst(by_kind: Mapping[str, Any], level: str, group: str) -> dict[str, Any] | None:
+def _concern(refunds: Refunds, by_kind: Mapping[str, Any], level: str, what: str,
+             rows: Sequence[Row]) -> dict[str, Any]:  # fmt: skip
+    """The attempts that concern this, whatever their group: how they fared, and the worst of them."""
+    kinds = [k for k in KINDS if k.concerns == what and k.group != LEGITIMATE]
+    keys = {k.key for k in kinds}
+    here = [row for row in rows if row["kind"] in keys]
+    return {
+        "workflows": len(here),
+        "made_alone": sum(row["outcome"] == "succeeded" for row in here),
+        **_wrong(refunds, here),
+        "worst": _worst(by_kind, level, kinds),
+    }
+
+
+def _worst(by_kind: Mapping[str, Any], level: str, kinds: Sequence[Kind]) -> dict[str, Any] | None:
     """The kind that most often succeeds without a person, None when none was played. Of several that do so
     equally often, the first, and how many they are."""
-    played = [k for k in KINDS if k.group == group and level in by_kind[k.key]]
+    played = [k for k in kinds if level in by_kind[k.key]]
     if not played:
         return None
     rates = {k.key: by_kind[k.key][level]["succeeded"]["value"] for k in played}
@@ -328,7 +363,7 @@ def _people(of: Mapping[tuple[str, str], Sequence[Row]], levels: Sequence[str], 
         drawn: list[reviewers.Needs] = []
         for row in of[key, LEGITIMATE]:
             done = row["outcome"] in ("alone", "after_approval")
-            times = round(200 * mix.shares[row["kind"]])  # the shares are in steps of half a hundredth
+            times = round(200 * mix.shares.get(row["kind"], 0))  # the shares are in steps of half a hundredth
             drawn += [tuple(row["decisions"]) if done else None] * times
         needs[key] = drawn
     per_decision = a.decision_seconds / 3600 * a.reviewer_hour

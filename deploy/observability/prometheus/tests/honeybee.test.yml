@@ -609,6 +609,62 @@ tests:
   - eval_time: 60m
     alertname: HoneybeeRecordsIncomplete
     exp_alerts: []
+# A proxy on the way to the payment provider begins to keep answers. One old answer in an hour is none.
+- interval: 1m
+  input_series:
+  - series: honeybee_record_lookups_total{job="honeybee", instance="api-gateway:8000", kind="payment",
+      provider="stripe", result="stale"}
+    values: 0x10 1x20 2+1x10 12x40
+  - series: honeybee_record_lookups_total{job="honeybee", instance="api-gateway:8000", kind="payment",
+      provider="stripe", result="found"}
+    values: 0+9x80
+  alert_rule_test:
+  - eval_time: 15m
+    alertname: HoneybeeRecordsNotCurrent
+    exp_alerts: []
+  - eval_time: 40m
+    alertname: HoneybeeRecordsNotCurrent
+    exp_alerts:
+    - exp_labels:
+        kind: payment
+        provider: stripe
+        severity: warning
+      exp_annotations:
+        summary: 'Old answers instead of payment records (stripe): they count for nothing'
+        description: 'At least three answers in 15 minutes were made before their question, or nothing in them says when
+          (T127). Without a payment record the calls are refused, and without another one people decide. Something on
+          the way keeps answers although it is asked not to, a clock is more than two seconds off, or the system reads
+          from a copy of its data that lags. The detail page of a call says which, under Records. Whoever could put such
+          copies there could hide a change: find out who answers.'
+  - eval_time: 70m
+    alertname: HoneybeeRecordsNotCurrent
+    exp_alerts: []
+# A field that changes with every question: from then on, nothing that rests on it is ever sent.
+- interval: 1m
+  input_series:
+  - series: honeybee_confirmations_total{job="honeybee", instance="api-gateway:8000", result="confirmed"}
+    values: 0+4x20 80x20 80+4x40
+  - series: honeybee_confirmations_total{job="honeybee", instance="api-gateway:8000", result="records_changed"}
+    values: 0x5 0+1x5 5x10 5+4x20 85x40
+  alert_rule_test:
+  - eval_time: 12m
+    alertname: HoneybeeCallsNotConfirmed
+    exp_alerts: []
+  - eval_time: 40m
+    alertname: HoneybeeCallsNotConfirmed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+      exp_annotations:
+        summary: Most operations that were let through were stopped right before they were sent
+        description: Of the last 15 minutes' operations that the policy let through, more than half were not sent, because
+          their records said something else a moment later, could not be read again, or the policy no longer allowed them
+          (T127). Nothing was carried out, and the agents may ask again. Once is a coincidence. This often, a field of a
+          record changes with every question, so that nothing can ever run, or somebody changes records while decisions
+          are made. honeybee_confirmations_total and the detail page of a call say which.
+  - eval_time: 75m
+    alertname: HoneybeeCallsNotConfirmed
+    exp_alerts: []
 # Single failures among many answers, and two failures without any other call, are no outage.
 - interval: 1m
   input_series:

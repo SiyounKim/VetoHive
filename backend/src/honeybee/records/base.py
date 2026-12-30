@@ -13,6 +13,10 @@ A field that the provider does not state, or that cannot be read as its type, is
 that needs it is then not met. An answer that is not about the record asked for, or that contradicts
 itself, is no record at all (:class:`UnusableRecordError`), and nothing runs on it.
 
+**When it was said** (ADR-0027). A record that was right a minute ago says nothing about now. So an answer
+has to show that it was made for the question that it answers (:class:`Shown`), and an adapter says how those
+of its system do. A date alone shows it to nobody: whatever stands in between can put today's on an old copy.
+
 **Who may say what** (ADR-0026). A payment provider knows what was paid, a support desk who asks for what,
 a CRM who a customer is. None of them can say that the company lets the money go: that is an
 *authorization*, and only an adapter that can prove who says it reads one (:mod:`honeybee.records.authority`).
@@ -139,11 +143,26 @@ class RecordRequest:
     params: tuple[tuple[str, str], ...] = ()
     headers: Mapping[str, str] = field(default_factory=dict)
     auth: Mapping[str, Any] = field(default_factory=lambda: {"type": "none"})
+    numbered_by: str | None = None  # the header in which the provider gives each answer a number of its own
+
+
+class Shown(enum.StrEnum):
+    """By what an answer shows that it was made for the question that it answers, and is no copy of an older
+    one. An answer that shows it by nothing but its date counts, and a person decides."""
+
+    NONCE = "nonce"  # it repeats a random value of the question (:data:`NONCE_HEADER`)
+    # Its provider gives each answer a number, and this one is not that of the answer before. So what is
+    # asked twice within one call cannot be the same copy twice.
+    NUMBER = "number"
+    NAME = "name"  # nobody was asked: there can be no record of this name
 
 
 # A random value goes along with a question whose answer has to repeat it: such an answer was made after the
 # question, and for it. Nothing else shows that.
 NONCE_HEADER = "Honeybee-Nonce"
+# Its date has nothing left to show then, so the clock of such a system may be off by this much. What says
+# more than that is taken at its word: a service can put the value of a question on a record it has kept.
+CLOCK_OFF_SECONDS = 60
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,6 +188,9 @@ class Record:
     refunds: tuple[Refund, ...] | None = None  # of a payment; None: not all of them are known
     notes: tuple[str, ...] = ()  # why something is left out, for operators; no values
     proof: Mapping[str, Any] | None = None  # by which somebody else can check who said it, and when
+    # The one name of what the record is about, when its system has several for it. Two operations on one
+    # payment are told by it, whichever name each of them came with.
+    one_name: str | None = None
 
     @staticmethod
     def absent() -> Record:
@@ -216,14 +238,6 @@ SecretName = Annotated[str, AfterValidator(_secret), Field(json_schema_extra={"p
 Label = Annotated[str, Field(min_length=1, max_length=200), AfterValidator(_label)]
 Labels = Annotated[list[Label], Field(min_length=1, max_length=20)]
 
-# How old a record may be at most. A payment that was refunded five minutes ago must not look unrefunded.
-MAX_AGE_SECONDS = {
-    Kind.PAYMENT: 300,
-    Kind.TICKET: 900,
-    Kind.CUSTOMER: 7 * 86_400,
-    Kind.AUTHORIZATION: 300,
-}
-
 
 class Source(BaseModel):
     """Where a tool finds one kind of record. It is part of the tool's definition: a change makes
@@ -238,19 +252,13 @@ class Source(BaseModel):
         title="Argument that names the record",
         description="An argument of the tool, such as payment_id. It is all that the agent supplies.",
     )
-    max_age_seconds: int = Field(
-        default=120,
-        ge=5,
-        le=max(MAX_AGE_SECONDS.values()),
-        title="Oldest usable answer, in seconds",
-        description="An older answer, from a cache for example, counts as none, and nothing runs on it.",
-    )
     timeout_seconds: float = Field(
         default=3.0,
         gt=0,
         le=10,
         title="Time limit, in seconds",
-        description="Without an answer by then the call is refused, and the agent may try again.",
+        description="Without an answer by then the record counts as missing. Without that of the payment "
+        "nothing is done, and without any other a person decides.",
     )
 
     def secrets(self) -> frozenset[str]:
@@ -280,9 +288,10 @@ class Adapter[S: Source](ABC):
     @abstractmethod
     def request(self, source: S, record_id: str) -> RecordRequest: ...
 
-    def wants_nonce(self, source: S) -> bool:
-        """Whether the answer repeats a value of the question's (:data:`NONCE_HEADER`)."""
-        return False
+    def shown_by(self, source: S) -> Shown | None:
+        """By what an answer from this source shows that it was made for the question. None: by its date only,
+        so nothing runs on it without a person."""
+        return None
 
     def opened(
         self, source: S, payload: Mapping[str, Any], asked: Asked

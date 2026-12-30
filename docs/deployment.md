@@ -847,6 +847,27 @@ Changes of the milestone "controlled pilot" (C6 and later):
   `update.sh` asks before it replaces anything ([recovery.md](recovery.md#updating-and-going-back)).
 - **Whoever sets up such tools needs a new permission** for the part about finance, `authorities:write`, which only
   administrators have.
+- **A record that has only a date to show that it is of now runs nothing by itself any more** (C7,
+  [ADR-0027](adr/0027-records-are-of-now.md)). Stripe, Intercom and a financial authority need nothing. **People decide on
+  every call of these tools from this update on,** until the service repeats the value of the question
+  ([integrations.md](integrations.md#records-of-now)):
+  - tools with a record from a plain JSON API (`json`) without `echo`, typically the CRM;
+  - tools with a record of your own (`facts.url`) without `echo`, if another company performs the operation. Where your own
+    service performs it and compares the digest in the receipt, nothing changes.
+
+  `check-policies` lists them as well, and so do `migrate` and `update.sh`.
+- **Every refund asks its records twice**, so expect twice as many reads at your providers for refunds that run by
+  themselves, and one more round trip to them in how long a refund takes.
+- **An outage of the support desk or the CRM no longer refuses refunds:** a person decides on them, as they do when
+  finance does not answer. Without the payment provider nothing is refunded, as before.
+- **Agents get two new answers**, `409 records_changed` and `409 decision_outdated`: the call was not made, and may be made
+  again ([api.md](api.md#right-before-a-call-is-sent)).
+- **One operation at a time on a payment**, whichever tool asks. Migration `0019` adds what that needs. A call whose
+  outcome nobody knows holds up every other one on its payment, so settle those that are open.
+- **`max_age_seconds` of a source means nothing any more.** Tools that have it keep working, and new definitions with it
+  are refused.
+- **Receipts have a new claim, `jti`.** A service that checks them as [api.md](api.md) describes needs no change. One that
+  refuses claims that it does not know has to learn this one first.
 
 ## Image updates
 

@@ -34,6 +34,7 @@ Params = Iterable[tuple[str, str]]
 
 STRIPE_HOST, INTERCOM_HOST = "api.stripe.com", "api.intercom.io"
 STRIPE_VERSION, INTERCOM_VERSION = "2026-09-30.endive", "2.19"
+NUMBERED_BY = {"stripe": "Request-Id", "intercom": "X-Request-Id"}  # each answer has a number of its own
 # Synthetic credentials. They open nothing but the stand-ins in this module.
 READ_KEY, REFUND_KEY = "rk_test_synthetic-read-only", "rk_test_synthetic-refunds"
 READ_TOKEN, WRITE_TOKEN = "synthetic-tickets-read", "synthetic-tickets-write"
@@ -388,6 +389,7 @@ class Providers:
     def __post_init__(self) -> None:
         self.stripe, self.intercom = StripeLike(self.clock), IntercomLike(self.clock)
         self.finance = AuthorityLike(self.clock, self.signer)
+        self._answers = 0
 
     def system(self, name: str) -> StripeLike | IntercomLike | AuthorityLike | None:
         if name == "finance":
@@ -408,8 +410,18 @@ class Providers:
         reply = provider.handle(method, path, params, {k.lower(): v for k, v in headers.items()}, body)
         if fault.lose_answers:
             return None
-        aged = {"Age": str(fault.age_seconds)} if fault.age_seconds else {}
-        return Reply(reply.status, reply.body, {**reply.headers, **aged})
+        headers = dict(reply.headers)
+        if name in NUMBERED_BY:
+            self._answers += 1
+            headers[NUMBERED_BY[name]] = f"req_synthetic{self._answers:08d}"
+        if fault.age_seconds:
+            headers["Age"] = str(fault.age_seconds)
+        made = Reply(reply.status, reply.body, headers)
+        return fault.instead(path, made, self.date()) if method == "GET" else made
+
+    def date(self) -> str:
+        """Now, as the header of an answer has it."""
+        return format_datetime(datetime.fromtimestamp(self.clock(), UTC), usegmt=True)
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         """For ``httpx.MockTransport``: the requests to the providers' own hosts end here."""
@@ -427,5 +439,4 @@ class Providers:
         )
         if reply is None:
             raise httpx.ReadTimeout("the answer was lost", request=request)
-        date = format_datetime(datetime.fromtimestamp(self.clock(), UTC), usegmt=True)
-        return httpx.Response(reply.status, json=reply.body, headers={"Date": date, **reply.headers})
+        return httpx.Response(reply.status, json=reply.body, headers={"Date": self.date(), **reply.headers})

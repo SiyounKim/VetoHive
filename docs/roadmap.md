@@ -62,6 +62,7 @@ What matters most now, in this order:
 | Next | Try the adapters in the providers' test modes, and settle what their descriptions leave open | RR-41, [integrations.md](integrations.md#what-was-verified) |
 | Then | Adapters for further payment, support and CRM systems, and ready-made workflows for other operations (cancelling an order, changing payout details, mail to a customer) | RR-1, [evaluation.md](evaluation.md#69-the-default-policy-on-tasks-that-other-people-wrote) |
 | Then | Shadow mode: decide with a second policy beside the active one, for what a replay of records cannot show | [ADR-0019](adr/0019-evidence-from-several-systems.md) |
+| Then | Reserve an authorization at finance's system before the refund and settle it afterwards, for a customer who needs the last moment closed too | RR-42, [ADR-0027](adr/0027-records-are-of-now.md) |
 | Then | A warning at registration when a tool takes an address and is not marked as egress | RR-4 |
 | Then | Let the agent's runtime mark the messages of a prompt that it did not get through the gateway | RR-27 |
 | Then | A policy switch that stops LLM use in restricted mode | RR-20 |

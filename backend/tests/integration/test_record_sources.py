@@ -122,7 +122,7 @@ async def test_what_is_noted_on_the_ticket_changes_nothing(desk: Desk) -> None:
 async def test_another_company_learns_nothing_about_ours(desk: Desk) -> None:
     payment, ticket = desk.ordinary()
     assert (await desk.refund(payment, ticket)).status_code == 200
-    assert len(desk.providers.requests) == 4
+    assert len(desk.providers.requests) == 7, "three records, each asked for twice (ADR-0027), and the refund"
     for request in desk.providers.requests:
         names = {name.lower() for name in request.headers}
         assert not [name for name in names if name.startswith("x-honeybee")], request.url
@@ -134,9 +134,9 @@ async def test_another_company_learns_nothing_about_ours(desk: Desk) -> None:
     ticket_read = next(r for r in desk.providers.requests if host_of(r) == INTERCOM_HOST)
     assert ticket_read.headers["intercom-version"] == INTERCOM_VERSION
     assert (ticket_read.method, ticket_read.content) == ("GET", b"")
-    [payment_read] = desk.sent("GET")
-    assert payment_read.url.path == f"/v1/payment_intents/{payment}"
-    assert payment_read.headers["authorization"] == f"Bearer {READ_KEY}", "not the key that can refund"
+    for payment_read in desk.sent("GET"):
+        assert payment_read.url.path == f"/v1/payment_intents/{payment}"
+        assert payment_read.headers["authorization"] == f"Bearer {READ_KEY}", "not the key that can refund"
 
 
 # ------------------------------------------------------ what each record says, and what it does not
@@ -417,7 +417,15 @@ def _outage(status: int | None = None, **fault: Any) -> Any:
     return apply
 
 
-@pytest.mark.parametrize("which", ["stripe", "intercom"])
+@pytest.mark.parametrize(
+    ("which", "status", "said"),
+    [
+        # What is left of a payment nobody can guess. A ticket is something that a person can look at.
+        ("stripe", 503, ["facts_unavailable"]),
+        ("intercom", 202, ["records_unconfirmed", "evidence_missing"]),
+    ],
+    ids=["stripe", "intercom"],
+)
 @pytest.mark.parametrize(
     ("fault", "problem", "result"),
     [
@@ -429,18 +437,19 @@ def _outage(status: int | None = None, **fault: Any) -> Any:
         (_outage(302), "refused", "unavailable"),
         (_outage(200), "unexpected_object", "unavailable"),
         (_outage(unreachable=True), "upstream_timeout", "unavailable"),
-        (_outage(age_seconds=121), "stale", "stale"),
-        (_outage(age_seconds=-1), "undated", "stale"),
+        (_outage(age_seconds=1), "stale", "stale"),  # a cache has kept it, for however short a time
+        (_outage(age_seconds=-1), "stale", "stale"),  # no number of seconds: a cache, and one that errs
     ],
 )
 async def test_without_a_reliable_record_nothing_is_refunded(
-    desk: Desk, services: Services, which: str, fault: Any, problem: str, result: str
-) -> None:
+    desk: Desk, services: Services, which: str, status: int, said: list[str], fault: Any, problem: str,
+    result: str,
+) -> None:  # fmt: skip
     payment, ticket = desk.ordinary()
     fault(getattr(desk.providers, which))
     r = await desk.refund(payment, ticket)
-    assert (r.status_code, codes(r)) == (503, ["facts_unavailable"]), r.text
-    assert r.headers["retry-after"]
+    assert (r.status_code, codes(r)) == (status, said), r.text
+    assert ("retry-after" in r.headers) == (status == 503)
     assert which not in r.text.lower().replace(TOOL, ""), "which system it was is not the agent's business"
     assert desk.sent() == []
     kind = "payment" if which == "stripe" else "ticket"
@@ -452,19 +461,15 @@ async def test_without_a_reliable_record_nothing_is_refunded(
     assert (await desk.refund(payment, ticket)).json()["status"] == "executed", "and afterwards it goes on"
 
 
-async def test_a_record_that_is_young_enough_counts(desk: Desk) -> None:
-    payment, ticket = desk.ordinary()
-    desk.providers.stripe.fault.age_seconds = 120
-    assert (await desk.refund(payment, ticket)).json()["status"] == "executed"
-
-
-async def test_an_answer_with_a_wrong_date_counts_for_nothing(desk: Desk, clock: FixedClock) -> None:
-    payment, ticket = desk.ordinary()
-    for ahead, status in ((61, 503), (60, 200)):
+async def test_an_answer_from_another_time_counts_for_nothing(desk: Desk, clock: FixedClock) -> None:
+    """Clocks may differ by two seconds, and a date has no fractions of one."""
+    for ahead, status in ((-4, 503), (4, 503), (-2, 200), (2, 200)):
+        payment, ticket = desk.ordinary()
         desk.providers.stripe.clock = desk.providers.clock = lambda ahead=ahead: (  # type: ignore[misc]
             clock.now().timestamp() + ahead
         )
-        assert (await desk.refund(payment, ticket)).status_code == status
+        r = await desk.refund(payment, ticket)
+        assert r.status_code == status, (ahead, r.text)
 
 
 async def test_a_key_that_can_do_more_than_read_is_never_used(desk: Desk, admin: Session) -> None:

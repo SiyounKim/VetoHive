@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { byCredential, byInterest, comparison, credentialState, recordFields, type NeededCredential, type ReplayEntry } from "@/lib/integrations";
+import {
+  byCredential, byInterest, comparison, credentialState, recordFields, shownBy,
+  type NeededCredential, type ReplayEntry,
+} from "@/lib/integrations";
 
 function entry(id: string, before: ReplayEntry["before"], decision: ReplayEntry["decision"]): ReplayEntry {
   return { id, before, decision, at: "", tool: "t", agent: null, resource: null, reasons: [], evidence: [], left_out: null, notes: [] };
@@ -21,6 +24,18 @@ describe("what a record says, for a person", () => {
 
   it("makes hidden characters visible", () => {
     expect(recordFields({ customer: "a\u202Eb" })[0]?.[1]).not.toMatch(/\u202E/);
+  });
+});
+
+describe("what shows that a record is of now", () => {
+  it("is in words, and so is having nothing but a date", () => {
+    expect(shownBy({ result: "found", shown_by: "nonce" })).toMatch(/this very question/);
+    expect(shownBy({ result: "not_found", shown_by: "number" })).toMatch(/number/);
+    for (const result of ["found", "not_found"] as const) expect(shownBy({ result })).toMatch(/nothing but its date/);
+  });
+
+  it("is nobody's business when there is no usable answer", () => {
+    for (const result of ["stale", "unverified", "unavailable"] as const) expect(shownBy({ result, shown_by: "nonce" })).toBeNull();
   });
 });
 

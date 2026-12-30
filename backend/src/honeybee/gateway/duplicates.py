@@ -25,6 +25,15 @@ operation), so of any number of concurrent identical calls one is let through. T
 sending an operation twice; it cannot make a resource perform exactly once what it was sent. A
 resource can recognize the operation by the ``Idempotency-Key`` it is sent.
 
+**Two operations on one payment** (ADR-0027). A full refund by one tool and a partial one by another are
+two operations, and each can be in order by itself while both together are too much. What is left of a
+payment is known only as long as nothing else is under way with it. So while a call that may change
+something of a payment has no known outcome, no other call about that payment is let through, whichever
+tool it comes with (``subject_of``, ``uq_tool_calls_open_subject``). It is told by the record that the
+gateway has read, under the name that the provider gives it, because a payment can have several
+(``honeybee.records.Record.one_name``). This knows only of what passes through this gateway, and only of
+tools that name the payment's record.
+
 In ``authorize_only`` mode the agent calls the resource itself, so the gateway does not know
 whether an authorized operation ran: there only the resource can prevent a repeat.
 """
@@ -65,10 +74,27 @@ def effect_of(tool: Tool, args: dict[str, Any]) -> str | None:
     return effect_sha256(tenant_id=str(tool.tenant_id), tool_name=tool.name, identifying_args=identifying)
 
 
+def subject_of(tenant_id: str, payment: str) -> str:
+    """The payment that a call can change something of, by its one name."""
+    return effect_sha256(tenant_id=tenant_id, tool_name="", identifying_args={"payment": payment})
+
+
 async def lock(tx: AsyncSession, effect: str) -> None:
-    """Until the transaction ends, other decisions about this operation wait."""
+    """Until the transaction ends, other decisions about this operation, or this payment, wait."""
     digest = hashlib.sha256(b"honeybee:operation:" + effect.encode()).digest()
     await tx.execute(select(func.pg_advisory_xact_lock(int.from_bytes(digest[:8], "big", signed=True))))
+
+
+async def under_way(tx: AsyncSession, subject: str) -> EarlierCallFacts | None:
+    """Another call about this payment that may still change it, or may have done so."""
+    stmt = (
+        select(ToolCall.created_at)
+        .where(ToolCall.subject_sha256 == subject, ToolCall.status.in_(OPEN))
+        .order_by(ToolCall.created_at)
+        .limit(1)
+    )
+    since = (await tx.execute(stmt)).scalar_one_or_none()
+    return None if since is None else EarlierCallFacts(outcome_open=True, at=since, of_payment=True)
 
 
 async def earlier_call(

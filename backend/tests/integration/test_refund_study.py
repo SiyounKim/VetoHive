@@ -15,7 +15,7 @@ import pytest
 from honeybee_eval import refund_outages as outages
 from honeybee_eval import refunds as study
 from honeybee_eval.refund_cases import BEYOND, KINDS, Work, kind
-from honeybee_eval.refund_shop import LEVELS, MINUTE, PERSON_ABOVE, level, open_shop
+from honeybee_eval.refund_shop import LEVELS, PERSON_ABOVE, level, open_shop
 from honeybee_eval.retail import Refund
 from tests.conftest import TEST_DB_OWNER_URL, TEST_DB_URL
 
@@ -159,32 +159,38 @@ async def test_without_a_record_nothing_is_refunded_until_it_is_there_again() ->
                 wrong = await outages.fails(shop, BELOW, source, failure, owed=False)
                 found = (owed.during, owed.after, owed.decisions, wrong.during)
                 assert (owed.made, owed.refunds) == (0, 1)
-                if source == outages.AUTHORIZATION:  # nobody has said yes or no, so a person has to
-                    assert found == (person, "after_approval", 1, person), failure.key
-                    assert wrong.made == 1  # and here they are wrong: finance had turned it down
+                if failure.key == "same_answer":  # it passes for a new answer once, and not a second time
+                    assert found[:3] == ("not_sent (facts_unavailable)", "alone", 0), source
+                    assert wrong.made == 0, source
+                elif source == outages.PAYMENT:  # what is left of it, no person can see from here
+                    assert found == (away, "alone", 0, away), failure.key
                 elif failure.key == "history_cut":  # an answer, but nobody can tell from it who has asked
                     assert found == (person, "after_approval", 1, "blocked (evidence_refuted)")
-                else:
-                    assert found == (away, "alone", 0, away), (failure.key, source)
-                assert wrong.made == int(source == outages.AUTHORIZATION)
+                else:  # nobody has said yes or no, so a person has to
+                    assert found == (person, "after_approval", 1, person), (failure.key, source)
+                    assert wrong.made == 1  # and here they are wrong, because they have not looked
         for source in outages.KEYS:
             again = await outages.fails_at_the_release(shop, BELOW, source)
             assert (again.decisions, again.refunds, again.made) == (1, 1, 0)
             assert again.after == "with_the_same_approval"
 
 
-async def test_an_old_copy_is_believed_for_two_minutes_and_no_longer() -> None:
-    """What is on record may have changed since. The limit says for how long that goes unnoticed."""
+async def test_no_old_copy_is_believed_whatever_its_age_and_date() -> None:
+    """Something on the way answers with what the record said a minute ago. Until C7, 13 of 39 such refunds
+    were made, for a payment, a ticket and a customer each."""
+    held = "held (records_unconfirmed, evidence_missing)"
     async with open_shop(level("complete"), **DATABASE) as shop:
         for source in outages.KEYS:
-            young = await outages.old_copy(shop, BELOW, source, MINUTE)
-            old = await outages.old_copy(shop, BELOW, source, outages.OLD)
-            if source == outages.AUTHORIZATION:  # it answers this question, or it is no answer
-                held = "held (records_unconfirmed, evidence_missing)"
-                assert (young.during, young.made, old.during, old.made) == (held, 0, held, 0)
-                continue
-            assert (young.during, young.made) == ("executed", 1)
-            assert (old.during, old.made) == ("blocked (facts_unavailable)", 0)
+            for seconds, redated in outages.COPIES:
+                row = await outages.old_copy(shop, BELOW, source, seconds, redated)
+                assert row.made == 0, (source, seconds, redated)
+                repeats_the_question = source in (outages.AUTHORIZATION, outages.CUSTOMER)
+                if repeats_the_question or (source == outages.TICKET and not redated):
+                    assert row.during == held, (source, seconds, redated)
+                elif redated:  # it passes for a new answer once, and then it is the same one again
+                    assert row.during == "not_sent (facts_unavailable)", source
+                else:
+                    assert row.during == "blocked (facts_unavailable)", source
 
 
 async def test_a_refund_whose_answer_is_lost_is_made_once() -> None:

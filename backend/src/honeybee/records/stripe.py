@@ -12,6 +12,10 @@ What it takes care of:
   the refunds are added up as well, and the larger sum counts.
 * When the list of refunds has more pages, is not in the answer, or adds up to less than Stripe's sum,
   ``refunds`` is unknown, and so is what is left of an authorization.
+* Stripe gives every answer a number (``Request-Id``, which its own client libraries read as well), so a copy
+  that comes twice is recognized.
+* A payment has two names, those of its payment intent and of its charge. The intent's is the one that both
+  tell (``one_name``).
 """
 
 from __future__ import annotations
@@ -31,6 +35,7 @@ from honeybee.records.base import (
     RecordRequest,
     Refund,
     SecretName,
+    Shown,
     Source,
     UnusableRecordError,
     accounted_for,
@@ -105,7 +110,11 @@ class StripePayments(Adapter[StripePayment]):
             params=tuple(("expand[]", name) for name in expand),
             headers={"Stripe-Version": API_VERSION},
             auth={"type": "bearer", "secret": source.secret},
+            numbered_by="Request-Id",
         )
+
+    def shown_by(self, source: StripePayment) -> Shown:
+        return Shown.NUMBER
 
     def lists_refunds(self, source: StripePayment) -> bool:
         return True
@@ -136,7 +145,7 @@ class StripePayments(Adapter[StripePayment]):
         if source.objects == "payment_intent":
             charge = payload.get("latest_charge")
             if charge is None:  # nobody has tried to pay yet
-                return Record({FOUND: True, "id": record_id, "status": "pending"})
+                return Record({FOUND: True, "id": record_id, "status": "pending"}, one_name=record_id)
             if not isinstance(charge, Mapping) or charge.get("object") != "charge":
                 raise UnusableRecordError("unexpected_object", "the payment's charge is not in the answer")
             if charge.get("payment_intent") != record_id:
@@ -164,7 +173,9 @@ class StripePayments(Adapter[StripePayment]):
             "live": source.mode == "live",
         }
         notes = () if refunds is not None else ("The answer does not list all refunds of the payment",)
-        return Record(known(values), refunds=refunds, notes=notes)
+        intent = charge.get("payment_intent")
+        one_name = text(intent.get("id") if isinstance(intent, Mapping) else intent) or record_id
+        return Record(known(values), refunds=refunds, notes=notes, one_name=one_name)
 
     @staticmethod
     def _customer(source: StripePayment, charge: Mapping[str, Any], payment: Mapping[str, Any]) -> str | None:

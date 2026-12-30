@@ -182,7 +182,9 @@ Responses:
 | `403` | `deny` / `denied` | `reasons` (coarse in production). With an approval that no longer fits, `error.code` says what to do about it: `approval_outdated`, `approval_context_changed` or `approval_insufficient` ask for the same call again without `approval_id`, which opens a new approval |
 | `409` | `allow` / `executing` | A retry whose idempotency key belongs to a call that has not finished, and `Retry-After` |
 | `409` | `deny` / `denied` | `error.code` `operation_in_doubt` (with `Retry-After: 30`) or `duplicate_operation`: the same operation is running, may have run or has run ([The same operation twice](#the-same-operation-twice)). Also when a policy rule denies the repeat: the agent has to learn that the first call was made |
-| `503` | `deny` / `denied` | `error.code` `facts_unavailable`, with `Retry-After: 30`: the [records](#trusted-records) that the decision depends on cannot be read. Nothing was sent. When only the financial authority's answer is missing, the call is not denied: it waits for a person (`202`, reason `records_unconfirmed`) |
+| `409` | `allow` / `failed` | `error.code` `records_changed` or `decision_outdated`: the policy had let the call through, and [right before sending](#right-before-a-call-is-sent) a record said something else, or the policy did not allow it any more. Nothing was sent and nothing is used up. Send the same call again to have it decided anew |
+| `503` | `deny` / `denied` | `error.code` `facts_unavailable`, with `Retry-After: 30`: the [records](#trusted-records) that the decision depends on cannot be read. Nothing was sent. When a record is missing that a person can stand in for (all but the payment), the call is not denied: it waits for a person (`202`, reason `records_unconfirmed`) |
+| `503` | `allow` / `failed` | `error.code` `facts_unavailable` or `decision_not_confirmed`, with `Retry-After: 30`: right before sending, a record could not be read again, or the gateway could not check its decision. Nothing was sent and nothing is used up |
 | `503` | — | `error.code` `temporarily_unavailable`, with `Retry-After: 5`: PostgreSQL cannot be used, so nothing was decided and nothing was sent ([Errors](#errors)) |
 | `422` | — | `error.code` `idempotency_key_reused`: the key belongs to another operation |
 | `429` | — | `error.code` `rate_limited` (with `scope`) or `approval_queue_full`, and `Retry-After` |
@@ -329,7 +331,7 @@ network, its own service credential or the agent. The claims (version 2,
 | `fct` | The digest of the [trusted record](#trusted-records) the decision rests on (over its RFC 8785 form) |
 | `ori`, `mth`, `pth`, `bdy`, `key` | The request itself: scheme, host and port; method; digests of path and query and of the body; the idempotency key sent along |
 | `tc`, `iat`, `exp` | The tool call, and the time during which the receipt is valid: as long as the request may take, plus 30 seconds for clocks that differ, at most 120 seconds |
-| `v`, `kid`, `mod` | Format version, signing key, and what the receipt is for: `execute`, `authorize_only`, `lookup` (the gateway's own question about an outcome) or `facts` (its question about a trusted record). The last two authorize that question and nothing else |
+| `v`, `kid`, `jti`, `mod` | Format version, signing key, an identifier that no other receipt has, and what the receipt is for: `execute`, `authorize_only`, `lookup` (the gateway's own question about an outcome) or `facts` (its question about a trusted record). The last two authorize that question and nothing else |
 
 Every claim is always present, `null` where it does not apply. The resource gets the clear values
 in headers next to the receipt: `X-Honeybee-Agent`, `X-Honeybee-Tool-Call`, `X-Honeybee-User`
@@ -661,11 +663,13 @@ changing them voids the approvals given for the old definition.
 | `url` | An absolute URL. Placeholders in its path and query are required arguments of the tool that are plain values. The same address rules as for connectors apply (no internal addresses unless allowed, no redirects) |
 | `auth` | Like the connector's, with a connector secret. Give it a credential that can only read |
 | `fields` | Up to 20 names, each with the path of a field in the JSON answer. Conditions read them as `facts.<name>`. Plain values (strings up to 1,000 characters) and lists of up to 100 plain values; anything else is left out |
+| `echo` | The path of the field in which the service repeats the header `Honeybee-Nonce` of the question, to show that the answer is of now. Needed only when somebody else performs the operation. A service that performs it itself compares the digest in the receipt instead |
 | `timeout_seconds` | 3 by default, at most 10 |
 
 - The gateway sends a `GET` for every decision about a call that the agent may make at all, with a
   receipt of kind `facts`, and never repeats the answer to the agent. An approver sees it, with
   sensitive values masked.
+- It asks again [right before the call is sent](#right-before-a-call-is-sent).
 - `200` with a JSON object is the record. `404` means that there is none (`facts.found` is
   `false`). Anything else, a page that is not JSON included, means that the records cannot be read:
   the call is denied with `503 facts_unavailable`.
@@ -700,14 +704,34 @@ A tool can name a source for each of four kinds of record, `payment`, `ticket`, 
   provider: [integrations.md](integrations.md#providers).
 - Whatever the provider, conditions read the same fields, such as `facts.payment.remaining_amount` or
   `facts.ticket.request` ([policy-language.md](policy-language.md#records-of-several-systems)).
-- The systems are asked at the same time, each with `GET` and nothing about the call. If one does not
-  answer, answers with something else, or answers from a cache that is older than `max_age_seconds`,
-  the records cannot be read: the call is denied with `503 facts_unavailable`. For the authorization a person
-  can stand in, so without it the call waits for one (`records_unconfirmed`).
+- The systems are asked at the same time, each with `GET` and nothing about the call. If one does not answer,
+  answers with something else, or with something that was made before the question, there is no record. Without the
+  payment's, the call is denied with `503 facts_unavailable`. For the others a person can stand in, so the call
+  waits for one (`records_unconfirmed`).
+- An answer whose only sign of being current is its date does not let anything run either: a person decides
+  (`records_not_current`). What each provider shows: [integrations.md](integrations.md#records-of-now).
 - The decision log and the approval say where each answer came from (`sources`: provider, host, record,
   time, digest), and the approval shows the answer to each question (`evidence`). `facts.missing` names the
   records that had no usable answer, and `proofs` keeps what the financial authority signed, so that somebody
   else can check it ([financial-authority.md](financial-authority.md#the-statement)).
+
+#### Right before a call is sent
+
+The policy has let a call through, and the decision is on record. If the call rests on records and can change
+something, the gateway reads them all again before it sends anything, and before it hands out a receipt in
+`authorize_only` mode ([ADR-0027](adr/0027-records-are-of-now.md)). It sends the call only if they say the same as
+before and the policy, asked again, still allows it. Otherwise the call ends as `failed`, with nothing sent:
+
+| `error.code` | |
+|---|---|
+| `409 records_changed` | A record that the rules can see says something else |
+| `409 decision_outdated` | The policy, the tool, the agent, a grant or the time do not allow the call any more |
+| `503 facts_unavailable` | A record that was there cannot be read |
+| `503 decision_not_confirmed` | The gateway could not check: its database, or a defect |
+| `502 decision_expired` | It was confirmed, and could not leave within the time limit of the records plus two seconds |
+
+Neither the idempotency key nor an approval is used up: the same call can be sent again, and is decided anew. The
+decision log says what the second look found (`decision_detail.confirmation`: when, the result, which records differed).
 
 #### Who may name the financial authority
 

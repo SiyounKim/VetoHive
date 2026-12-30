@@ -52,7 +52,9 @@ The address is yours. `{id}` in it stands for the payment. The answer is `200` a
   worthless today, and an answer to somebody else too.
 - **"Nothing is authorized" is a statement as well**, with `authorization: null` and a `200`. The gateway takes a
   `404` for a failure, since anybody on the way can send one.
-- **Do not cache.** Sign each answer when it is asked for. Your signature takes less than a millisecond.
+- **Do not cache.** Look the decision up and sign the answer when you are asked. The gateway asks twice for a refund:
+  before it decides, and right before it sends it. A signature takes less than a millisecond. An answer that says
+  itself that it is older (a `Date` from before the question, an `Age`) counts for nothing.
 - Answer within the time that the tool allows (3 seconds unless set otherwise).
 
 ## The statement
@@ -125,8 +127,9 @@ the payment provider has it.
 | `pending`, or `authorization: null` | waits for a person |
 | nothing: no answer in time, an error, a statement that fails a check | waits for a person |
 
-Your statement is asked for again when a person has approved. If it has changed in between, that approval no
-longer counts.
+**Your statement is asked for again** when a person has approved, and in any case right before the refund is sent. If it
+says something else by then, nothing is sent, and an approval given for the earlier one no longer counts. So when you
+revoke an authorization, no refund that has not left yet is made with it.
 
 ## An example
 
@@ -249,4 +252,6 @@ rested on.
   ([RR-44](threat-model.md#8-residual-risks)).
 - **It is as safe as its key.** Whoever has the key can authorize up to the limit above which a person looks. Keep
   the key in a place from which it cannot be copied, if you can.
-- **It does not reserve anything.** Between the last question and the refund, finance can still change its mind.
+- **It does not reserve anything.** Between the last question and the arrival of the refund lie hundredths of a
+  second, and the way to the payment provider and back. The gateway keeps that moment short, and does not promise that there is
+  none ([RR-42](threat-model.md#8-residual-risks)).

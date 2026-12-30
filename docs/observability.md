@@ -68,8 +68,9 @@ reveals nothing about a single tenant.
 | `honeybee_tool_output_withheld_total` | `reason` (`unreadable`, `inspection_failed`, `not_recorded`) | Answers the agent did not get: the gateway could not read them, inspecting them failed, or the call's outcome could not be recorded (RR-25) |
 | `honeybee_tool_call_outcomes_total` | `status` (`executed`, `rejected`, `failed`, `unknown`) | Calls sent to a resource, by what became of them (RR-25) |
 | `honeybee_outcome_lookups_total` | `result` (`executed`, `not_executed`, `inconclusive`, `error`) | The gateway's own questions to a resource about a call of unknown outcome |
-| `honeybee_facts_lookups_total` | `result` (`found`, `not_found`, `incomplete`, `unavailable`) | The gateway's questions to your own records before a decision. While they are `unavailable`, every call that needs them is denied. `incomplete`: only the financial authority's answer is missing, and a person decides |
-| `honeybee_record_lookups_total` | `kind` (`payment`, `ticket`, `customer`, `authorization`), `provider` (`stripe`, `intercom`, `json`, `authority`), `result` (`found`, `not_found`, `stale`, `unverified`, `unavailable`) | Records read at a payment provider, a support desk, a CRM or the company's financial authority before a decision. `stale` is an answer that is too old, or does not say when it was made. `unverified` is one that came in the name of the financial authority and could not prove it: look at it at once. After any of the three the call is denied, or waits for a person if it was the authority's |
+| `honeybee_facts_lookups_total` | `result` (`found`, `not_found`, `incomplete`, `unavailable`) | The gateway's questions to your own records before a decision. While they are `unavailable`, every call that needs them is denied. `incomplete`: a record is missing that a person can stand in for (the ticket, the customer or the financial authority's), and a person decides |
+| `honeybee_confirmations_total` | `result` (`confirmed`, `records_changed`, `facts_unavailable`, `decision_outdated`) | Calls let through that rest on records, by what came of the second look right before sending. Only `confirmed` ones are sent |
+| `honeybee_record_lookups_total` | `kind` (`payment`, `ticket`, `customer`, `authorization`), `provider` (`stripe`, `intercom`, `json`, `authority`), `result` (`found`, `not_found`, `stale`, `unverified`, `unavailable`) | Records read at a payment provider, a support desk, a CRM or the company's financial authority before a decision and right before a call is sent. `stale` is an answer that was made before its question, or does not say when. `unverified` is one that came in the name of the financial authority and could not prove it: look at it at once. After any of the three the call is denied, or waits for a person if it was the authority's |
 | `honeybee_memory_entries_total` | `trust` (`trusted`, `untrusted`) | Entries read from memory stores that keep the gateway's labels. A missing or wrong label counts as `untrusted` |
 | `honeybee_tool_calls_overdue` | | Calls, all tenants, let through more than five minutes ago without a recorded outcome, as the job that marks them last found them. Set by processes with background tasks. Above 0 for longer means that marking them fails |
 | `honeybee_tool_call_outcomes_kept` | | Outcomes that this process knows and PostgreSQL has not taken yet. They are lost if the process stops now, and the calls then need a lookup or a person (RR-25). Look at it before you restart a process during a database outage |
@@ -137,7 +138,7 @@ they fail. The health checks of the containers ask `/readyz`, so `docker compose
 
 ## Alerts
 
-`deploy/observability/prometheus/rules/honeybee.yml` holds 24 rules. Severity `critical`
+`deploy/observability/prometheus/rules/honeybee.yml` holds 28 rules. Severity `critical`
 means act now; `warning` means a control is degraded or a limit is close. The RR references
 point to the residual risks in the [threat model](threat-model.md) that an alert watches.
 
@@ -156,7 +157,9 @@ point to the residual risks in the [threat model](threat-model.md) that an alert
 | `HoneybeeToolOutputWithheld` | warning | In the last 10 minutes, a call ran but its answer was withheld from the agent: it could not be read, or inspecting it failed | RR-25, RR-26 |
 | `HoneybeeRecordsUnavailable` | warning | In the last 15 minutes, at least three lookups of trusted records got no usable answer, and that was more than half of them: the calls that needed them were denied | T118 |
 | `HoneybeeRecordNotProven` | critical | Something answered in the place of the financial authority and could not prove that it is the authority: another key, another gateway's audience, an answer to another question or about another payment. Nothing was done on its word | T126 |
-| `HoneybeeRecordsIncomplete` | warning | In the last 15 minutes, at least three operations, and more than half of those that rest on your records, had no answer that counts from the financial authority: people decide on them | T126, RR-45 |
+| `HoneybeeRecordsIncomplete` | warning | In the last 15 minutes, at least three operations, and more than half of those that rest on your records, had no answer that counts from the financial authority, the support desk or the CRM: people decide on them | T118, T126, RR-45 |
+| `HoneybeeRecordsNotCurrent` | warning | At least three answers of a system in 15 minutes were made before their question, or do not say when they were made: they count for nothing. Something on the way keeps answers, a clock is off, or the system reads from a copy that lags | T127, RR-46 |
+| `HoneybeeCallsNotConfirmed` | warning | In the last 15 minutes, at least three operations that the policy had let through, and more than half of them, were stopped right before they were sent. If it goes on, a record has a field that changes with every question, so that nothing can ever run | T127 |
 | `HoneybeeCallOutcomeUnknown` | warning | In the last 15 minutes, a call got no conclusive answer, or its outcome could not be recorded: it may or may not have had its effect | RR-25 |
 | `HoneybeeToolCallsOverdue` | critical | Calls without a recorded outcome have not been marked as such for 10 minutes: the job that does it keeps failing | RR-25 |
 | `HoneybeeWebhookReceiverNotAnswering` | warning | A notification has waited for a webhook's receiver for more than 6 hours | RR-12 |
@@ -176,8 +179,8 @@ The Compose stack has no Alertmanager. Firing alerts show in Prometheus and in G
 "Firing alerts" tile, which counts the firing `Honeybee*` alerts. To send notifications, add Alertmanager and an `alerting` section to
 `prometheus.yml`.
 
-**Rule tests.** `deploy/observability/prometheus/tests/honeybee.test.yml` holds 30 `promtool`
-test groups that cover all 26 alerts. Each alert is tested both firing and staying silent.
+**Rule tests.** `deploy/observability/prometheus/tests/honeybee.test.yml` holds 32 `promtool`
+test groups that cover all 28 alerts. Each alert is tested both firing and staying silent.
 One group shows the zero-start problem: a counter first scraped at 1 raises no alert. Run the
 tests from `deploy/`, with the observability overlay in `COMPOSE_FILE`:
 
@@ -185,7 +188,7 @@ tests from `deploy/`, with the observability overlay in `COMPOSE_FILE`:
 docker compose run --rm -T --no-deps --entrypoint promtool --workdir /etc/prometheus/tests prometheus test rules honeybee.test.yml
 ```
 
-They passed with promtool 2.45.3 here, most recently in C6 with all 30 groups. CI runs them
+They passed with promtool 2.45.3 here, most recently in C7 with all 32 groups. CI runs them
 with Prometheus 3.17.0, and also checks that the critical-event alert fires on the demo stack.
 
 ## Grafana dashboard

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
+import time
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -98,11 +100,24 @@ async def test_every_window_has_refunds_that_no_window_before_has_sent(
     launched: dict[str, Sequence[str]] = {}
     windows: list[tuple[int, str, int, int | None, float, list[bytes]]] = []
     stopped: list[int] = []
+    left = {1001: [], 1002: [0.004, 0.006, 0.005], 1003: [0.104]}  # what each server writes when it ends
+    noted: dict[int, Path] = {}
 
     def launch(module: str, name: str, given: Sequence[str], work_dir: Path) -> perf.ServerProcess:
         assert module == perf_refunds.__name__
         launched[name] = given
+        noted[ports[name]] = Path(given[given.index("--moments") + 1])
         return _server(ports[name], agents=100)
+
+    def stop(server: perf.ServerProcess) -> None:
+        stopped.append(server.port)
+        now = time.perf_counter()
+        warm_up = [(0.0, 9.9)]  # a refund that arrived in no window counts in none
+        arrived = [(at, ago) for at, ago in zip(made[server.port], left[server.port], strict=False)]
+        assert now >= max((at for at, _ in arrived), default=0.0)
+        noted[server.port].write_text(json.dumps(warm_up + arrived))
+
+    made: dict[int, list[float]] = {1001: [], 1002: [], 1003: []}
 
     async def run_window(
         targets: Sequence[perf.Target], workload: str, connections: int, seconds: float,
@@ -111,11 +126,13 @@ async def test_every_window_has_refunds_that_no_window_before_has_sent(
         assert once
         sent = [request for one in targets[0].sequences for request in one]
         windows.append((targets[0].port, workload, connections, status, seconds, sent))
+        if workload == "in_order":
+            made[targets[0].port] += [time.perf_counter()] * 2
         return _window("refund", status or 0, [10.0 * (targets[0].port - 1000)] * 4, expected=status)
 
     monkeypatch.setattr("honeybee_eval.world.reset_database", lambda: None)
     monkeypatch.setattr(perf, "launch", launch)
-    monkeypatch.setattr(perf, "stop_server", lambda s: stopped.append(s.port))
+    monkeypatch.setattr(perf, "stop_server", stop)
     monkeypatch.setattr(perf, "run_window", run_window)
     steps = (Step("held", 4, 1.0, 5), Step("in_order", 1, 1.0, 2))
     result: dict[str, Any] = await perf_refunds.run(
@@ -125,7 +142,7 @@ async def test_every_window_has_refunds_that_no_window_before_has_sent(
 
     assert stopped == [1001, 1002, 1003]
     assert launched["refunds-complete+100ms"][:4] == ["--level", "complete", "--delay-ms", "100"]
-    assert launched["refunds-defaults"][4:] == ["--held", str(2 * 5 + WARM_UP.agents), "--in-order", "4"]
+    assert launched["refunds-defaults"][6:] == ["--held", str(2 * 5 + WARM_UP.agents), "--in-order", "4"]
     for port in (1001, 1002, 1003):
         requests = [r for p, *_, sent in windows if p == port for r in sent]
         assert len(set(requests)) == len(requests)
@@ -137,4 +154,11 @@ async def test_every_window_has_refunds_that_no_window_before_has_sent(
     found = result["served"]["complete"]["steps"]["held@4"]
     assert found["latency_ms"] == {"requests": 8, "p50": 20.0, "p95": 20.0, "p99": 20.0}
     assert found["change_percent"]["latency_ms_p50"]["median"] == 100.0
+    assert found["last_look_ms"] is None  # nothing was refunded
     assert result["served"]["defaults"]["steps"]["held@4"]["change_percent"] is None
+    looks = {key: entry["steps"]["in_order@1"]["last_look_ms"] for key, entry in result["served"].items()}
+    assert looks == {
+        "defaults": None,
+        "complete": {"refunds": 3, "p50": 5.0, "p95": 5.9, "p99": 5.98, "longest": 6.0},
+        "complete+100ms": {"refunds": 1, "p50": 104.0, "p95": 104.0, "p99": 104.0, "longest": 104.0},
+    }

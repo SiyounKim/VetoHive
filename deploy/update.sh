@@ -50,7 +50,7 @@ ask_what_opens() {
 # A newer version can go by less of a policy than the one that runs, so that more waits for a person. Its own
 # program says so before it replaces anything (--no-deps: and before its migrations).
 ask_what_has_no_effect() {
-  step "What in the policies here $1 takes for nothing"
+  step "What in the policies here $1 takes for nothing, and which tools it no longer lets go by themselves"
   docker compose run --rm --no-deps -T ops check-policies || [ "$anyway" = yes ]
 }
 
@@ -112,8 +112,9 @@ backup from before the update, without what happened since. If that is understoo
   if [ "$schema_after" -ge "$schema_before" ] && ! ask_what_has_no_effect "$version"; then
     files_and_images_of "$old"
     git update-ref -d refs/honeybee/previous
-    die "nothing that runs has changed. With $version, what is listed has no effect, and the calls that
-relied on it wait for a person. Tell the people who decide, and say --anyway as well"
+    die "nothing that runs has changed. With $version, the parts that are listed have no effect, and the
+calls that relied on them, or that are made with the tools listed, wait for a person. Tell the people who
+decide, and say --anyway as well"
   fi
 
   step "Starting it"

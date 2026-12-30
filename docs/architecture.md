@@ -124,7 +124,7 @@ Shared pieces:
 | `honeybee/cli.py` | `serve`, `migrate`, `create-tenant`, `verify-audit`, `prune`, `reset-password`, `reset-mfa`, `allow-passwords`, `verify-restore`, `after-restore`, `check-rollback`, `check-policies`, `gen-secrets` |
 | `honeybee/serving.py`, `honeybee/tls.py` | The web server with its certificate and the clients' certificates; the certificate checks of the connections to PostgreSQL and Valkey ([ADR-0021](adr/0021-stores-are-verified-or-not-used.md)) |
 | `honeybee/retention.py`, `honeybee/maintenance.py` | Retention windows and the pruning run; when it and the last backup succeeded, for the alerts |
-| `honeybee/restore.py`, `honeybee/rollback.py`, `honeybee/outdated.py` | What a restored database has to pass, and what makes it harmless; which protections in use an older version would ignore; which parts of the active policies have no effect in this one ([recovery.md](recovery.md)) |
+| `honeybee/restore.py`, `honeybee/rollback.py`, `honeybee/outdated.py` | What a restored database has to pass, and what makes it harmless; which protections in use an older version would ignore; which parts of the active policies have no effect in this one, and which tools it no longer lets go by themselves ([recovery.md](recovery.md)) |
 | `honeybee/canonical.py` | Canonical arguments, the operation hash, and RFC 8785 JSON for the digests that others recompute |
 | `honeybee/worker.py` | The loop that background jobs run in: the event outbox, webhooks, the calls of unknown outcome, and the watch over backups and retention |
 
@@ -186,9 +186,10 @@ sequenceDiagram
 |---|---|---|
 | Rate limit | Per-agent and per-tenant windows in Valkey; per-process limits if Valkey is lost | 429 |
 | A. Load | Arguments canonicalised (duplicate keys, depth, size and hidden characters refused) and validated against the tool's schema. Tenant, agent, tool and session labels loaded; the user-context token verified. A call whose idempotency key is bound to an earlier call of the agent is answered from that call, and nothing below runs ([api.md](api.md#idempotency)) | Invalid input becomes a policy fact that denies |
-| B. Inspect | Every detector runs on the arguments, with full-length scans past the detector window. At the same time, for a tool that names a trusted record and a call that layers 0 to 3 of the policy admit, the gateway asks the system of record itself ([ADR-0015](adr/0015-trusted-records-and-release-rules.md)) | A failing detector marks the inspection incomplete; it is never "safe". A record that cannot be read is a deny |
-| C. Decide | Decisions about the same operation, and calls with the same idempotency key, wait for each other. Session and approval rows locked; grants, behaviour, the operation hash and earlier calls of the same operation added; the policy evaluated; decision, approval, events and audit entry committed together. An idempotency key is bound only to an allowed call | Nothing runs unless this commit is confirmed: 503 |
-| D. Execute | Allowed calls in `execute` mode only, within 60 s of their decision. The connector sends the request with the gateway's credential and a receipt that states the decision and the request | Not sent: `failed`. Sent without a conclusive answer: `unknown`. Both 502 |
+| B. Inspect | Every detector runs on the arguments, with full-length scans past the detector window. At the same time, for a tool that names a trusted record and a call that layers 0 to 3 of the policy admit, the gateway asks the system of record itself ([ADR-0015](adr/0015-trusted-records-and-release-rules.md)) | A failing detector marks the inspection incomplete; it is never "safe". A record that cannot be read is a deny, or a person's decision where one can stand in for it |
+| C. Decide | Decisions about the same operation, about the same payment, and calls with the same idempotency key, wait for each other. Session and approval rows locked; grants, behaviour, the operation hash and earlier calls of the same operation added; the policy evaluated; decision, approval, events and audit entry committed together. An idempotency key is bound only to an allowed call | Nothing runs unless this commit is confirmed: 503 |
+| C2. Confirm | For an allowed call that rests on records and can change something: every record is asked for again, the policy decides again with them and with the tenant, the agent, its grants, the tool and the time as they are now, and an earlier answer is not taken twice ([ADR-0027](adr/0027-records-are-of-now.md)). In `authorize_only` mode before the receipt is handed out | Anything that differs, cannot be read or cannot be checked: not sent, `failed`, 409 or 503. The idempotency key and the approval stay free |
+| D. Execute | Allowed calls in `execute` mode only, within 60 s of their decision, and within seconds of their confirmation. The connector sends the request with the gateway's credential and a receipt that states the decision and the request | Not sent: `failed`. Sent without a conclusive answer: `unknown`. Both 502 |
 | D2. Settle | As soon as the resource answers, before its content is touched, the outcome is committed: `executed` (2xx), `rejected` (3xx, 4xx), `failed` (certainly no effect) or `unknown` (5xx, a timeout or a broken connection), with the HTTP status, the SHA-256 of the answer and an audit entry. A 401 or 403, and an unknown outcome, also raise an event | Tried up to four times. If all fail, the agent is told the status without the answer, and the process records the outcome as soon as the database takes it ([ADR-0018](adr/0018-connections-fail-and-outcomes-are-kept.md)). If it stops before that, the call becomes `unknown` within about five minutes |
 | E. Record | The answer is scanned, credentials and policy-listed types redacted, high-risk content quarantined, and session labels raised. In an answer from a memory store, the origin label of every entry is checked first ([ADR-0016](adr/0016-memory-carries-its-provenance.md)). A refusal other than 401 or 403 is inspected the same way | If inspection fails, the answer is withheld: the agent is told the call ran, without it (`output_withheld`) |
 
@@ -237,7 +238,7 @@ needs. The evaluation breaks each of these on purpose
 |---|---|---|---|
 | PostgreSQL | Every decision, so every tool call and prompt: `503`, after a time limit if it is silent. Nothing is sent | `/healthz` | Outcomes that a process already knew are recorded by that process. A vanished process holds up others for 10 seconds at most |
 | Valkey or Redis | Nothing | Rate limits count per process. A server that does not answer costs one call half a second every 5 seconds | |
-| A system of record (`facts`) | The calls whose rules need the record: denied with `facts_unavailable`. If it is the financial authority, a person decides on them (`records_unconfirmed`) | All others | |
+| A system of record (`facts`) | The calls whose rules need the record. The payment provider, or a company's own record service: denied with `facts_unavailable`. The support desk, the CRM or the financial authority: a person decides (`records_unconfirmed`). Between the decision and the sending, any of them: not sent | All others | |
 | The protected resource | The call: `failed` when it certainly had no effect, otherwise `unknown`, which also blocks the same operation | Everything else | The gateway asks the resource what happened, where the tool says how; otherwise a person does |
 | A detector | Every operation with a side effect waits for a person, or is refused | Reads, marked untrusted | |
 | Only a trained classifier that the policy names as advisory | Sensitive operations wait for a person ([ADR-0004](adr/0004-monotonic-risk-escalation.md)) | Ordinary writes, reads and prompts, with everything read counted as untrusted | |
@@ -504,7 +505,7 @@ arguments or outputs. The details are in [observability.md](observability.md):
 
 - `/metrics` needs a token;
 - incoming trace context is ignored unless trusted;
-- 26 alert rules have `promtool` tests, both firing and silent.
+- 28 alert rules have `promtool` tests, both firing and silent.
 
 ## Technology
 
@@ -551,3 +552,4 @@ Licences of the runtime dependencies and images are listed in
 | [ADR-0024](adr/0024-a-backup-is-a-program-that-runs-as-superuser.md) | A backup is a program that runs as superuser | Accepted |
 | [ADR-0025](adr/0025-the-python-in-the-api-image.md) | The Python in the API image | Proposed |
 | [ADR-0026](adr/0026-only-finance-authorizes.md) | Only the company's financial authority authorizes | Accepted |
+| [ADR-0027](adr/0027-records-are-of-now.md) | Records are of now, and are read again before anything is sent | Accepted |

@@ -6,8 +6,8 @@ import { StateBadge, StatusBadge } from "@/components/badges";
 import { ConfirmDialog } from "@/components/dialog";
 import { Button, Card, Chips, EmptyState, ErrorBanner, KeyValues, Loading, Mono, Notice, PageHeader, Refetch, Table, Td, TextLink } from "@/components/ui";
 import { api, apiPath } from "@/lib/api";
-import { fmtDuration, fmtInt, fmtRelative, humanize } from "@/lib/format";
-import { credentialState, type Integration, type StoredCredential, type Template } from "@/lib/integrations";
+import { fmtInt, fmtRelative, humanize } from "@/lib/format";
+import { credentialState, type Integration, type ShownBy, type StoredCredential, type Template } from "@/lib/integrations";
 import { useApi } from "@/lib/use-api";
 
 const ANSWERS: Record<string, string> = {
@@ -16,6 +16,12 @@ const ANSWERS: Record<string, string> = {
   stale: "not from now",
   unverified: "not proven to be theirs",
   unavailable: "no usable answer",
+};
+
+const OF_NOW: Record<ShownBy, string> = {
+  nonce: "The value of each question, repeated",
+  number: "A new number on each answer",
+  name: "Its name",
 };
 
 function Credential({ credential, host }: { credential: StoredCredential | null; host: string | null }) {
@@ -84,7 +90,7 @@ function IntegrationCard({ integration, onSwitch }: { integration: Integration; 
       />
       {sources.length > 0 && (
         <div className="mt-4">
-          <Table label={`Records for ${tool}`} headers={["Records", "From", "Read with", "At most", "Answers in 24 h"]}>
+          <Table label={`Records for ${tool}`} headers={["Records", "From", "Read with", "Shown to be of now by", "Answers in 24 h"]}>
             {sources.map((s) => (
               <tr key={s.kind}>
                 <Td>
@@ -105,7 +111,7 @@ function IntegrationCard({ integration, onSwitch }: { integration: Integration; 
                     </span>
                   ))}
                 </Td>
-                <Td className="whitespace-nowrap">{fmtDuration(s.max_age_seconds)} old</Td>
+                <Td>{s.shown_by ? OF_NOW[s.shown_by] : <span className="font-medium text-danger">Nothing but a date, so a person decides</span>}</Td>
                 <Td>
                   {Object.keys(s.last_24h).length === 0
                     ? "Not asked"

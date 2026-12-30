@@ -463,7 +463,7 @@ async def test_the_authority_is_asked_about_this_payment_and_each_time_anew(desk
         desk.clock.advance(hours=2)  # a second refund of the same payment sooner than that is held
     asked = asked_of_finance(desk)
     assert {(r.method, r.url.path) for r in asked} == {("GET", f"/v1/refund-authorizations/{payment}")}
-    assert len({_nonce(r) for r in asked}) == len(asked) == 3
+    assert len({_nonce(r) for r in asked}) == len(asked) == 6, "before each decision, and before each refund"
     assert all(len(_nonce(r)) >= 32 for r in asked)
 
 

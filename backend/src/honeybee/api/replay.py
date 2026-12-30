@@ -152,7 +152,7 @@ async def replay(
 
 
 def _not_shown(body: ReplayBody, replayed: Sequence[Replayed]) -> list[str]:
-    about = {"limits", "detectors", "agent"}
+    about = {"limits", "detectors", "agent", "confirmation"}
     if body.calls is not None:
         about.add("carried")
     else:

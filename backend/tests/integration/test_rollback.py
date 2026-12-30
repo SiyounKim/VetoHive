@@ -15,7 +15,8 @@ from honeybee.db.schema import REVISION
 from honeybee.db.session import Database
 from honeybee.rollback import LOSSES, OLDEST, losses
 from tests.conftest import BACKEND_DIR
-from tests.integration.conftest import Session, TenantInfo, create_agent, publish_policy
+from tests.integration import refund_desk
+from tests.integration.conftest import Session, TenantInfo, create_agent, publish_policy, tool_def
 from tests.integration.test_cli import DEVELOPMENT, _cli
 from tests.integration.test_migrations import alembic
 
@@ -132,7 +133,28 @@ async def test_what_an_older_version_would_ignore_is_said_before_going_back(
         assert refused.returncode == 1 and "from 0015 to" in refused.stderr
 
 
+async def test_what_an_older_version_does_with_the_records_of_a_tool_is_said(
+    admin: Session, tenant: TenantInfo, owner_database: Database
+) -> None:
+    """It does not know the financial authority, and it asks no record for a second time."""
+    tool, _ = refund_desk.template()
+    await admin.ok("post", "/v1/admin/tools", tool)
+    own = {"url": "https://books.example/requests/{payment_id}", "fields": {"status": "status"}}
+    schema = {"type": "object", "properties": {"payment_id": {"type": "string"}}, "required": ["payment_id"]}
+    more: dict[str, Any] = {"input_schema": schema, "facts": own}
+    for name, how in (
+        ("billing.refund", {"side_effect": "write"}),
+        ("billing.show", {"side_effect": "read"}),
+    ):
+        await admin.ok("post", "/v1/admin/tools", tool_def(name, **more, **how))
+    found = [f for f in await losses(owner_database, "0017") if f["tenant_id"] == str(tenant.id)]
+    assert {(f["since"], f["effect"], tuple(f["names"])) for f in found} == {
+        ("0019", "stops", ("payments.refund",)),
+        ("0019", "opens", ("billing.refund",)),
+    }
+
+
 def test_the_command_can_ask_for_all_of_it(migrated_db: str) -> None:
     """Every question on the list is one that the database can answer."""
-    assert {loss.since for loss in LOSSES} == {"0016", "0017"}
+    assert {loss.since for loss in LOSSES} == {"0016", "0017", "0019"}
     assert _cli(["check-rollback", "--to", OLDEST], DEVELOPMENT).returncode in (0, 2)

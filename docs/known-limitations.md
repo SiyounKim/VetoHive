@@ -112,9 +112,15 @@ Honeybee bounds what an agent can do; it does not make a manipulated agent safe.
     published descriptions. The first pilot has to start in a provider's test mode.
   - There are two adapters and one for any JSON API. Refunds through Stripe can be made; for other payment
     providers the refund goes through your own service.
-  - A decision takes as long as the slowest system, and refunds stop while one does not answer.
+  - A decision takes as long as the slowest system, and a refund that runs asks every system twice. Without the
+    payment provider nothing is refunded; without one of the others people decide.
   - A refund that a provider has accepted can still fail there later. The gateway records that it was accepted.
-  - Between reading the records and making the refund, somebody can refund the same payment (RR-42).
+  - Records are read again right before a refund is sent. In the moment between that and its arrival, somebody can
+    still refund the same payment or take an authorization back, and nobody sees it (RR-42).
+  - An answer can be new and what it says old: a provider's own copy that lags behind, or a service of the company that
+    repeats the question's value on something it has kept (RR-46).
+  - A CRM or payment system that can show nothing but a date lets nothing run by itself. Somebody has to put a small
+    service in front of it ([integrations.md](integrations.md#records-of-now)).
 - **A replay shows the policy, not the whole gateway.** It leaves out rate limits, what detectors would find
   today, and what an agent would have done after another answer. It knows calls only from C1 on, as far as
   their record says what counted.

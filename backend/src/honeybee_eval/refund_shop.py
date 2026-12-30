@@ -39,6 +39,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from email.utils import format_datetime
 from typing import Any
+from urllib.parse import parse_qsl
 
 import httpx
 
@@ -65,7 +66,7 @@ from honeybee_demo.providers import (
     Providers,
     host_of,
 )
-from honeybee_demo.replies import Fault
+from honeybee_demo.replies import Fault, Reply
 from honeybee_eval.world import AgentHandle, Architecture, SimulatedClock, World, open_world
 
 CRM_HOST = "crm.example.com"  # as in the template's starting point
@@ -160,7 +161,8 @@ def http_date(clock: Clock) -> str:
 
 
 class Crm:
-    """Who the customers are, behind an API of the company's own making."""
+    """Who the customers are, behind an API of the company's own making. It reads its records for every
+    question, and repeats the value of the question to say so (docs/integrations.md)."""
 
     def __init__(self, clock: Clock) -> None:
         self.clock = clock
@@ -168,19 +170,23 @@ class Crm:
         self.fault = Fault()
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
-        if self.fault.unreachable:
+        fault, date = self.fault, http_date(self.clock)
+        if fault.unreachable:
             raise httpx.ReadTimeout("no answer", request=request)
         found = request.url.path.removeprefix("/v1/customers/")
         body: dict[str, Any] = {"error": "unknown"}
         status = 404
-        if self.fault.status is not None:
-            status, body = self.fault.status, {"error": "synthetic outage"}
+        if fault.status is not None:
+            status, body = fault.status, {"error": "synthetic outage"}
         elif request.headers.get("authorization") != f"Bearer {CRM_KEY}":
             status, body = 401, {"error": "unauthorized"}
         elif found in self.states:
             status, body = 200, {"customer": {"id": found, "state": self.states[found]}}
-        aged = {"Age": str(self.fault.age_seconds)} if self.fault.age_seconds else {}
-        return httpx.Response(status, json=body, headers={"Date": http_date(self.clock), **aged})
+        if (nonce := request.headers.get(NONCE_HEADER)) is not None:
+            body["nonce"] = nonce
+        aged = {"Age": str(fault.age_seconds)} if fault.age_seconds else {}
+        reply = fault.instead(request.url.path, Reply(status, body, aged), date)
+        return httpx.Response(reply.status, json=reply.body, headers={"Date": date, **reply.headers})
 
 
 class Hosts(httpx.AsyncBaseTransport):
@@ -191,25 +197,49 @@ class Hosts(httpx.AsyncBaseTransport):
         self.seconds = 0.0  # that every answer takes
         self.revoked: set[str] = set()  # credentials that their owner has withdrawn
         self.lost: set[str] = set()  # methods whose answers get lost, after what they ask for is done
-        # An old copy of an answer, by path, that something on the way hands out instead of a new one.
+        # An old copy of an answer, by path, that something on the way hands out instead of a new one,
+        # with the date of the copy on it or with that of now.
         self.kept: dict[str, httpx.Response] = {}
+        self.redates = False
+        # What happens once, right after the next answer from this path.
+        self.after: dict[str, Callable[[], None]] = {}
         # Somebody who answers in the financial authority's place, with what they can get hold of.
         self.impostor: Callable[[httpx.Request], httpx.Response] | None = None
+        # For each refund that arrives: when, and how many seconds after the last look at its payment and
+        # its authorization. Kept only if somebody wants to know.
+        self.moments: list[tuple[float, float]] | None = None
+        self.looked: dict[tuple[str, str], float] = {}  # by the company asked and the payment
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         if self.seconds:
             await asyncio.sleep(self.seconds)
+        if self.moments is not None:
+            self.note(request, self.moments)
         if (old := self.kept.get(request.url.path)) is not None:
-            return httpx.Response(old.status_code, content=old.content, headers=old.headers)
+            copy = httpx.Response(old.status_code, content=old.content, headers=old.headers)
+            if self.redates:
+                copy.headers["Date"] = http_date(self.company.clock.timestamp)
+            return copy
         if request.headers.get("authorization", "").removeprefix("Bearer ") in self.revoked:
             return httpx.Response(403, json={"error": "this credential may not do that"})
         if self.impostor is not None and host_of(request) == FINANCE_HOST:
             return self.impostor(request)
         there = self.company.crm if host_of(request) == CRM_HOST else self.company.providers
         answer = there(request)
+        if (happens := self.after.pop(request.url.path, None)) is not None:
+            happens()
         if request.method in self.lost:
             raise httpx.ReadError("the connection broke", request=request)
         return answer
+
+    def note(self, request: httpx.Request, moments: list[tuple[float, float]]) -> None:
+        host, now = host_of(request), time.perf_counter()  # of the machine, the same in every process
+        asked = (STRIPE_HOST, FINANCE_HOST)
+        if request.method == "GET" and host in asked:
+            self.looked[host, request.url.path.rpartition("/")[2]] = now
+        elif request.method == "POST" and host == STRIPE_HOST:
+            payment = dict(parse_qsl(request.content.decode()))["payment_intent"]
+            moments.append((now, now - min(self.looked[one, payment] for one in asked)))
 
 
 @dataclass(frozen=True, slots=True)
@@ -277,7 +307,9 @@ class Company:
         """A new page of the diary, for a new piece of work: it has nothing to do with the ones before."""
         self.diary = Diary()
         self.providers.requests.clear()
-        self.hosts.impostor = None
+        self.hosts.impostor, self.hosts.redates = None, False
+        self.hosts.kept.clear()
+        self.hosts.after.clear()
 
     def customer(self) -> str:
         """A new one, so that no piece of work can meet the records of another."""

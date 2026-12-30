@@ -152,9 +152,14 @@ async def test_a_second_visit_changes_only_what_is_different(desk: Desk, admin: 
     )
     assert changed["policy"]["version"] == first["policy"]["version"] + 1
     assert changed["tool"]["version"] == 1
-    # Fresher records are another tool: approvals for the old one are void.
-    fresher = {"sources": COMPLETE | {"payment": PAYMENT | {"max_age_seconds": 30}}, "settings": SETTINGS}
-    assert (await admin.ok("post", f"{REFUNDS}/apply", fresher))["tool"]["version"] == 2
+    # Records that are read in another way are another tool: approvals for the old one are void.
+    quicker = {"sources": COMPLETE | {"payment": PAYMENT | {"timeout_seconds": 2}}, "settings": SETTINGS}
+    assert (await admin.ok("post", f"{REFUNDS}/apply", quicker))["tool"]["version"] == 2
+    # How old an answer may be is not for a company to say any more: it has to be of now (ADR-0027).
+    older = {"sources": COMPLETE | {"payment": PAYMENT | {"max_age_seconds": 30}}, "settings": SETTINGS}
+    refused = await admin.post(f"{REFUNDS}/apply", older)
+    assert refused.status_code == 422
+    assert "max_age_seconds is no setting any more" in refused.text
 
 
 # ---------------------------------------------------------------------- nothing happens by itself
@@ -210,10 +215,15 @@ async def test_a_check_reports_what_is_wrong_with_a_source(desk: Desk, admin: Se
     desk.providers.intercom.fault.status = 503
     body = CHOICES | {"arguments": {"payment_id": payment, "ticket_id": ticket, "amount": 100}}
     answer = await admin.ok("post", f"{REFUNDS}/check", body)
-    assert (answer["decision"], [r["code"] for r in answer["reasons"]]) == ("deny", ["facts_unavailable"])
+    assert (answer["decision"], [r["code"] for r in answer["reasons"]]) == (
+        "require_approval", ["records_unconfirmed", "evidence_missing"]
+    )  # fmt: skip
     assert answer["records"]["payment"]["result"] == "found"
     assert answer["records"]["ticket"]["result"] == "unavailable"
     assert "status 503" in answer["records"]["ticket"]["problem"]
+    desk.providers.stripe.fault.status = 503  # what is left of a payment, no person can look up here
+    answer = await admin.ok("post", f"{REFUNDS}/check", body)
+    assert (answer["decision"], [r["code"] for r in answer["reasons"]]) == ("deny", ["facts_unavailable"])
     wrong = await admin.post(
         f"{REFUNDS}/check", CHOICES | {"arguments": {"payment_id": payment, "amount": 1}}
     )

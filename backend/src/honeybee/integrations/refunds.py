@@ -429,8 +429,7 @@ def examples(settings: RefundSettings, sources: Sources, now: datetime) -> tuple
                 valid_until=at - DAY),
         example("blocked", "The customer is blocked in your CRM", Kind.CUSTOMER, status="blocked"),
         example("wrong-record", "The CRM record is another customer's", Kind.CUSTOMER, id="customer-2"),
-        Example("unavailable", "Your payment provider, support desk or CRM does not answer",
-                named | {AMOUNT: usual}, None),
+        Example("unavailable", "Your payment provider does not answer", named | {AMOUNT: usual}, None),
     ]  # fmt: skip
     high = settings.person_above + 1
 
@@ -445,12 +444,18 @@ def examples(settings: RefundSettings, sources: Sources, now: datetime) -> tuple
         Example("in-parts", "A further part of a refund, which is above your limit in all",
                 named | {AMOUNT: usual}, covered(high - usual)),
     ]  # fmt: skip
-    if allowed in configured:
-        without = {k.value: v for k, v in configured.items() if k is not allowed}
-        found.append(
-            Example("unverified", "Your financial authority does not answer, or its statement does not prove "
-                    "itself", named | {AMOUNT: usual}, without, frozenset({allowed.value}))
-        )  # fmt: skip
+    away = {
+        Kind.TICKET: ("no-support-desk", "Your support desk does not answer"),
+        Kind.CUSTOMER: ("no-crm", "Your CRM does not answer"),
+        allowed: ("unverified", "Your financial authority does not answer, or its statement does not prove "
+                  "itself"),
+    }  # fmt: skip
+    for kind, (name, title) in away.items():
+        if kind in configured:
+            without = {k.value: v for k, v in configured.items() if k is not kind}
+            found.append(
+                Example(name, title, named | {AMOUNT: usual}, without, frozenset({kind.value}))
+            )  # fmt: skip
     return tuple(e for e in found if e is not None)
 
 
@@ -472,6 +477,7 @@ _CUSTOMER = {
     "auth": {"type": "bearer", "secret": "crm-read"},
     "fields": {"id": "customer.id", "status": "customer.state"},
     "values": {"status": {"active": ["active"], "blocked": ["blocked"], "closed": ["closed"]}},
+    "echo": "nonce",
 }  # fmt: skip
 _SETTINGS = {"currency": "usd", "person_above": 10_000, "refund_days": 90,
              "execution": {"provider": "stripe", "secret": "stripe-refunds"}}  # fmt: skip

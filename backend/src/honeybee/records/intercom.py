@@ -49,6 +49,7 @@ from honeybee.records.base import (
     Record,
     RecordRequest,
     SecretName,
+    Shown,
     Source,
     UnusableRecordError,
     amount,
@@ -149,8 +150,9 @@ class IntercomTicket(Source):
     )
     approval: ApprovalAttributes | None = Field(
         default=None,
-        title="Your company's approval on the ticket",
-        description="Without it, a person approves each refund in the console.",
+        title="What your company notes on the ticket about it",
+        description="A note that the refund was turned down refuses it. One that it was approved authorizes "
+        "nothing: whoever can write tickets could write it. That takes your financial authority.",
     )
 
 
@@ -192,7 +194,11 @@ class IntercomTickets(Adapter[IntercomTicket]):
             url=f"{source.base_url}/tickets/{quote(record_id, safe='')}",
             headers={"Intercom-Version": API_VERSION, "Accept": "application/json"},
             auth={"type": "bearer", "secret": source.secret},
+            numbered_by="X-Request-Id",  # as Intercom's own client libraries read it
         )
+
+    def shown_by(self, source: IntercomTicket) -> Shown:
+        return Shown.NUMBER
 
     def before(self, source: IntercomTicket, payload: Mapping[str, Any], at: int) -> Mapping[str, Any]:
         listed, attributes = payload.get("ticket_parts"), payload.get("ticket_attributes")

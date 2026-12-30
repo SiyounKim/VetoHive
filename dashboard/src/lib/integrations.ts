@@ -18,18 +18,45 @@ export interface EvidenceReport {
   answers: { question: string; verdict: Verdict; effect: Decision; unmet: string[] }[];
 }
 
+/** By what an answer shows that it was made for this question and is no older copy (ADR-0027). Without any of
+ * these it has nothing but its date, and a person decides. */
+export type ShownBy = "nonce" | "number" | "name";
+
 /** Where a record came from, and what became of asking. */
 export interface Source {
   provider: string;
   host: string;
   record?: string;
-  /** stale: too old, or nobody can say how old. unverified: it did not prove who made it, for whom or about what. */
+  /** stale: made before the question, or nobody can say when. unverified: it did not prove who made it, for whom or
+   * about what. */
   result: "found" | "not_found" | "stale" | "unverified" | "unavailable";
   as_of?: string;
+  shown_by?: ShownBy;
   credential?: string;
   problem?: string;
   notes?: string[];
   milliseconds?: number;
+}
+
+const SHOWN: Record<ShownBy, string> = {
+  nonce: "it repeats the value of this very question",
+  number: "it has a number of its provider's own",
+  name: "no record can have such a name",
+};
+
+/** Why an answer is taken for one of now, in words. Null for what is no usable answer in the first place. */
+export function shownBy({ result, shown_by }: Pick<Source, "result" | "shown_by">): string | null {
+  if (result !== "found" && result !== "not_found") return null;
+  return shown_by ? (SHOWN[shown_by] ?? shown_by) : "nothing but its date shows that it is of now";
+}
+
+/** What came of asking for every record again, right before the operation was sent. */
+export interface Confirmation {
+  at: string;
+  result: "confirmed" | "records_changed" | "facts_unavailable" | "decision_outdated";
+  /** The records that had changed, by their kinds, or why the policy no longer lets the operation through. */
+  detail?: string;
+  sources?: Record<string, Pick<Source, "result" | "as_of" | "shown_by" | "problem">>;
 }
 
 export interface StoredCredential {
@@ -53,7 +80,8 @@ export interface Integration {
     host: string;
     argument: string;
     credentials: StoredCredential[];
-    max_age_seconds: number;
+    /** How its answers show that they are of now. Null: by nothing but a date, so a person decides. */
+    shown_by: ShownBy | null;
     last_24h: Record<string, number>;
     last_at: string | null;
     /** The public keys of a financial authority: only what they have signed counts. */

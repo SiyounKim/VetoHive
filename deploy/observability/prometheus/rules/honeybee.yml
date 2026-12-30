@@ -177,6 +177,38 @@ groups:
             and nothing runs by itself. honeybee_record_lookups_total and the console's Integrations page
             say which system it is, and the API logs say why.
 
+      - alert: HoneybeeRecordsNotCurrent
+        expr: sum by (kind, provider) (increase(honeybee_record_lookups_total{result="stale"}[15m])) > 2.5
+        labels:
+          severity: warning
+        annotations:
+          summary: "Old answers instead of {{ $labels.kind }} records ({{ $labels.provider }}): they count for nothing"
+          description: >-
+            At least three answers in 15 minutes were made before their question, or nothing in them says
+            when (T127). Without a payment record the calls are refused, and without another one people
+            decide. Something on the way keeps answers although it is asked not to, a clock is more than two
+            seconds off, or the system reads from a copy of its data that lags. The detail page of a call
+            says which, under Records. Whoever could put such copies there could hide a change: find out who
+            answers.
+
+      - alert: HoneybeeCallsNotConfirmed
+        expr: |
+          sum(increase(honeybee_confirmations_total{result!="confirmed"}[15m])) > 2.5
+            and
+          sum(increase(honeybee_confirmations_total{result!="confirmed"}[15m]))
+            > 0.5 * sum(increase(honeybee_confirmations_total[15m]))
+        labels:
+          severity: warning
+        annotations:
+          summary: "Most operations that were let through were stopped right before they were sent"
+          description: >-
+            Of the last 15 minutes' operations that the policy let through, more than half were not sent,
+            because their records said something else a moment later, could not be read again, or the policy
+            no longer allowed them (T127). Nothing was carried out, and the agents may ask again. Once is a
+            coincidence. This often, a field of a record changes with every question, so that nothing can
+            ever run, or somebody changes records while decisions are made. honeybee_confirmations_total
+            and the detail page of a call say which.
+
       - alert: HoneybeeCallOutcomeUnknown
         expr: sum by (instance) (increase(honeybee_security_events_total{category="outcome_unknown"}[15m])) > 0
         labels:

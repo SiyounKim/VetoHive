@@ -53,6 +53,7 @@ import jwt
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from honeybee.records.base import (
+    CLOCK_OFF_SECONDS,
     FIELDS,
     FOUND,
     MAX_AMOUNT,
@@ -64,6 +65,7 @@ from honeybee.records.base import (
     Kind,
     Record,
     RecordRequest,
+    Shown,
     Source,
     UnusableRecordError,
     UnverifiedRecordError,
@@ -77,9 +79,6 @@ VERSION = 1
 STATEMENT_TYPE = "honeybee-authorization+jwt"
 MAX_STATEMENT_BYTES = 8 * 1024  # it is kept with the call as evidence
 MAX_KEYS = 5
-# The nonce says that the statement is new. Its time only shows that both clocks agree, so that the times in
-# it mean the same here.
-CLOCKS_DIFFER_SECONDS = 60
 SECRET_PARTS = frozenset({"d", "p", "q", "dp", "dq", "qi", "k", "oth"})
 
 
@@ -221,8 +220,8 @@ class FinancialAuthorities(Adapter[FinancialAuthority]):
     def says_absent(self, payload: Any) -> bool:
         return False  # anybody on the way can say that. The authority signs it
 
-    def wants_nonce(self, source: FinancialAuthority) -> bool:
-        return True
+    def shown_by(self, source: FinancialAuthority) -> Shown:
+        return Shown.NONCE
 
     def opened(
         self, source: FinancialAuthority, payload: Mapping[str, Any], asked: Asked
@@ -237,8 +236,10 @@ class FinancialAuthorities(Adapter[FinancialAuthority]):
             raise UnverifiedRecordError("it answers another question (nonce)")
         if type(claims.get("ver")) is not int or claims["ver"] != VERSION:
             raise UnusableRecordError("unsupported", f"a statement of another version than {VERSION}")
+        # The nonce says that the statement is new. Its time only shows that both clocks agree, so that the
+        # times in it mean the same here.
         issued = claims.get("iat")
-        if type(issued) is not int or abs(issued - asked.at) > CLOCKS_DIFFER_SECONDS:
+        if type(issued) is not int or abs(issued - asked.at) > CLOCK_OFF_SECONDS:
             raise UnusableRecordError("clocks_differ", "its time and ours are too far apart")
         said = {name: value for name, value in claims.items() if name not in ALLOWED}
         digest = hashlib.sha256(token.encode()).hexdigest()

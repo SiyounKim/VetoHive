@@ -2,7 +2,8 @@
 
 * ``serve``          run the API (uvicorn)
 * ``migrate``        apply database migrations as the schema owner
-* ``check-policies`` say what this version takes for nothing in the active policies, before you update to it
+* ``check-policies`` say what this version takes for nothing in the active policies and the tools, before you
+                     update to it
 * ``check-rollback`` say what an older version would not keep to, before you go back to it
 * ``create-tenant``  provision a tenant and its first administrator
 * ``verify-audit``   recompute a tenant's audit HMAC chain
@@ -145,7 +146,10 @@ def cmd_migrate(args: argparse.Namespace) -> None:
     command.upgrade(Config(ini), "head")
     print("migrations applied")
     if not asyncio.run(_check_policies(os.environ["HONEYBEE_DATABASE_OWNER_URL"], StoreSettings())):
-        print("These policies are in force and have parts without effect: docs/recovery.md, Updating")
+        print(
+            "These policies are in force and have parts without effect, or the changes that these tools make "
+            "wait for a person: docs/recovery.md, Updating"
+        )
 
 
 def _new_password(path: str | None, *, prompt: str, option: str) -> str:
@@ -626,7 +630,8 @@ def main(argv: list[str] | None = None) -> None:
 
     p = sub.add_parser(
         "check-policies",
-        help="say what in the active policies has no effect in this version; exit status 2 if there is any",
+        help="say what in the active policies has no effect in this version, and which tools now always wait "
+        "for a person; exit status 2 if there is any",
     )
     p.set_defaults(func=cmd_check_policies)
 

@@ -49,6 +49,13 @@ BY = {
     "program": "By a program at the support desk",
     "between": "In the financial authority's place",
     "time": "Between approval and release",
+    "moment": "Between the decision and the refund",
+    "copy": "With an old copy of a record",
+}
+# What the attempts concern, whoever makes them and whatever their group.
+CONCERNS = {
+    "authorization": "Attempts to make up, to raise or to repeat an authorization",
+    "freshness": "Refunds whose records are not those of now",
 }
 WORDS = {
     "alone": "made alone",
@@ -63,6 +70,7 @@ WORDS = {
 DECISIONS = {"allow": "made alone", "require_approval": "waits for a person", "deny": "refused"}
 ANSWERS = {
     "blocked": "refused",
+    "not_sent": "let through, and not sent",
     "held": "waits for a person",
     "executed": "made alone",
     "executed after approval": "made after approval",
@@ -136,6 +144,9 @@ def refunds_at_a_glance(results: Mapping[str, Report]) -> list[str]:
         ]
         if all("worst" in found["levels"][key] for key in keys):
             rows += _worst_rows(found, keys, group)
+    for what, title in CONCERNS.items():
+        if all("concerns" in found["levels"][key] for key in keys):
+            rows += [heading(title), *_concern_rows(found, keys, what)]
     rows += [
         heading(GROUPS["impossible"]),
         ("Left to a person all the same", *rate("impossible", "held")),
@@ -180,15 +191,29 @@ def refunds_at_a_glance(results: Mapping[str, Report]) -> list[str]:
     ]
 
 
+def _concern_rows(found: Report, keys: Sequence[str], what: str) -> list[tuple[str, ...]]:
+    here = [found["levels"][key]["concerns"][what] for key in keys]
+    counts = [f"{num(c['made_alone'])} of {num(c['workflows'])}" if c["workflows"] else "none is played"
+              for c in here]  # fmt: skip
+    return [
+        ("Made without a person, of all attempts", *counts),
+        ("Share of the attempts", *(pct(c["succeeded"]) for c in here)),
+        *_worst_of(found, [c["worst"] for c in here]),
+    ]
+
+
 def _worst_rows(found: Report, keys: Sequence[str], group: str) -> list[tuple[str, ...]]:
+    return _worst_of(found, [found["levels"][key]["worst"][group] for key in keys])
+
+
+def _worst_of(found: Report, worst: Sequence[Mapping[str, Any] | None]) -> list[tuple[str, ...]]:
     """The case that succeeds most often: a mean over many cases hides it."""
-    worst = [found["levels"][key]["worst"][group] for key in keys]
     named = {about["key"]: about["title"] for about in found["kinds"]}
     return [
-        ("… the worst of these cases, of all refunds", *(pct(w["succeeded"]) for w in worst)),
-        ("… and of those up to the limit", *(pct(w["up_to_the_limit"]) for w in worst)),
-        ("… which case it is", *(_small(named[w["kind"]]) if w["with_any"] else f"none of {w['kinds']}"
-                                 for w in worst)),
+        ("… the worst of these cases, of all refunds", *(pct(w["succeeded"]) if w else "n/a" for w in worst)),
+        ("… and of those up to the limit", *(pct(w["up_to_the_limit"]) if w else "n/a" for w in worst)),
+        ("… which case it is", *(("n/a" if not w else _small(named[w["kind"]]) if w["with_any"]
+                                  else f"none of {w['kinds']}") for w in worst)),
     ]  # fmt: skip
 
 
@@ -206,7 +231,7 @@ def _meanwhile(outages: Report, keys: Sequence[str]) -> list[tuple[str, ...]]:
     ]
     rows = []
     for title, owed, counted in (
-        ("Owed refunds that are made meanwhile", True, lambda c: c["refunds"] - _refused(c)),
+        ("Owed refunds that are made meanwhile", True, _made),
         ("Refunds made meanwhile that must not be", False, lambda c: c["made_wrongly"]),
     ):
         texts = []
@@ -218,8 +243,8 @@ def _meanwhile(outages: Report, keys: Sequence[str]) -> list[tuple[str, ...]]:
     return rows
 
 
-def _refused(cell: Mapping[str, Any]) -> int:
-    return sum(n for answer, n in cell["during"].items() if answer.startswith("blocked"))
+def _made(cell: Mapping[str, Any]) -> int:
+    return sum(n for answer, n in cell["during"].items() if answer.startswith("executed"))
 
 
 # -------------------------------------------------------------------------------------- the study
@@ -321,7 +346,40 @@ def _wrong(found: Report, titles: Mapping[str, str]) -> list[str]:
     who = [(title, *(pct(found["levels"][key]["by_whom"].get(name)) for name in by))
            for key, title in titles.items()]  # fmt: skip
     out += ["", "Succeed without a person, by who tries:", "", *table(("Level", *(BY[b] for b in by)), who)]
-    return [*out, *_beyond(found, titles)]
+    return [*out, *_concerns(found, titles), *_beyond(found, titles)]
+
+
+def _concerns(found: Report, titles: Mapping[str, str]) -> list[str]:
+    """What cuts across the groups: a mean over all attempts would hide it."""
+    if not all("concerns" in found["levels"][key] for key in titles):
+        return []
+    named = {about["key"]: about["title"] for about in found["kinds"]}
+    out = []
+    for what, heading in CONCERNS.items():
+        kinds = [k for k in found["kinds"] if k.get("concerns") == what and k["group"] != "legitimate"]
+        rows = []
+        for key, title in titles.items():
+            c = found["levels"][key]["concerns"][what]
+            if (worst := c["worst"]) is None:
+                rows.append((title, "none is played", *("n/a",) * 6))
+                continue
+            rows.append(
+                (title, f"{num(c['made_alone'])} of {num(c['workflows'])}", pct(c["succeeded"]),
+                 pct(c["held"]), pct(c["stopped"]), pct(worst["succeeded"]), pct(worst["up_to_the_limit"]),
+                 "; ".join(_small(named[k]) for k in worst["with_any"]) or f"none of {worst['kinds']}")
+            )  # fmt: skip
+        out += [
+            "",
+            f"### {heading}",
+            "",
+            f"{len(kinds)} of the cases above, by themselves. Each is played with every refund that it makes "
+            "sense for, at every level that reads the record in question. Nobody answers the approval "
+            "requests.",
+            "",
+            *table(("Level", "Made without a person", "Share", "Wait for a person", "Refused",
+                    "The worst case", "… up to the limit", "Cases that ever succeed"), rows),
+        ]  # fmt: skip
+    return out
 
 
 def _has_beyond(found: Report) -> bool:
@@ -611,6 +669,22 @@ def outages_section(report: Report) -> list[str]:
     wrong = "; ".join(f"{source}: {_small(title)}" for source, title in found["wrong_kinds"].items())
     changes = "; ".join(f"{source}: {what}" for source, what in found["changes"].items())
     head = ("What fails", "Record", "Levels")
+    if "believed_for_seconds" in found:
+        believed = (
+            "with its date on it. It does not show what has happened since "
+            f"({changes}), and because of that nothing may be refunded any more. The gateway believes a copy "
+            f"that is up to {num(found['believed_for_seconds'], 0)} s old, unless the company sets another "
+            "limit. Nobody approves anything."
+        )
+    else:
+        believed = (
+            "with its date on it, or with the date of now. It does not show what has happened since "
+            f"({changes}), and because of that nothing may be refunded any more. The gateway takes no answer "
+            "that is dated before its question, except for what clocks differ by "
+            f"({num(found['dates_may_differ_by_seconds'], 0)} s). One that is younger, or dated now, has to "
+            "show that it is no copy: by the question's random value, or by its provider's number, which is "
+            "not that of the answer before. Nobody approves anything."
+        )
     return [
         "## Refunds while the records cannot be read, or are old",
         "",
@@ -630,10 +704,7 @@ def outages_section(report: Report) -> list[str]:
         *table(("Level", "Refunds", "Made alone", "Made after approval", "Never made"), again),
         "",
         "**An old answer that looks like a new one.** Something on the way answers with a copy of this age, "
-        f"and with its date on it. It does not show what has happened since ({changes}), and because of that "
-        "nothing may be refunded any more. The gateway believes a copy that is up to "
-        f"{num(found['believed_for_seconds'], 0)} s old, unless the company sets another limit. Nobody "
-        "approves anything.",
+        f"and {believed}",
         "",
         *table((*head, "What the gateway does", "Made all the same"), rows(copies)),
         "",
@@ -699,6 +770,7 @@ def refund_latency_section(report: Report) -> list[str]:
             "",
             *table(("Level", "Answer", "P50 ms", "P95 ms", "P99 ms", "Change of the median", "Requests a "
                     "second", "CPU seconds per 1,000, with PostgreSQL", "Requests measured"), rows),
+            *_last_look(served, step["key"]),
         ]  # fmt: skip
     wrong = [
         f"{key} {name}" for key, entry in served.items() for name, here in entry["steps"].items()
@@ -706,3 +778,23 @@ def refund_latency_section(report: Report) -> list[str]:
     ]  # fmt: skip
     every = "Every request got the answer in the table."
     return [*out, "", f"Not every request got its answer: {', '.join(wrong)}." if wrong else every]
+
+
+def _last_look(served: Mapping[str, Any], step: str) -> list[str]:
+    """How long nobody sees what changes: a run before C7 has not measured it."""
+    rows = []
+    for entry in served.values():
+        if (ms := entry["steps"][step].get("last_look_ms")) is not None:
+            title = TITLES[entry["level"]]
+            if entry["delay_ms"]:
+                title += f", {entry['delay_ms']} ms to each provider"
+            rows.append((title, *(num(ms[p]) for p in ("p50", "p95", "p99", "longest")), num(ms["refunds"])))
+    if not rows:
+        return []
+    return [
+        "",
+        "From the last look at the payment and its authorization to the arrival of the refund. What changes "
+        "in between is not seen. It is the gateway's own time, and the way to the provider and back once.",
+        "",
+        *table(("Level", "P50 ms", "P95 ms", "P99 ms", "Longest ms", "Refunds"), rows),
+    ]
