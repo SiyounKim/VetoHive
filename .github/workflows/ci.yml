@@ -5,10 +5,12 @@
 # segmentation, alert rules, Grafana, traces, and the dashboard's Playwright suite), and another one that
 # loses the deployment, restores it from a backup, updates it and goes back (deploy/recovery-test.sh).
 #
+# The backend's tests and the deployment run on both architectures that the images are built for.
+#
 # Supply chain: no third-party actions run here. The commit is fetched with git; uv (from PyPI)
-# and Node (from nodejs.org) are pinned versions checked against pinned SHA-256 digests; uv
-# installs Python from its checksummed builds and every package from uv.lock or
-# package-lock.json, with npm install scripts disabled. Playwright downloads the Chromium build
+# and Node (from nodejs.org) are pinned versions checked against pinned SHA-256 digests; Python is the
+# very build that the API image has (.github/ci/python_runtime.py), pinned the same way; every package
+# comes from uv.lock or package-lock.json, with npm install scripts disabled. Playwright downloads the Chromium build
 # its locked version names. Keycloak, which the tests of single sign-on sign in at, is a pinned
 # release with a pinned SHA-256 digest. Every third-party container image is pinned by digest, in the
 # Dockerfiles and the Compose files alike (the pins job checks this; image-pins.yml re-checks the
@@ -31,7 +33,7 @@ concurrency:  # a newer push to the same branch or pull request cancels the olde
   cancel-in-progress: true
 
 env:
-  PYTHON_VERSION: "3.13"
+  UV_PYTHON_DOWNLOADS: never  # Python is the API image's, and no other
   NODE_VERSION: v22.24.0
   NODE_SHA256: d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2  # linux-x64.tar.xz
   KEYCLOAK_VERSION: 26.8.4  # an identity provider, for tests only
@@ -45,9 +47,15 @@ defaults:
 
 jobs:
   backend:
-    name: Backend (lint, types, tests)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    name: Backend (lint, types, tests)${{ matrix.where }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, where: "" }
+          - { runner: ubuntu-24.04-arm, where: " on ARM64" }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
     steps:
       - name: Check out the commit
         env:
@@ -77,11 +85,11 @@ jobs:
             -v "$PWD/deploy/postgres/init:/docker-entrypoint-initdb.d:ro" "$postgres"
           docker run -d --name ci-valkey -p 127.0.0.1:6379:6379 "$valkey"
 
-      - name: Install Python and the locked dependencies
+      - name: Install Python, the build that the API image has, and the locked dependencies
         working-directory: backend
         run: |
-          uv python install "$PYTHON_VERSION"
-          uv sync --python "$PYTHON_VERSION" --all-extras
+          python3 ../.github/ci/python_runtime.py --install "$RUNNER_TEMP"
+          uv sync --python "$RUNNER_TEMP/python/bin/python3.13" --all-extras
 
       - name: Lint and format (ruff)
         working-directory: backend
@@ -114,7 +122,8 @@ jobs:
           echo "$KEYCLOAK_SHA256  $archive" | sha256sum -c -
           tar -xzf "$archive" -C "$RUNNER_TEMP"
           echo "HONEYBEE_KEYCLOAK_HOME=$RUNNER_TEMP/keycloak-$KEYCLOAK_VERSION" >> "$GITHUB_ENV"
-          echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"  # the runner's
+          java=$(compgen -v JAVA_HOME_21_ | head -n 1)  # the runner's, named after its architecture
+          echo "JAVA_HOME=${!java}" >> "$GITHUB_ENV"
 
       - name: Tests (database tests required)
         working-directory: backend
@@ -124,6 +133,7 @@ jobs:
         run: uv run pytest -q -p no:cacheprovider
 
       - name: Tests notice a missing safeguard
+        if: matrix.where == ''  # the tests are the same ones on both
         working-directory: backend
         run: uv run python -m tests.without_safeguards
 
@@ -201,8 +211,8 @@ jobs:
       - name: Python packages in the API image (pip-audit)
         working-directory: backend
         run: |
-          uv python install "$PYTHON_VERSION"
-          uv sync --python "$PYTHON_VERSION" --all-extras
+          python3 ../.github/ci/python_runtime.py --install "$RUNNER_TEMP"
+          uv sync --python "$RUNNER_TEMP/python/bin/python3.13" --all-extras
           uv export -q --no-dev --all-extras --no-emit-project --format requirements-txt \
             -o "$RUNNER_TEMP/requirements.txt"
           uv run pip-audit --strict --disable-pip -r "$RUNNER_TEMP/requirements.txt"
@@ -232,6 +242,17 @@ jobs:
 
       - name: Each pin is a multi-platform index (a tag that has moved since is a warning)
         run: python3 .github/ci/image_pins.py --registry
+
+      - name: The Python of the API image, the list of what is in it and the licences fit together
+        run: python3 .github/ci/python_runtime.py
+
+      - name: Its publisher's own release workflow has made and signed both builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/ci/python_runtime.py --provenance
+
+      - name: Is there a newer one? (a warning here, and an error in the weekly run)
+        run: python3 .github/ci/python_runtime.py --latest
 
   scan:
     name: Image scan (known vulnerabilities)
@@ -270,9 +291,15 @@ jobs:
           python3 .github/ci/image_scan.py honeybee-api:local honeybee-dashboard:local $services
 
   compose:
-    name: Images and Compose deployment (end to end)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    name: Images and Compose deployment (end to end)${{ matrix.where }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, where: "", browser: "1" }
+          - { runner: ubuntu-24.04-arm, where: " on ARM64", browser: "0" }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
     steps:
       - name: Check out the commit
         env:
@@ -288,10 +315,14 @@ jobs:
       - name: Build the API image
         run: docker build -t honeybee-api:local backend
 
+      - name: Its Python is what the list in it says, for this architecture
+        run: python3 .github/ci/python_runtime.py --image honeybee-api:local
+
       - name: Build the dashboard image
         run: docker build -t honeybee-dashboard:local dashboard
 
       - name: Install Node
+        if: matrix.browser == '1'
         run: |
           archive="$RUNNER_TEMP/node.tar.xz"
           curl -fsSL --retry 3 -o "$archive" "https://nodejs.org/dist/$NODE_VERSION/node-$NODE_VERSION-linux-x64.tar.xz"
@@ -300,6 +331,7 @@ jobs:
           echo "$RUNNER_TEMP/node-$NODE_VERSION-linux-x64/bin" >> "$GITHUB_PATH"
 
       - name: Install the dashboard's browser tests (Playwright and its Chromium)
+        if: matrix.browser == '1'
         working-directory: dashboard
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
@@ -307,7 +339,7 @@ jobs:
 
       - name: End-to-end test of the Compose deployment, with the dashboard's browser tests
         env:
-          SMOKE_E2E: "1"
+          SMOKE_E2E: ${{ matrix.browser }}
         run: deploy/smoke-test.sh
 
       - name: Image digests (for the record)

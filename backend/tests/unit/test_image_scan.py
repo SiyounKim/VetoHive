@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import sys
 from datetime import date, timedelta
 from pathlib import Path
@@ -23,7 +24,7 @@ def scan() -> ModuleType:
     assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     sys.modules["image_scan"] = module  # dataclasses look their module up while the class is built
-    sys.path.insert(0, str(SCRIPT.parent))  # image_scan imports its neighbour image_pins
+    sys.path.insert(0, str(SCRIPT.parent))  # image_scan imports its neighbours
     try:
         spec.loader.exec_module(module)
     finally:
@@ -201,11 +202,22 @@ def test_the_committed_exceptions_are_well_formed(scan: ModuleType) -> None:
     scan.load_exceptions(scan.EXCEPTIONS.read_text(encoding="utf-8"), date.today())
 
 
-class Docker:
-    """Stands in for the docker command: writes the reports the scanner would write."""
+OWN_LIST = SCRIPT.parents[2] / "backend" / "runtime" / "python.cdx.json"
 
-    def __init__(self, matches: list[dict[str, Any]], packages: int = 3, fails: str = "") -> None:
+
+class Docker:
+    """Stands in for the docker command: writes the reports the scanner would write.
+
+    ``listed`` is what the image lists itself, and ``known`` which flaws the scanner knows in it, as
+    {source: {(name as that source has it, version): (flaw, severity, fixed in)}}."""
+
+    def __init__(
+        self, matches: list[dict[str, Any]], packages: int = 3, fails: str = "",
+        listed: str | None = None, known: dict[str, dict[tuple[str, str], tuple[str, str, str]]] | None = None,
+    ) -> None:  # fmt: skip
         self.matches, self.packages, self.fails = matches, packages, fails
+        self.listed = listed if listed is not None else OWN_LIST.read_text(encoding="utf-8")
+        self.known = known if known is not None else OLD_FLAWS
         self.runs: list[tuple[str, ...]] = []
 
     def __call__(self, *arguments: str) -> str:
@@ -222,7 +234,133 @@ class Docker:
             report = {"matches": self.matches, "descriptor": {"db": database}}
             (out / "report.json").write_text(json.dumps(report), encoding="utf-8")
             (out / "sbom.json").write_text(json.dumps({"components": components}), encoding="utf-8")
+        if arguments[0] == "cp":
+            if not self.listed:
+                raise RuntimeError("docker cp failed: Could not find the file in container")
+            Path(arguments[2]).write_text(self.listed, encoding="utf-8")
+        if "--output=json=/out/listed.json" in arguments:
+            self.look_up(*(argument for argument in arguments if argument.endswith((":/out", ":/images:ro"))))
         return "sha256:abc\n"
+
+    def look_up(self, images_volume: str, out_volume: str) -> None:
+        images = Path(images_volume.removeprefix("--volume=").removesuffix(":/images:ro"))
+        source = self.runs[-1][-2].rpartition("/")[2]
+        if source == "listed.cdx.json":
+            components = json.loads((images / source).read_text(encoding="utf-8"))["components"]
+            installed = [(c["name"], c["version"]) for c in components if "cpe" in c]
+        else:
+            status = (images / source / "var/lib/dpkg/status").read_text(encoding="utf-8")
+            installed = re.findall(r"Package: (\S+)\n[^\n]+\nVersion: (\S+)\n", status)
+        matches = [
+            match(
+                flaw,
+                severity,
+                "fixed" if fixed_in else "not-fixed",
+                package=name,
+                path="/var/lib/dpkg/status",
+            )
+            for (name, version), (flaw, severity, fixed_in) in self.known[source].items()
+            if (name, version) in installed
+        ]
+        out = Path(out_volume.removeprefix("--volume=").removesuffix(":/out"))
+        (out / "listed.json").write_text(json.dumps({"matches": matches}), encoding="utf-8")
+
+
+OLD_FLAWS = {
+    "listed.cdx.json": {
+        ("bzip2", "1.0.6"): ("CVE-2019-12900", "Critical", ""),
+        ("expat", "2.4.4"): ("CVE-2022-25235", "Critical", ""),
+        ("libffi", "3.1"): ("CVE-2017-1000376", "High", ""),
+        ("openssl", "3.0.6"): ("CVE-2022-3602", "High", ""),
+        ("python", "3.13.0"): ("CVE-2024-9287", "High", ""),
+        ("sqlite", "3.39.1"): ("CVE-2022-35737", "High", ""),
+        ("xz", "5.6.1"): ("CVE-2024-3094", "Critical", ""),
+        ("zlib", "1.2.11"): ("CVE-2022-37434", "Critical", ""),
+    },
+    "debian-13": {("openssl", "3.0.6-1~deb13u1"): ("CVE-2022-3602", "High", "3.0.7-1")},
+    "debian-unstable": {
+        ("bzip2", "1.0.6-1"): ("CVE-2019-12900", "Critical", "1.0.6-9.1"),
+        ("expat", "2.4.4-1"): ("CVE-2022-25235", "Critical", "2.4.5-1"),
+        ("libffi", "3.1-1"): ("CVE-2017-1000376", "High", "3.2.1-4"),
+        ("sqlite3", "3.39.1-1"): ("CVE-2022-35737", "High", "3.39.2-1"),
+        ("xz-utils", "5.6.1-1"): ("CVE-2024-3094", "Critical", "5.6.1+really5.4.5-1"),
+        ("zlib", "1:1.2.11-1"): ("CVE-2022-37434", "Critical", "1:1.2.11.dfsg-4.1"),
+    },
+}
+
+
+def also(source: str, package: str, version: str, flaw: str, severity: str, fixed_in: str = "") -> Any:
+    """What the scanner knows, and one more flaw."""
+    return OLD_FLAWS | {source: OLD_FLAWS[source] | {(package, version): (flaw, severity, fixed_in)}}
+
+
+def without(source: str, package: str, version: str) -> Any:
+    known = dict(OLD_FLAWS[source])
+    del known[(package, version)]
+    return OLD_FLAWS | {source: known}
+
+
+def listed_versions() -> dict[str, str]:
+    return {c["name"]: c["version"] for c in json.loads(OWN_LIST.read_text(encoding="utf-8"))["components"]}
+
+
+def test_a_flaw_in_a_library_inside_python_is_found(
+    scan: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Two sources: the one names the flaw first, and only the other says that there is a fix."""
+    expat = listed_versions()["expat"]
+    by_product = also("listed.cdx.json", "expat", expat, "CVE-2026-1", "High")
+    monkeypatch.setattr(scan, "docker", Docker([], known=by_product))
+    assert scan.main(["honeybee-api:local"]) == 0  # nothing to update to yet
+    said = capsys.readouterr().out
+    assert f"no fix: CVE-2026-1, high: expat {expat}\n" in said
+    assert f"on its own list: python 3.13.18, bzip2 1.0.8, expat {expat}, " in said
+    assert (
+        "no flaw is known to try the look-up with for mpdecimal, libuuid, hacl-star, libb2, mimalloc" in said
+    )
+
+    by_both = by_product | also(
+        "debian-unstable", "expat", f"{expat}-1", "CVE-2026-1", "Medium", f"{expat}-2"
+    )
+    by_both["listed.cdx.json"] = by_product["listed.cdx.json"]
+    monkeypatch.setattr(scan, "docker", Docker([], known=by_both))
+    assert scan.main(["honeybee-api:local"]) == 1
+    said = capsys.readouterr().out
+    assert said.count("::error") == 1  # one finding, however many sources name it
+    assert f"CVE-2026-1, high: expat {expat} in /usr/share/sbom/python.cdx.json, fixed in 1.0.1" in said
+
+
+@pytest.mark.parametrize(
+    ("source", "package", "version", "name"),
+    [
+        ("listed.cdx.json", "expat", "2.4.4", "expat: looked up by product, CVE-2022-25235"),
+        ("listed.cdx.json", "python", "3.13.0", "python: looked up by product, CVE-2024-9287"),
+        ("debian-unstable", "sqlite3", "3.39.1-1", "sqlite: looked up by Debian unstable, CVE-2022-35737"),
+        ("debian-13", "openssl", "3.0.6-1~deb13u1", "openssl: looked up by Debian 13, CVE-2022-3602"),
+    ],
+)
+def test_a_scan_that_would_find_nothing_fails(
+    scan: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    source: str, package: str, version: str, name: str,
+) -> None:  # fmt: skip
+    monkeypatch.setattr(scan, "docker", Docker([], known=without(source, package, version)))
+    assert scan.main(["honeybee-api:local"]) == 1
+    assert f"the scan is blind for {name} is not found in" in capsys.readouterr().out
+
+
+def test_our_image_without_its_list_or_with_half_of_it_fails(
+    scan: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(scan, "docker", Docker([], listed=""))
+    assert scan.main(["honeybee-api:local"]) == 1
+    assert "Could not find the file" in capsys.readouterr().out
+    assert scan.main(["honeybee-dashboard:local"]) == 0  # Node is a package like any other
+
+    half = json.loads(OWN_LIST.read_text(encoding="utf-8"))
+    half["components"] = [c for c in half["components"] if c["name"] not in ("expat", "zlib")]
+    monkeypatch.setattr(scan, "docker", Docker([], listed=json.dumps(half)))
+    assert scan.main(["honeybee-api:local"]) == 1
+    assert "its list has no expat, zlib" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(

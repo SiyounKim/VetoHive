@@ -9,6 +9,7 @@ This is an engineering inventory, not legal advice. Have it reviewed before you 
 - [Summary](#summary)
 - [What needs attention](#what-needs-attention)
 - [API image (Python)](#api-image-python)
+- [The Python in the API image](#the-python-in-the-api-image)
 - [Dashboard image (npm)](#dashboard-image-npm)
 - [Development and CI tools](#development-and-ci-tools)
 - [Evaluation data](#evaluation-data)
@@ -20,6 +21,7 @@ This is an engineering inventory, not legal advice. Have it reviewed before you 
 | Where | What ships | Licences found | Needs attention |
 |---|---|---|---|
 | API image (`backend/Dockerfile`) | 63 Python packages: the runtime dependencies and the `otel` extra, as installed on Linux | MIT, MIT-0, BSD-2-Clause, BSD-3-Clause, Apache-2.0, PSF-2.0, MPL-2.0 | `certifi` is MPL-2.0 |
+| The Python in the API image | CPython from python-build-standalone, with the nine libraries it is linked with | Python-2.0, MIT, Apache-2.0, BSD, Zlib, 0BSD, bzip2, public domain | One part has to stay out ([below](#the-python-in-the-api-image)) |
 | Dashboard image (`dashboard/Dockerfile`) | 7 npm packages in the Next.js standalone server, and what Next.js compiles into its own package | MIT, Apache-2.0; compiled into Next.js also ISC, BSD and Blue Oak | None |
 | Base images and third-party services | distroless, PostgreSQL, Valkey, Prometheus, Grafana, Jaeger | See [deployment.md](deployment.md#image-licences) | Grafana is AGPL-3.0 |
 | Development and CI tools | Nothing; they are not in any image | MIT, Apache-2.0, MPL-2.0 | None for distribution |
@@ -37,7 +39,7 @@ The comment in `backend/pyproject.toml` used to say every runtime dependency was
 
 ## API image (Python)
 
-`backend/Dockerfile` installs the locked runtime dependencies with the `otel` extra (`uv sync --frozen --no-dev --extra otel`). The image uses the distroless Python 3.13 runtime on Debian 13.
+`backend/Dockerfile` installs the locked runtime dependencies with the `otel` extra (`uv sync --frozen --no-dev --extra otel`). The image is built on distroless Debian 13, with a Python that is not Debian's ([below](#the-python-in-the-api-image)).
 
 The table lists every package that installs on Linux. "Direct" means `backend/pyproject.toml` names the package; `otel` marks packages that come only with the `otel` extra. `uv.lock` also holds `httpx2-jsfetch`, which installs only under Emscripten (`sys_platform == 'emscripten'`) and is not in the image.
 
@@ -116,6 +118,30 @@ Several packages are compiled wheels that contain vendored code:
 - llhttp and http-parser in httptools.
 
 Only httptools declares its vendored licences in its metadata. The others were not inventoried below the package level.
+
+## The Python in the API image
+
+Python comes from [python-build-standalone](https://github.com/astral-sh/python-build-standalone), whose builds have the libraries that Python needs linked in. The image lists them in `/usr/share/sbom/python.cdx.json` (CycloneDX), and has every licence text in `/usr/share/doc/python-runtime`. Both come from `backend/runtime/`, which `.github/ci/python_runtime.py` writes from the publisher's recipe for the pinned release.
+
+| Part | Version | Licence | For |
+|---|---|---|---|
+| CPython | 3.13.18 | Python-2.0 and CNRI-Python | The interpreter and its standard library |
+| bzip2 | 1.0.8 | bzip2-1.0.6 | `bz2` |
+| expat | 2.11.0 | MIT | `pyexpat` |
+| libffi | 3.8.3 | MIT | `ctypes` |
+| mpdecimal | 4.0.0 | BSD-2-Clause | `decimal` |
+| openssl | 3.5.10 | Apache-2.0 | `ssl`, `hashlib` |
+| sqlite | 3.55.0 | Public domain | `sqlite3` |
+| libuuid | 1.0.3 | BSD-3-Clause | `uuid` |
+| xz | 5.8.5 | 0BSD | `lzma` |
+| zlib | 1.4 | Zlib | `zlib`, `binascii` |
+| hacl-star | bb3d0dc8d9d1 | MIT | Hash functions, in Python's source |
+| libb2 | 0.98.1 | CC0-1.0 (public domain) | BLAKE2, in Python's source |
+| mimalloc | 2.1.2 | MIT | Memory allocation, in Python's source |
+
+**Berkeley DB must not be in the image.** The publisher links version 6 of it into the module `_dbm`. It is under the Sleepycat licence, which wants the source of any program that uses it to be open when that program is passed on. Nothing here uses `_dbm`, so `backend/runtime/trim.sh` takes it out, together with Tk and the modules for the terminal. The build of the image and CI fail if it is there.
+
+The recipe itself is under MPL-2.0 and is not in the image.
 
 ## Dashboard image (npm)
 
@@ -202,4 +228,5 @@ cd backend
 uv export --frozen --no-dev --extra otel --no-hashes --no-emit-project
 ```
 
+- `backend/tests/unit/test_python_runtime.py` fails when the table of [Python's own parts](#the-python-in-the-api-image) is not the list in the image, when a licence text is missing, or when a part comes under a licence that nobody has read yet.
 - Before adding any dependency, check its licence and whether it is maintained. A copyleft licence (GPL, AGPL, LGPL, MPL, EPL) needs a decision recorded here.

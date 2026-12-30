@@ -9,7 +9,10 @@
 #      the database come back from what was kept elsewhere. The audit chain verifies, every agent is stopped,
 #      and the administrator signs in and releases the stop;
 #   4. update.sh takes that deployment to a version with one more migration, and back while the newer schema
-#      stays. Then to a version that does not become healthy: the script has to notice, and go back by itself.
+#      stays. Then to a version that does not become healthy: the script has to notice, and go back by itself;
+#   5. the Python in the image is taken back to the one that the image had before (backend/Dockerfile.debian)
+#      by an update, comes again by another one, and goes once more with --back. After each, agents and the
+#      administrator get in as before, and the audit chain verifies.
 #
 # Usage, from anywhere:
 #
@@ -168,6 +171,11 @@ def allowed():
 def refused():
     status, body = call()
     return status == 403 and body.get("decision") == "deny", f"the agent's call: {status} {body.get('decision')}"
+
+
+def signs_in():
+    Administrator()
+    return True, "the administrator signs in"
 
 
 def suspend():
@@ -396,6 +404,47 @@ fi
 ask ready ahead
 ask allowed
 ops verify-audit --tenant-id "$tenant_id"
+
+# runs_on PREFIX: the gateway's Python is the one there: /usr has Debian's, /opt/python the publisher's build.
+runs_on() {
+  local said
+  said=$(docker compose exec -T api-gateway /app/venv/bin/python -c \
+    'import ssl, sys; print(sys.base_prefix, "Python", sys.version.split()[0], ssl.OPENSSL_VERSION)')
+  [ "${said%% *}" = "$1" ] || fail "the gateway runs on $said, and not on $1"
+  echo "  ok   the gateway runs on $said"
+}
+
+# unharmed: what was there before the change of Python works after it.
+unharmed() {
+  ask ready ahead
+  ask allowed
+  ask signs-in
+  ops verify-audit --tenant-id "$tenant_id"
+}
+
+step "5. The Python in the image goes back to Debian's"
+runs_on /opt/python
+cp ../backend/Dockerfile.debian ../backend/Dockerfile
+new_version "The image as it was, with Debian's Python"
+watch
+timed "an update that takes the Python back" ./update.sh "$new"
+watched "during it"
+runs_on /usr
+unharmed
+
+step "It comes again with the next update"
+watch
+timed "an update that changes the Python" ./update.sh "$version"
+watched "during it"
+runs_on /opt/python
+unharmed
+
+step "And goes with --back, without a build"
+watch
+timed "going back to the other Python" ./update.sh --back
+watched "while going back"
+runs_on /usr
+unharmed
 
 step "How long it took, with an empty database"
 printf '%s' "$timings"

@@ -21,7 +21,7 @@ not a high-availability setup; see [Limitations](#limitations).
 
 | Image | Built from | Base image (pinned by digest) | Runs |
 |---|---|---|---|
-| `honeybee-api` | `backend/Dockerfile` | `gcr.io/distroless/python3-debian13` (Python 3.13) | `serve --surface gateway` or `--surface admin`, `migrate`, the operator commands, and the demo (`python -m honeybee_demo`) |
+| `honeybee-api` | `backend/Dockerfile` | `gcr.io/distroless/cc-debian13`, with Python 3.13 from python-build-standalone | `serve --surface gateway` or `--surface admin`, `migrate`, the operator commands, and the demo (`python -m honeybee_demo`) |
 | `honeybee-dashboard` | `dashboard/Dockerfile` | `gcr.io/distroless/nodejs22-debian13` | The Next.js standalone server |
 
 Both images:
@@ -724,24 +724,26 @@ for example one that swaps an image.
 4. **An update and the way back.** `update.sh` to a version with one more migration, back to the one before
    with the newer schema in place, and then to a version that does not become healthy: the script has to
    notice, and go back by itself.
+5. **The Python in the image** goes back to Debian's with an update, comes again with the next one, and goes
+   with `--back`. Each time the agent's call is allowed, the administrator signs in and the audit chain verifies.
 
 CI (`.github/workflows/ci.yml`) runs on every push and pull request. Dependabot's branches
 are tested through their pull requests only, so each commit runs once:
 
 | Job | What it does |
 |---|---|
-| Backend | ruff, mypy (strict), bandit, then the full test suite against the pinned `postgres` (initialised by `deploy/postgres/init`) and `valkey` images that Compose deploys, with database tests required |
+| Backend | On AMD64 and ARM64, on the very Python that the API image has: ruff, mypy (strict), bandit, then the full test suite against the pinned `postgres` (initialised by `deploy/postgres/init`) and `valkey` images that Compose deploys, with database tests required |
 | Dashboard | Type check, lint (zero warnings), unit tests |
 | Dependency audit | `pip-audit --strict` on the packages in the API image; `npm audit --omit=dev --audit-level=high` on the dashboard's |
-| Image pins | Every third-party image is pinned by digest; each pin is a multi-platform index with linux/amd64 and linux/arm64; a pin whose tag has moved since is reported as a warning ([Image updates](#image-updates)) |
+| Image pins | Every third-party image is pinned by digest; each pin is a multi-platform index with linux/amd64 and linux/arm64; a pin whose tag has moved since is reported as a warning ([Image updates](#image-updates)). The Python of the API image: pin, list and licences fit together, and its publisher's release workflow has signed both builds |
 | Image scan | Builds both images and scans them for known vulnerabilities; fails when a finding awaits a decision ([Vulnerability scans](#vulnerability-scans)) |
-| Images and Compose | Builds both images, then runs `SMOKE_E2E=1 deploy/smoke-test.sh` with the real third-party images, and lists the image digests it used |
+| Images and Compose | On AMD64 and ARM64: builds both images, compares Python with its list, then runs `deploy/smoke-test.sh` with the real third-party images, and lists the image digests it used. The browser tests (`SMOKE_E2E=1`) run on AMD64 |
 | Recovery | Builds both images, then runs `deploy/recovery-test.sh`: backup, restore, a lost machine, an update and the way back |
 
 The workflow uses no third-party actions:
 
 - it fetches the commit with git;
-- uv and Node are fixed versions, checked against pinned SHA-256 digests;
+- uv, Python and Node are fixed versions, checked against pinned SHA-256 digests;
 - every package comes from the lockfiles;
 - its token can only read the repository, and is never written into the checkout.
 
@@ -922,6 +924,20 @@ digest, and let CI run:
 docker buildx imagetools inspect postgres:16-trixie --format '{{json .Manifest}}'
 ```
 
+**The Python in the API image** comes from python-build-standalone ([ADR-0025](adr/0025-the-python-in-the-api-image.md)).
+`backend/runtime/python.json` pins the release and the digests of both architectures. Dependabot does not follow
+these releases, so the weekly run compares the pin with the newest one. It fails when that has another version of
+Python, or of a library inside it, and names what is new. This writes the pin, the list of the libraries, their
+licences and the lines of the Dockerfile (it needs git, zstd and Python 3.12 or later):
+
+```bash
+python3 .github/ci/python_runtime.py --update 20261215
+```
+
+CI then checks all that is there to check: that the publisher's own release workflow has signed both files, that
+the tests pass on that very Python on AMD64 and ARM64, that the image has the libraries on the list, and that no
+flaw known in them awaits a decision.
+
 The build tools are pinned by checksum and updated by hand: uv (in `backend/Dockerfile` and
 `.github/ci/uv-requirements.txt`, the same release), npm (in `dashboard/Dockerfile`) and Node
 (`NODE_VERSION` and `NODE_SHA256` in the CI workflow).
@@ -944,8 +960,14 @@ it finds:
 - **An exception may leave out the vulnerabilities** if nothing in the container runs or loads the
   packages. It then covers whatever is found in them, except a vulnerability that is being
   exploited: that one always needs an exception with its ID.
+- **What is linked into Python is looked up as well.** The scanner cannot see these libraries, so the API image
+  brings a list of them. Each is looked up in two sources: by the name of the product, as the American database
+  (NVD) has it, and as the package that Debian has of it. The second is there because NVD often says only weeks
+  later which versions a flaw is in.
 - **A scan that could not work fails too:** no database, a database older than five days, a
-  scanner error, or an image in which the scanner recognises no package.
+  scanner error, an image in which the scanner recognises no package, or an API image without its list. Before
+  the list is looked up, an old version of each library is, in which a flaw is known. If that is not found, the
+  scan is blind, and it fails.
 
 | Where | Images | When |
 |---|---|---|
@@ -969,7 +991,9 @@ containers that read the images have no network, no capabilities and a read-only
 What a scan does not show:
 
 - It finds known vulnerabilities in packages that the scanner recognises. Code compiled into a
-  binary without package data can go unnoticed.
+  binary without package data can go unnoticed. Python's libraries are on a list for that reason. For five
+  small ones on it (mpdecimal, libuuid, HACL*, libb2, mimalloc) no flaw is known that the look-up could be
+  tried with.
 - It says nothing about whether the vulnerable code can be reached. That has to be read, finding by
   finding: [vulnerability-review.md](vulnerability-review.md) does so for 2026-12-28. A good start is
   which libraries the running process has loaded (`/proc/<pid>/maps` on the host): of the 42 severe
@@ -978,9 +1002,8 @@ What a scan does not show:
 - It knows what the public databases know. A project can publish a security fix that none of them lists
   yet, and Dependabot then proposes it as an ordinary update, a week later. Read the release notes of
   its weekly proposals, and merge security fixes first.
-- "No fix" means that the package's publisher has none. The API image takes Python from Debian,
-  which ships some of Python's own security fixes late or not at all. Those findings are listed
-  and do not fail the run, so read them (RR-29).
+- "No fix" means that the package's publisher has none. Such findings are listed and do not fail the run, so
+  read them (RR-29).
 - It scans the linux/amd64 images. The arm64 images hold the same releases, but are not scanned.
 - The result is only as good as the database and the scanner. Honeybee trusts Anchore for both.
 

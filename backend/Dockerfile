@@ -5,16 +5,17 @@
 #   docker run honeybee-api serve --surface gateway     (default: serve on 0.0.0.0:8000)
 #   docker run honeybee-api migrate
 #
-# PROTOTYPE (RR-29): Python comes from python-build-standalone, the builds of CPython that uv installs
-# and the tests run on, and not from Debian, whose Python 3.13.5 gets its fixes late or not at all.
-# Build and runtime stages copy the same interpreter, so the wheels resolved for it run unchanged.
-# What the platform never uses stays out: pip, Tk, IDLE, the headers, the shared library.
+# PROPOSED (ADR-0025, RR-29): Python comes from python-build-standalone, the builds of CPython that uv
+# installs, and not from Debian, whose Python 3.13.5 gets its fixes late or not at all. CI runs the tests
+# on the same files, trimmed the same way (runtime/trim.sh). Build and runtime stages copy the same
+# interpreter, so the wheels resolved for it run unchanged. The libraries inside it, which no scanner
+# sees, are listed in the image, in /usr/share/sbom, and their licences are in /usr/share/doc.
 # The base (Google distroless, Debian 13) brings glibc, the compiler's libraries and the CA
 # certificates. The runtime image has no shell and no package manager, and runs as uid 65532.
 # Base images are pinned by digest in the FROM lines (checked by .github/ci/image_pins.py, updated by
-# Dependabot). Python and uv are downloaded with pinned checksums; uv installs exactly what
-# uv.lock lists, and the lock pins every package by hash. Nothing is compiled: a dependency without a
-# wheel fails the build.
+# Dependabot). Python and uv are downloaded with pinned checksums (Python's are written here by
+# .github/ci/python_runtime.py --update); uv installs exactly what uv.lock lists, and the lock pins every
+# package by hash. Nothing is compiled: a dependency without a wheel fails the build.
 #
 # Behind a TLS-intercepting proxy, pass its CA bundle as a build secret. Only the download steps
 # use it, and it is never written to an image layer:
@@ -24,8 +25,7 @@ ARG TARGETARCH
 
 FROM gcr.io/distroless/cc-debian13:debug@sha256:83d77aa79d94f59196cd465202a399b02b8ddd3b8353153b11c07915accac78e AS build-base
 
-# Python 3.13.18, python-build-standalone 20261215 (sha256 from the release's SHA256SUMS), and
-# uv 0.11.32 (sha256 from PyPI): one file each per architecture.
+# Python (runtime/python.json) and uv 0.11.32 (sha256 from PyPI): one file each per architecture.
 FROM build-base AS tools-amd64
 ADD --checksum=sha256:ff74eb4cbfedf13968cb04545b4626bbcd1c05bf976f7dbaa625cb5143ef44b7 \
     https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.13.18%2B20261215-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz \
@@ -44,11 +44,9 @@ ADD --checksum=sha256:125c142363d0842c8506a057da56bae182e2aa3957344f57dd9ef20ea1
 
 FROM tools-${TARGETARCH} AS build
 SHELL ["/busybox/sh", "-eu", "-c"]
-RUN mkdir -p /opt/uv && tar -xzf /tmp/python.tar.gz -C /opt && rm /tmp/python.tar.gz && cd /opt/python \
-    && rm -r include share lib/libpython* lib/libtcl* lib/tcl* lib/tk* lib/itcl* lib/thread* lib/pkgconfig \
-    && rm bin/pip* bin/idle* bin/pydoc* bin/*-config && cd lib/python3.13 \
-    && rm -r site-packages/pip* ensurepip idlelib tkinter turtledemo turtle.py pydoc_data \
-    && rm lib-dynload/_tkinter.* lib-dynload/_curses* lib-dynload/readline.* && rm ../libncurses*
+COPY runtime/trim.sh /tmp/trim.sh
+RUN mkdir -p /opt/uv && tar -xzf /tmp/python.tar.gz -C /opt && rm /tmp/python.tar.gz \
+    && /busybox/sh /tmp/trim.sh /opt/python
 RUN /opt/python/bin/python3.13 -c "import zipfile; z = zipfile.ZipFile('/tmp/uv.whl'); \
 name = next(n for n in z.namelist() if n.endswith('.data/scripts/uv')); \
 open('/opt/uv/uv', 'wb').write(z.read(name))" && chmod 0755 /opt/uv/uv && rm /tmp/uv.whl
@@ -77,6 +75,8 @@ FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872
 LABEL org.opencontainers.image.title="honeybee-api" \
       org.opencontainers.image.description="Honeybee Security: zero-trust gateway and control plane for AI agents"
 COPY --from=build /opt/python /opt/python
+COPY runtime/python.cdx.json /usr/share/sbom/python.cdx.json
+COPY runtime/licenses /usr/share/doc/python-runtime
 COPY --from=build /app/venv /app/venv
 COPY alembic.ini /app/alembic.ini
 COPY migrations /app/migrations

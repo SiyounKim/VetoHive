@@ -1,0 +1,37 @@
+{
+  "python": "3.13.18",
+  "release": "20261215",
+  "commit": "e71e6429170678ded6b7c5033cb9a71254df6260",
+  "sha256": {
+    "aarch64": "6ba18019c976442543df14609e3c8d32943a85dff417900cea3fc9290a61748d",
+    "x86_64": "ff74eb4cbfedf13968cb04545b4626bbcd1c05bf976f7dbaa625cb5143ef44b7"
+  },
+  "left_out": {
+    "_curses": [
+      "ncurses"
+    ],
+    "_curses_panel": [
+      "ncurses"
+    ],
+    "_dbm": [
+      "bdb"
+    ],
+    "_tkinter": [
+      "expat",
+      "fontconfig",
+      "freetype",
+      "libX11",
+      "libXau",
+      "libXft",
+      "libXrender",
+      "libxcb",
+      "tclstub",
+      "tkstub",
+      "zlib"
+    ],
+    "readline": [
+      "libedit",
+      "ncurses"
+    ]
+  }
+}

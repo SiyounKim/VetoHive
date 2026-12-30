@@ -9,6 +9,11 @@ it is rated high or critical and a fixed version exists. The run then fails unti
 updated, or the finding is accepted for at most 90 days in vulnerability-exceptions.toml. Every
 other finding is only listed.
 
+It cannot see the libraries that are linked into a program, such as the OpenSSL in the API image's
+Python. That image brings a list of them (python_runtime.py), and they are looked up by the names on
+the list, in two sources. First an old version of each is, in which a flaw is known. If that is not
+found, the scan is blind, and the run fails.
+
 The scanner is pinned by digest (deploy/scanner). The containers that read the images have no
 network; only the download of the vulnerability database does.
 
@@ -33,12 +38,28 @@ from pathlib import Path
 from typing import Any
 
 import image_pins
+import python_runtime
 
 SCANNER = "ghcr.io/anchore/grype"
 EXCEPTIONS = Path(__file__).with_name("vulnerability-exceptions.toml")
 LONGEST_EXCEPTION = timedelta(days=90)
 SEVERITIES = ("critical", "high", "medium", "low", "negligible", "unknown")
 SEVERE = ("critical", "high")
+WITH_LIST = ("honeybee-api",)  # our images that have to bring a list of what is linked into their Python
+KNOWN_FLAWS = {  # {library: (an old version, a flaw in it that every source has to name)}
+    "bzip2": ("1.0.6", "CVE-2019-12900"),
+    "expat": ("2.4.4", "CVE-2022-25235"),
+    "libffi": ("3.1", "CVE-2017-1000376"),
+    "openssl": ("3.0.6", "CVE-2022-3602"),
+    "python": ("3.13.0", "CVE-2024-9287"),
+    "sqlite": ("3.39.1", "CVE-2022-35737"),
+    "xz": ("5.6.1", "CVE-2024-3094"),
+    "zlib": ("1.2.11", "CVE-2022-37434"),
+}
+OS_RELEASE = {
+    "13": 'PRETTY_NAME="Debian GNU/Linux 13 (trixie)"\nID=debian\nVERSION_ID="13"\nVERSION_CODENAME=trixie\n',
+    "unstable": 'PRETTY_NAME="Debian GNU/Linux forky/sid"\nID=debian\nVERSION_CODENAME=forky\n',
+}
 
 
 @dataclass(frozen=True)
@@ -83,7 +104,8 @@ class Accepted:
 
 
 def findings(report: dict[str, Any]) -> list[Finding]:
-    """One finding per vulnerability and package version, however many files hold that package."""
+    """One finding per vulnerability and package version, however many files hold that package and however
+    many sources name it."""
     merged: dict[tuple[str, str, str], Finding] = {}
     for match in report["matches"]:
         vulnerability, artifact = match["vulnerability"], match["artifact"]
@@ -93,14 +115,17 @@ def findings(report: dict[str, Any]) -> list[Finding]:
         files = {location["path"] for location in artifact["locations"]}
         key = (vulnerability["id"], artifact["name"], artifact["version"])
         known = merged.get(key)
+        fixed_in = (", ".join(fix["versions"]) or "a later version") if fix["state"] == "fixed" else None
+        ratings |= {known.severity} if known else set()
         merged[key] = Finding(
-            ids=tuple(dict.fromkeys(source["id"] for source in sources)),
+            ids=tuple(dict.fromkeys([*(known.ids if known else ()), *(source["id"] for source in sources)])),
             package=artifact["name"],
             version=artifact["version"],
             severity=next((s for s in SEVERITIES if s in ratings), "unknown"),  # the highest rating
-            exploited=any(source.get("knownExploited") for source in sources),
-            fixed_in=(", ".join(fix["versions"]) or "a later version") if fix["state"] == "fixed" else None,
-            declined=fix["state"] == "wont-fix",
+            exploited=any(source.get("knownExploited") for source in sources)
+            or bool(known and known.exploited),
+            fixed_in=(known.fixed_in if known else None) or fixed_in,
+            declined=fix["state"] == "wont-fix" and (known is None or known.declined),
             files=frozenset(files | (known.files if known else set())),
         )
     return sorted(merged.values(), key=lambda f: (SEVERITIES.index(f.severity), f.package, f.ids))
@@ -197,8 +222,8 @@ def grype(scanner: str, work: Path, *arguments: str, update: bool = False) -> st
     )  # fmt: skip
 
 
-def scan(image: str, scanner: str, work: Path) -> list[Finding]:
-    """The findings for an image that Docker already has."""
+def scan(image: str, scanner: str, work: Path) -> list[dict[str, Any]]:
+    """What the scanner finds in an image that Docker already has."""
     archive = work / "images" / "image.tar"
     docker("save", f"--output={archive}", docker("image", "inspect", "--format={{.Id}}", image).strip())
     grype(scanner, work, "docker-archive:/images/image.tar",
@@ -210,7 +235,85 @@ def scan(image: str, scanner: str, work: Path) -> list[Finding]:
     print(f"{image}: {packages} packages, database of {report['descriptor']['db']['status']['built']}")
     if packages == 0:  # nothing recognised is not the same as nothing wrong
         raise RuntimeError(f"{image}: the scanner recognised no packages")
-    return findings(report)
+    return list(report["matches"])
+
+
+def own_list(image: str, work: Path) -> list[dict[str, Any]]:
+    """Python and what is linked into it, as the image itself lists it. Without a list it is an error."""
+    copy = work / "images" / "own.cdx.json"
+    container = docker("create", image).strip()
+    try:
+        docker("cp", f"{container}:{python_runtime.IN_IMAGE}", str(copy))
+    finally:
+        docker("rm", container)
+    document = json.loads(copy.read_text(encoding="utf-8"))
+    return [document["metadata"]["component"], *document["components"]]
+
+
+def debian_name(component: dict[str, Any]) -> tuple[str, str, str] | None:
+    """(release, package, version): as which package of Debian the list says it can be looked up."""
+    named = [p["value"].split(" ") for p in component["properties"] if p["name"] == "honeybee:debian"]
+    return tuple(named[0]) if named else None
+
+
+def look_up(components: list[dict[str, Any]], scanner: str, work: Path) -> dict[str, list[dict[str, Any]]]:
+    """{source: matches}: what is known about these versions by the name of the product (which is how the
+    American database lists flaws), and by Debian, as if the packages of that name were installed there."""
+    images = work / "images"
+    document = {"bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1, "components": components}
+    (images / "listed.cdx.json").write_text(json.dumps(document), encoding="utf-8")
+    sources = {"product": "sbom:/images/listed.cdx.json"}
+    called = {component["name"]: component for component in components}
+    for release, os_release in OS_RELEASE.items():
+        root = images / f"debian-{release}"
+        for directory in ("etc", "var/lib/dpkg"):
+            (root / directory).mkdir(parents=True, exist_ok=True)
+        (root / "etc/os-release").write_text(os_release, encoding="utf-8")
+        status = ""
+        for component in components:
+            if (known := debian_name(component)) and known[0] == release:
+                _, package, version = known
+                called[package] = component
+                status += f"Package: {package}\nStatus: install ok installed\nVersion: {version}\n"
+                status += "Architecture: amd64\nMaintainer: nobody\nDescription: for the scan only\n\n"
+        (root / "var/lib/dpkg/status").write_text(status, encoding="utf-8")
+        sources[f"Debian {release}"] = f"dir:/images/debian-{release}"
+    found = {}
+    for source, target in sources.items():
+        grype(scanner, work, target, "--output=json=/out/listed.json")
+        found[source] = json.loads((work / "out" / "listed.json").read_text(encoding="utf-8"))["matches"]
+        for match in found[source]:  # by our name for it, and where the reader can look it up
+            component = called[match["artifact"]["name"]]
+            match["artifact"] |= {name: component[name] for name in ("name", "version")}
+            match["artifact"]["locations"] = [{"path": python_runtime.IN_IMAGE}]
+    return found
+
+
+def scan_list(image: str, scanner: str, work: Path) -> list[dict[str, Any]]:
+    """What is known about the libraries on an image's own list, after a look whether anything would be."""
+    listed = own_list(image, work)
+    if missing := KNOWN_FLAWS.keys() - {component["name"] for component in listed}:
+        raise RuntimeError(f"{image}: its list has no {', '.join(sorted(missing))}")
+    old = [
+        json.loads(json.dumps(component).replace(component["version"], KNOWN_FLAWS[component["name"]][0]))
+        for component in listed
+        if component["name"] in KNOWN_FLAWS
+    ]
+    for source, matches in look_up(old, scanner, work).items():
+        seen = {(finding.package, name) for finding in findings({"matches": matches}) for name in finding.ids}
+        for component in old:
+            asked = source == "product" or source == f"Debian {(debian_name(component) or ('',))[0]}"
+            name, version = component["name"], component["version"]
+            if asked and (name, KNOWN_FLAWS[name][1]) not in seen:
+                raise RuntimeError(
+                    f"{image}: the scan is blind for {name}: looked up by {source}, "
+                    f"{KNOWN_FLAWS[name][1]} is not found in {version}"
+                )
+    names = [f"{component['name']} {component['version'][:12]}" for component in listed]
+    print(f"  on its own list: {', '.join(names)}")
+    if unknown := [component["name"] for component in listed if component["name"] not in KNOWN_FLAWS]:
+        print(f"  no flaw is known to try the look-up with for {', '.join(unknown)}")
+    return [match for matches in look_up(listed, scanner, work).values() for match in matches]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -238,7 +341,10 @@ def main(argv: list[str] | None = None) -> int:
                 if image in services:
                     docker("pull", "--quiet", image)
                 name = re.sub(r"(:\w[\w.-]*)?(@sha256:\w+)?$", "", image)
-                clean &= judge(name, scan(image, scanner, work), accepted, today)
+                matches = scan(image, scanner, work)
+                if name in WITH_LIST:
+                    matches += scan_list(image, scanner, work)
+                clean &= judge(name, findings({"matches": matches}), accepted, today)
         except RuntimeError as exc:
             print(f"::error title=Image scan::{exc}")
             return 1

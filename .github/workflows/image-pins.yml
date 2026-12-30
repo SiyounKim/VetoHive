@@ -6,6 +6,11 @@
 # the pin and the tag's new digest: review the change, then update the pin (docs/deployment.md,
 # "Image updates"). It covers every pinned image, whether or not Dependabot follows it.
 #
+# python: is there a newer Python for the API image? Dependabot does not follow the publisher's
+# releases, so this job does. It fails when a newer release has another version of Python or of a library
+# inside it, and says which: update the pin with .github/ci/python_runtime.py --update (docs/deployment.md,
+# "Image updates"). A release that builds the same versions once more is only named.
+#
 # scan: does a known vulnerability in any image await a decision? It covers the third-party images
 # the Compose files run, and our own again, because new vulnerabilities become known without a
 # push (docs/deployment.md, "Vulnerability scans").
@@ -42,6 +47,25 @@ jobs:
 
       - name: Each pin is a multi-platform index that its tag still names
         run: python3 .github/ci/image_pins.py --registry --fail-stale
+
+  python:
+    name: The Python of the API image is current
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out the commit
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraheader GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"
+          git init -q .
+          git fetch -q --depth=1 --no-tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+
+      - name: No newer release has another version of Python, or of a library in it
+        run: python3 .github/ci/python_runtime.py --latest --fail-stale
 
   scan:
     name: No known vulnerability awaits a decision

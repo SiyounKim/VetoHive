@@ -1,0 +1,357 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "version": 1,
+  "metadata": {
+    "component": {
+      "type": "platform",
+      "bom-ref": "python",
+      "name": "python",
+      "version": "3.13.18",
+      "purl": "pkg:generic/python@3.13.18?download_url=https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.13.18%2B20261215-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
+      "cpe": "cpe:2.3:a:python:python:3.13.18:*:*:*:*:*:*:*",
+      "licenses": [
+        {
+          "expression": "Python-2.0 AND CNRI-Python"
+        }
+      ],
+      "properties": [
+        {
+          "name": "honeybee:licence",
+          "value": "LICENSE.cpython.txt"
+        }
+      ]
+    },
+    "properties": [
+      {
+        "name": "honeybee:source",
+        "value": "https://github.com/astral-sh/python-build-standalone/tree/e71e6429170678ded6b7c5033cb9a71254df6260"
+      }
+    ]
+  },
+  "components": [
+    {
+      "type": "library",
+      "bom-ref": "bzip2",
+      "name": "bzip2",
+      "version": "1.0.8",
+      "purl": "pkg:generic/bzip2@1.0.8?download_url=https://sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz&checksum=sha256:ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269",
+      "licenses": [
+        {
+          "expression": "bzip2-1.0.6"
+        }
+      ],
+      "properties": [
+        {
+          "name": "honeybee:licence",
+          "value": "LICENSE.bzip2.txt"
+        },
+        {
+          "name": "honeybee:linked-into",
+          "value": "_bz2"
+        },
+        {
+          "name": "honeybee:debian",
+          "value": "unstable bzip2 1.0.8-1"
+        }
+      ],
+      "cpe": "cpe:2.3:a:bzip:bzip2:1.0.8:*:*:*:*:*:*:*"
+    },
+    {
+      "type": "library",
+      "bom-ref": "expat",
+      "name": "expat",
+      "version": "2.11.0",
+      "purl": "pkg:generic/expat@2.11.0?download_url=https://github.com/libexpat/libexpat/releases/download/R_2_11_0/expat-2.11.0.tar.xz&checksum=sha256:61e7614b602201c28a189dafee78f5bceaee192bbde46a930752ff09cf5542fa",
+      "licenses": [
+        {
+          "expression": "MIT"
+        }
+      ],
+      "properties": [
+        {
+          "name": "honeybee:licence",
+          "value": "LICENSE.expat.txt"
+        },
+        {
+          "name": "honeybee:linked-into",
+          "value": "pyexpat"
+        },
+        {
+          "name": "honeybee:debian",
+          "value": "unstable expat 2.11.0-1"
+        }
+      ],
+      "cpe": "cpe:2.3:a:libexpat_project:libexpat:2.11.0:*:*:*:*:*:*:*"
+    },
+    {
+      "type": "library",
+      "bom-ref": "libffi",
+      "name": "libffi",
+      "version": "3.8.3",
+      "purl": "pkg:generic/libffi@3.8.3?download_url=https://github.com/libffi/libffi/releases/download/v3.8.3/libffi-3.8.3.tar.gz&checksum=sha256:ec4eced49619165c5a18a66b00a0a501250e74eb1b0e7b6547c8beabf95a98e2",
+      "licenses": [
+        {
+          "expression": "MIT"
+        }
+      ],
+      "properties": [
+        {
+          "name": "honeybee:licence",
+          "value": "LICENSE.libffi.txt"
+        },
+        {
+          "name": "honeybee:linked-into",
+          "value": "_ctypes"
+        },
+        {
+          "name": "honeybee:debian",
+          "value": "unstable libffi 3.8.3-1"
+        }
+      ],
+      "cpe": "cpe:2.3:a:libffi_project:libffi:3.8.3:*:*:*:*:*:*:*"
+    },
+    {
+      "type": "library",
+      "bom-ref": "mpdecimal",
+      "name": "mpdecimal",
+      "version": "4.0.0",
+      "purl": "pkg:generic/mpdecimal@4.0.0?download_url=https://www.bytereef.org/software/mpdecimal/releases/mpdecimal-4.0.0.tar.gz&checksum=sha256:942445c3245b22730fd41a67a7c5c231d11cb1b9936b9c0f76334fb7d0b4468c",
+      "licenses": [
+        {
+          "expression": "BSD-2-Clause"
+        }
+      ],
+      "properties": [
+        {
+          "name": "honeybee:licence",
+          "value": "LICENSE.mpdecimal.txt"
+        },
+        {
+          "name": "honeybee:linked-into",
+          "value": "_decimal"
+        },
+        {
+          "name": "honeybee:debian",
+          "value": "unstable mpdecimal 4.0.0-1"
+        }
+      ],
+      "cpe": "cpe:2.3:a:bytereef:mpdecimal:4.0.0:*:*:*:*:*:*:*"
+    },
+    {
+      "type": "library",
+      "bom-ref": "openssl",
+      "name": "openssl",
+      "version": "3.5.10",
+      "purl": "pkg:generic/openssl@3.5.10?download_url=https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz&checksum=sha256:809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03",
+      "licenses": [
+        {
+          "expression": "Apache-2.0"
+        }
+      ],
+      "properties": [
+        {
+          "name": "honeybee:licence",
+          "value": "LICENSE.openssl-3.txt"
+        },
+        {
+          "name": "honeybee:linked-into",
+          "value": "_hashlib, _ssl"
+        },
+        {
+          "name": "honeybee:debian",
+          "value": "13 openssl 3.5.10-1~deb13u1"
+        }
+      ],
+      "cpe": "cpe:2.3:a:openssl:openssl:3.5.10:*:*:*:*:*:*:*"
+    },
+    {
+      "type": "library",
+      "bom-ref": "sqlite",
+      "name": "sqlite",
+      "version": "3.55.0",
+      "purl": "pkg:generic/sqlite@3.55.0?download_url=https://www.sqlite.org/2026/sqlite-autoconf-3550000.tar.gz&checksum=sha256:1d9c4569215c99f8e8e1c4a8aa405a89105de45bb1ce010a6bfba9dfa74049e8",
+      "licenses": [
+        {
+          "expression": "LicenseRef-public-domain"
+        }
+      ],
+      "properties": [
+        {
+          "name": "honeybee:licence",
+          "value": "LICENSE.sqlite.txt"
+        },
+        {
+          "name": "honeybee:linked-into",
+          "value": "_sqlite3"
+        },
+        {
+          "name": "honeybee:debian",
+          "value": "unstable sqlite3 3.55.0-1"
+        }
+      ],
+      "cpe": "cpe:2.3:a:sqlite:sqlite:3.55.0:*:*:*:*:*:*:*"
+    },
+    {
+      "type": "library",
+      "bom-ref": "libuuid",
+      "name": "libuuid",
+      "version": "1.0.3",
+      "purl": "pkg:generic/libuuid@1.0.3?download_url=https://sourceforge.net/projects/libuuid/files/libuuid-1.0.3.tar.gz&checksum=sha256:46af3275291091009ad7f1b899de3d0cea0252737550e7919d17237997db5644",
+      "licenses": [
+        {
+          "expression": "BSD-3-Clause"
+        }
+      ],
+      "properties": [
+        {
+          "name": "honeybee:licence",
+          "value": "LICENSE.libuuid.txt"
+        },
+        {
+          "name": "honeybee:linked-into",
+          "value": "_uuid"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "xz",
+      "name": "xz",
+      "version": "5.8.5",
+      "purl": "pkg:generic/xz@5.8.5?download_url=https://github.com/tukaani-project/xz/releases/download/v5.8.5/xz-5.8.5.tar.gz&checksum=sha256:7393bd41ebac79c9817547f27b599a55db5574978f5902453f5a9e6665fec789",
+      "licenses": [
+        {
+          "expression": "0BSD"
+        }
+      ],
+      "properties": [
+        {
+          "name": "honeybee:licence",
+          "value": "LICENSE.liblzma.txt"
+        },
+        {
+          "name": "honeybee:linked-into",
+          "value": "_lzma"
+        },
+        {
+          "name": "honeybee:debian",
+          "value": "unstable xz-utils 5.8.5-1"
+        }
+      ],
+      "cpe": "cpe:2.3:a:tukaani:xz:5.8.5:*:*:*:*:*:*:*"
+    },
+    {
+      "type": "library",
+      "bom-ref": "zlib",
+      "name": "zlib",
+      "version": "1.4",
+      "purl": "pkg:generic/zlib@1.4?download_url=https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.gz&checksum=sha256:02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584",
+      "licenses": [
+        {
+          "expression": "Zlib"
+        }
+      ],
+      "properties": [
+        {
+          "name": "honeybee:licence",
+          "value": "LICENSE.zlib.txt"
+        },
+        {
+          "name": "honeybee:linked-into",
+          "value": "binascii, zlib"
+        },
+        {
+          "name": "honeybee:debian",
+          "value": "unstable zlib 1:1.4-1"
+        }
+      ],
+      "cpe": "cpe:2.3:a:zlib:zlib:1.4:*:*:*:*:*:*:*"
+    },
+    {
+      "type": "library",
+      "bom-ref": "hacl-star",
+      "name": "hacl-star",
+      "version": "bb3d0dc8d9d15a5cd51094d5b69e70aa09005ff0",
+      "cpe": "cpe:2.3:a:hacl-star:hacl-star:bb3d0dc8d9d15a5cd51094d5b69e70aa09005ff0:*:*:*:*:*:*:*",
+      "licenses": [
+        {
+          "expression": "MIT"
+        }
+      ],
+      "properties": [
+        {
+          "name": "honeybee:licence",
+          "value": "LICENSE.hacl-star.txt"
+        },
+        {
+          "name": "honeybee:part-of",
+          "value": "python"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "libb2",
+      "name": "libb2",
+      "version": "0.98.1",
+      "cpe": "cpe:2.3:a:blake2:libb2:0.98.1:*:*:*:*:*:*:*",
+      "licenses": [
+        {
+          "expression": "CC0-1.0"
+        }
+      ],
+      "properties": [
+        {
+          "name": "honeybee:licence",
+          "value": "LICENSE.libb2.txt"
+        },
+        {
+          "name": "honeybee:part-of",
+          "value": "python"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "mimalloc",
+      "name": "mimalloc",
+      "version": "2.1.2",
+      "cpe": "cpe:2.3:a:microsoft:mimalloc:2.1.2:*:*:*:*:*:*:*",
+      "licenses": [
+        {
+          "expression": "MIT"
+        }
+      ],
+      "properties": [
+        {
+          "name": "honeybee:licence",
+          "value": "LICENSE.mimalloc.txt"
+        },
+        {
+          "name": "honeybee:part-of",
+          "value": "python"
+        }
+      ]
+    }
+  ],
+  "dependencies": [
+    {
+      "ref": "python",
+      "dependsOn": [
+        "bzip2",
+        "expat",
+        "libffi",
+        "mpdecimal",
+        "openssl",
+        "sqlite",
+        "libuuid",
+        "xz",
+        "zlib",
+        "hacl-star",
+        "libb2",
+        "mimalloc"
+      ]
+    }
+  ]
+}

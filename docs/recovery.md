@@ -313,6 +313,17 @@ It names each tenant, agent and key concerned, and what the older version makes 
 which is bound to a certificate is good without it again. The exit status is 2 if going back would open
 something that is shut now. With `--anyway`, `update.sh` goes back all the same.
 
+**To take back the Python in the API image, and nothing else:** `./update.sh --back` does it right after the update
+that brought it. Later, when other changes have followed, build the image as it was before, on Debian's Python, from the
+file that is kept for this:
+
+```bash
+cp backend/Dockerfile.debian backend/Dockerfile
+```
+
+Commit that, and `./update.sh` to the commit. Nothing in the database depends on which Python wrote it. The recovery test
+does both on every push, there and back.
+
 **To go back from C3 to a version before it**, there is no command: those versions do not have the script,
 their `migrate` fails at a schema it does not know, and they speak to PostgreSQL and Valkey without TLS. Restore
 the backup from before the update with the checkout and the `secrets/` of that time.
