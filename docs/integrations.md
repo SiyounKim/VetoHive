@@ -17,6 +17,7 @@ answer: [financial-authority.md](financial-authority.md).
 - [Providers](#providers)
 - [Records of now](#records-of-now)
 - [What was verified](#what-was-verified)
+- [Asking the providers' own test environments](#asking-the-providers-own-test-environments)
 - [What it cannot do](#what-it-cannot-do)
 
 ## What it does
@@ -355,6 +356,44 @@ The providers' documentation sites could not be opened from the environment this
   ([`stripe-python`](https://github.com/stripe/stripe-python), [`intercom-node`](https://github.com/intercom/intercom-node)).
   Without them a person decides on every refund;
 - currencies for which Stripe's smallest unit is not the usual one.
+
+## Asking the providers' own test environments
+
+`backend/tests/integration/test_sandboxes.py` asks a provider what is assumed about it above: that a key which can only read
+reads a payment and cannot refund it, that every answer has a number of its own, that a refund shows as soon as
+somebody asks, that one idempotency key is one refund, that no more than what is left is refunded, and one refund the
+whole way through the gateway, with a colleague who is faster on the second. Every test also runs against the stand-ins, always.
+**Against the providers nobody has run them yet.** They take a test account of yours, and are skipped without one.
+
+Nothing live can be reached with them. A key that is not for Stripe's test mode is refused before anything is sent, an answer
+about live data ends the test, and in Intercom nothing is written before the workspace has given the name that you have
+set. No money moves. What stays behind there is made up: customers, payments, contacts and tickets, named "synthetic".
+
+**Stripe, in the test mode or a sandbox.** Three keys, none of them live:
+
+| Variable | Key |
+|---|---|
+| `HONEYBEE_SANDBOX_STRIPE_READ_KEY` | The restricted key that the gateway reads with, as [above](#stripe-stripe-payments) (`rk_test_...`) |
+| `HONEYBEE_SANDBOX_STRIPE_REFUND_KEY` | The restricted key that it refunds with (`rk_test_...`) |
+| `HONEYBEE_SANDBOX_STRIPE_SETUP_KEY` | A key that may write customers, payment intents and refunds, to make the payments that the tests need |
+
+**Intercom, in a test workspace.** Make a ticket type for customers, with a list attribute `Request type` that has an item `Refund`, and
+a text attribute `Payment ID`:
+
+| Variable | Value |
+|---|---|
+| `HONEYBEE_SANDBOX_INTERCOM_READ_TOKEN` | The access token that the gateway reads with, as [above](#intercom-intercom-support-tickets) |
+| `HONEYBEE_SANDBOX_INTERCOM_WRITE_TOKEN` | One of another app, which may write tickets and contacts and read its own teammate (`read_single_admin`) |
+| `HONEYBEE_SANDBOX_INTERCOM_WORKSPACE` | The id of the workspace, as in its web address |
+| `HONEYBEE_SANDBOX_INTERCOM_TICKET_TYPE` | The id of the ticket type |
+
+Set them in your shell, and nowhere in the repository. Then, from `backend/`, with PostgreSQL ([development.md](development.md)):
+
+```bash
+uv run pytest -q -rs tests/integration/test_sandboxes.py
+```
+
+A test that fails with `[sandbox]` and passes with `[stand-in]` has found a difference between the provider and what is assumed here.
 
 ## What it cannot do
 
