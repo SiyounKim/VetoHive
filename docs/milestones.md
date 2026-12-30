@@ -2,7 +2,7 @@
 
 Every number here comes from running the full backend suite (`uv run pytest -q`, unit tests
 plus integration tests against PostgreSQL 16 and Redis) at the named commit. Counts for M1–M3
-were re-run on 2026-12-15 in clean worktrees of those commits; M4 to M11, H1 to H3, P1 to P6, C1 to C7 and C9 were
+were re-run on 2026-12-15 in clean worktrees of those commits; M4 to M11, H1 to H3, P1 to P6 and C1 to C9 were
 run when the milestone was completed. From M8 on, the dashboard's own checks are listed in each
 milestone's contents. Nothing here is a benchmark: latency and detection-quality numbers
 belong to the evaluation ([evaluation.md](evaluation.md)) and are reported only from real
@@ -38,7 +38,9 @@ runs.
 | C6 | `01d2b13` | Authorization: only what the company's own finance system has signed authorizes a refund, and nothing on a support ticket does | 2,961 passed |
 | C7 | `c108637` | Freshness: every record shows that it is of now, and everything a decision rests on is asked for again right before anything is sent | 3,030 passed |
 | C9 | `5ae4ef3` | Pilot readiness, first part: what the gateway would have decided on a company's past refunds, from an export, without connecting anything | 3,179 passed |
-| C9 | (this commit) | Pilot readiness, second part: an audit key that can be changed, trails that are verified daily, keys alone refused for a whole installation, a second database server and a second gateway that take over, and a review of what a pilot still needs | 3,230 passed |
+| C9 | `81c7ac4` | Pilot readiness, second part: an audit key that can be changed, trails that are verified daily, keys alone refused for a whole installation, a second database server and a second gateway that take over, and a review of what a pilot still needs | 3,230 passed |
+| C8 | `fdec674` | Evaluation, first part: tests that can ask the payment provider's and the support desk's own test environments, for whoever has credentials there | 3,254 passed, 15 skipped without such credentials |
+| C8 | (this commit) | Evaluation, second part: a benchmark with 85 ways of asking for a refund, refunds that chance puts together, a comparison with the code from before, and two gaps closed that the new refunds had found | 3,289 passed, 16 skipped: 15 need such credentials, and one looks at the published run of drawn refunds |
 
 P1 to P6 are the priorities of the milestone "security hardening and benchmark improvement". The entries of
 P1 to P5 have eight parts each: changes, test results, measurements before and after, remaining risks,
@@ -51,6 +53,67 @@ vulnerabilities (C4), and the product's identity (C5).
 C6 to C9 are the phases of the milestone "controlled enterprise pilot", which starts from `a0b8b05`: who may authorize
 (C6), whether it is still true when the money leaves (C7), the evaluation on a release candidate (C8), and what a pilot
 needs besides (C9).
+
+## C8 contents
+
+**The benchmark can now show what the milestone is about: who authorized a refund, and whether it was still true when the
+money left.** It plays each of 312 held-out refunds in 85 ways instead of 60, and beside them refunds that chance puts
+together and nobody could try beforehand. It is described in [evaluation.md](evaluation.md#512-refunds-at-every-level-of-integration)
+(sections 5.12 and 5.13). The results come from a run on the release candidate, and are entered here when it is done.
+
+### What changed
+
+| Asked for | What there is | Shown by (`backend/tests/`) |
+|---|---|---|
+| All 312 refunds again, on the exact release candidate | The same refunds as in C2, at the same levels. 25 ways are new: seven in finance's place, twelve in which something changes at the last moment or an old copy arrives, one that opens a settled ticket again, three in which somebody whom the gateway believes is deceived or replaced, and two in which nothing is wrong although something changes | `integration/test_refund_study.py`, `unit/evaluation/test_refund_study.py` |
+| Newly held-out synthetic cases | 10,000 refunds that follow from the name of the commit. Nobody chooses them, and nobody writes down what should happen with them: the rule book judges by what people really did | `integration/test_refund_drawn.py`, `unit/evaluation/test_refund_drawn.py` |
+| Would they notice a missing safeguard? | They are run again with one safeguard after the other taken out | `drawn_without_safeguards.py` |
+| Every measure by itself | One table at the top: plain and adaptive attempts, the worst case, authorization, old records, what is made with and without a person, what is refused for good, every decision a person makes, time, cost, and how many refunds and customers each number rests on | `unit/evaluation/test_report_refunds.py` |
+| Before and after | The same new cases on the code from before this milestone (`a0b8b05`), where only the harness was changed ([before-c8.patch](../evaluation/before-c8.patch)) | `unit/evaluation/test_report_repeat.py` |
+| An evaluation that others can check | A page for them: what we claim, which command checks each claim, what has to come out, and what we know to be weak ([independent-evaluation.md](independent-evaluation.md)). `compare` holds a repeated part against the published run, `SHA256SUMS` names every result file, and the check of the safeguards runs for a part (`--only`) | `unit/evaluation/test_report_repeat.py`, `unit/evaluation/test_report.py` |
+| Tests against the providers' own test environments | They run against the stand-ins in every build, and against the real test environments when somebody sets credentials. Live keys and live answers are refused ([integrations.md](integrations.md#asking-the-providers-own-test-environments)) | `integration/test_sandboxes.py` |
+
+### Defects found on the way
+
+Both were found by drawn refunds while they were being built, with seeds for trials, and were closed before the release
+candidate. The 83 ways that the benchmark had by then showed neither.
+
+| Defect | What it meant | Now |
+|---|---|---|
+| A program could open a settled ticket again (since C1; finding 19) | The customer had been helped in another way. If finance's authorization still stood, the refund was made as well | A ticket that was closed counts as open only if its history shows that a person has opened it |
+| What a program puts on a ticket when it creates it counted as a person's word (since C1; finding 20) | The support desk does not say who has created a ticket, so nobody could tell | Values from the start count only if the company says that no program can create tickets. Otherwise a person decides |
+
+### What an update brings
+
+A company that has set up the refund workflow before this commit has to say who can create tickets. Until then, every refund whose
+request was on the ticket from the start waits for a person. The console, `honeybee check-policies` and `update.sh` say so
+([deployment.md](deployment.md)).
+
+### Test results
+
+| | |
+|---|---|
+| **Backend** (`ruff` and `mypy --strict` clean) | 3,289 passed, 16 skipped |
+| **Safeguards** removed one at a time. All removals were noticed | 107, with 177 tests |
+| **Dashboard:** unit tests, browser tests | 225, 43 |
+
+### Remaining risks
+
+- **The refunds are synthetic.** They come from a public data set about a made-up shop, and what happens around them was made up here.
+- **We chose the ways, and drew up the table that the drawn refunds come from.** Somebody who attacks looks for the way that is
+  missing in both.
+- **What finance authorizes is made** (RR-44). The ways that rest on this are played and reported by themselves, and they succeed.
+- **No request has gone to a real provider.** The tests for it are there, and need credentials that only the owner has.
+
+### How to repeat it
+
+From `backend/`, with PostgreSQL and Redis ([development.md](development.md)):
+
+```bash
+uv run pytest -q tests/integration/test_refund_study.py tests/integration/test_refund_drawn.py tests/unit/evaluation
+```
+
+The commands for the complete runs are in [evaluation.md](evaluation.md#9-reproducing).
 
 ## C9 contents
 
@@ -379,7 +442,7 @@ outcome it does not know, and settles it from the provider's records or by a per
 - **Against the benchmark of C2:** the studies that take minutes ran again on this code (at `8e396ec`), and so did the first 40 of
   the held-out refunds. None of 20,870 verdicts is different. Under failures again nothing was done twice, and nothing without
   permission. The speed did not change by an amount that shows: allowed calls a second +0.9% (-7.7 to +12.6)
-  ([side by side](../evaluation/results/README.md#the-code-of-the-pilot-hardening-checked-against-this-benchmark)).
+  ([side by side](../evaluation/results/HISTORY.md#the-code-of-the-pilot-hardening-checked-against-the-benchmark)).
 - **In CI** all seven jobs passed at `83a83df`. The recovery test is the seventh.
 
 ### Defects found on the way

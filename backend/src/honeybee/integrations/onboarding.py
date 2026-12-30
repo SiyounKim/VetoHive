@@ -33,6 +33,7 @@ from honeybee.policy.engine import DecisionResult
 from honeybee.policy.glob import any_match
 from honeybee.records import ADAPTERS, FIELDS, NONCE_HEADER, Kind, acting_problem, stated
 from honeybee.records.authority import FinancialAuthority, thumbprint
+from honeybee.records.intercom import IntercomTicket
 from honeybee.replay import Bench
 
 TEMPLATES: dict[str, Template[Any]] = {template.id: template for template in (REFUNDS,)}
@@ -384,6 +385,8 @@ def _about_sources(found: Plan) -> Iterable[Finding]:
                 "person decides on every call. Let the service repeat the value of the question's header "
                 f"{NONCE_HEADER} in its answer, and name that field (echo)",
             )
+        if isinstance(source, IntercomTicket) and not source.bots_may_file:
+            yield _who_creates_tickets(source)
         if getattr(source, "mode", None) == "live":
             yield Finding(NOTE, "live", f"The {kind} records are real ones")
         if isinstance(source, FinancialAuthority):
@@ -410,6 +413,23 @@ def _about_sources(found: Plan) -> Iterable[Finding]:
                 f"Amounts in {money} have no decimals. Read with {read_as.decimals}, an amount of 50 on the "
                 f"{kind} would count as {50 * 10**read_as.decimals}",
             )
+
+
+def _who_creates_tickets(source: IntercomTicket) -> Finding:
+    if source.only_people_create:
+        return Finding(
+            NOTE,
+            "people_create_tickets",
+            "You say that no agent, bot or app can create tickets. One that can would file the request for a "
+            "refund that it then asks for, and Intercom does not show who has created a ticket",
+        )
+    return Finding(
+        WARNING,
+        "who_creates_tickets",
+        "Intercom does not show who has created a ticket. So what one says from the start does not count, "
+        "and a person decides on the refund, until a person has set what the customer wants and the payment. "
+        "If no agent, bot or app can create tickets, say so (only_people_create)",
+    )
 
 
 # ----------------------------------------------------------------------- what the policy decides

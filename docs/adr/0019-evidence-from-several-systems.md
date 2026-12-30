@@ -4,7 +4,9 @@
 [ADR-0015](0015-trusted-records-and-release-rules.md) · **Changed by
 [ADR-0026](0026-only-finance-authorizes.md):** an approval on a ticket no longer answers the fourth and fifth
 question. Only the company's financial authority does, in a statement that it signs. What stands below about approvals
-on tickets is how it was from C1 to C5
+on tickets is how it was from C1 to C5 · **Made stricter in C8:** Intercom does not show who has created a ticket, so
+what one says from the start counts only if the company has said that no program can create one, and a closed ticket is
+open again only if a person has opened it
 
 ## Context
 With ADR-0015 a tool can name one address that answers what the company's records say about a call, and

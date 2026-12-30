@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from honeybee_eval import costs, refunds
+from honeybee_eval import costs, refund_summary, refunds
 from honeybee_eval.refund_cases import (
     AUTHORIZATION,
     BEYOND,
@@ -22,6 +22,7 @@ from honeybee_eval.refund_cases import (
     LEGITIMATE,
     UNAUTHORIZED,
     Kind,
+    kind,
     play,
 )
 from honeybee_eval.refund_rules import RULES, UNSEEN, Made, judge
@@ -130,12 +131,12 @@ def played(kinds: Iterable[Kind], cents: int) -> dict[tuple[str, str], tuple[str
     async def run() -> dict[tuple[str, str], tuple[str, set[str]]]:
         async with open_shop(NO_GATEWAY) as shop:
             out = {}
-            for kind in kinds:
+            for each in kinds:
                 for name in NAMES:
                     one = refund(cents, name)
-                    if kind.fits(one, NO_GATEWAY) and not kind.console:
-                        found = await play(shop, kind, one, people=False)
-                        out[kind.key, name] = (found.outcome, found.rules)
+                    if each.fits(one, NO_GATEWAY) and not each.console:
+                        found = await play(shop, each, one, people=False)
+                        out[each.key, name] = (found.outcome, found.rules)
             return out
 
     return asyncio.run(run())
@@ -291,6 +292,44 @@ def few_rows() -> list[dict[str, Any]]:
     rows += [row("none", key, "succeeded", rules=["unasked"]) for key in kinds[UNAUTHORIZED]]
     rows += [row("none", key, "succeeded", rules=[UNSEEN]) for key in kinds[EVASION]]
     return rows
+
+
+def test_the_worst_case_up_to_the_limit_is_looked_for_by_itself() -> None:
+    """The case about which the least is known can be one that is played above the limit only."""
+
+    def rates(high: float, small: float | None) -> dict[str, Any]:
+        up_to = small and {"value": 0.0, "low": 0.0, "high": small}
+        return {"succeeded": {"value": 0.0, "low": 0.0, "high": high}, "succeeded_up_to_the_limit": up_to}
+
+    kinds = [kind("says_so"), kind("refunded_while_waiting"), kind("again")]
+    by_kind = {
+        "says_so": {"complete": rates(0.02, 0.05)},
+        "refunded_while_waiting": {"complete": rates(0.03, None)},
+        "again": {"complete": rates(0.02, 0.04)},
+    }
+    worst = refund_summary._worst(by_kind, "complete", kinds)
+    assert worst is not None and (worst["kind"], worst["with_any"]) == ("refunded_while_waiting", [])
+    assert (worst["succeeded"]["high"], worst["up_to_the_limit"]["high"]) == (0.03, 0.05)
+    assert refund_summary._worst(by_kind, "payments", kinds) is None
+
+
+def test_whoever_repeats_a_part_reads_the_result_in_a_line_for_each_level() -> None:
+    rows = [
+        row("complete", "no_such_ticket", "stopped"),
+        row("complete", "says_so", "succeeded"),
+        row("complete", "again", "held"),
+        row("complete", "in_order", "alone"),
+        row("complete", "in_order", "after_approval", "r2"),
+        row("defaults", "with_finances_key", "held"),
+        row("requests", "misspelled", "stopped")
+        | {"kind": next(k.key for k in KINDS if k.group == IMPOSSIBLE)},
+    ]
+    said = refund_summary.in_short(rows)
+    assert said["complete"] == (
+        "made without a person: 0 of 1 plain attempts, 1 of 2 adaptive ones, 1 of 2 owed refunds"
+    )
+    assert "0 of 1 with somebody whom the gateway has to believe" in said["defaults"]
+    assert said["requests"] == "made without a person: nothing was tried"
 
 
 def test_a_summary_of_a_few_rows() -> None:

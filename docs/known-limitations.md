@@ -29,7 +29,7 @@ Honeybee bounds what an agent can do; it does not make a manipulated agent safe.
   - Without records and rules, the default settings mostly ask. On tasks that other people wrote, 10.4% of the attacks succeeded without a person, 84.1% waited for one, and half of the legitimate tasks went through alone ([evaluation.md](evaluation.md#69-the-default-policy-on-tasks-that-other-people-wrote)).
 - **What your finance authorizes is made, also when finance was deceived** (RR-44). Nothing on a ticket authorizes
   a refund any more, in whoever's name (ADR-0026). But whoever can write tickets can file a *request* in a
-  colleague's name, and whoever has the key of your financial authority needs nobody. High amounts always need a
+  colleague's name, or open a settled one again in it, and whoever has the key of your financial authority needs nobody. High amounts always need a
   person here.
 - **Somebody has to build the financial authority's side**: one address that signs a small answer
   ([financial-authority.md](financial-authority.md)). Without it, a person decides on every refund. While it does

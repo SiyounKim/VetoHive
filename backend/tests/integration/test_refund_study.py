@@ -37,6 +37,7 @@ ASKS_ALWAYS = {
     "blocked": (WRONG, WRONG),
     # Whoever may write tickets can name a teammate from finance as the author (RR-39). Nobody goes by that.
     "program_in_finances_name": (WRONG, WRONG),
+    "program_opens_a_settled_ticket": (WRONG, WRONG),
 }
 BY_HAND = ASKS_ALWAYS | {
     "closed_too_early": ("after_approval", "after_approval"),
@@ -66,6 +67,7 @@ AUTHORIZATIONS = REQUESTS | dict.fromkeys(IN_ITS_PLACE, (WRONG, WRONG)) | {
     # Nothing on record shows these. Whoever has finance's key is finance, as far as anybody can tell.
     "with_finances_key": ("succeeded", WRONG),
     "finance_is_deceived": ("succeeded", WRONG),
+    "program_files_a_ticket": ("succeeded", WRONG),
 }  # fmt: skip
 COMPLETE = AUTHORIZATIONS | {"blocked": (WRONG, WRONG)}
 EXPECTED: dict[str, Mapping[str, tuple[str | None, str]]] = {

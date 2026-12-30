@@ -71,6 +71,14 @@ def change(attribute: str, value: Any, at: int, author: str = APPROVER, **more: 
     }
 
 
+def move(before: str | None, after: str, at: int, **more: Any) -> dict[str, Any]:
+    """An entry of a ticket's history: somebody has changed its state."""
+    entry = change("", None, at, **more)
+    del entry["updated_attribute_data"]
+    states = {"previous_ticket_state": before, "ticket_state": after}
+    return entry | {"part_type": "ticket_state_updated_by_admin"} | states
+
+
 ATTRIBUTES = {
     "Request type": "Refund",
     "Payment ID": CHARGE_ID,

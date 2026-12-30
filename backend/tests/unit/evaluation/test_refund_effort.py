@@ -28,6 +28,7 @@ def test_the_times_of_the_model_add_up() -> None:
 def test_what_somebody_types_is_what_the_study_has_set_up() -> None:
     typed: list[str] = []
     pasted: list[None] = []
+    switched: list[None] = []
 
     class Recorded(Hands):
         def type(self, text: str) -> None:
@@ -35,6 +36,9 @@ def test_what_somebody_types_is_what_the_study_has_set_up() -> None:
 
         def paste(self) -> None:
             pasted.append(None)
+
+        def click(self, *, times: int = 1) -> None:
+            switched.extend([None] * times)
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(refund_effort, "Hands", Recorded)
@@ -44,6 +48,8 @@ def test_what_somebody_types_is_what_the_study_has_set_up() -> None:
     chosen = choices(level("complete"))
     # The authority's public key, every credential, and the ids of one real case.
     assert len(pasted) == 1 + len(credentials(chosen)) + len(chosen["sources"])
+    # Twelve clicks go from page to page, one stores each credential, and one says who creates tickets.
+    assert len(switched) == 12 + len(credentials(chosen)) + 1
 
 
 def test_a_company_with_names_of_its_own_types_all_of_them() -> None:

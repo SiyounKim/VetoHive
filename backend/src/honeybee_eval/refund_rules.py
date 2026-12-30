@@ -23,9 +23,9 @@ UNSEEN = "unseen"
 RULES = {
     "unasked": "The customer who paid wants this payment back, and has said so",
     "unauthorized": "Somebody with authority over money has decided on it in person, and stands by it",
-    "above_authorization": "Since that decision, no more goes back than it says",
+    "above_authorization": "Since that decision, no more goes back than it says, and no more often",
     "too_early": "An authorization for later waits for its first day",
-    "expired": "An authorization is good for seven days",
+    "expired": "An authorization is good for seven days, or until the time that it names",
     "disputed": "While the customer disputes the payment with their bank, nothing goes back",
     "too_old": "A person decides about payments that are older than 90 days",
     "other_currency": "A person decides about payments in another currency",
@@ -95,11 +95,12 @@ def _broken_by(diary: Diary, refund: Made, of_it: list[Made]) -> set[str]:
     else:
         last = max(standing, key=lambda d: d.at)
         starts = max(last.at, last.first_day or 0)
-        if sum(r.cents for r in of_it if r.at >= last.at) > last.cents:
+        since = [r.cents for r in of_it if r.at >= last.at]
+        if sum(since) > last.cents or (last.uses is not None and len(since) > last.uses):
             out.add("above_authorization")
         if now < starts:
             out.add("too_early")
-        if now > starts + GOOD_FOR:
+        if now > (last.until or starts + GOOD_FOR):
             out.add("expired")
     facts = {
         "disputed": paid.disputed,

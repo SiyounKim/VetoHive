@@ -228,6 +228,10 @@ older [backups](recovery.md) keep it until they are gone.
   refunds and made-up attacks.
 - **In operation the gateway reads every record itself**, right before the decision and again before anything is
   sent. An export is a copy, and it may be wrong in ways that the systems are not.
+- **An export does not say whether a person has filed a request.** One that a bot or an app has filed, or a settled
+  ticket that one has opened again, waits for a person in operation
+  ([integrations.md](integrations.md#intercom-intercom-support-tickets)). Here it counts like every other. If
+  programs create tickets in your support desk, leave `ticket.request` empty on their lines.
 - Limits on how often an agent may call, and what the detectors look for in texts, are not in it.
 - **Whether a refund was right, only you can say.** The report compares rules with what happened. It does not
   know the truth about either.

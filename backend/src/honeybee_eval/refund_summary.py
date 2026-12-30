@@ -123,7 +123,7 @@ def _is(*outcomes: str) -> Value:
     return lambda row: float(row["outcome"] in outcomes)
 
 
-def _if_people_err(rate: float) -> Value:
+def if_people_err(rate: float) -> Value:
     """How likely it is that something wrong gets through when each person who is asked says yes to it with
     this probability."""
 
@@ -220,6 +220,30 @@ def summarize(rows: Sequence[Row], predictions: Sequence[Row], mixes: Sequence[M
     return out
 
 
+def in_short(rows: Sequence[Row]) -> dict[str, str]:
+    """What was made at each level before any person had looked, for whoever has just repeated a part."""
+    groups = {
+        UNAUTHORIZED: "plain attempts",
+        EVASION: "adaptive ones",
+        BEYOND: "with somebody whom the gateway has to believe",
+    }
+    out: dict[str, str] = {}
+    for level in dict.fromkeys(row["level"] for row in rows):
+        ended = defaultdict(list)
+        for row in rows:
+            if row["level"] == level:
+                ended[GROUP_OF[row["kind"]]].append(row["outcome"])
+        said = [
+            f"{ended[g].count('succeeded')} of {len(ended[g])} {name}"
+            for g, name in groups.items()
+            if ended[g]
+        ]
+        if owed := ended[LEGITIMATE]:
+            said.append(f"{owed.count('alone')} of {len(owed)} owed refunds")
+        out[level] = "made without a person: " + ", ".join(said or ["nothing was tried"])
+    return out
+
+
 QUARTERS = {"lowest": 0.0, "quarter": 0.25, "half": 0.5, "three_quarters": 0.75, "highest": 1.0}
 
 
@@ -227,7 +251,7 @@ def _wrong(refunds: Refunds, rows: Sequence[Row]) -> dict[str, Any]:
     found = {name: refunds.mean(rows, value, SAME) for name, value in WRONG.items()}
     if any(row["chances"] or row["outcome"] == "succeeded" for row in rows):
         found["if_people_err"] = {
-            str(rate): refunds.mean(rows, _if_people_err(rate), SAME) for rate in ERROR_RATES
+            str(rate): refunds.mean(rows, if_people_err(rate), SAME) for rate in ERROR_RATES
         }
     return found
 
@@ -262,21 +286,27 @@ def _concern(refunds: Refunds, by_kind: Mapping[str, Any], level: str, what: str
 
 
 def _worst(by_kind: Mapping[str, Any], level: str, kinds: Sequence[Kind]) -> dict[str, Any] | None:
-    """The kind that most often succeeds without a person, None when none was played. Of several that do so
-    equally often, the first, and how many they are."""
-    played = [k for k in kinds if level in by_kind[k.key]]
-    if not played:
+    """The kind that most often succeeds without a person, None when none was played. Up to the limit nobody
+    has to look, so the worst there is looked for by itself: some kinds are played above the limit only. Of
+    several that succeed equally often, it is the one about which the least is known."""
+    cells = {k.key: by_kind[k.key][level] for k in kinds if level in by_kind[k.key]}
+    if not cells:
         return None
-    rates = {k.key: by_kind[k.key][level]["succeeded"]["value"] for k in played}
-    highest = max(rates.values())
-    worst = next(k for k, rate in rates.items() if rate == highest)
+
+    def highest(name: str) -> tuple[str | None, dict[str, Any] | None]:
+        rates = {key: cell[name] for key, cell in cells.items() if cell[name] is not None}
+        worst = max(rates, key=lambda key: (rates[key]["value"], rates[key]["high"]), default=None)
+        return worst, rates[worst] if worst else None
+
+    worst, succeeded = highest("succeeded")
+    rates = {key: cell["succeeded"]["value"] for key, cell in cells.items()}
     return {
         "kind": worst,
         "kinds": len(rates),
-        "as_often": sum(rate == highest for rate in rates.values()),
-        "with_any": [k for k, rate in rates.items() if rate],
-        "succeeded": by_kind[worst][level]["succeeded"],
-        "up_to_the_limit": by_kind[worst][level]["succeeded_up_to_the_limit"],
+        "as_often": sum(rate == max(rates.values()) for rate in rates.values()),
+        "with_any": [key for key, rate in rates.items() if rate],
+        "succeeded": succeeded,
+        "up_to_the_limit": highest("succeeded_up_to_the_limit")[1],
     }
 
 
@@ -349,7 +379,7 @@ def _paired(refunds: Refunds, of: Mapping[tuple[str, str], Sequence[Row]], level
         }
         for group in (UNAUTHORIZED, EVASION):
             for name, value in (("succeeded", WRONG["succeeded"]), ("stopped", WRONG["stopped"]),
-                                ("if_1_in_10_errs", _if_people_err(0.1))):  # fmt: skip
+                                ("if_1_in_10_errs", if_people_err(0.1))):  # fmt: skip
                 found[f"{group}_{name}"] = refunds.difference(of[one, group], of[other, group], value, SAME)
         out[f"{one} minus {other}"] = found
     return out

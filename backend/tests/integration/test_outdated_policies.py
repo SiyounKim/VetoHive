@@ -11,11 +11,11 @@ from sqlalchemy import update
 
 from honeybee.db.models import PolicyVersion, Tool
 from honeybee.db.session import Database
-from honeybee.outdated import NOT_READ, UNREADABLE, outdated
+from honeybee.outdated import NOT_READ, UNREADABLE, WHO_CREATES, outdated
 from honeybee.rollback import OLDEST
 from honeybee.services import Services
 from tests.integration.conftest import Session, TenantInfo, publish_policy
-from tests.integration.refund_desk import COMPLETE, SECRETS, TOOL, template
+from tests.integration.refund_desk import COMPLETE, SECRETS, TICKET, TOOL, template
 from tests.integration.test_cli import DEVELOPMENT, _cli
 from tests.integration.test_evidence_freshness import CRM_RECORD
 from tests.integration.test_financial_authority import old_policy
@@ -88,6 +88,16 @@ async def test_an_operator_hears_which_tools_no_longer_go_by_themselves(
     await admin.ok("patch", f"/v1/admin/tools/{TOOL}", {"facts": records})
     of_customer = "nothing but a date shows that the customer record is of now"
     assert await named() == {TOOL: [of_customer]}
+    # A support desk from before anybody was asked who can create tickets there. Either answer will do.
+    not_asked = {name: value for name, value in TICKET.items() if name != "only_people_create"}
+    for ticket, waits in (
+        (not_asked, [of_customer, WHO_CREATES]),
+        (not_asked | {"bots_may_file": True}, [of_customer]),
+        (not_asked | {"only_people_create": False}, [of_customer]),
+    ):
+        facts = {"records": records["records"] | {"ticket": ticket}}
+        await admin.ok("patch", f"/v1/admin/tools/{TOOL}", {"facts": facts})
+        assert await named() == {TOOL: waits}
 
     # The company's own record: whoever gets a receipt compares it, and another company does not.
     own = TOOLS[-1] | {"name": "billing.own"}

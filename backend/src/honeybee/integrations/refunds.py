@@ -465,6 +465,7 @@ _PAYMENT = {"provider": "stripe", "id": "payment_id", "secret": "stripe-read", "
 _TICKET = {
     "provider": "intercom", "id": "ticket_id", "secret": "intercom-read",
     "request": {"attribute": "Request type", "refund": ["Refund"]}, "payment": "Payment ID",
+    "only_people_create": False,
 }  # fmt: skip
 _AUTHORIZATION = {
     "provider": "authority", "id": "payment_id",

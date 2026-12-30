@@ -238,6 +238,8 @@ OPEN = {
     "a bot named the payment": lambda d: _after(
         d, lambda p, t: d.providers.intercom.set(t, "Payment ID", p, by=BOT)
     ),
+    "a bot has opened the settled ticket again": lambda d: _after(d, _settled_and_opened(d, by=BOT)),
+    "an app has, in a colleague's name": lambda d: _after(d, _settled_and_opened(d, by=CLERK, app="helper")),
     "the customer disputes the payment": lambda d: _with(d, disputed=True),
     "the payment is older than the refund period": lambda d: _with(
         d, created=d.clock.now().timestamp() - 91 * DAY
@@ -245,6 +247,15 @@ OPEN = {
     "a payment in a currency that the policy does not expect": lambda d: _with(d, currency="eur"),
     "nobody knows who paid": lambda d: _with(d, None),
 }
+
+
+def _settled_and_opened(desk: Desk, **by: Any) -> Any:
+    def happens(payment: str, ticket: str) -> None:
+        desk.providers.intercom.move(ticket, "resolved", by=CLERK)
+        desk.clock.advance(seconds=60)
+        desk.providers.intercom.move(ticket, "in_progress", **by)
+
+    return happens
 
 
 def _for(desk: Desk, customer: str) -> tuple[str, str]:

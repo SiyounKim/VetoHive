@@ -327,11 +327,14 @@ class IntercomLike:
                                            "value": {"type": "value", "id": str(value), "label": str(value)}},
                    **({"app_package_code": app} if app else {}))  # fmt: skip
 
-    def move(self, ticket: str, category: str, *, by: str, at: float | None = None) -> None:
+    def move(
+        self, ticket: str, category: str, *, by: str, at: float | None = None, app: str | None = None
+    ) -> None:
+        """Somebody changes the ticket's state. ``app``: an app that acts for them."""
         before = self.tickets[ticket]["ticket_state"]["category"]
         self.tickets[ticket] |= {"ticket_state": self._state(category), "open": category != "resolved"}
         self._note(ticket, by, at, "ticket_state_updated_by_admin", ticket_state=category,
-                   previous_ticket_state=before)  # fmt: skip
+                   previous_ticket_state=before, **({"app_package_code": app} if app else {}))  # fmt: skip
 
     def comment(self, ticket: str, text: str, *, by: str, at: float | None = None) -> None:
         self._note(ticket, by, at, "comment", body=f"<p>{text}</p>")

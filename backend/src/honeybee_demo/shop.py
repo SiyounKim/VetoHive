@@ -129,6 +129,7 @@ def choices(services_url: str, tenant: str, finance: Finance) -> dict[str, Any]:
                 "base_url": f"{shop}/intercom",
                 "request": {"attribute": "Request type", "refund": ["Refund"]},
                 "payment": "Payment ID",
+                "only_people_create": True,  # Acme's customers write in, and its assistant cannot
             },
             "authorization": {
                 "provider": "authority",
