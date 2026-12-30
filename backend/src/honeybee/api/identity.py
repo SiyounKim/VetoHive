@@ -314,6 +314,10 @@ async def set_static_keys(
     """Whether agents may sign in with an API key and nothing else. If not, those keys stop working at once:
     ``keys_refused`` says how many there are."""
     services = get_services(request)
+    if body.allowed and not services.settings.static_keys_allowed:
+        raise ApiError(
+            409, "static_keys_not_allowed", "Whoever runs this installation accepts no API key alone"
+        )
     now: datetime = services.clock.now()
     async with services.db.tenant_tx(p.tenant_id) as tx:
         tenant = await tx.get(Tenant, p.tenant_id, with_for_update=True)

@@ -292,9 +292,14 @@ class Metrics:
         # Updated by honeybee.maintenance (processes with background tasks), from the database.
         self.maintenance_last_success = Gauge(
             "honeybee_maintenance_last_success_timestamp_seconds",
-            "When a job of the deployment last succeeded, by task: backup (deploy/backup) or prune (the "
-            "retention job); 0 if it never did",
+            "When a job of the deployment last succeeded, by task: backup (deploy/backup), prune (the "
+            "retention job) or audit (every audit trail verified, by the same job); 0 if it never did",
             ["task"],
+            registry=self.registry,
+        )
+        self.audit_trails_broken = Gauge(
+            "honeybee_audit_trails_broken",
+            "Audit trails that were not whole when the retention job last verified all of them",
             registry=self.registry,
         )
         self.response_actions = Counter(

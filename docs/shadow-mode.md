@@ -255,5 +255,6 @@ stand-ins for the four systems, and through an evaluation of the matching line.
 3. Decide on the limit. A person looks at everything above it.
 4. Find out who can sign what finance decides: [financial-authority.md](financial-authority.md). Until then nothing
    runs by itself, and the other checks work all the same.
-5. [Set the workflow up](integrations.md) in the providers' test modes, and read what the gateway
-   [does not do yet](known-limitations.md).
+5. [Set the workflow up](integrations.md) in the providers' test modes. What else has to be there before a pilot is in
+   [pilot-readiness.md](pilot-readiness.md), and what the gateway does not do yet in
+   [known-limitations.md](known-limitations.md).

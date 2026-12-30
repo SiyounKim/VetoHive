@@ -20,8 +20,8 @@ document instead, see [policy-language.md](policy-language.md#settings).
 
 With `HONEYBEE_ENV=production` the process refuses to start when:
 
-- `HONEYBEE_API_KEY_PEPPER`, `HONEYBEE_AUDIT_HMAC_KEY` or `HONEYBEE_HONEYTOKEN_HMAC_KEY` is a
-  development value or shorter than 32 characters;
+- `HONEYBEE_API_KEY_PEPPER`, `HONEYBEE_AUDIT_HMAC_KEY` (each version of it) or
+  `HONEYBEE_HONEYTOKEN_HMAC_KEY` is a development value or shorter than 32 characters;
 - `HONEYBEE_ENCRYPTION_KEYS` uses the development key;
 - `HONEYBEE_COOKIE_SECURE` is not true;
 - `HONEYBEE_DATABASE_URL` uses the development password;
@@ -58,7 +58,7 @@ production secrets; `deploy/gen-secrets.sh` writes them as files for Compose.
 | Variable | Default | Meaning |
 |---|---|---|
 | `HONEYBEE_API_KEY_PEPPER` | development value | **Secret.** HMAC key for agent API key hashes. Changing it invalidates every API key |
-| `HONEYBEE_AUDIT_HMAC_KEY` | development value | **Secret.** Audit chain key ([ADR-0005](adr/0005-tamper-evident-audit-chain.md)). Keep it away from the database |
+| `HONEYBEE_AUDIT_HMAC_KEY` | development value | **Secret.** Key of the audit trail ([ADR-0005](adr/0005-tamper-evident-audit-chain.md)). Keep it away from the database. One key, or several versions of it, as in `1:<key>,2:<key>`: each version is named once, no key twice. A key that has always been alone is version 1. A trail goes on under the version that it is under, until it is [moved to the newest](recovery.md#changing-the-audit-key). With anything else that looks like a list, the process does not start |
 | `HONEYBEE_HONEYTOKEN_HMAC_KEY` | development value | **Secret.** Key for honeytoken hashes |
 | `HONEYBEE_ENCRYPTION_KEYS` | development key | **Secret.** `version:base64(32 bytes)` list, comma-separated. The highest version encrypts; older versions still decrypt, so add a new version to rotate |
 | `HONEYBEE_RECEIPT_SIGNING_KEY` | none | **Secret.** Base64 of a raw 32-byte Ed25519 private key for decision receipts. Required for a production gateway, which refuses to start without it. Outside production, each process without it generates its own key at start-up and logs a warning: receipts then stop verifying after a restart, and replicas disagree |
@@ -92,6 +92,7 @@ production secrets; `deploy/gen-secrets.sh` writes them as files for Compose.
 | `HONEYBEE_MCP_ALLOWED_ORIGINS` | none | Browser origins allowed to call `/v1/mcp`. Requests with any other `Origin` are refused (T56) |
 | `HONEYBEE_OUTBOUND_CA_FILE` | none | PEM file of extra CA certificates trusted for the HTTPS of connectors, webhooks and token issuers, alongside the public roots. Verification cannot be turned off |
 | `HONEYBEE_AGENT_TOKEN_AUDIENCE` | `honeybee` | What the workload tokens of agents have to be issued for: `<this>/<tenant slug>` ([ADR-0022](adr/0022-agents-prove-who-they-are.md)). Give each installation a name of its own, so that a token for one is of no use at another |
+| `HONEYBEE_STATIC_KEYS_ALLOWED` | `true` | `false`: no agent of any tenant signs in with an API key alone, whatever the tenant or the agent allows. It takes a workload token, or a key that is bound to a client certificate (RR-30). Give both API surfaces the same value |
 | `HONEYBEE_ISSUER_PRIVATE_HOSTS` | none | Host names on private networks where token issuers may publish their keys, such as your cluster's API server or an identity provider in your own network. Give both API surfaces the same list: the admin API asks when an issuer is added and when people sign in, the gateway when an agent does |
 
 ## Detection

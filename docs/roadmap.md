@@ -49,7 +49,8 @@ What matters most now, in this order:
    modes come next: that needs accounts there, and somebody's go-ahead (RR-41).
 4. **What the first pilot has to try in its own surroundings:** a restore with the real recovery key (RR-33),
    sign-in at the company's identity provider (RR-7), and its agents' platform as an issuer of tokens (RR-30).
-   All three have been tested against stand-ins of our own.
+   All three have been tested against stand-ins of our own. The whole list is in
+   [pilot-readiness.md](pilot-readiness.md).
 5. **A current Python in the API image** (RR-29) instead of Debian's 3.13.5, so that its security fixes arrive
    when Python releases them. [ADR-0025](adr/0025-the-python-in-the-api-image.md) proposes how, and a prototype
    has passed CI. It waits for a decision.
@@ -69,7 +70,8 @@ What matters most now, in this order:
 | Then | The receipt verifier as a small package of its own, for Python and one more language, so that a customer does not copy the reference | RR-21, RR-23 |
 | Then | Follow a `202 Accepted` to its end: poll the resource until the operation is done | RR-24 |
 | Later | External secret managers for connector credentials, and connectors in separate sandboxes | RR-2 |
-| Later | An audit key held in a KMS, and write-once export of chain heads | RR-6 |
+| Then | Heads of the audit trails that leave the deployment by themselves, to where its owner cannot write | RR-6, RR-43 |
+| Later | An audit key held in a KMS | RR-6 |
 
 ## Detection
 
@@ -104,7 +106,7 @@ What matters most now, in this order:
 | Priority | Item | Addresses |
 |---|---|---|
 | Then | Time-partitioned `tool_calls`, `security_events`, `audit_log` and `llm_requests`, so pruning drops whole partitions instead of deleting rows | — |
-| Then | Several versions of the audit key, so that it can be changed; and a command that encrypts stored secrets anew under the newest version of the encryption key | RR-43, [recovery.md](recovery.md#when-somebody-else-may-have-a-key) |
+| Then | A command that encrypts stored secrets anew under the newest version of the encryption key | [recovery.md](recovery.md#when-somebody-else-may-have-a-key) |
 | Then | Readiness work for SOC 2 and ISO 27001 (see below) | — |
 | Next | An independent penetration test of an isolated, authorised deployment | [known-limitations.md](known-limitations.md#data-protection-and-compliance) |
 

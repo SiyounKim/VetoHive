@@ -23,7 +23,7 @@ from typing import Any
 from sqlalchemy import func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from honeybee.audit import AuditLogger
+from honeybee.audit import OLDER_KEY, AuditLogger
 from honeybee.auth import mfa, sso
 from honeybee.db.models import (
     TENANT_SCOPED_TABLES,
@@ -149,7 +149,7 @@ async def _isolation(app: Database) -> Check:
 
 
 async def _audit_chains(app: Database, audit: AuditLogger, tenants: list[uuid.UUID]) -> Check:
-    entries, newest, broken = 0, None, []
+    entries, newest, broken, older_key = 0, None, [], []
     for tenant_id in tenants:
         async with app.tenant_tx(tenant_id, snapshot=True) as tx:
             result = await audit.verify(tx, tenant_id)
@@ -157,13 +157,16 @@ async def _audit_chains(app: Database, audit: AuditLogger, tenants: list[uuid.UU
         entries += result.checked
         if last is not None and (newest is None or last > newest):
             newest = last
-        if not result.ok:
+        if result.error == OLDER_KEY:  # the backup is from before the key was changed
+            older_key.append(str(tenant_id))
+        elif not result.ok:
             broken.append({"tenant_id": str(tenant_id), "error": result.error, "seq": result.failed_seq})
     detail = {
         "tenants": len(tenants),
         "entries": entries,
         "newest_entry_at": newest.isoformat() if newest else None,
         "broken": broken,
+        "under_an_older_key": older_key,  # then honeybee rotate-audit-key has to be run again
     }
     return Check("audit", not broken, detail)
 

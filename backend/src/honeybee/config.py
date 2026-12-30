@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import os
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -57,8 +58,13 @@ class StoreSettings(BaseSettings):
 
     # An empty variable counts as unset, so Compose-style ``HONEYBEE_X=${X:-}`` keeps the default.
     # List values in the environment are JSON, e.g. HONEYBEE_CONNECTOR_PRIVATE_HOSTS='["crm"]'.
+    # What is wrong is said without the values: among them are the keys, and this ends up in a log.
     model_config = SettingsConfigDict(
-        env_prefix="HONEYBEE_", env_file=None, extra="ignore", env_ignore_empty=True
+        env_prefix="HONEYBEE_",
+        env_file=None,
+        extra="ignore",
+        env_ignore_empty=True,
+        hide_input_in_errors=True,
     )
 
     env: Literal["development", "test", "production"] = "development"
@@ -91,7 +97,7 @@ class JobSettings(StoreSettings):
     @model_validator(mode="after")
     def _production_guard(self) -> JobSettings:
         check_database_url(self.database_owner_url.get_secret_value())
-        if self.env == "production" and _weak(self.audit_hmac_key):
+        if _weak_audit_key(self.audit_hmac_key) and self.env == "production":
             raise ValueError(
                 f"Refusing to start with insecure production config: {_too_weak('audit_hmac_key')}"
             )
@@ -116,6 +122,7 @@ class Settings(StoreSettings):
 
     # --- Keys -------------------------------------------------------------------------
     api_key_pepper: SecretStr = SecretStr(_DEV_MARKER + "api-key-pepper-change-me-0000000000")
+    # One key, or with its versions "1:<key>,2:<key>" (audit_key_ring).
     audit_hmac_key: SecretStr = SecretStr(_DEV_AUDIT_KEY)
     honeytoken_hmac_key: SecretStr = SecretStr(_DEV_MARKER + "honeytoken-key-change-me-0000000000")
     # Comma-separated "version:base64(32 bytes)" list; the highest version encrypts.
@@ -219,6 +226,9 @@ class Settings(StoreSettings):
     # What the tokens of agents have to be meant for: "<this>/<tenant slug>". Give each deployment a name of
     # its own, so that a token for one is of no use at another.
     agent_token_audience: str = Field(default="honeybee", pattern=r"^[A-Za-z0-9._~:/-]{1,200}$")
+    # False: no agent of any organization gets in with an API key alone, whatever the organization or the
+    # agent allows (RR-30). It takes a workload token, or a key that is bound to a client certificate.
+    static_keys_allowed: bool = True
 
     @field_validator(
         "cors_origins",
@@ -299,12 +309,15 @@ class Settings(StoreSettings):
             self.verbose_agent_errors = self.env != "production"
         if self.llm_mock_enabled is None:
             self.llm_mock_enabled = self.env != "production"
+        weak_audit_key = _weak_audit_key(self.audit_hmac_key)
         if self.env != "production":
             return self
         problems: list[str] = []
-        for name in ("api_key_pepper", "audit_hmac_key", "honeytoken_hmac_key"):
-            if _weak(getattr(self, name)):
+        for name in ("api_key_pepper", "honeytoken_hmac_key"):
+            if _weak(getattr(self, name).get_secret_value()):
                 problems.append(_too_weak(name))
+        if weak_audit_key:
+            problems.append(_too_weak("audit_hmac_key"))
         if "dev-insecure" in base64.b64decode(self._active_key_b64()).decode("latin-1"):
             problems.append("encryption_keys uses the development key")
         if not self.cookie_secure:
@@ -327,9 +340,14 @@ class Settings(StoreSettings):
         return base64.b64encode(entries[max(entries)]).decode()
 
 
-def _weak(key: SecretStr) -> bool:
-    value = key.get_secret_value()
+def _weak(value: str) -> bool:
     return value.startswith(_DEV_MARKER) or len(value) < 32
+
+
+def _weak_audit_key(key: SecretStr) -> bool:
+    """Whether any version of it is weak. Refuses what cannot be read, in development as well: an audit trail
+    that has been written with a wrong key cannot be repaired."""
+    return any(_weak(version.decode()) for version in audit_key_ring(key).values())
 
 
 def _too_weak(name: str) -> str:
@@ -369,13 +387,34 @@ def parse_key_ring(raw: str) -> dict[int, bytes]:
         part = part.strip()
         if not part:
             continue
-        version_s, _, key_b64 = part.partition(":")
-        key = base64.b64decode(key_b64, validate=True)
-        if len(key) != 32:
-            raise ValueError(f"encryption key version {version_s} must decode to 32 bytes")
-        ring[int(version_s)] = key
+        version, _, key_b64 = part.partition(":")
+        try:
+            key = base64.b64decode(key_b64, validate=True)
+        except ValueError:
+            key = b""
+        if not re.fullmatch(r"[0-9]{1,4}", version) or len(key) != 32:
+            # Not which one: where the version was left out, what is taken for it is the key.
+            raise ValueError("encryption_keys: each is given as <version>:<base64 of 32 bytes>")
+        ring[int(version)] = key
     if not ring:
         raise ValueError("encryption_keys is empty")
+    return ring
+
+
+def audit_key_ring(key: SecretStr) -> dict[int, bytes]:
+    """``<key>`` alone is version 1. With more than one, or once version 1 is gone, each is named:
+    ``1:<key>,2:<key>``. As soon as one is, all have to be: a slip must not turn the whole into one key."""
+    raw = key.get_secret_value()
+    parts = [part.strip() for part in raw.split(",")]
+    named = [re.fullmatch(r"([1-9]\d{0,3}):(.+)", part) for part in parts]
+    if not any(named):
+        return {1: raw.encode()}
+    ring = {int(match[1]): match[2].encode() for match in named if match}
+    if len(ring) != len(parts) or len(set(ring.values())) != len(ring):
+        raise ValueError(
+            "audit_hmac_key: with several versions, each is named once and is a key of its own, as in "
+            "1:<key>,2:<key>"
+        )
     return ring
 
 

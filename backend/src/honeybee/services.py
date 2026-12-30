@@ -15,7 +15,7 @@ from opentelemetry.trace import NoOpTracer, Tracer
 from honeybee import __version__
 from honeybee.audit import AuditLogger
 from honeybee.clock import Clock, SystemClock
-from honeybee.config import Settings, parse_key_ring
+from honeybee.config import Settings, audit_key_ring, parse_key_ring
 from honeybee.db.session import Database
 from honeybee.detection.engine import (
     ASYNC_TIMEOUT_SECONDS,
@@ -116,7 +116,6 @@ class Services:
         else:
             limiter = MemoryRateLimiter()
         database_url = settings.database_url.get_secret_value()
-        audit_key = settings.audit_hmac_key.get_secret_value().encode()
         tracer, tracer_shutdown = build_tracer(settings)
         services = cls(
             settings=settings,
@@ -132,7 +131,7 @@ class Services:
                 ),
             ),
             keyring=KeyRing(parse_key_ring(settings.encryption_keys.get_secret_value())),
-            audit=AuditLogger({1: audit_key}),
+            audit=AuditLogger(audit_key_ring(settings.audit_hmac_key)),
             detection=build_default_engine(
                 use_ml=settings.ml_classifier_enabled,
                 async_detectors=detectors,

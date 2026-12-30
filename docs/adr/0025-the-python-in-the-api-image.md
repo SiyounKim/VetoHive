@@ -61,7 +61,10 @@ browser tests), and so does the cycle of backup, restore, update and going back.
   would buy Astral. `uv` is theirs as well, so our images are built with their tools already. The project is open
   source (MPL-2.0), and its releases have checksums and signed statements of how they were built. The checksum is
   pinned. The statement was not checked in this trial.
-- **More licences to pass on:** those of the libraries inside. All are permissive.
+- **More licences to pass on:** those of the libraries inside. All but one are permissive. Berkeley DB, behind the module
+  `_dbm`, is under the Sleepycat licence, which wants the source of whatever uses it to be open as well. That module
+  has to be taken out of the image, and the prototype still has it. (Corrected on 2026-12-30: this record said that
+  all were permissive.)
 - **arm64 was not built.** The archive for it has the same layout.
 
 If this supplier is not wanted, **D** is the better way: the scan sees everything, and Dependabot proposes the

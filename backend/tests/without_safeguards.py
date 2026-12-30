@@ -12,6 +12,7 @@ From ``backend/``, with the test database running (docs/development.md):
 
 from __future__ import annotations
 
+import asyncio
 import atexit
 import json
 import os
@@ -28,6 +29,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import asyncpg
 import pytest
 from sqlalchemy import select
 
@@ -37,6 +39,7 @@ import honeybee.api.integrations as integrations
 import honeybee.api.ops as ops
 import honeybee.api.shadow as shadow_api
 import honeybee.app as app
+import honeybee.audit as audit
 import honeybee.auth.agents as agents
 import honeybee.auth.sso as sso
 import honeybee.auth.users as users
@@ -72,6 +75,7 @@ import honeybee.security.receipts as receipts
 import honeybee.shadow.files as shadow_files
 import honeybee.shadow.verdicts as verdicts
 import honeybee.tls as tls
+import honeybee.trails as trails
 import honeybee.webhooks as webhooks
 import honeybee_demo.receipts as demo_receipts
 import honeybee_demo.used_receipts as used_receipts
@@ -276,8 +280,9 @@ def _() -> None:
 
 
 @without(
-    "RR-30", "a key alone is enough, whatever the company says",
+    "RR-30", "a key alone is enough, whatever the company or whoever runs the installation says",
     "integration/test_agent_identity.py::test_a_company_can_do_without_keys_that_are_enough_alone",
+    "integration/test_agent_identity.py::test_whoever_runs_it_can_do_without_them_for_every_company",
 )  # fmt: skip
 def _() -> None:
     agents._enough_alone = lambda *_: True
@@ -1162,6 +1167,100 @@ def _() -> None:
 )  # fmt: skip
 def _() -> None:
     shadow_files.escape = str
+
+
+# --- T132: the audit key can be changed, and the old one is good for nothing then ---
+
+
+def in_the_database(statement: str) -> None:
+    """From here on the migrations of the test database are followed by one more statement of its owner."""
+    run = conftest.subprocess.run
+
+    async def execute() -> None:
+        owner = await asyncpg.connect(conftest.TEST_DB_OWNER_URL.replace("+asyncpg", ""))
+        await owner.execute(statement)
+        await owner.close()
+
+    def and_then(args: list[str], **how: Any) -> Any:
+        done = run(args, **how)
+        if args[-2:] == ["upgrade", "head"]:
+            asyncio.run(execute())
+        return done
+
+    conftest.subprocess = SimpleNamespace(run=and_then)
+
+
+@without(
+    "T132", "the database takes an entry under a version of the key that was replaced",
+    "integration/test_audit_key.py::test_the_database_refuses_an_entry_under_another_version",
+)  # fmt: skip
+def _() -> None:
+    in_the_database("DROP TRIGGER audit_log_key_in_use ON audit_log")
+
+
+@without(
+    "T132", "the application can say which version of the key a trail is under",
+    "integration/test_audit_key.py::test_the_application_cannot_move_a_trail_to_another_version",
+)  # fmt: skip
+def _() -> None:
+    in_the_database("GRANT UPDATE, DELETE ON audit_chain_heads TO honeybee_app")
+
+
+@without(
+    "T132", "a process without the version of the key that a trail is under goes on with the one it has",
+    "integration/test_audit_key.py::test_a_process_without_the_new_version_can_record_nothing_and_so_does_nothing",
+)  # fmt: skip
+def _() -> None:
+    class Whichever(dict[int, bytes]):
+        def __contains__(self, version: object) -> bool:
+            return True
+
+        def __missing__(self, version: int) -> bytes:
+            return self[max(self)]
+
+    begin = audit.AuditLogger.__init__
+
+    def with_any(self: Any, keys: dict[int, bytes]) -> None:
+        begin(self, keys)
+        self._keys = Whichever(keys)
+
+    audit.AuditLogger.__init__ = with_any
+
+
+@without(
+    "T132", "a trail may go back to a version of the key that was replaced, and end there",
+    "integration/test_audit_key.py::test_the_past_cannot_be_rewritten_with_the_old_version_of_the_key",
+    "integration/test_audit_key.py::test_a_trail_that_was_taken_back_is_not_moved_again_unless_somebody_names_it",
+)  # fmt: skip
+def _() -> None:
+    verify = audit.AuditLogger.verify
+
+    async def lenient(self: Any, session: Any, tenant_id: Any) -> Any:
+        found = await verify(self, session, tenant_id)
+        return replace(found, ok=True, error=None) if found.error in ("key_went_back", "older_key") else found
+
+    audit.AuditLogger.verify = lenient
+
+
+@without(
+    "T132", "a trail that somebody has cut off is moved to the new key like any other",
+    "integration/test_audit_key.py::test_a_trail_that_was_taken_back_is_not_moved_again_unless_somebody_names_it",
+)  # fmt: skip
+def _() -> None:
+    key_change = audit.key_change
+
+    async def never_before(*args: Any) -> tuple[int | None, bool]:
+        return (await key_change(*args))[0], False
+
+    trails.key_change = never_before
+
+
+@without(
+    "T132", "whoever insists goes back to a version that breaks the audit trail",
+    "unit/test_update_script.py::test_nobody_can_want_a_version_that_would_break_the_audit_trail",
+)  # fmt: skip
+def _() -> None:
+    in_script("update.sh", ('[ "$status" -ne 3 ] ||', "true ||"))
 
 
 # --- RR-33: backups, restores, updates and the way back ---

@@ -82,6 +82,8 @@ def test_no_migration_of_this_generation_takes_anything_away() -> None:
         ("0017", "ck_user_sessions_method"),
         # A column of its own with a default. Older code does not know it, and writes no value.
         ("0020", "ck_tenant_retention_shadow_days_range"),
+        # It allows one more value than before.
+        ("0021", "ck_maintenance_runs_task"),
     }
     found = set()
     for path in sorted((BACKEND_DIR / "migrations" / "versions").glob("*.py")):
@@ -206,5 +208,5 @@ async def test_an_organization_that_only_evaluates_is_shut_on_the_way_back(
 
 def test_the_command_can_ask_for_all_of_it(migrated_db: str) -> None:
     """Every question on the list is one that the database can answer."""
-    assert {loss.since for loss in LOSSES} == {"0016", "0017", "0019", "0020"}
+    assert {loss.since for loss in LOSSES} == {"0016", "0017", "0019", "0020", "0021"}
     assert _cli(["check-rollback", "--to", OLDEST], DEVELOPMENT).returncode in (0, 2)

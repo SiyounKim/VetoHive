@@ -243,6 +243,15 @@ def test_going_back_stops_where_it_would_open_a_door(deployed: Deployed) -> None
     assert (deployed.checked_out, deployed.runs) == ("zero", ("api zero", "dashboard zero"))
 
 
+def test_nobody_can_want_a_version_that_would_break_the_audit_trail(deployed: Deployed) -> None:
+    assert deployed.update("two").returncode == 0
+    deployed.set(opens=3)
+    for wanted in (["--back"], ["--back", "--anyway"], ["zero", "--anyway"]):
+        refused = deployed.update(*wanted)
+        assert refused.returncode == 1 and "cannot be used with this database" in refused.stderr
+        assert (deployed.checked_out, deployed.runs) == ("two", ("api two", "dashboard two"))
+
+
 def test_an_update_stops_where_a_policy_would_lose_its_effect(deployed: Deployed) -> None:
     deployed.set(outdated=2)
     refused = deployed.update("two")

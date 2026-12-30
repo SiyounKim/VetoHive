@@ -10,8 +10,9 @@ from pathlib import Path
 
 import pytest
 import yaml
+from pydantic import SecretStr
 
-from honeybee.config import check_redis_url
+from honeybee.config import audit_key_ring, check_redis_url
 from honeybee.security.certificates import client_certificate
 from honeybee.security.issuers import signing_key
 from honeybee.tls import outbound_ssl_context, store_ssl_context
@@ -38,8 +39,8 @@ def generate(tmp_path: Path) -> Callable[[], tuple[Path, str]]:
     """Runs a copy of the script in a directory of its own."""
     shutil.copy(SCRIPT, tmp_path)
 
-    def run() -> tuple[Path, str]:
-        argv = ["/bin/sh", str(tmp_path / SCRIPT.name)]
+    def run(*options: str) -> tuple[Path, str]:
+        argv = ["/bin/sh", str(tmp_path / SCRIPT.name), *options]
         done = subprocess.run(argv, capture_output=True, text=True, timeout=60, check=True)  # noqa: S603
         return tmp_path / "secrets", done.stderr
 
@@ -68,6 +69,32 @@ def handshake(
             ends.remove(end)
     assert not ends
     return server_side.getpeercert(binary_form=True)
+
+
+def test_a_new_version_of_the_audit_key_is_added_to_those_that_are_there(
+    generate: Callable[..., tuple[Path, str]],
+) -> None:
+    secrets, _ = generate()
+    file = secrets / "audit_hmac_key"
+
+    def ring() -> dict[int, bytes]:
+        return audit_key_ring(SecretStr(file.read_text().strip()))
+
+    first, mode = ring(), file.stat().st_mode
+    assert set(first) == {1}
+    generate()
+    assert ring() == first  # it is there already
+    _, said = generate("--new-audit-key")
+    assert said.startswith("added version 2 to ") and set(ring()) == {1, 2}
+    second = ring()
+    generate("--new-audit-key")
+    third = ring()
+    assert set(third) == {1, 2, 3} and {**third, **second, **first} == third
+    assert file.stat().st_mode == mode and not list(secrets.glob("*.tmp"))
+    # Once version 1 is not needed any more, whoever looks after it takes it out.
+    file.write_text(f"3:{third[3].decode()}\n")
+    generate("--new-audit-key")
+    assert set(ring()) == {3, 4} and ring()[3] == third[3]
 
 
 def test_every_server_shows_a_certificate_that_its_clients_accept(

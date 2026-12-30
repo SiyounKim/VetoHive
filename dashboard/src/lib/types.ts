@@ -74,6 +74,8 @@ export interface Tenant {
   delegation_configured: boolean;
   mfa_required: boolean;
   static_keys_allowed: boolean;
+  /** False: not for any organization of this installation, whatever the one above says. */
+  static_keys_allowed_by_operator: boolean;
 }
 
 export const RETENTION_KINDS = ["decisions", "events", "incidents", "llm_requests", "usage", "audit", "sign_ins", "shadow"] as const;
@@ -459,6 +461,7 @@ export interface AuditVerification {
   ok: boolean;
   checked: number;
   head_seq: number | null;
+  key_versions: number[];
   error: string | null;
   failed_seq: number | null;
   verified_at: string;
