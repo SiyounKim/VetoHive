@@ -140,9 +140,11 @@ function LoginForm() {
     }
   }
 
+  // Each form has a key, so that none takes over a button of the other. Otherwise "Sign in" turns into "Use a different
+  // account" while the pointer or the focus is still on it, and is hard to read until its colours have changed.
   if (challenge) {
     return (
-      <form onSubmit={submitCode} className="flex flex-col gap-4" aria-describedby={error ? "login-error" : undefined}>
+      <form key="code" onSubmit={submitCode} className="flex flex-col gap-4" aria-describedby={error ? "login-error" : undefined}>
         <p className="text-sm text-ink-2">
           Enter the six-digit code from the authenticator app for{" "}
           <span className="font-medium text-ink">{challenge.provider ? "your account here" : email.trim()}</span>.
@@ -183,7 +185,7 @@ function LoginForm() {
   }
 
   return (
-    <form onSubmit={submit} className="flex flex-col gap-4" aria-describedby={error ? "login-error" : undefined}>
+    <form key="password" onSubmit={submit} className="flex flex-col gap-4" aria-describedby={error ? "login-error" : undefined}>
       <Field label="Organization" hint="Your tenant identifier, for example acme-corp.">
         <Input
           name="tenant"

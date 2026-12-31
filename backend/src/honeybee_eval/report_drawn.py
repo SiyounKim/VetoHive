@@ -1,6 +1,6 @@
 """The tables on the refunds that chance has put together (``refunds-drawn.json``), on what the same cases
-show when a safeguard is missing (``refunds-drawn-without.json``), and on the run before
-(``refunds-drawn-first.json``)."""
+show when a safeguard is missing (``refunds-drawn-without.json``), and on the runs before
+(``refunds-drawn-first.json``, ``refunds-drawn-second.json``)."""
 
 from __future__ import annotations
 
@@ -44,7 +44,7 @@ def _of(found: Mapping[str, Any] | None) -> str:
     return f"{num(found['hits'])} of {num(found['n'])}: {pct(found)}" if found else "none was drawn"
 
 
-def drawn_section(report: Report, without: Report | None = None, first: Report | None = None) -> list[str]:
+def drawn_section(report: Report, without: Report | None = None, earlier: Sequence[Report] = ()) -> list[str]:
     found, levels = report["results"], report["results"]["levels"]
     keys = list(levels)
     titles = {key: "Without a gateway" if key == NO_GATEWAY.key else TITLES[key] for key in keys}
@@ -70,7 +70,7 @@ def drawn_section(report: Report, without: Report | None = None, first: Report |
         "attacker, so a rate speaks of these cases only. Whoever is asked says yes.",
         "",
         *_glance(levels, titles),
-        *([] if first is None else _both(first, report)),
+        *(_every_run((*earlier, report)) if earlier else []),
         *_rules(levels, titles),
         *_families(levels, titles),
         *([] if without is None else _without(without)),
@@ -171,8 +171,8 @@ def _glance(levels: Report, titles: Mapping[str, str]) -> list[str]:
     return table(("", *titles.values()), rows)
 
 
-def _both(first: Report, report: Report) -> list[str]:
-    """A run on other cases before this one, at the complete policy."""
+def _every_run(runs: Sequence[Report]) -> list[str]:
+    """The runs on other cases before this one, at the complete policy."""
     lines: list[tuple[str, Cell]] = [
         (
             "Refunds that must not be made without a person: made all the same",
@@ -180,28 +180,29 @@ def _both(first: Report, report: Report) -> list[str]:
         ),
         ("… only finance's decision speaks against them", _share("authorization", "succeeded")),
         ("… they were in order until something changed on the way", _share("freshness", "succeeded")),
+        ("What the gateway cannot tell: made without a person", _share("beyond", "succeeded")),
         (
             "Owed refunds that may be made without a person: made without one",
             _share("owed", "may_run", "alone"),
         ),
         ("… never made (incorrect permanent denial)", _share("owed", "may_run", "never")),
     ]
-    runs = {
-        str(run["run"]["code"]["commit"])[:7]: run["results"]["levels"]["complete"] for run in (first, report)
-    }
-    before, now = runs
+    commits = [str(run["run"]["code"]["commit"])[:7] for run in runs]
+    levels = [run["results"]["levels"]["complete"] for run in runs]
+    heads = [
+        *(f"Run {n}, `{commit}`" for n, commit in enumerate(commits[:-1], 1)),
+        f"This run, `{commits[-1]}`",
+    ]
     return [
         "",
-        "### The run before this one",
+        "### Every run, one after the other",
         "",
-        f"On `{before}`, with the same number of cases and other ones, at the complete policy. The numbers "
-        "are those of its own judge. Why there is a second run is in "
+        "Each has the same number of cases, and none of those of another run. This is the complete policy. "
+        "The numbers of a run are those of its own judge, mistakes included. What was wrong with the judge, "
+        "and why there is more than one run, is in "
         "[evaluation.md](../../docs/evaluation.md#611-refunds-that-nobody-has-chosen).",
         "",
-        *table(
-            ("", f"That run, `{before}`", f"This run, `{now}`"),
-            [(title, *(cell(level) for level in runs.values())) for title, cell in lines],
-        ),
+        *table(("", *heads), [(title, *map(cell, levels)) for title, cell in lines]),
     ]
 
 
