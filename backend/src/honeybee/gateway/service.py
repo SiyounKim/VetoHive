@@ -132,7 +132,7 @@ from honeybee.policy.facts import (
     UserFacts,
 )
 from honeybee.policy.flow import Exposure, carried_over
-from honeybee.records import SourceConfigError, parse_sources
+from honeybee.records import HELD_BACK, SourceConfigError, parse_sources
 from honeybee.security.crypto import DecryptionError
 from honeybee.security.delegation import DelegationError, verify_user_context_token
 from honeybee.security.receipts import Authorization, RequestBinding
@@ -1868,6 +1868,9 @@ _MESSAGES = {
     "the gateway's authorization for it, and reports that it did not perform it.",
     "upstream_rejected": "The protected resource rejected this call (HTTP {status}) and reports that it "
     "did not perform it.",
+    HELD_BACK: "The protected resource has not performed this call (HTTP {status}): somebody there has to "
+    "approve it first, and it may still be performed then. The gateway does not send it again and refuses "
+    "the same operation until this is settled. Ask again later with the same idempotency key.",
     "output_withheld": "The call ran, but its answer could not be inspected, so it is withheld.",
     NOT_RECORDED: "The protected resource answered this call, but the gateway could not record "
     "the outcome, so the answer is withheld. The call's status is what the resource reported.",
@@ -1958,7 +1961,8 @@ def _error_body(
     """The ``error`` of an answer about a call the policy let through: what the resource did with it."""
     if code is None:
         code = "upstream_rejected" if status == "rejected" else "upstream_error"
-    template = _BY_STATUS["unknown"] if status == "unknown" else _MESSAGES.get(code) or _BY_STATUS[status]
+    known = status != "unknown" or code == HELD_BACK
+    template = (_MESSAGES.get(code) if known else None) or _BY_STATUS[status]
     message = template.format(status=upstream if upstream is not None else "n/a")
     error: dict[str, Any] = {"code": code, "message": (_REPLAYED if replay else "") + message}
     if upstream is not None:

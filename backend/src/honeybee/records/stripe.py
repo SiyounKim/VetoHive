@@ -16,6 +16,9 @@ What it takes care of:
   that comes twice is recognized.
 * A payment has two names, those of its payment intent and of its charge. The intent's is the one that both
   tell (``one_name``).
+* A company can have approval rules at Stripe as well. One that applies to the key of the gateway answers a
+  refund with the error ``approval_required``, and Stripe makes the refund once somebody approves it there
+  (``leaves_open``). By Stripe's documentation that can take 14 days. The HTTP status is not published.
 """
 
 from __future__ import annotations
@@ -28,6 +31,8 @@ from pydantic import Field
 
 from honeybee.records.base import (
     FOUND,
+    HELD_BACK,
+    UNDER_WAY,
     About,
     Adapter,
     Kind,
@@ -54,6 +59,12 @@ API_VERSION = "2026-09-30.endive"
 HOST = "api.stripe.com"
 # Refunds without effect. Any other, one of unknown status included, counts.
 VOID = frozenset({"failed", "canceled"})
+# Errors after which a refund can still be made. The gateway sends an idempotency key once, so one that is in
+# use belongs to the same request, delivered twice (docs.stripe.com/error-codes).
+OPEN = {"approval_required": HELD_BACK, "idempotency_key_in_use": UNDER_WAY}
+# What Stripe takes for 5 of a currency that it counts in another unit than ISO 4217 does
+# (docs.stripe.com/currencies).
+OTHER_UNITS = {"isk": 500, "ugx": 500, "mga": 5}
 
 
 class StripePayment(Source):
@@ -95,7 +106,9 @@ class StripePayments(Adapter[StripePayment]):
         read_permission="A restricted key with Charges and Refunds: Read, and PaymentIntents: Read",
         refuse_permission="Any Write permission, and secret keys (sk_...), which can do everything",
         hosts=(HOST,),
-        act_permission="A restricted key with Charges and Refunds: Write, and nothing else",
+        act_permission="A restricted key with Charges and Refunds: Write, and nothing else. No approval rule "
+        "of Stripe's own may apply to it: a refund that one holds back is made whenever somebody approves it "
+        "there, on records of long ago",
     )
 
     def id_pattern(self, source: StripePayment) -> str:
@@ -133,6 +146,12 @@ class StripePayments(Adapter[StripePayment]):
         if not secret.startswith("rk_"):
             return "Not a restricted key (rk_...). Create one that can only do what the tool does"
         return None
+
+    def leaves_open(self, payload: Any) -> str | None:
+        return OPEN.get(str(value_at(payload, "error.code")))
+
+    def unusual_unit(self, currency: str) -> int | None:
+        return OTHER_UNITS.get(currency)
 
     def read(self, source: StripePayment, record_id: str, payload: Mapping[str, Any], kind: Kind) -> Record:
         if payload.get("object") != source.objects:

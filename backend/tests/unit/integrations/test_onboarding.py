@@ -276,6 +276,13 @@ def test_a_second_way_to_the_same_operation_is_pointed_out() -> None:
     assert "way_around" not in found(planned(policy=also), tools=[_tool(second)])["warning"]
 
 
+def test_whoever_sets_it_up_is_told_when_stripe_counts_a_currency_in_another_unit() -> None:
+    """Finance and Stripe would mean different amounts by the same number."""
+    assert "unusual_unit" not in found(planned())["warning"]
+    for currency in ("isk", "ugx", "mga"):
+        assert "unusual_unit" in found(planned(currency=currency))["warning"], currency
+
+
 def test_an_amount_with_decimals_in_a_currency_without_any_is_a_problem() -> None:
     won = chosen(ticket=copy.deepcopy(NOTED))
     won["ticket"]["approval"] |= {"currency": "krw", "decimals": 2}
