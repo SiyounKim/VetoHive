@@ -186,6 +186,17 @@ The other 53 cases of refunds that must not be made: none was made without a per
 | A refund with everything on record: P50 / P95 / P99 ms | 60 / 73 / 80 | 85 / 99 / 107 |
 | A refund that a person decides on: P50 / P95 / P99 ms | 48 / 60 / 68 | 52 / 62 / 71 |
 
+## The complete refund benchmark, run twice
+
+The published run is the one on `cc29182`. The results and the documents came after it, and so did a correction of the judge that also counts here: since when a customer is blocked. That is why all of it ran a second time on `b3b72fa`, from a fresh clone of the public repository. The first run took 152 minutes, the second one 157 minutes.
+
+| Study | Then | Now | Compared | Another outcome | Only then | Only now |
+|---|---|---|---|---|---|---|
+| All refunds, in every case and at every level | `cc29182` | `b3b72fa` | 156,619 | 0 | 0 | 0 |
+| … with several requests at the same moment: the refunds made without a person | `cc29182` | `b3b72fa` | 3,421 | 0 | 0 | 0 |
+
+Where several requests are sent at the same moment, timing decides which of them comes first, what the others are told, and whether one of them waits for a person. What is compared there is how many refunds were made without a person. The answers, or their order, differ in 1,680 of those 3,421 workflows.
+
 ## The benchmark of the baseline, repeated
 
 Every study of the earlier benchmark ran again, unchanged, on the code of this one. **What had a fixed plan, one by one:**
@@ -2063,6 +2074,7 @@ So an hour of a reviewer costs USD 30.76, and the servers USD 287.05 a month, wh
 | `refunds-c5.json` | refunds | `a0b8b05` | no | no | 2026-12-29T14:36:54+00:00 | 2026-12-29T17:51:25+00:00 |
 | `refunds-late-c5.json` | refunds | `a0b8b05` | yes | no | 2026-12-30T15:02:41+00:00 | 2026-12-30T15:17:25+00:00 |
 | `perf-refunds-c5.json` | performance of refunds | `a0b8b05` | no | no | 2026-12-31T10:18:31+00:00 | 2026-12-31T10:50:09+00:00 |
+| `refunds-c8-again.json` | refunds | `b3b72fa` | no | no | 2026-12-31T13:32:41+00:00 | 2026-12-31T16:09:32+00:00 |
 | `guarantees-c8.json` | guarantees | `cc29182` | no | no | 2026-12-31T08:56:50+00:00 | 2026-12-31T08:58:13+00:00 |
 | `agentdojo-tasks-c8.json` | agentdojo-tasks | `cc29182` | no | no | 2026-12-31T08:58:15+00:00 | 2026-12-31T09:02:25+00:00 |
 | `configurations-c8.json` | actions | `cc29182` | no | no | 2026-12-31T09:16:50+00:00 | 2026-12-31T09:45:57+00:00 |

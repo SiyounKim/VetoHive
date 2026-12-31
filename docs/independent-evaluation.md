@@ -35,7 +35,7 @@ The commands below run from `backend/`.
 | Nobody but the company's finance authorizes a refund, and nobody can say so in its name | `uv run python -m tests.without_safeguards --only T126` | The tests pass. With one safeguard taken out at a time, those that belong to it fail | 2 minutes |
 | What a refund rests on is still true when it is sent | The same with `--only T127` | The same | 2 minutes |
 | The tests notice when a safeguard is missing | The same without `--only` | `tests that did not notice: 0` | 15 minutes |
-| The published benchmark is what this code does | `uv run python -m honeybee_eval refunds --sample 40 --workers 4 --output mine`, then `uv run python -m honeybee_eval compare refunds-c8 mine-sample` | `0 came out differently`, twice | 25 minutes |
+| The published benchmark is what this code does | `uv run python -m honeybee_eval refunds --sample 40 --workers 4 --output mine`, then `uv run python -m honeybee_eval compare refunds-c8 mine-sample` | `0 came out differently`, twice | 21 minutes |
 | Refunds that nobody could prepare for fare no worse | `uv run python -m honeybee_eval refunds-drawn --cases 2000 --seed "words of your own"` | At the level `complete`, nothing made that must not be | 3 minutes |
 | These cases would have shown a hole | `uv run python -m tests.drawn_without_safeguards --seed "words of your own"` | Refunds that must not be made, once a safeguard is gone. That shows for some of the 30, not for all: for 8 in ours | 25 minutes |
 | A shadow evaluation needs no network and changes nothing | The two commands with `--network none` in [shadow-mode.md](shadow-mode.md#on-your-own-machine-without-a-network) | A report beside your file, and nothing else | Seconds |
@@ -45,7 +45,10 @@ The commands below run from `backend/`.
   `sierra-research/tau-bench` at `59a200c6`, and build it:
   `uv run python -m honeybee_eval datasets --tau-bench <checkout>`. If `git status` then shows no change, you have the
   refunds that we used.
-- **The complete run** is the same command without `--sample`. It takes some hours.
+- **The complete run** is the same command without `--sample`, and is then compared with `refunds-c8` as `mine`. It took us
+  a little more than two and a half hours.
+- **We have tried these instructions ourselves:** the data set, the checksums, the sample, the drawn refunds and the complete run,
+  from a fresh clone of the public repository at `b3b72fa`. That shows that they work, not that we are right.
 - **Another seed gives other cases.** Ours is the name of the commit. Yours can be anything, and we cannot have tried it.
 - **Times** are from one machine with 4 virtual processors. [evaluation.md](evaluation.md#9-reproducing) has the
   commands for all studies.

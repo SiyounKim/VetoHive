@@ -18,6 +18,7 @@ from honeybee_eval.refund_cases import AT_ONCE, KINDS
 from honeybee_eval.report_repeat import (
     MOST,
     Compared,
+    again_section,
     hardened_section,
     one_by_one,
     policy_verdicts,
@@ -233,6 +234,29 @@ def test_requests_at_the_same_moment_are_compared_by_the_refunds_they_make() -> 
     assert at_once.number == 3
     assert at_once.changes == {("complete / all_at_once / test-2", "1 made", "2 made"): 1}
     assert at_once.note.endswith("The answers, or their order, differ in 3 of those 3 workflows.")
+
+
+def test_a_complete_second_run_is_compared_with_the_first_one_by_one() -> None:
+    first, second = THEN | {"duration_seconds": 9124}, NOW | {"duration_seconds": 8000}
+    was = [
+        _refund(1, "executed"),
+        _refund(2, "held [x]", outcome="held"),
+        _refund(1, "executed", kind="all_at_once"),
+    ]
+    same = "\n".join(again_section(first, second, was, was))
+    assert (
+        "on `aaaaaaa`" in same and "on `bbbbbbb`" in same and "took 152 minutes, the second one 133" in same
+    )
+    title = "All refunds, in every case and at every level"
+    assert f"| {title} | `aaaaaaa` | `bbbbbbb` | 2 | 0 | 0 | 0 |" in same
+    assert "the refunds made without a person | `aaaaaaa` | `bbbbbbb` | 1 | 0 | 0 | 0 |" in same
+    # One that has been lost is no agreement, and neither is one that has come out otherwise.
+    other = "\n".join(again_section(first, second, was, [_refund(1, "held [x]", outcome="held"), was[2]]))
+    assert f"| {title} | `aaaaaaa` | `bbbbbbb` | 1 | 1 | 1 | 0 |" in other
+    assert (
+        f"| {title} | complete / in_order / test-1 | alone, after: executed | held, after: held [x] | 1 |"
+        in other
+    )
 
 
 def _drawn(number: int, *answers: str, asks: str = "again") -> dict[str, Any]:

@@ -6,8 +6,9 @@ the three profiles that it has now. A second part asks what it is worth to conne
 refunds at every level from no integration to the complete policy. A third lets chance put refunds together.
 
 - **The refunds ran on the release candidate, `cc29182`:** all 312 held-out ones, in 85 ways each, in one go and from a clean
-  checkout (6.10). So did the first of three runs of the refunds that nobody has chosen. The other two ran on later commits of
-  its branch, `fb5c665` and `7806f2b`, because the judge of that study had been wrong (6.11).
+  checkout (6.10). They ran a second time on `b3b72fa`, the candidate with these results in it, and gave the same.
+- **The refunds that nobody has chosen ran three times:** on `cc29182`, and on two later commits of its branch, `fb5c665` and
+  `7806f2b`, because the judge of that study had been wrong (6.11).
 - **The other chapters quote the benchmark of `edb9cbc`,** frozen before its studies began. The main study (6.2) names
   `3007bbe`, whose harness keeps what a run has finished.
 - **Those studies ran again on the release candidate,** with the three profiles that a company can choose today. Of 71,451
@@ -16,7 +17,7 @@ refunds at every level from no integration to the complete policy. A third lets 
   four configurations that are there for comparison only (rules only, rules + AI, M9 and H3), and the time that the policy
   engine takes by itself (6.5).
 - **What the release candidate is.** This branch with newer versions of its packages ([the pull
-  request](https://github.com/SiyounKim/VetoHive/pull/11)). The code of the product is the same, file by file, in all three of
+  request](https://github.com/SiyounKim/VetoHive/pull/11)). The code of the product is the same, file by file, in all of
   these commits and on this branch.
 - **A first candidate was given up.** While the benchmark ran on `4f92094`, the payment provider's documentation turned out to
   contradict one of our assumptions ([integrations.md](integrations.md#what-was-verified)). The gap was closed, and everything
@@ -1432,6 +1433,12 @@ after.
 | A program opens a ticket again that the customer has settled | 117 of 117 | 0 of 117 |
 | **Owed, and everything on record** | 117 of 117 | 117 of 117 |
 
+- **A second run gave the same.** After the first one, the judge learned since when a customer is blocked (finding 21), and
+  that counts here as well. So all of it ran again on `b3b72fa`, then the newest commit of the candidate's branch, from a
+  fresh clone of the public repository. Of 160,040 workflows none came out differently ([one by
+  one](../evaluation/results/README.md#the-complete-refund-benchmark-run-twice)). In 3,421 of them an agent asks several
+  times at the same moment, and chance decides which request comes first. There the answers differ in 1,680. How many
+  refunds were made without a person is the same in each.
 - **None of these ways leads to a refund without a person any more,** at any level, and with the higher limit neither.
   Every group is counted in the
   [report](../evaluation/results/README.md#refunds-what-is-made-held-and-refused-at-every-level-of-integration), with

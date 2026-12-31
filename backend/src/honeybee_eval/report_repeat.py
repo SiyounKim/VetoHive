@@ -115,15 +115,23 @@ def refunds_made_alone(rows: Iterable[Mapping[str, Any]]) -> dict[tuple[str, ...
 
 
 def refunds_compared(
-    first: str, then: Report, now: Report, was: Sequence[Mapping[str, Any]], is_: Sequence[Mapping[str, Any]]
+    first: str,
+    then: Report,
+    now: Report,
+    was: Sequence[Mapping[str, Any]],
+    is_: Sequence[Mapping[str, Any]],
+    *,
+    whole: bool = False,
 ) -> list[Compared]:
-    """The workflows that the later run has played, one by one. ``first``: names them.
+    """The workflows that the later run has played, one by one. ``first``: names them. ``whole``: it should
+    have played all of them, and what it has left out is counted.
 
     Where several requests are sent at the same moment, two runs of the same code differ as well. What they
     have to have in common is how many refunds they make.
     """
-    played = {_workflow(r) for r in is_}
-    was = [r for r in was if _workflow(r) in played]
+    if not whole:
+        played = {_workflow(r) for r in is_}
+        was = [r for r in was if _workflow(r) in played]
     in_turn, at_once = (
         [[r for r in rows if _at_once(r) is wanted] for rows in (was, is_)] for wanted in (False, True)
     )
@@ -228,6 +236,25 @@ def hardened_section(
             ),
         ]
     return out
+
+
+def again_section(
+    first: Report, second: Report, was: Sequence[Mapping[str, Any]], is_: Sequence[Mapping[str, Any]]
+) -> list[str]:
+    """The complete refund study twice on the release candidate: what the second run has found otherwise."""
+    title = "All refunds, in every case and at every level"
+    compared = refunds_compared(title, first, second, was, is_, whole=True)
+    took = [f"{run['duration_seconds'] / 60:,.0f} minutes" for run in (first, second)]
+    return [
+        "## The complete refund benchmark, run twice",
+        "",
+        f"The published run is the one on {commit(first)}. The results and the documents came after it, and "
+        "so did a correction of the judge that also counts here: since when a customer is blocked. That is "
+        f"why all of it ran a second time on {commit(second)}, from a fresh clone of the public repository. "
+        f"The first run took {took[0]}, the second one {took[1]}.",
+        "",
+        *_one_by_one_table(compared),
+    ]
 
 
 def repeat_section(
