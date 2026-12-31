@@ -43,7 +43,8 @@ runs.
 | C8 | `54926e7` | Evaluation, second part: a benchmark with 85 ways of asking for a refund, refunds that chance puts together, a comparison with the code from before, and two gaps closed that the new refunds had found | 3,289 passed, 16 skipped: 15 need such credentials, and one looks at the published run of drawn refunds |
 | C8 | `fb3647e` | Evaluation, third part: what the providers' official documentation says about our assumptions, and a gap closed that it had shown | 3,296 passed, 16 skipped, as before |
 | C8 | `76a04ba` | Evaluation, fourth part: the complete benchmark on the release candidate, three runs of drawn refunds, the judge of these corrected twice, and the second step of the sign-in repaired | 3,301 passed, 15 skipped without credentials for the providers' test environments |
-| C8 | (this commit) | Evaluation, fifth part: the complete benchmark a second time, on the newest commit of the candidate, compared workflow by workflow | 3,302 passed, 15 skipped, as before |
+| C8 | `97ffde7` | Evaluation, fifth part: the complete benchmark a second time, on the newest commit of the candidate, compared workflow by workflow | 3,302 passed, 15 skipped, as before |
+| C8 | `ba929b3` | The release candidate merged ([#11](https://github.com/SiyounKim/VetoHive/pull/11)): Next.js 16.5.3, the scanner, the Python packages, and Grafana 13.4.1 without Alpine | 3,302 passed, 15 skipped, as before |
 
 P1 to P6 are the priorities of the milestone "security hardening and benchmark improvement". The entries of
 P1 to P5 have eight parts each: changes, test results, measurements before and after, remaining risks,
@@ -419,7 +420,8 @@ exception was added, and no date was extended.** The review describes `83a83df`;
 
 - **What the judgement rests on is now tested.** A unit test fails if importing the product loads one of the parts of Python that
   the review rules out, and the end-to-end test of the deployment fails if a running API has loaded a library that it rules out.
-- **Four branches** wait for a decision. All seven jobs of CI passed on each:
+- **Four branches** waited for a decision. All seven jobs of CI passed on each. (The first three were merged on 2026-12-31, as
+  [#11](https://github.com/SiyounKim/VetoHive/pull/11). The fourth still waits.)
 
 | Branch | What it has |
 |---|---|

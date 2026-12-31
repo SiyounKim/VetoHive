@@ -16,9 +16,9 @@ refunds at every level from no integration to the complete policy. A third lets 
   side](../evaluation/results/README.md#the-other-studies-checked-on-the-release-candidate)). What did not run again are the
   four configurations that are there for comparison only (rules only, rules + AI, M9 and H3), and the time that the policy
   engine takes by itself (6.5).
-- **What the release candidate is.** This branch with newer versions of its packages ([the pull
-  request](https://github.com/SiyounKim/VetoHive/pull/11)). The code of the product is the same, file by file, in all of
-  these commits and on this branch.
+- **What the release candidate is.** This branch as it was then, with newer versions of its packages ([the pull
+  request](https://github.com/SiyounKim/VetoHive/pull/11), merged since as `ba929b3`). The code of the product is the same, file by
+  file, in all of these commits and on this branch.
 - **A first candidate was given up.** While the benchmark ran on `4f92094`, the payment provider's documentation turned out to
   contradict one of our assumptions ([integrations.md](integrations.md#what-was-verified)). The gap was closed, and everything
   began anew. No result of that run is used.
