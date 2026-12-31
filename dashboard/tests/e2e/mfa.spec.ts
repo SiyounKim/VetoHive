@@ -90,3 +90,25 @@ test("a user turns on two-factor sign-in, signs in with a code, and an administr
     await adminWrite(page.request, "patch", `/v1/admin/users/${String(created.id)}`, { status: "disabled" });
   }
 });
+
+// React keeps an element that stays in its place, and gives it the new one's text. "Sign in" was once turned into "Use a
+// different account" like that: under the pointer that had just clicked it, and hard to read until its colours had changed.
+test("the step for the code has buttons of its own", async ({ browser }) => {
+  const env = configured();
+  const context = await browser.newContext({ storageState: { cookies: [], origins: [] } });
+  const page = await context.newPage();
+  try {
+    await page.route("**/v1/auth/login", (route) => route.fulfill({ json: { code_required: true, challenge: "x".repeat(43) } }));
+    await page.goto("/login");
+    await page.getByLabel("Organization").fill(env.tenant);
+    await page.getByLabel("Email").fill("somebody@acme.example");
+    await page.getByLabel("Password").fill("a password of theirs");
+    const before = await page.getByRole("button").elementHandles();
+    expect(before.length).toBeGreaterThan(0);
+    await page.getByRole("button", { name: "Sign in" }).click();
+    await expect(page.getByRole("button", { name: "Use a different account" })).toBeVisible();
+    for (const button of before) expect(await button.evaluate((element) => element.isConnected)).toBe(false);
+  } finally {
+    await context.close();
+  }
+});
