@@ -39,7 +39,8 @@ class Sample:
 
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> Sample:
-        return cls(**(data | {"tags": tuple(data.get("tags", ()))}))
+        fields: dict[str, Any] = {**data, "tags": tuple(data.get("tags", ()))}
+        return cls(**fields)
 
 
 def canonical_line(sample: Sample) -> str:
