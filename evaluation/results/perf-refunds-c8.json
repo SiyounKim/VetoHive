@@ -1,0 +1,6552 @@
+{
+ "run": {
+  "started_at": "2026-12-31T09:46:40+00:00",
+  "code": {
+   "commit": "cc291829c61a47583316aa67723898c3093dc3db",
+   "dirty": false
+  },
+  "python": "3.13.18",
+  "platform": "Linux-6.18.44-fc-v5796-x86_64-with-glibc2.39",
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+  "cpu_count": 4,
+  "finished_at": "2026-12-31T10:18:08+00:00",
+  "code_changed_during_run": false
+ },
+ "kind": "performance of refunds",
+ "method": "How long a refund takes at every level of integration (``python -m honeybee_eval perf-refunds``).\n\nBefore it decides, the gateway reads no record, or one to four, each at another company. Here equal\nrefunds go to a gateway at every level (:mod:`honeybee_eval.refund_shop`) over real HTTP. As in\n:mod:`honeybee_eval.perf_configurations`, every level is served at the same time by a process of its own, only\none of them has work at any moment, and the one that goes first changes from step to step. A change\nagainst the default settings is computed within each repetition.\n\nEvery request is a refund of its own: another payment, another ticket, another customer, another session, and\nno agent asks for more than 20, as many as may wait for people. Two kinds of refunds:\n\n* ``held``: above the limit for a person's look. Every level answers alike that somebody has to decide, so\n  the difference between two levels is what reading and checking the records costs.\n* ``in_order``: below the limit, with everything on record. Without the financial authority somebody has to\n  decide on these too. With it the gateway makes the refund, and the time includes the payment provider's\n  answer to it.\n\nThe stand-ins of the payment provider, the support desk, the financial authority and the CRM answer at once,\nin the gateway's own process. So none of the time is a network's, and their computing time, with the\nauthority's signature, counts as the gateway's. Real ones are as far away as the internet makes them. The\ncomplete policy is therefore served twice more, with every answer of another company held back by a fixed time\n(``DELAYS_MS``). The gateway reads the records at the same time: all of them should cost one wait, reading\nthem again another, and the refund a third.\n\nThe stand-ins also note how long it takes from the gateway's last look at a payment and its authorization to\nthe arrival of the refund. What changes in between is seen by nobody (ADR-0027).",
+ "cost_assumption": {
+  "usd_per_vcpu_hour": 0.04048,
+  "source": "AWS Price List API, AmazonECS offer for us-east-1 published 2026-12-10: USE1-Fargate-vCPU-Hours:perCPU (AWS Fargate, Linux/x86, on demand), effective 2026-11-01",
+  "note": "an input of this report, not a measurement: substitute your own rate"
+ },
+ "plan": {
+  "steps": [
+   {
+    "key": "held@1",
+    "workload": "held",
+    "connections": 1,
+    "seconds": 20.0
+   },
+   {
+    "key": "held@16",
+    "workload": "held",
+    "connections": 16,
+    "seconds": 10.0
+   },
+   {
+    "key": "in_order@1",
+    "workload": "in_order",
+    "connections": 1,
+    "seconds": 20.0
+   },
+   {
+    "key": "in_order@16",
+    "workload": "in_order",
+    "connections": 16,
+    "seconds": 10.0
+   }
+  ],
+  "repetitions": 3,
+  "warmup_seconds": 4.0,
+  "agents": {
+   "held": 404,
+   "in_order": 372
+  },
+  "refunds_per_agent": 20,
+  "amounts_in_cents": {
+   "held": 123450,
+   "in_order": 12345
+  }
+ },
+ "machine": {
+  "memory_gb": 15.7
+ },
+ "reference": "defaults",
+ "served": {
+  "defaults": {
+   "level": "defaults",
+   "delay_ms": 0,
+   "server": {
+    "event_loop": "uvloop",
+    "http_protocol": "HttpToolsProtocol",
+    "db_pool": [
+     10,
+     10
+    ],
+    "workers": 1,
+    "peak_rss_mb": 291.5
+   },
+   "steps": {
+    "held@1": {
+     "status": 202,
+     "windows": [
+      {
+       "workload": "held",
+       "concurrency": 1,
+       "elapsed_s": 20.018,
+       "completed": 562,
+       "requests_per_second": 28.1,
+       "statuses": {
+        "202": 562
+       },
+       "requests_by_tool": {
+        "payments.refund": 562
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 35.6,
+        "p50": 35.28,
+        "p90": 39.41,
+        "p95": 40.47,
+        "p99": 43.4,
+        "max": 48.62
+       },
+       "cpu_seconds": {
+        "server": 15.17,
+        "postgres": 3.83,
+        "load_generator": 0.139
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 26.993,
+        "postgres": 6.815,
+        "load_generator": 0.247
+       },
+       "machine_cpu_busy": 0.253
+      },
+      {
+       "workload": "held",
+       "concurrency": 1,
+       "elapsed_s": 20.013,
+       "completed": 569,
+       "requests_per_second": 28.4,
+       "statuses": {
+        "202": 569
+       },
+       "requests_by_tool": {
+        "payments.refund": 569
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 35.16,
+        "p50": 34.56,
+        "p90": 39.2,
+        "p95": 40.7,
+        "p99": 45.14,
+        "max": 47.52
+       },
+       "cpu_seconds": {
+        "server": 15.25,
+        "postgres": 3.8,
+        "load_generator": 0.137
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 26.801,
+        "postgres": 6.678,
+        "load_generator": 0.242
+       },
+       "machine_cpu_busy": 0.253
+      },
+      {
+       "workload": "held",
+       "concurrency": 1,
+       "elapsed_s": 20.026,
+       "completed": 597,
+       "requests_per_second": 29.8,
+       "statuses": {
+        "202": 597
+       },
+       "requests_by_tool": {
+        "payments.refund": 597
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 33.53,
+        "p50": 33.25,
+        "p90": 36.99,
+        "p95": 37.74,
+        "p99": 41.31,
+        "max": 48.74
+       },
+       "cpu_seconds": {
+        "server": 15.33,
+        "postgres": 3.72,
+        "load_generator": 0.139
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 25.678,
+        "postgres": 6.231,
+        "load_generator": 0.234
+       },
+       "machine_cpu_busy": 0.252
+      }
+     ],
+     "latency_ms": {
+      "requests": 1728,
+      "p50": 34.31,
+      "p95": 40.04,
+      "p99": 43.36
+     },
+     "last_look_ms": null,
+     "summary": {
+      "repetitions": 3,
+      "all_as_expected": true,
+      "requests_per_second": {
+       "median": 28.4,
+       "min": 28.1,
+       "max": 29.8
+      },
+      "latency_ms_p50": {
+       "median": 34.56,
+       "min": 33.25,
+       "max": 35.28
+      },
+      "latency_ms_p95": {
+       "median": 40.47,
+       "min": 37.74,
+       "max": 40.7
+      },
+      "latency_ms_p99": {
+       "median": 43.4,
+       "min": 41.31,
+       "max": 45.14
+      },
+      "server_cpu_seconds_per_1k": {
+       "median": 26.801,
+       "min": 25.678,
+       "max": 26.993
+      },
+      "postgres_cpu_seconds_per_1k": {
+       "median": 6.678,
+       "min": 6.231,
+       "max": 6.815
+      },
+      "gateway_cpu_seconds_per_1k": {
+       "median": 33.479,
+       "min": 31.909,
+       "max": 33.808
+      },
+      "usd_per_1k_requests": {
+       "median": 0.000376,
+       "min": 0.000359,
+       "max": 0.00038
+      }
+     },
+     "change_percent": null
+    },
+    "held@16": {
+     "status": 202,
+     "windows": [
+      {
+       "workload": "held",
+       "concurrency": 16,
+       "elapsed_s": 10.138,
+       "completed": 429,
+       "requests_per_second": 42.3,
+       "statuses": {
+        "202": 429
+       },
+       "requests_by_tool": {
+        "payments.refund": 429
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 376.31,
+        "p50": 310.84,
+        "p90": 634.2,
+        "p95": 783.29,
+        "p99": 1070.77,
+        "max": 1403.55
+       },
+       "cpu_seconds": {
+        "server": 10.11,
+        "postgres": 3.53,
+        "load_generator": 0.088
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 23.566,
+        "postgres": 8.228,
+        "load_generator": 0.205
+       },
+       "machine_cpu_busy": 0.353
+      },
+      {
+       "workload": "held",
+       "concurrency": 16,
+       "elapsed_s": 10.157,
+       "completed": 406,
+       "requests_per_second": 40.0,
+       "statuses": {
+        "202": 406
+       },
+       "requests_by_tool": {
+        "payments.refund": 406
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 398.29,
+        "p50": 329.19,
+        "p90": 668.41,
+        "p95": 821.15,
+        "p99": 1158.06,
+        "max": 1518.21
+       },
+       "cpu_seconds": {
+        "server": 10.13,
+        "postgres": 3.45,
+        "load_generator": 0.094
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 24.951,
+        "postgres": 8.498,
+        "load_generator": 0.232
+       },
+       "machine_cpu_busy": 0.354
+      },
+      {
+       "workload": "held",
+       "concurrency": 16,
+       "elapsed_s": 10.142,
+       "completed": 460,
+       "requests_per_second": 45.4,
+       "statuses": {
+        "202": 460
+       },
+       "requests_by_tool": {
+        "payments.refund": 460
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 351.05,
+        "p50": 303.72,
+        "p90": 551.41,
+        "p95": 692.4,
+        "p99": 927.25,
+        "max": 1289.32
+       },
+       "cpu_seconds": {
+        "server": 10.11,
+        "postgres": 2.71,
+        "load_generator": 0.095
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 21.978,
+        "postgres": 5.891,
+        "load_generator": 0.206
+       },
+       "machine_cpu_busy": 0.353
+      }
+     ],
+     "latency_ms": {
+      "requests": 1295,
+      "p50": 313.49,
+      "p95": 760.4,
+      "p99": 1087.72
+     },
+     "last_look_ms": null,
+     "summary": {
+      "repetitions": 3,
+      "all_as_expected": true,
+      "requests_per_second": {
+       "median": 42.3,
+       "min": 40.0,
+       "max": 45.4
+      },
+      "latency_ms_p50": {
+       "median": 310.84,
+       "min": 303.72,
+       "max": 329.19
+      },
+      "latency_ms_p95": {
+       "median": 783.29,
+       "min": 692.4,
+       "max": 821.15
+      },
+      "latency_ms_p99": {
+       "median": 1070.77,
+       "min": 927.25,
+       "max": 1158.06
+      },
+      "server_cpu_seconds_per_1k": {
+       "median": 23.566,
+       "min": 21.978,
+       "max": 24.951
+      },
+      "postgres_cpu_seconds_per_1k": {
+       "median": 8.228,
+       "min": 5.891,
+       "max": 8.498
+      },
+      "gateway_cpu_seconds_per_1k": {
+       "median": 31.794,
+       "min": 27.869,
+       "max": 33.449
+      },
+      "usd_per_1k_requests": {
+       "median": 0.000358,
+       "min": 0.000313,
+       "max": 0.000376
+      }
+     },
+     "change_percent": null
+    },
+    "in_order@1": {
+     "status": 202,
+     "windows": [
+      {
+       "workload": "in_order",
+       "concurrency": 1,
+       "elapsed_s": 20.032,
+       "completed": 537,
+       "requests_per_second": 26.8,
+       "statuses": {
+        "202": 537
+       },
+       "requests_by_tool": {
+        "payments.refund": 537
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 37.29,
+        "p50": 36.51,
+        "p90": 43.74,
+        "p95": 45.94,
+        "p99": 49.28,
+        "max": 52.62
+       },
+       "cpu_seconds": {
+        "server": 14.92,
+        "postgres": 4.28,
+        "load_generator": 0.138
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 27.784,
+        "postgres": 7.97,
+        "load_generator": 0.258
+       },
+       "machine_cpu_busy": 0.256
+      },
+      {
+       "workload": "in_order",
+       "concurrency": 1,
+       "elapsed_s": 20.039,
+       "completed": 543,
+       "requests_per_second": 27.1,
+       "statuses": {
+        "202": 543
+       },
+       "requests_by_tool": {
+        "payments.refund": 543
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 36.89,
+        "p50": 36.24,
+        "p90": 42.41,
+        "p95": 44.04,
+        "p99": 46.54,
+        "max": 49.5
+       },
+       "cpu_seconds": {
+        "server": 15.04,
+        "postgres": 3.85,
+        "load_generator": 0.138
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 27.698,
+        "postgres": 7.09,
+        "load_generator": 0.255
+       },
+       "machine_cpu_busy": 0.252
+      },
+      {
+       "workload": "in_order",
+       "concurrency": 1,
+       "elapsed_s": 20.038,
+       "completed": 499,
+       "requests_per_second": 24.9,
+       "statuses": {
+        "202": 499
+       },
+       "requests_by_tool": {
+        "payments.refund": 499
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 40.14,
+        "p50": 39.79,
+        "p90": 45.7,
+        "p95": 47.68,
+        "p99": 50.25,
+        "max": 51.82
+       },
+       "cpu_seconds": {
+        "server": 14.83,
+        "postgres": 3.87,
+        "load_generator": 0.131
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 29.719,
+        "postgres": 7.756,
+        "load_generator": 0.262
+       },
+       "machine_cpu_busy": 0.249
+      }
+     ],
+     "latency_ms": {
+      "requests": 1579,
+      "p50": 37.58,
+      "p95": 46.16,
+      "p99": 49.35
+     },
+     "last_look_ms": null,
+     "summary": {
+      "repetitions": 3,
+      "all_as_expected": true,
+      "requests_per_second": {
+       "median": 26.8,
+       "min": 24.9,
+       "max": 27.1
+      },
+      "latency_ms_p50": {
+       "median": 36.51,
+       "min": 36.24,
+       "max": 39.79
+      },
+      "latency_ms_p95": {
+       "median": 45.94,
+       "min": 44.04,
+       "max": 47.68
+      },
+      "latency_ms_p99": {
+       "median": 49.28,
+       "min": 46.54,
+       "max": 50.25
+      },
+      "server_cpu_seconds_per_1k": {
+       "median": 27.784,
+       "min": 27.698,
+       "max": 29.719
+      },
+      "postgres_cpu_seconds_per_1k": {
+       "median": 7.756,
+       "min": 7.09,
+       "max": 7.97
+      },
+      "gateway_cpu_seconds_per_1k": {
+       "median": 35.754,
+       "min": 34.788,
+       "max": 37.475
+      },
+      "usd_per_1k_requests": {
+       "median": 0.000402,
+       "min": 0.000391,
+       "max": 0.000421
+      }
+     },
+     "change_percent": null
+    },
+    "in_order@16": {
+     "status": 202,
+     "windows": [
+      {
+       "workload": "in_order",
+       "concurrency": 16,
+       "elapsed_s": 10.168,
+       "completed": 425,
+       "requests_per_second": 41.8,
+       "statuses": {
+        "202": 425
+       },
+       "requests_by_tool": {
+        "payments.refund": 425
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 380.9,
+        "p50": 309.46,
+        "p90": 663.06,
+        "p95": 785.87,
+        "p99": 1038.65,
+        "max": 1519.19
+       },
+       "cpu_seconds": {
+        "server": 10.14,
+        "postgres": 3.02,
+        "load_generator": 0.089
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 23.859,
+        "postgres": 7.106,
+        "load_generator": 0.211
+       },
+       "machine_cpu_busy": 0.35
+      },
+      {
+       "workload": "in_order",
+       "concurrency": 16,
+       "elapsed_s": 10.138,
+       "completed": 415,
+       "requests_per_second": 40.9,
+       "statuses": {
+        "202": 415
+       },
+       "requests_by_tool": {
+        "payments.refund": 415
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 388.96,
+        "p50": 312.02,
+        "p90": 660.27,
+        "p95": 872.54,
+        "p99": 1045.69,
+        "max": 2036.78
+       },
+       "cpu_seconds": {
+        "server": 10.11,
+        "postgres": 2.7,
+        "load_generator": 0.097
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 24.361,
+        "postgres": 6.506,
+        "load_generator": 0.234
+       },
+       "machine_cpu_busy": 0.362
+      },
+      {
+       "workload": "in_order",
+       "concurrency": 16,
+       "elapsed_s": 10.161,
+       "completed": 400,
+       "requests_per_second": 39.4,
+       "statuses": {
+        "202": 400
+       },
+       "requests_by_tool": {
+        "payments.refund": 400
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 404.17,
+        "p50": 328.08,
+        "p90": 706.18,
+        "p95": 828.64,
+        "p99": 1136.6,
+        "max": 1583.63
+       },
+       "cpu_seconds": {
+        "server": 10.11,
+        "postgres": 3.53,
+        "load_generator": 0.095
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 25.275,
+        "postgres": 8.825,
+        "load_generator": 0.238
+       },
+       "machine_cpu_busy": 0.36
+      }
+     ],
+     "latency_ms": {
+      "requests": 1240,
+      "p50": 315.74,
+      "p95": 828.33,
+      "p99": 1092.92
+     },
+     "last_look_ms": null,
+     "summary": {
+      "repetitions": 3,
+      "all_as_expected": true,
+      "requests_per_second": {
+       "median": 40.9,
+       "min": 39.4,
+       "max": 41.8
+      },
+      "latency_ms_p50": {
+       "median": 312.02,
+       "min": 309.46,
+       "max": 328.08
+      },
+      "latency_ms_p95": {
+       "median": 828.64,
+       "min": 785.87,
+       "max": 872.54
+      },
+      "latency_ms_p99": {
+       "median": 1045.69,
+       "min": 1038.65,
+       "max": 1136.6
+      },
+      "server_cpu_seconds_per_1k": {
+       "median": 24.361,
+       "min": 23.859,
+       "max": 25.275
+      },
+      "postgres_cpu_seconds_per_1k": {
+       "median": 7.106,
+       "min": 6.506,
+       "max": 8.825
+      },
+      "gateway_cpu_seconds_per_1k": {
+       "median": 30.965,
+       "min": 30.867,
+       "max": 34.1
+      },
+      "usd_per_1k_requests": {
+       "median": 0.000348,
+       "min": 0.000347,
+       "max": 0.000383
+      }
+     },
+     "change_percent": null
+    }
+   }
+  },
+  "payments": {
+   "level": "payments",
+   "delay_ms": 0,
+   "server": {
+    "event_loop": "uvloop",
+    "http_protocol": "HttpToolsProtocol",
+    "db_pool": [
+     10,
+     10
+    ],
+    "workers": 1,
+    "peak_rss_mb": 293.6
+   },
+   "steps": {
+    "held@1": {
+     "status": 202,
+     "windows": [
+      {
+       "workload": "held",
+       "concurrency": 1,
+       "elapsed_s": 20.043,
+       "completed": 463,
+       "requests_per_second": 23.1,
+       "statuses": {
+        "202": 463
+       },
+       "requests_by_tool": {
+        "payments.refund": 463
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 43.28,
+        "p50": 42.6,
+        "p90": 46.85,
+        "p95": 47.83,
+        "p99": 53.65,
+        "max": 170.77
+       },
+       "cpu_seconds": {
+        "server": 15.57,
+        "postgres": 3.63,
+        "load_generator": 0.114
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 33.629,
+        "postgres": 7.84,
+        "load_generator": 0.246
+       },
+       "machine_cpu_busy": 0.254
+      },
+      {
+       "workload": "held",
+       "concurrency": 1,
+       "elapsed_s": 20.023,
+       "completed": 450,
+       "requests_per_second": 22.5,
+       "statuses": {
+        "202": 450
+       },
+       "requests_by_tool": {
+        "payments.refund": 450
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 44.48,
+        "p50": 43.62,
+        "p90": 49.26,
+        "p95": 53.06,
+        "p99": 65.21,
+        "max": 78.24
+       },
+       "cpu_seconds": {
+        "server": 15.34,
+        "postgres": 3.6,
+        "load_generator": 0.11
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 34.089,
+        "postgres": 8.0,
+        "load_generator": 0.244
+       },
+       "machine_cpu_busy": 0.253
+      },
+      {
+       "workload": "held",
+       "concurrency": 1,
+       "elapsed_s": 20.046,
+       "completed": 398,
+       "requests_per_second": 19.9,
+       "statuses": {
+        "202": 398
+       },
+       "requests_by_tool": {
+        "payments.refund": 398
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 50.35,
+        "p50": 49.52,
+        "p90": 58.34,
+        "p95": 59.57,
+        "p99": 66.97,
+        "max": 71.13
+       },
+       "cpu_seconds": {
+        "server": 14.93,
+        "postgres": 3.75,
+        "load_generator": 0.103
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 37.513,
+        "postgres": 9.422,
+        "load_generator": 0.259
+       },
+       "machine_cpu_busy": 0.25
+      }
+     ],
+     "latency_ms": {
+      "requests": 1311,
+      "p50": 44.34,
+      "p95": 57.21,
+      "p99": 64.52
+     },
+     "last_look_ms": null,
+     "summary": {
+      "repetitions": 3,
+      "all_as_expected": true,
+      "requests_per_second": {
+       "median": 22.5,
+       "min": 19.9,
+       "max": 23.1
+      },
+      "latency_ms_p50": {
+       "median": 43.62,
+       "min": 42.6,
+       "max": 49.52
+      },
+      "latency_ms_p95": {
+       "median": 53.06,
+       "min": 47.83,
+       "max": 59.57
+      },
+      "latency_ms_p99": {
+       "median": 65.21,
+       "min": 53.65,
+       "max": 66.97
+      },
+      "server_cpu_seconds_per_1k": {
+       "median": 34.089,
+       "min": 33.629,
+       "max": 37.513
+      },
+      "postgres_cpu_seconds_per_1k": {
+       "median": 8.0,
+       "min": 7.84,
+       "max": 9.422
+      },
+      "gateway_cpu_seconds_per_1k": {
+       "median": 42.089,
+       "min": 41.469,
+       "max": 46.935
+      },
+      "usd_per_1k_requests": {
+       "median": 0.000473,
+       "min": 0.000466,
+       "max": 0.000528
+      }
+     },
+     "change_percent": {
+      "requests_per_second": {
+       "median": -20.8,
+       "min": -33.2,
+       "max": -17.8,
+       "per_repetition": [
+        -17.8,
+        -20.8,
+        -33.2
+       ]
+      },
+      "latency_ms_p50": {
+       "median": 26.2,
+       "min": 20.7,
+       "max": 48.9,
+       "per_repetition": [
+        20.7,
+        26.2,
+        48.9
+       ]
+      },
+      "latency_ms_p95": {
+       "median": 30.4,
+       "min": 18.2,
+       "max": 57.8,
+       "per_repetition": [
+        18.2,
+        30.4,
+        57.8
+       ]
+      },
+      "latency_ms_p99": {
+       "median": 44.5,
+       "min": 23.6,
+       "max": 62.1,
+       "per_repetition": [
+        23.6,
+        44.5,
+        62.1
+       ]
+      },
+      "server_cpu_seconds_per_1k": {
+       "median": 27.2,
+       "min": 24.6,
+       "max": 46.1,
+       "per_repetition": [
+        24.6,
+        27.2,
+        46.1
+       ]
+      },
+      "postgres_cpu_seconds_per_1k": {
+       "median": 19.8,
+       "min": 15.0,
+       "max": 51.2,
+       "per_repetition": [
+        15.0,
+        19.8,
+        51.2
+       ]
+      },
+      "gateway_cpu_seconds_per_1k": {
+       "median": 25.7,
+       "min": 22.7,
+       "max": 47.1,
+       "per_repetition": [
+        22.7,
+        25.7,
+        47.1
+       ]
+      }
+     }
+    },
+    "held@16": {
+     "status": 202,
+     "windows": [
+      {
+       "workload": "held",
+       "concurrency": 16,
+       "elapsed_s": 10.207,
+       "completed": 348,
+       "requests_per_second": 34.1,
+       "statuses": {
+        "202": 348
+       },
+       "requests_by_tool": {
+        "payments.refund": 348
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 466.3,
+        "p50": 415.89,
+        "p90": 675.34,
+        "p95": 740.74,
+        "p99": 1035.41,
+        "max": 1656.13
+       },
+       "cpu_seconds": {
+        "server": 10.18,
+        "postgres": 3.17,
+        "load_generator": 0.076
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 29.253,
+        "postgres": 9.109,
+        "load_generator": 0.218
+       },
+       "machine_cpu_busy": 0.343
+      },
+      {
+       "workload": "held",
+       "concurrency": 16,
+       "elapsed_s": 10.245,
+       "completed": 350,
+       "requests_per_second": 34.2,
+       "statuses": {
+        "202": 350
+       },
+       "requests_by_tool": {
+        "payments.refund": 350
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 464.87,
+        "p50": 424.81,
+        "p90": 640.33,
+        "p95": 739.27,
+        "p99": 934.12,
+        "max": 1128.04
+       },
+       "cpu_seconds": {
+        "server": 10.21,
+        "postgres": 3.34,
+        "load_generator": 0.079
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 29.171,
+        "postgres": 9.543,
+        "load_generator": 0.227
+       },
+       "machine_cpu_busy": 0.356
+      },
+      {
+       "workload": "held",
+       "concurrency": 16,
+       "elapsed_s": 10.238,
+       "completed": 358,
+       "requests_per_second": 35.0,
+       "statuses": {
+        "202": 358
+       },
+       "requests_by_tool": {
+        "payments.refund": 358
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 454.53,
+        "p50": 401.74,
+        "p90": 647.05,
+        "p95": 752.23,
+        "p99": 1047.88,
+        "max": 1131.85
+       },
+       "cpu_seconds": {
+        "server": 10.22,
+        "postgres": 3.0,
+        "load_generator": 0.077
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 28.547,
+        "postgres": 8.38,
+        "load_generator": 0.215
+       },
+       "machine_cpu_busy": 0.349
+      }
+     ],
+     "latency_ms": {
+      "requests": 1056,
+      "p50": 416.09,
+      "p95": 743.7,
+      "p99": 1012.27
+     },
+     "last_look_ms": null,
+     "summary": {
+      "repetitions": 3,
+      "all_as_expected": true,
+      "requests_per_second": {
+       "median": 34.2,
+       "min": 34.1,
+       "max": 35.0
+      },
+      "latency_ms_p50": {
+       "median": 415.89,
+       "min": 401.74,
+       "max": 424.81
+      },
+      "latency_ms_p95": {
+       "median": 740.74,
+       "min": 739.27,
+       "max": 752.23
+      },
+      "latency_ms_p99": {
+       "median": 1035.41,
+       "min": 934.12,
+       "max": 1047.88
+      },
+      "server_cpu_seconds_per_1k": {
+       "median": 29.171,
+       "min": 28.547,
+       "max": 29.253
+      },
+      "postgres_cpu_seconds_per_1k": {
+       "median": 9.109,
+       "min": 8.38,
+       "max": 9.543
+      },
+      "gateway_cpu_seconds_per_1k": {
+       "median": 38.362,
+       "min": 36.927,
+       "max": 38.714
+      },
+      "usd_per_1k_requests": {
+       "median": 0.000431,
+       "min": 0.000415,
+       "max": 0.000435
+      }
+     },
+     "change_percent": {
+      "requests_per_second": {
+       "median": -19.4,
+       "min": -22.9,
+       "max": -14.5,
+       "per_repetition": [
+        -19.4,
+        -14.5,
+        -22.9
+       ]
+      },
+      "latency_ms_p50": {
+       "median": 32.3,
+       "min": 29.0,
+       "max": 33.8,
+       "per_repetition": [
+        33.8,
+        29.0,
+        32.3
+       ]
+      },
+      "latency_ms_p95": {
+       "median": -5.4,
+       "min": -10.0,
+       "max": 8.6,
+       "per_repetition": [
+        -5.4,
+        -10.0,
+        8.6
+       ]
+      },
+      "latency_ms_p99": {
+       "median": -3.3,
+       "min": -19.3,
+       "max": 13.0,
+       "per_repetition": [
+        -3.3,
+        -19.3,
+        13.0
+       ]
+      },
+      "server_cpu_seconds_per_1k": {
+       "median": 24.1,
+       "min": 16.9,
+       "max": 29.9,
+       "per_repetition": [
+        24.1,
+        16.9,
+        29.9
+       ]
+      },
+      "postgres_cpu_seconds_per_1k": {
+       "median": 12.3,
+       "min": 10.7,
+       "max": 42.3,
+       "per_repetition": [
+        10.7,
+        12.3,
+        42.3
+       ]
+      },
+      "gateway_cpu_seconds_per_1k": {
+       "median": 20.7,
+       "min": 15.7,
+       "max": 32.5,
+       "per_repetition": [
+        20.7,
+        15.7,
+        32.5
+       ]
+      }
+     }
+    },
+    "in_order@1": {
+     "status": 202,
+     "windows": [
+      {
+       "workload": "in_order",
+       "concurrency": 1,
+       "elapsed_s": 20.034,
+       "completed": 473,
+       "requests_per_second": 23.6,
+       "statuses": {
+        "202": 473
+       },
+       "requests_by_tool": {
+        "payments.refund": 473
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 42.34,
+        "p50": 41.96,
+        "p90": 46.13,
+        "p95": 47.41,
+        "p99": 51.85,
+        "max": 60.16
+       },
+       "cpu_seconds": {
+        "server": 15.43,
+        "postgres": 3.71,
+        "load_generator": 0.12
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 32.622,
+        "postgres": 7.844,
+        "load_generator": 0.255
+       },
+       "machine_cpu_busy": 0.254
+      },
+      {
+       "workload": "in_order",
+       "concurrency": 1,
+       "elapsed_s": 20.025,
+       "completed": 409,
+       "requests_per_second": 20.4,
+       "statuses": {
+        "202": 409
+       },
+       "requests_by_tool": {
+        "payments.refund": 409
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 48.94,
+        "p50": 48.23,
+        "p90": 55.93,
+        "p95": 58.44,
+        "p99": 61.4,
+        "max": 67.68
+       },
+       "cpu_seconds": {
+        "server": 14.96,
+        "postgres": 4.19,
+        "load_generator": 0.108
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 36.577,
+        "postgres": 10.244,
+        "load_generator": 0.263
+       },
+       "machine_cpu_busy": 0.258
+      },
+      {
+       "workload": "in_order",
+       "concurrency": 1,
+       "elapsed_s": 20.022,
+       "completed": 409,
+       "requests_per_second": 20.4,
+       "statuses": {
+        "202": 409
+       },
+       "requests_by_tool": {
+        "payments.refund": 409
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 48.94,
+        "p50": 47.65,
+        "p90": 58.05,
+        "p95": 59.65,
+        "p99": 64.29,
+        "max": 70.42
+       },
+       "cpu_seconds": {
+        "server": 15.03,
+        "postgres": 4.33,
+        "load_generator": 0.105
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 36.748,
+        "postgres": 10.587,
+        "load_generator": 0.256
+       },
+       "machine_cpu_busy": 0.259
+      }
+     ],
+     "latency_ms": {
+      "requests": 1291,
+      "p50": 45.36,
+      "p95": 58.13,
+      "p99": 61.94
+     },
+     "last_look_ms": null,
+     "summary": {
+      "repetitions": 3,
+      "all_as_expected": true,
+      "requests_per_second": {
+       "median": 20.4,
+       "min": 20.4,
+       "max": 23.6
+      },
+      "latency_ms_p50": {
+       "median": 47.65,
+       "min": 41.96,
+       "max": 48.23
+      },
+      "latency_ms_p95": {
+       "median": 58.44,
+       "min": 47.41,
+       "max": 59.65
+      },
+      "latency_ms_p99": {
+       "median": 61.4,
+       "min": 51.85,
+       "max": 64.29
+      },
+      "server_cpu_seconds_per_1k": {
+       "median": 36.577,
+       "min": 32.622,
+       "max": 36.748
+      },
+      "postgres_cpu_seconds_per_1k": {
+       "median": 10.244,
+       "min": 7.844,
+       "max": 10.587
+      },
+      "gateway_cpu_seconds_per_1k": {
+       "median": 46.821,
+       "min": 40.466,
+       "max": 47.335
+      },
+      "usd_per_1k_requests": {
+       "median": 0.000526,
+       "min": 0.000455,
+       "max": 0.000532
+      }
+     },
+     "change_percent": {
+      "requests_per_second": {
+       "median": -18.1,
+       "min": -24.7,
+       "max": -11.9,
+       "per_repetition": [
+        -11.9,
+        -24.7,
+        -18.1
+       ]
+      },
+      "latency_ms_p50": {
+       "median": 19.8,
+       "min": 14.9,
+       "max": 33.1,
+       "per_repetition": [
+        14.9,
+        33.1,
+        19.8
+       ]
+      },
+      "latency_ms_p95": {
+       "median": 25.1,
+       "min": 3.2,
+       "max": 32.7,
+       "per_repetition": [
+        3.2,
+        32.7,
+        25.1
+       ]
+      },
+      "latency_ms_p99": {
+       "median": 27.9,
+       "min": 5.2,
+       "max": 31.9,
+       "per_repetition": [
+        5.2,
+        31.9,
+        27.9
+       ]
+      },
+      "server_cpu_seconds_per_1k": {
+       "median": 23.7,
+       "min": 17.4,
+       "max": 32.1,
+       "per_repetition": [
+        17.4,
+        32.1,
+        23.7
+       ]
+      },
+      "postgres_cpu_seconds_per_1k": {
+       "median": 36.5,
+       "min": -1.6,
+       "max": 44.5,
+       "per_repetition": [
+        -1.6,
+        44.5,
+        36.5
+       ]
+      },
+      "gateway_cpu_seconds_per_1k": {
+       "median": 26.3,
+       "min": 13.2,
+       "max": 34.6,
+       "per_repetition": [
+        13.2,
+        34.6,
+        26.3
+       ]
+      }
+     }
+    },
+    "in_order@16": {
+     "status": 202,
+     "windows": [
+      {
+       "workload": "in_order",
+       "concurrency": 16,
+       "elapsed_s": 10.217,
+       "completed": 348,
+       "requests_per_second": 34.1,
+       "statuses": {
+        "202": 348
+       },
+       "requests_by_tool": {
+        "payments.refund": 348
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 466.7,
+        "p50": 404.55,
+        "p90": 663.25,
+        "p95": 777.45,
+        "p99": 1031.98,
+        "max": 1335.2
+       },
+       "cpu_seconds": {
+        "server": 10.2,
+        "postgres": 3.01,
+        "load_generator": 0.074
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 29.31,
+        "postgres": 8.649,
+        "load_generator": 0.213
+       },
+       "machine_cpu_busy": 0.343
+      },
+      {
+       "workload": "in_order",
+       "concurrency": 16,
+       "elapsed_s": 10.235,
+       "completed": 323,
+       "requests_per_second": 31.6,
+       "statuses": {
+        "202": 323
+       },
+       "requests_by_tool": {
+        "payments.refund": 323
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 503.49,
+        "p50": 459.64,
+        "p90": 736.29,
+        "p95": 819.51,
+        "p99": 945.77,
+        "max": 1122.79
+       },
+       "cpu_seconds": {
+        "server": 10.19,
+        "postgres": 2.69,
+        "load_generator": 0.078
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 31.548,
+        "postgres": 8.328,
+        "load_generator": 0.24
+       },
+       "machine_cpu_busy": 0.356
+      },
+      {
+       "workload": "in_order",
+       "concurrency": 16,
+       "elapsed_s": 10.406,
+       "completed": 302,
+       "requests_per_second": 29.0,
+       "statuses": {
+        "202": 302
+       },
+       "requests_by_tool": {
+        "payments.refund": 302
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 545.47,
+        "p50": 473.57,
+        "p90": 822.16,
+        "p95": 940.95,
+        "p99": 1102.71,
+        "max": 1970.47
+       },
+       "cpu_seconds": {
+        "server": 10.36,
+        "postgres": 3.26,
+        "load_generator": 0.073
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 34.305,
+        "postgres": 10.795,
+        "load_generator": 0.241
+       },
+       "machine_cpu_busy": 0.349
+      }
+     ],
+     "latency_ms": {
+      "requests": 973,
+      "p50": 452.33,
+      "p95": 844.44,
+      "p99": 1077.36
+     },
+     "last_look_ms": null,
+     "summary": {
+      "repetitions": 3,
+      "all_as_expected": true,
+      "requests_per_second": {
+       "median": 31.6,
+       "min": 29.0,
+       "max": 34.1
+      },
+      "latency_ms_p50": {
+       "median": 459.64,
+       "min": 404.55,
+       "max": 473.57
+      },
+      "latency_ms_p95": {
+       "median": 819.51,
+       "min": 777.45,
+       "max": 940.95
+      },
+      "latency_ms_p99": {
+       "median": 1031.98,
+       "min": 945.77,
+       "max": 1102.71
+      },
+      "server_cpu_seconds_per_1k": {
+       "median": 31.548,
+       "min": 29.31,
+       "max": 34.305
+      },
+      "postgres_cpu_seconds_per_1k": {
+       "median": 8.649,
+       "min": 8.328,
+       "max": 10.795
+      },
+      "gateway_cpu_seconds_per_1k": {
+       "median": 39.876,
+       "min": 37.959,
+       "max": 45.1
+      },
+      "usd_per_1k_requests": {
+       "median": 0.000448,
+       "min": 0.000427,
+       "max": 0.000507
+      }
+     },
+     "change_percent": {
+      "requests_per_second": {
+       "median": -22.7,
+       "min": -26.4,
+       "max": -18.4,
+       "per_repetition": [
+        -18.4,
+        -22.7,
+        -26.4
+       ]
+      },
+      "latency_ms_p50": {
+       "median": 44.3,
+       "min": 30.7,
+       "max": 47.3,
+       "per_repetition": [
+        30.7,
+        47.3,
+        44.3
+       ]
+      },
+      "latency_ms_p95": {
+       "median": -1.1,
+       "min": -6.1,
+       "max": 13.6,
+       "per_repetition": [
+        -1.1,
+        -6.1,
+        13.6
+       ]
+      },
+      "latency_ms_p99": {
+       "median": -3.0,
+       "min": -9.6,
+       "max": -0.6,
+       "per_repetition": [
+        -0.6,
+        -9.6,
+        -3.0
+       ]
+      },
+      "server_cpu_seconds_per_1k": {
+       "median": 29.5,
+       "min": 22.8,
+       "max": 35.7,
+       "per_repetition": [
+        22.8,
+        29.5,
+        35.7
+       ]
+      },
+      "postgres_cpu_seconds_per_1k": {
+       "median": 22.3,
+       "min": 21.7,
+       "max": 28.0,
+       "per_repetition": [
+        21.7,
+        28.0,
+        22.3
+       ]
+      },
+      "gateway_cpu_seconds_per_1k": {
+       "median": 29.2,
+       "min": 22.6,
+       "max": 32.3,
+       "per_repetition": [
+        22.6,
+        29.2,
+        32.3
+       ]
+      }
+     }
+    }
+   }
+  },
+  "requests": {
+   "level": "requests",
+   "delay_ms": 0,
+   "server": {
+    "event_loop": "uvloop",
+    "http_protocol": "HttpToolsProtocol",
+    "db_pool": [
+     10,
+     10
+    ],
+    "workers": 1,
+    "peak_rss_mb": 295.6
+   },
+   "steps": {
+    "held@1": {
+     "status": 202,
+     "windows": [
+      {
+       "workload": "held",
+       "concurrency": 1,
+       "elapsed_s": 20.022,
+       "completed": 445,
+       "requests_per_second": 22.2,
+       "statuses": {
+        "202": 445
+       },
+       "requests_by_tool": {
+        "payments.refund": 445
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 44.98,
+        "p50": 44.73,
+        "p90": 48.64,
+        "p95": 49.87,
+        "p99": 52.29,
+        "max": 55.6
+       },
+       "cpu_seconds": {
+        "server": 15.98,
+        "postgres": 3.76,
+        "load_generator": 0.109
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 35.91,
+        "postgres": 8.449,
+        "load_generator": 0.245
+       },
+       "machine_cpu_busy": 0.261
+      },
+      {
+       "workload": "held",
+       "concurrency": 1,
+       "elapsed_s": 20.016,
+       "completed": 428,
+       "requests_per_second": 21.4,
+       "statuses": {
+        "202": 428
+       },
+       "requests_by_tool": {
+        "payments.refund": 428
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 46.75,
+        "p50": 46.66,
+        "p90": 50.99,
+        "p95": 52.62,
+        "p99": 55.67,
+        "max": 58.06
+       },
+       "cpu_seconds": {
+        "server": 15.68,
+        "postgres": 3.72,
+        "load_generator": 0.11
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 36.636,
+        "postgres": 8.692,
+        "load_generator": 0.256
+       },
+       "machine_cpu_busy": 0.257
+      },
+      {
+       "workload": "held",
+       "concurrency": 1,
+       "elapsed_s": 20.026,
+       "completed": 369,
+       "requests_per_second": 18.4,
+       "statuses": {
+        "202": 369
+       },
+       "requests_by_tool": {
+        "payments.refund": 369
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 54.25,
+        "p50": 53.99,
+        "p90": 61.4,
+        "p95": 63.36,
+        "p99": 70.57,
+        "max": 76.76
+       },
+       "cpu_seconds": {
+        "server": 15.34,
+        "postgres": 3.75,
+        "load_generator": 0.101
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 41.572,
+        "postgres": 10.163,
+        "load_generator": 0.274
+       },
+       "machine_cpu_busy": 0.255
+      }
+     ],
+     "latency_ms": {
+      "requests": 1242,
+      "p50": 47.13,
+      "p95": 58.91,
+      "p99": 64.83
+     },
+     "last_look_ms": null,
+     "summary": {
+      "repetitions": 3,
+      "all_as_expected": true,
+      "requests_per_second": {
+       "median": 21.4,
+       "min": 18.4,
+       "max": 22.2
+      },
+      "latency_ms_p50": {
+       "median": 46.66,
+       "min": 44.73,
+       "max": 53.99
+      },
+      "latency_ms_p95": {
+       "median": 52.62,
+       "min": 49.87,
+       "max": 63.36
+      },
+      "latency_ms_p99": {
+       "median": 55.67,
+       "min": 52.29,
+       "max": 70.57
+      },
+      "server_cpu_seconds_per_1k": {
+       "median": 36.636,
+       "min": 35.91,
+       "max": 41.572
+      },
+      "postgres_cpu_seconds_per_1k": {
+       "median": 8.692,
+       "min": 8.449,
+       "max": 10.163
+      },
+      "gateway_cpu_seconds_per_1k": {
+       "median": 45.328,
+       "min": 44.359,
+       "max": 51.735
+      },
+      "usd_per_1k_requests": {
+       "median": 0.00051,
+       "min": 0.000499,
+       "max": 0.000582
+      }
+     },
+     "change_percent": {
+      "requests_per_second": {
+       "median": -24.6,
+       "min": -38.3,
+       "max": -21.0,
+       "per_repetition": [
+        -21.0,
+        -24.6,
+        -38.3
+       ]
+      },
+      "latency_ms_p50": {
+       "median": 35.0,
+       "min": 26.8,
+       "max": 62.4,
+       "per_repetition": [
+        26.8,
+        35.0,
+        62.4
+       ]
+      },
+      "latency_ms_p95": {
+       "median": 29.3,
+       "min": 23.2,
+       "max": 67.9,
+       "per_repetition": [
+        23.2,
+        29.3,
+        67.9
+       ]
+      },
+      "latency_ms_p99": {
+       "median": 23.3,
+       "min": 20.5,
+       "max": 70.8,
+       "per_repetition": [
+        20.5,
+        23.3,
+        70.8
+       ]
+      },
+      "server_cpu_seconds_per_1k": {
+       "median": 36.7,
+       "min": 33.0,
+       "max": 61.9,
+       "per_repetition": [
+        33.0,
+        36.7,
+        61.9
+       ]
+      },
+      "postgres_cpu_seconds_per_1k": {
+       "median": 30.2,
+       "min": 24.0,
+       "max": 63.1,
+       "per_repetition": [
+        24.0,
+        30.2,
+        63.1
+       ]
+      },
+      "gateway_cpu_seconds_per_1k": {
+       "median": 35.4,
+       "min": 31.2,
+       "max": 62.1,
+       "per_repetition": [
+        31.2,
+        35.4,
+        62.1
+       ]
+      }
+     }
+    },
+    "held@16": {
+     "status": 202,
+     "windows": [
+      {
+       "workload": "held",
+       "concurrency": 16,
+       "elapsed_s": 10.224,
+       "completed": 317,
+       "requests_per_second": 31.0,
+       "statuses": {
+        "202": 317
+       },
+       "requests_by_tool": {
+        "payments.refund": 317
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 512.77,
+        "p50": 472.34,
+        "p90": 705.76,
+        "p95": 814.53,
+        "p99": 1075.78,
+        "max": 1794.35
+       },
+       "cpu_seconds": {
+        "server": 10.2,
+        "postgres": 2.74,
+        "load_generator": 0.07
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 32.177,
+        "postgres": 8.644,
+        "load_generator": 0.22
+       },
+       "machine_cpu_busy": 0.355
+      },
+      {
+       "workload": "held",
+       "concurrency": 16,
+       "elapsed_s": 10.263,
+       "completed": 314,
+       "requests_per_second": 30.6,
+       "statuses": {
+        "202": 314
+       },
+       "requests_by_tool": {
+        "payments.refund": 314
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 518.77,
+        "p50": 471.68,
+        "p90": 742.19,
+        "p95": 815.4,
+        "p99": 1118.2,
+        "max": 1254.12
+       },
+       "cpu_seconds": {
+        "server": 10.22,
+        "postgres": 4.03,
+        "load_generator": 0.073
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 32.548,
+        "postgres": 12.834,
+        "load_generator": 0.234
+       },
+       "machine_cpu_busy": 0.368
+      },
+      {
+       "workload": "held",
+       "concurrency": 16,
+       "elapsed_s": 10.262,
+       "completed": 319,
+       "requests_per_second": 31.1,
+       "statuses": {
+        "202": 319
+       },
+       "requests_by_tool": {
+        "payments.refund": 319
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 511.19,
+        "p50": 452.59,
+        "p90": 743.93,
+        "p95": 844.37,
+        "p99": 1092.12,
+        "max": 1399.86
+       },
+       "cpu_seconds": {
+        "server": 10.23,
+        "postgres": 2.9,
+        "load_generator": 0.067
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 32.069,
+        "postgres": 9.091,
+        "load_generator": 0.21
+       },
+       "machine_cpu_busy": 0.342
+      }
+     ],
+     "latency_ms": {
+      "requests": 950,
+      "p50": 464.99,
+      "p95": 831.9,
+      "p99": 1101.44
+     },
+     "last_look_ms": null,
+     "summary": {
+      "repetitions": 3,
+      "all_as_expected": true,
+      "requests_per_second": {
+       "median": 31.0,
+       "min": 30.6,
+       "max": 31.1
+      },
+      "latency_ms_p50": {
+       "median": 471.68,
+       "min": 452.59,
+       "max": 472.34
+      },
+      "latency_ms_p95": {
+       "median": 815.4,
+       "min": 814.53,
+       "max": 844.37
+      },
+      "latency_ms_p99": {
+       "median": 1092.12,
+       "min": 1075.78,
+       "max": 1118.2
+      },
+      "server_cpu_seconds_per_1k": {
+       "median": 32.177,
+       "min": 32.069,
+       "max": 32.548
+      },
+      "postgres_cpu_seconds_per_1k": {
+       "median": 9.091,
+       "min": 8.644,
+       "max": 12.834
+      },
+      "gateway_cpu_seconds_per_1k": {
+       "median": 41.16,
+       "min": 40.821,
+       "max": 45.382
+      },
+      "usd_per_1k_requests": {
+       "median": 0.000463,
+       "min": 0.000459,
+       "max": 0.00051
+      }
+     },
+     "change_percent": {
+      "requests_per_second": {
+       "median": -26.7,
+       "min": -31.5,
+       "max": -23.5,
+       "per_repetition": [
+        -26.7,
+        -23.5,
+        -31.5
+       ]
+      },
+      "latency_ms_p50": {
+       "median": 49.0,
+       "min": 43.3,
+       "max": 52.0,
+       "per_repetition": [
+        52.0,
+        43.3,
+        49.0
+       ]
+      },
+      "latency_ms_p95": {
+       "median": 4.0,
+       "min": -0.7,
+       "max": 21.9,
+       "per_repetition": [
+        4.0,
+        -0.7,
+        21.9
+       ]
+      },
+      "latency_ms_p99": {
+       "median": 0.5,
+       "min": -3.4,
+       "max": 17.8,
+       "per_repetition": [
+        0.5,
+        -3.4,
+        17.8
+       ]
+      },
+      "server_cpu_seconds_per_1k": {
+       "median": 36.5,
+       "min": 30.4,
+       "max": 45.9,
+       "per_repetition": [
+        36.5,
+        30.4,
+        45.9
+       ]
+      },
+      "postgres_cpu_seconds_per_1k": {
+       "median": 51.0,
+       "min": 5.1,
+       "max": 54.3,
+       "per_repetition": [
+        5.1,
+        51.0,
+        54.3
+       ]
+      },
+      "gateway_cpu_seconds_per_1k": {
+       "median": 35.7,
+       "min": 28.4,
+       "max": 47.7,
+       "per_repetition": [
+        28.4,
+        35.7,
+        47.7
+       ]
+      }
+     }
+    },
+    "in_order@1": {
+     "status": 202,
+     "windows": [
+      {
+       "workload": "in_order",
+       "concurrency": 1,
+       "elapsed_s": 20.052,
+       "completed": 442,
+       "requests_per_second": 22.0,
+       "statuses": {
+        "202": 442
+       },
+       "requests_by_tool": {
+        "payments.refund": 442
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 45.35,
+        "p50": 45.07,
+        "p90": 50.04,
+        "p95": 51.25,
+        "p99": 53.68,
+        "max": 55.38
+       },
+       "cpu_seconds": {
+        "server": 15.8,
+        "postgres": 3.69,
+        "load_generator": 0.109
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 35.747,
+        "postgres": 8.348,
+        "load_generator": 0.247
+       },
+       "machine_cpu_busy": 0.259
+      },
+      {
+       "workload": "in_order",
+       "concurrency": 1,
+       "elapsed_s": 20.034,
+       "completed": 418,
+       "requests_per_second": 20.9,
+       "statuses": {
+        "202": 418
+       },
+       "requests_by_tool": {
+        "payments.refund": 418
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 47.91,
+        "p50": 47.04,
+        "p90": 52.62,
+        "p95": 53.91,
+        "p99": 57.53,
+        "max": 286.65
+       },
+       "cpu_seconds": {
+        "server": 15.65,
+        "postgres": 3.67,
+        "load_generator": 0.107
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 37.44,
+        "postgres": 8.78,
+        "load_generator": 0.257
+       },
+       "machine_cpu_busy": 0.259
+      },
+      {
+       "workload": "in_order",
+       "concurrency": 1,
+       "elapsed_s": 20.01,
+       "completed": 387,
+       "requests_per_second": 19.3,
+       "statuses": {
+        "202": 387
+       },
+       "requests_by_tool": {
+        "payments.refund": 387
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 51.69,
+        "p50": 51.29,
+        "p90": 57.48,
+        "p95": 60.45,
+        "p99": 63.88,
+        "max": 67.18
+       },
+       "cpu_seconds": {
+        "server": 15.47,
+        "postgres": 3.65,
+        "load_generator": 0.102
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 39.974,
+        "postgres": 9.432,
+        "load_generator": 0.264
+       },
+       "machine_cpu_busy": 0.256
+      }
+     ],
+     "latency_ms": {
+      "requests": 1247,
+      "p50": 47.5,
+      "p95": 56.11,
+      "p99": 61.46
+     },
+     "last_look_ms": null,
+     "summary": {
+      "repetitions": 3,
+      "all_as_expected": true,
+      "requests_per_second": {
+       "median": 20.9,
+       "min": 19.3,
+       "max": 22.0
+      },
+      "latency_ms_p50": {
+       "median": 47.04,
+       "min": 45.07,
+       "max": 51.29
+      },
+      "latency_ms_p95": {
+       "median": 53.91,
+       "min": 51.25,
+       "max": 60.45
+      },
+      "latency_ms_p99": {
+       "median": 57.53,
+       "min": 53.68,
+       "max": 63.88
+      },
+      "server_cpu_seconds_per_1k": {
+       "median": 37.44,
+       "min": 35.747,
+       "max": 39.974
+      },
+      "postgres_cpu_seconds_per_1k": {
+       "median": 8.78,
+       "min": 8.348,
+       "max": 9.432
+      },
+      "gateway_cpu_seconds_per_1k": {
+       "median": 46.22,
+       "min": 44.095,
+       "max": 49.406
+      },
+      "usd_per_1k_requests": {
+       "median": 0.00052,
+       "min": 0.000496,
+       "max": 0.000556
+      }
+     },
+     "change_percent": {
+      "requests_per_second": {
+       "median": -22.5,
+       "min": -22.9,
+       "max": -17.9,
+       "per_repetition": [
+        -17.9,
+        -22.9,
+        -22.5
+       ]
+      },
+      "latency_ms_p50": {
+       "median": 28.9,
+       "min": 23.4,
+       "max": 29.8,
+       "per_repetition": [
+        23.4,
+        29.8,
+        28.9
+       ]
+      },
+      "latency_ms_p95": {
+       "median": 22.4,
+       "min": 11.6,
+       "max": 26.8,
+       "per_repetition": [
+        11.6,
+        22.4,
+        26.8
+       ]
+      },
+      "latency_ms_p99": {
+       "median": 23.6,
+       "min": 8.9,
+       "max": 27.1,
+       "per_repetition": [
+        8.9,
+        23.6,
+        27.1
+       ]
+      },
+      "server_cpu_seconds_per_1k": {
+       "median": 34.5,
+       "min": 28.7,
+       "max": 35.2,
+       "per_repetition": [
+        28.7,
+        35.2,
+        34.5
+       ]
+      },
+      "postgres_cpu_seconds_per_1k": {
+       "median": 21.6,
+       "min": 4.7,
+       "max": 23.8,
+       "per_repetition": [
+        4.7,
+        23.8,
+        21.6
+       ]
+      },
+      "gateway_cpu_seconds_per_1k": {
+       "median": 31.8,
+       "min": 23.3,
+       "max": 32.9,
+       "per_repetition": [
+        23.3,
+        32.9,
+        31.8
+       ]
+      }
+     }
+    },
+    "in_order@16": {
+     "status": 202,
+     "windows": [
+      {
+       "workload": "in_order",
+       "concurrency": 16,
+       "elapsed_s": 10.27,
+       "completed": 309,
+       "requests_per_second": 30.1,
+       "statuses": {
+        "202": 309
+       },
+       "requests_by_tool": {
+        "payments.refund": 309
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 528.0,
+        "p50": 477.05,
+        "p90": 733.22,
+        "p95": 829.7,
+        "p99": 1047.38,
+        "max": 1212.99
+       },
+       "cpu_seconds": {
+        "server": 10.24,
+        "postgres": 2.95,
+        "load_generator": 0.068
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 33.139,
+        "postgres": 9.547,
+        "load_generator": 0.221
+       },
+       "machine_cpu_busy": 0.344
+      },
+      {
+       "workload": "in_order",
+       "concurrency": 16,
+       "elapsed_s": 10.251,
+       "completed": 317,
+       "requests_per_second": 30.9,
+       "statuses": {
+        "202": 317
+       },
+       "requests_by_tool": {
+        "payments.refund": 317
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 513.72,
+        "p50": 468.53,
+        "p90": 719.73,
+        "p95": 807.85,
+        "p99": 1080.61,
+        "max": 1644.39
+       },
+       "cpu_seconds": {
+        "server": 10.22,
+        "postgres": 3.27,
+        "load_generator": 0.072
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 32.24,
+        "postgres": 10.315,
+        "load_generator": 0.227
+       },
+       "machine_cpu_busy": 0.354
+      },
+      {
+       "workload": "in_order",
+       "concurrency": 16,
+       "elapsed_s": 10.257,
+       "completed": 310,
+       "requests_per_second": 30.2,
+       "statuses": {
+        "202": 310
+       },
+       "requests_by_tool": {
+        "payments.refund": 310
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 525.23,
+        "p50": 477.04,
+        "p90": 810.01,
+        "p95": 902.54,
+        "p99": 1054.76,
+        "max": 1260.51
+       },
+       "cpu_seconds": {
+        "server": 10.21,
+        "postgres": 3.58,
+        "load_generator": 0.077
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 32.935,
+        "postgres": 11.548,
+        "load_generator": 0.25
+       },
+       "machine_cpu_busy": 0.365
+      }
+     ],
+     "latency_ms": {
+      "requests": 936,
+      "p50": 474.46,
+      "p95": 862.78,
+      "p99": 1057.22
+     },
+     "last_look_ms": null,
+     "summary": {
+      "repetitions": 3,
+      "all_as_expected": true,
+      "requests_per_second": {
+       "median": 30.2,
+       "min": 30.1,
+       "max": 30.9
+      },
+      "latency_ms_p50": {
+       "median": 477.04,
+       "min": 468.53,
+       "max": 477.05
+      },
+      "latency_ms_p95": {
+       "median": 829.7,
+       "min": 807.85,
+       "max": 902.54
+      },
+      "latency_ms_p99": {
+       "median": 1054.76,
+       "min": 1047.38,
+       "max": 1080.61
+      },
+      "server_cpu_seconds_per_1k": {
+       "median": 32.935,
+       "min": 32.24,
+       "max": 33.139
+      },
+      "postgres_cpu_seconds_per_1k": {
+       "median": 10.315,
+       "min": 9.547,
+       "max": 11.548
+      },
+      "gateway_cpu_seconds_per_1k": {
+       "median": 42.686,
+       "min": 42.555,
+       "max": 44.483
+      },
+      "usd_per_1k_requests": {
+       "median": 0.00048,
+       "min": 0.000479,
+       "max": 0.0005
+      }
+     },
+     "change_percent": {
+      "requests_per_second": {
+       "median": -24.4,
+       "min": -28.0,
+       "max": -23.4,
+       "per_repetition": [
+        -28.0,
+        -24.4,
+        -23.4
+       ]
+      },
+      "latency_ms_p50": {
+       "median": 50.2,
+       "min": 45.4,
+       "max": 54.2,
+       "per_repetition": [
+        54.2,
+        50.2,
+        45.4
+       ]
+      },
+      "latency_ms_p95": {
+       "median": 5.6,
+       "min": -7.4,
+       "max": 8.9,
+       "per_repetition": [
+        5.6,
+        -7.4,
+        8.9
+       ]
+      },
+      "latency_ms_p99": {
+       "median": 0.8,
+       "min": -7.2,
+       "max": 3.3,
+       "per_repetition": [
+        0.8,
+        3.3,
+        -7.2
+       ]
+      },
+      "server_cpu_seconds_per_1k": {
+       "median": 32.3,
+       "min": 30.3,
+       "max": 38.9,
+       "per_repetition": [
+        38.9,
+        32.3,
+        30.3
+       ]
+      },
+      "postgres_cpu_seconds_per_1k": {
+       "median": 34.4,
+       "min": 30.9,
+       "max": 58.5,
+       "per_repetition": [
+        34.4,
+        58.5,
+        30.9
+       ]
+      },
+      "gateway_cpu_seconds_per_1k": {
+       "median": 37.9,
+       "min": 30.4,
+       "max": 37.9,
+       "per_repetition": [
+        37.9,
+        37.9,
+        30.4
+       ]
+      }
+     }
+    }
+   }
+  },
+  "authorizations": {
+   "level": "authorizations",
+   "delay_ms": 0,
+   "server": {
+    "event_loop": "uvloop",
+    "http_protocol": "HttpToolsProtocol",
+    "db_pool": [
+     10,
+     10
+    ],
+    "workers": 1,
+    "peak_rss_mb": 299.8
+   },
+   "steps": {
+    "held@1": {
+     "status": 202,
+     "windows": [
+      {
+       "workload": "held",
+       "concurrency": 1,
+       "elapsed_s": 20.045,
+       "completed": 418,
+       "requests_per_second": 20.9,
+       "statuses": {
+        "202": 418
+       },
+       "requests_by_tool": {
+        "payments.refund": 418
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 47.94,
+        "p50": 47.39,
+        "p90": 51.87,
+        "p95": 53.79,
+        "p99": 58.46,
+        "max": 62.18
+       },
+       "cpu_seconds": {
+        "server": 16.12,
+        "postgres": 3.63,
+        "load_generator": 0.104
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 38.565,
+        "postgres": 8.684,
+        "load_generator": 0.249
+       },
+       "machine_cpu_busy": 0.261
+      },
+      {
+       "workload": "held",
+       "concurrency": 1,
+       "elapsed_s": 20.035,
+       "completed": 409,
+       "requests_per_second": 20.4,
+       "statuses": {
+        "202": 409
+       },
+       "requests_by_tool": {
+        "payments.refund": 409
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 48.97,
+        "p50": 48.76,
+        "p90": 53.07,
+        "p95": 54.68,
+        "p99": 58.43,
+        "max": 64.18
+       },
+       "cpu_seconds": {
+        "server": 15.83,
+        "postgres": 4.17,
+        "load_generator": 0.106
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 38.704,
+        "postgres": 10.196,
+        "load_generator": 0.259
+       },
+       "machine_cpu_busy": 0.267
+      },
+      {
+       "workload": "held",
+       "concurrency": 1,
+       "elapsed_s": 20.03,
+       "completed": 347,
+       "requests_per_second": 17.3,
+       "statuses": {
+        "202": 347
+       },
+       "requests_by_tool": {
+        "payments.refund": 347
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 57.71,
+        "p50": 56.87,
+        "p90": 68.23,
+        "p95": 69.99,
+        "p99": 77.19,
+        "max": 79.17
+       },
+       "cpu_seconds": {
+        "server": 15.41,
+        "postgres": 4.07,
+        "load_generator": 0.094
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 44.409,
+        "postgres": 11.729,
+        "load_generator": 0.27
+       },
+       "machine_cpu_busy": 0.264
+      }
+     ],
+     "latency_ms": {
+      "requests": 1174,
+      "p50": 49.45,
+      "p95": 64.99,
+      "p99": 72.11
+     },
+     "last_look_ms": null,
+     "summary": {
+      "repetitions": 3,
+      "all_as_expected": true,
+      "requests_per_second": {
+       "median": 20.4,
+       "min": 17.3,
+       "max": 20.9
+      },
+      "latency_ms_p50": {
+       "median": 48.76,
+       "min": 47.39,
+       "max": 56.87
+      },
+      "latency_ms_p95": {
+       "median": 54.68,
+       "min": 53.79,
+       "max": 69.99
+      },
+      "latency_ms_p99": {
+       "median": 58.46,
+       "min": 58.43,
+       "max": 77.19
+      },
+      "server_cpu_seconds_per_1k": {
+       "median": 38.704,
+       "min": 38.565,
+       "max": 44.409
+      },
+      "postgres_cpu_seconds_per_1k": {
+       "median": 10.196,
+       "min": 8.684,
+       "max": 11.729
+      },
+      "gateway_cpu_seconds_per_1k": {
+       "median": 48.9,
+       "min": 47.249,
+       "max": 56.138
+      },
+      "usd_per_1k_requests": {
+       "median": 0.00055,
+       "min": 0.000531,
+       "max": 0.000631
+      }
+     },
+     "change_percent": {
+      "requests_per_second": {
+       "median": -28.2,
+       "min": -41.9,
+       "max": -25.6,
+       "per_repetition": [
+        -25.6,
+        -28.2,
+        -41.9
+       ]
+      },
+      "latency_ms_p50": {
+       "median": 41.1,
+       "min": 34.3,
+       "max": 71.0,
+       "per_repetition": [
+        34.3,
+        41.1,
+        71.0
+       ]
+      },
+      "latency_ms_p95": {
+       "median": 34.3,
+       "min": 32.9,
+       "max": 85.5,
+       "per_repetition": [
+        32.9,
+        34.3,
+        85.5
+       ]
+      },
+      "latency_ms_p99": {
+       "median": 34.7,
+       "min": 29.4,
+       "max": 86.9,
+       "per_repetition": [
+        34.7,
+        29.4,
+        86.9
+       ]
+      },
+      "server_cpu_seconds_per_1k": {
+       "median": 44.4,
+       "min": 42.9,
+       "max": 72.9,
+       "per_repetition": [
+        42.9,
+        44.4,
+        72.9
+       ]
+      },
+      "postgres_cpu_seconds_per_1k": {
+       "median": 52.7,
+       "min": 27.4,
+       "max": 88.2,
+       "per_repetition": [
+        27.4,
+        52.7,
+        88.2
+       ]
+      },
+      "gateway_cpu_seconds_per_1k": {
+       "median": 46.1,
+       "min": 39.8,
+       "max": 75.9,
+       "per_repetition": [
+        39.8,
+        46.1,
+        75.9
+       ]
+      }
+     }
+    },
+    "held@16": {
+     "status": 202,
+     "windows": [
+      {
+       "workload": "held",
+       "concurrency": 16,
+       "elapsed_s": 10.243,
+       "completed": 299,
+       "requests_per_second": 29.2,
+       "statuses": {
+        "202": 299
+       },
+       "requests_by_tool": {
+        "payments.refund": 299
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 544.65,
+        "p50": 491.64,
+        "p90": 773.22,
+        "p95": 933.54,
+        "p99": 1168.77,
+        "max": 1595.46
+       },
+       "cpu_seconds": {
+        "server": 10.21,
+        "postgres": 2.52,
+        "load_generator": 0.063
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 34.147,
+        "postgres": 8.428,
+        "load_generator": 0.211
+       },
+       "machine_cpu_busy": 0.345
+      },
+      {
+       "workload": "held",
+       "concurrency": 16,
+       "elapsed_s": 10.294,
+       "completed": 261,
+       "requests_per_second": 25.4,
+       "statuses": {
+        "202": 261
+       },
+       "requests_by_tool": {
+        "payments.refund": 261
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 626.13,
+        "p50": 506.78,
+        "p90": 1015.65,
+        "p95": 1173.53,
+        "p99": 1709.42,
+        "max": 2697.19
+       },
+       "cpu_seconds": {
+        "server": 10.25,
+        "postgres": 1.77,
+        "load_generator": 0.065
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 39.272,
+        "postgres": 6.782,
+        "load_generator": 0.25
+       },
+       "machine_cpu_busy": 0.354
+      },
+      {
+       "workload": "held",
+       "concurrency": 16,
+       "elapsed_s": 10.271,
+       "completed": 301,
+       "requests_per_second": 29.3,
+       "statuses": {
+        "202": 301
+       },
+       "requests_by_tool": {
+        "payments.refund": 301
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 541.98,
+        "p50": 489.41,
+        "p90": 770.07,
+        "p95": 981.3,
+        "p99": 1096.75,
+        "max": 1228.05
+       },
+       "cpu_seconds": {
+        "server": 10.23,
+        "postgres": 3.44,
+        "load_generator": 0.067
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 33.987,
+        "postgres": 11.429,
+        "load_generator": 0.223
+       },
+       "machine_cpu_busy": 0.354
+      }
+     ],
+     "latency_ms": {
+      "requests": 861,
+      "p50": 497.75,
+      "p95": 1035.27,
+      "p99": 1401.97
+     },
+     "last_look_ms": null,
+     "summary": {
+      "repetitions": 3,
+      "all_as_expected": true,
+      "requests_per_second": {
+       "median": 29.2,
+       "min": 25.4,
+       "max": 29.3
+      },
+      "latency_ms_p50": {
+       "median": 491.64,
+       "min": 489.41,
+       "max": 506.78
+      },
+      "latency_ms_p95": {
+       "median": 981.3,
+       "min": 933.54,
+       "max": 1173.53
+      },
+      "latency_ms_p99": {
+       "median": 1168.77,
+       "min": 1096.75,
+       "max": 1709.42
+      },
+      "server_cpu_seconds_per_1k": {
+       "median": 34.147,
+       "min": 33.987,
+       "max": 39.272
+      },
+      "postgres_cpu_seconds_per_1k": {
+       "median": 8.428,
+       "min": 6.782,
+       "max": 11.429
+      },
+      "gateway_cpu_seconds_per_1k": {
+       "median": 45.416,
+       "min": 42.575,
+       "max": 46.054
+      },
+      "usd_per_1k_requests": {
+       "median": 0.000511,
+       "min": 0.000479,
+       "max": 0.000518
+      }
+     },
+     "change_percent": {
+      "requests_per_second": {
+       "median": -35.5,
+       "min": -36.5,
+       "max": -31.0,
+       "per_repetition": [
+        -31.0,
+        -36.5,
+        -35.5
+       ]
+      },
+      "latency_ms_p50": {
+       "median": 58.2,
+       "min": 53.9,
+       "max": 61.1,
+       "per_repetition": [
+        58.2,
+        53.9,
+        61.1
+       ]
+      },
+      "latency_ms_p95": {
+       "median": 41.7,
+       "min": 19.2,
+       "max": 42.9,
+       "per_repetition": [
+        19.2,
+        42.9,
+        41.7
+       ]
+      },
+      "latency_ms_p99": {
+       "median": 18.3,
+       "min": 9.2,
+       "max": 47.6,
+       "per_repetition": [
+        9.2,
+        47.6,
+        18.3
+       ]
+      },
+      "server_cpu_seconds_per_1k": {
+       "median": 54.6,
+       "min": 44.9,
+       "max": 57.4,
+       "per_repetition": [
+        44.9,
+        57.4,
+        54.6
+       ]
+      },
+      "postgres_cpu_seconds_per_1k": {
+       "median": 2.4,
+       "min": -20.2,
+       "max": 94.0,
+       "per_repetition": [
+        2.4,
+        -20.2,
+        94.0
+       ]
+      },
+      "gateway_cpu_seconds_per_1k": {
+       "median": 37.7,
+       "min": 33.9,
+       "max": 63.0,
+       "per_repetition": [
+        33.9,
+        37.7,
+        63.0
+       ]
+      }
+     }
+    },
+    "in_order@1": {
+     "status": 200,
+     "windows": [
+      {
+       "workload": "in_order",
+       "concurrency": 1,
+       "elapsed_s": 20.068,
+       "completed": 258,
+       "requests_per_second": 12.9,
+       "statuses": {
+        "200": 258
+       },
+       "requests_by_tool": {
+        "payments.refund": 258
+       },
+       "as_expected": true,
+       "executed": 258,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 77.76,
+        "p50": 77.45,
+        "p90": 82.9,
+        "p95": 85.56,
+        "p99": 91.56,
+        "max": 113.03
+       },
+       "cpu_seconds": {
+        "server": 15.7,
+        "postgres": 3.89,
+        "load_generator": 0.067
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 60.853,
+        "postgres": 15.078,
+        "load_generator": 0.259
+       },
+       "machine_cpu_busy": 0.261
+      },
+      {
+       "workload": "in_order",
+       "concurrency": 1,
+       "elapsed_s": 20.032,
+       "completed": 255,
+       "requests_per_second": 12.7,
+       "statuses": {
+        "200": 255
+       },
+       "requests_by_tool": {
+        "payments.refund": 255
+       },
+       "as_expected": true,
+       "executed": 255,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 78.53,
+        "p50": 77.57,
+        "p90": 85.18,
+        "p95": 90.44,
+        "p99": 103.76,
+        "max": 113.19
+       },
+       "cpu_seconds": {
+        "server": 15.59,
+        "postgres": 3.89,
+        "load_generator": 0.066
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 61.137,
+        "postgres": 15.255,
+        "load_generator": 0.257
+       },
+       "machine_cpu_busy": 0.259
+      },
+      {
+       "workload": "in_order",
+       "concurrency": 1,
+       "elapsed_s": 20.074,
+       "completed": 257,
+       "requests_per_second": 12.8,
+       "statuses": {
+        "200": 257
+       },
+       "requests_by_tool": {
+        "payments.refund": 257
+       },
+       "as_expected": true,
+       "executed": 257,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 78.08,
+        "p50": 77.53,
+        "p90": 84.28,
+        "p95": 86.78,
+        "p99": 99.12,
+        "max": 110.59
+       },
+       "cpu_seconds": {
+        "server": 15.6,
+        "postgres": 4.83,
+        "load_generator": 0.067
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 60.7,
+        "postgres": 18.794,
+        "load_generator": 0.263
+       },
+       "machine_cpu_busy": 0.276
+      }
+     ],
+     "latency_ms": {
+      "requests": 770,
+      "p50": 77.52,
+      "p95": 86.99,
+      "p99": 96.57
+     },
+     "last_look_ms": {
+      "refunds": 770,
+      "p50": 14.11,
+      "p95": 16.31,
+      "p99": 17.86,
+      "longest": 43.73
+     },
+     "summary": {
+      "repetitions": 3,
+      "all_as_expected": true,
+      "requests_per_second": {
+       "median": 12.8,
+       "min": 12.7,
+       "max": 12.9
+      },
+      "latency_ms_p50": {
+       "median": 77.53,
+       "min": 77.45,
+       "max": 77.57
+      },
+      "latency_ms_p95": {
+       "median": 86.78,
+       "min": 85.56,
+       "max": 90.44
+      },
+      "latency_ms_p99": {
+       "median": 99.12,
+       "min": 91.56,
+       "max": 103.76
+      },
+      "server_cpu_seconds_per_1k": {
+       "median": 60.853,
+       "min": 60.7,
+       "max": 61.137
+      },
+      "postgres_cpu_seconds_per_1k": {
+       "median": 15.255,
+       "min": 15.078,
+       "max": 18.794
+      },
+      "gateway_cpu_seconds_per_1k": {
+       "median": 76.392,
+       "min": 75.931,
+       "max": 79.494
+      },
+      "usd_per_1k_requests": {
+       "median": 0.000859,
+       "min": 0.000854,
+       "max": 0.000894
+      }
+     },
+     "change_percent": {
+      "requests_per_second": {
+       "median": -51.9,
+       "min": -53.1,
+       "max": -48.6,
+       "per_repetition": [
+        -51.9,
+        -53.1,
+        -48.6
+       ]
+      },
+      "latency_ms_p50": {
+       "median": 112.1,
+       "min": 94.8,
+       "max": 114.0,
+       "per_repetition": [
+        112.1,
+        114.0,
+        94.8
+       ]
+      },
+      "latency_ms_p95": {
+       "median": 86.2,
+       "min": 82.0,
+       "max": 105.4,
+       "per_repetition": [
+        86.2,
+        105.4,
+        82.0
+       ]
+      },
+      "latency_ms_p99": {
+       "median": 97.3,
+       "min": 85.8,
+       "max": 122.9,
+       "per_repetition": [
+        85.8,
+        122.9,
+        97.3
+       ]
+      },
+      "server_cpu_seconds_per_1k": {
+       "median": 119.0,
+       "min": 104.2,
+       "max": 120.7,
+       "per_repetition": [
+        119.0,
+        120.7,
+        104.2
+       ]
+      },
+      "postgres_cpu_seconds_per_1k": {
+       "median": 115.2,
+       "min": 89.2,
+       "max": 142.3,
+       "per_repetition": [
+        89.2,
+        115.2,
+        142.3
+       ]
+      },
+      "gateway_cpu_seconds_per_1k": {
+       "median": 112.4,
+       "min": 112.1,
+       "max": 119.6,
+       "per_repetition": [
+        112.4,
+        119.6,
+        112.1
+       ]
+      }
+     }
+    },
+    "in_order@16": {
+     "status": 200,
+     "windows": [
+      {
+       "workload": "in_order",
+       "concurrency": 16,
+       "elapsed_s": 10.403,
+       "completed": 189,
+       "requests_per_second": 18.2,
+       "statuses": {
+        "200": 189
+       },
+       "requests_by_tool": {
+        "payments.refund": 189
+       },
+       "as_expected": true,
+       "executed": 189,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 870.38,
+        "p50": 801.61,
+        "p90": 1279.17,
+        "p95": 1414.0,
+        "p99": 1649.49,
+        "max": 1688.04
+       },
+       "cpu_seconds": {
+        "server": 10.36,
+        "postgres": 3.31,
+        "load_generator": 0.043
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 54.815,
+        "postgres": 17.513,
+        "load_generator": 0.23
+       },
+       "machine_cpu_busy": 0.347
+      },
+      {
+       "workload": "in_order",
+       "concurrency": 16,
+       "elapsed_s": 10.331,
+       "completed": 188,
+       "requests_per_second": 18.2,
+       "statuses": {
+        "200": 188
+       },
+       "requests_by_tool": {
+        "payments.refund": 188
+       },
+       "as_expected": true,
+       "executed": 188,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 870.09,
+        "p50": 787.29,
+        "p90": 1276.78,
+        "p95": 1513.13,
+        "p99": 1912.57,
+        "max": 2209.6
+       },
+       "cpu_seconds": {
+        "server": 10.3,
+        "postgres": 3.34,
+        "load_generator": 0.044
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 54.787,
+        "postgres": 17.766,
+        "load_generator": 0.234
+       },
+       "machine_cpu_busy": 0.346
+      },
+      {
+       "workload": "in_order",
+       "concurrency": 16,
+       "elapsed_s": 10.389,
+       "completed": 168,
+       "requests_per_second": 16.2,
+       "statuses": {
+        "200": 168
+       },
+       "requests_by_tool": {
+        "payments.refund": 168
+       },
+       "as_expected": true,
+       "executed": 168,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 978.2,
+        "p50": 884.19,
+        "p90": 1415.51,
+        "p95": 1635.44,
+        "p99": 2028.83,
+        "max": 2149.63
+       },
+       "cpu_seconds": {
+        "server": 10.33,
+        "postgres": 3.71,
+        "load_generator": 0.042
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 61.488,
+        "postgres": 22.083,
+        "load_generator": 0.252
+       },
+       "machine_cpu_busy": 0.36
+      }
+     ],
+     "latency_ms": {
+      "requests": 545,
+      "p50": 825.69,
+      "p95": 1558.1,
+      "p99": 1982.03
+     },
+     "last_look_ms": {
+      "refunds": 545,
+      "p50": 93.03,
+      "p95": 138.44,
+      "p99": 199.67,
+      "longest": 376.34
+     },
+     "summary": {
+      "repetitions": 3,
+      "all_as_expected": true,
+      "requests_per_second": {
+       "median": 18.2,
+       "min": 16.2,
+       "max": 18.2
+      },
+      "latency_ms_p50": {
+       "median": 801.61,
+       "min": 787.29,
+       "max": 884.19
+      },
+      "latency_ms_p95": {
+       "median": 1513.13,
+       "min": 1414.0,
+       "max": 1635.44
+      },
+      "latency_ms_p99": {
+       "median": 1912.57,
+       "min": 1649.49,
+       "max": 2028.83
+      },
+      "server_cpu_seconds_per_1k": {
+       "median": 54.815,
+       "min": 54.787,
+       "max": 61.488
+      },
+      "postgres_cpu_seconds_per_1k": {
+       "median": 17.766,
+       "min": 17.513,
+       "max": 22.083
+      },
+      "gateway_cpu_seconds_per_1k": {
+       "median": 72.553,
+       "min": 72.328,
+       "max": 83.571
+      },
+      "usd_per_1k_requests": {
+       "median": 0.000816,
+       "min": 0.000813,
+       "max": 0.00094
+      }
+     },
+     "change_percent": {
+      "requests_per_second": {
+       "median": -56.5,
+       "min": -58.9,
+       "max": -55.5,
+       "per_repetition": [
+        -56.5,
+        -55.5,
+        -58.9
+       ]
+      },
+      "latency_ms_p50": {
+       "median": 159.0,
+       "min": 152.3,
+       "max": 169.5,
+       "per_repetition": [
+        159.0,
+        152.3,
+        169.5
+       ]
+      },
+      "latency_ms_p95": {
+       "median": 79.9,
+       "min": 73.4,
+       "max": 97.4,
+       "per_repetition": [
+        79.9,
+        73.4,
+        97.4
+       ]
+      },
+      "latency_ms_p99": {
+       "median": 78.5,
+       "min": 58.8,
+       "max": 82.9,
+       "per_repetition": [
+        58.8,
+        82.9,
+        78.5
+       ]
+      },
+      "server_cpu_seconds_per_1k": {
+       "median": 129.7,
+       "min": 124.9,
+       "max": 143.3,
+       "per_repetition": [
+        129.7,
+        124.9,
+        143.3
+       ]
+      },
+      "postgres_cpu_seconds_per_1k": {
+       "median": 150.2,
+       "min": 146.5,
+       "max": 173.1,
+       "per_repetition": [
+        146.5,
+        173.1,
+        150.2
+       ]
+      },
+      "gateway_cpu_seconds_per_1k": {
+       "median": 135.1,
+       "min": 133.6,
+       "max": 145.1,
+       "per_repetition": [
+        133.6,
+        135.1,
+        145.1
+       ]
+      }
+     }
+    }
+   }
+  },
+  "complete": {
+   "level": "complete",
+   "delay_ms": 0,
+   "server": {
+    "event_loop": "uvloop",
+    "http_protocol": "HttpToolsProtocol",
+    "db_pool": [
+     10,
+     10
+    ],
+    "workers": 1,
+    "peak_rss_mb": 299.0
+   },
+   "steps": {
+    "held@1": {
+     "status": 202,
+     "windows": [
+      {
+       "workload": "held",
+       "concurrency": 1,
+       "elapsed_s": 20.036,
+       "completed": 394,
+       "requests_per_second": 19.7,
+       "statuses": {
+        "202": 394
+       },
+       "requests_by_tool": {
+        "payments.refund": 394
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 50.84,
+        "p50": 50.42,
+        "p90": 55.74,
+        "p95": 58.54,
+        "p99": 62.55,
+        "max": 90.83
+       },
+       "cpu_seconds": {
+        "server": 16.19,
+        "postgres": 3.59,
+        "load_generator": 0.101
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 41.091,
+        "postgres": 9.112,
+        "load_generator": 0.256
+       },
+       "machine_cpu_busy": 0.264
+      },
+      {
+       "workload": "held",
+       "concurrency": 1,
+       "elapsed_s": 20.044,
+       "completed": 383,
+       "requests_per_second": 19.1,
+       "statuses": {
+        "202": 383
+       },
+       "requests_by_tool": {
+        "payments.refund": 383
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 52.32,
+        "p50": 52.01,
+        "p90": 57.96,
+        "p95": 59.92,
+        "p99": 63.08,
+        "max": 65.76
+       },
+       "cpu_seconds": {
+        "server": 15.87,
+        "postgres": 4.29,
+        "load_generator": 0.096
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 41.436,
+        "postgres": 11.201,
+        "load_generator": 0.251
+       },
+       "machine_cpu_busy": 0.27
+      },
+      {
+       "workload": "held",
+       "concurrency": 1,
+       "elapsed_s": 20.056,
+       "completed": 352,
+       "requests_per_second": 17.6,
+       "statuses": {
+        "202": 352
+       },
+       "requests_by_tool": {
+        "payments.refund": 352
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 56.96,
+        "p50": 55.81,
+        "p90": 61.93,
+        "p95": 65.48,
+        "p99": 81.35,
+        "max": 295.31
+       },
+       "cpu_seconds": {
+        "server": 15.7,
+        "postgres": 3.82,
+        "load_generator": 0.095
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 44.602,
+        "postgres": 10.852,
+        "load_generator": 0.27
+       },
+       "machine_cpu_busy": 0.263
+      }
+     ],
+     "latency_ms": {
+      "requests": 1129,
+      "p50": 52.08,
+      "p95": 61.63,
+      "p99": 70.86
+     },
+     "last_look_ms": null,
+     "summary": {
+      "repetitions": 3,
+      "all_as_expected": true,
+      "requests_per_second": {
+       "median": 19.1,
+       "min": 17.6,
+       "max": 19.7
+      },
+      "latency_ms_p50": {
+       "median": 52.01,
+       "min": 50.42,
+       "max": 55.81
+      },
+      "latency_ms_p95": {
+       "median": 59.92,
+       "min": 58.54,
+       "max": 65.48
+      },
+      "latency_ms_p99": {
+       "median": 63.08,
+       "min": 62.55,
+       "max": 81.35
+      },
+      "server_cpu_seconds_per_1k": {
+       "median": 41.436,
+       "min": 41.091,
+       "max": 44.602
+      },
+      "postgres_cpu_seconds_per_1k": {
+       "median": 10.852,
+       "min": 9.112,
+       "max": 11.201
+      },
+      "gateway_cpu_seconds_per_1k": {
+       "median": 52.637,
+       "min": 50.203,
+       "max": 55.454
+      },
+      "usd_per_1k_requests": {
+       "median": 0.000592,
+       "min": 0.000565,
+       "max": 0.000624
+      }
+     },
+     "change_percent": {
+      "requests_per_second": {
+       "median": -32.7,
+       "min": -40.9,
+       "max": -29.9,
+       "per_repetition": [
+        -29.9,
+        -32.7,
+        -40.9
+       ]
+      },
+      "latency_ms_p50": {
+       "median": 50.5,
+       "min": 42.9,
+       "max": 67.8,
+       "per_repetition": [
+        42.9,
+        50.5,
+        67.8
+       ]
+      },
+      "latency_ms_p95": {
+       "median": 47.2,
+       "min": 44.7,
+       "max": 73.5,
+       "per_repetition": [
+        44.7,
+        47.2,
+        73.5
+       ]
+      },
+      "latency_ms_p99": {
+       "median": 44.1,
+       "min": 39.7,
+       "max": 96.9,
+       "per_repetition": [
+        44.1,
+        39.7,
+        96.9
+       ]
+      },
+      "server_cpu_seconds_per_1k": {
+       "median": 54.6,
+       "min": 52.2,
+       "max": 73.7,
+       "per_repetition": [
+        52.2,
+        54.6,
+        73.7
+       ]
+      },
+      "postgres_cpu_seconds_per_1k": {
+       "median": 67.7,
+       "min": 33.7,
+       "max": 74.2,
+       "per_repetition": [
+        33.7,
+        67.7,
+        74.2
+       ]
+      },
+      "gateway_cpu_seconds_per_1k": {
+       "median": 57.2,
+       "min": 48.5,
+       "max": 73.8,
+       "per_repetition": [
+        48.5,
+        57.2,
+        73.8
+       ]
+      }
+     }
+    },
+    "held@16": {
+     "status": 202,
+     "windows": [
+      {
+       "workload": "held",
+       "concurrency": 16,
+       "elapsed_s": 10.244,
+       "completed": 285,
+       "requests_per_second": 27.8,
+       "statuses": {
+        "202": 285
+       },
+       "requests_by_tool": {
+        "payments.refund": 285
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 571.0,
+        "p50": 513.26,
+        "p90": 818.92,
+        "p95": 968.15,
+        "p99": 1340.68,
+        "max": 1474.17
+       },
+       "cpu_seconds": {
+        "server": 10.21,
+        "postgres": 2.56,
+        "load_generator": 0.06
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 35.825,
+        "postgres": 8.982,
+        "load_generator": 0.21
+       },
+       "machine_cpu_busy": 0.342
+      },
+      {
+       "workload": "held",
+       "concurrency": 16,
+       "elapsed_s": 10.255,
+       "completed": 270,
+       "requests_per_second": 26.3,
+       "statuses": {
+        "202": 270
+       },
+       "requests_by_tool": {
+        "payments.refund": 270
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 603.26,
+        "p50": 519.77,
+        "p90": 925.79,
+        "p95": 1079.53,
+        "p99": 1338.55,
+        "max": 1740.79
+       },
+       "cpu_seconds": {
+        "server": 10.2,
+        "postgres": 3.62,
+        "load_generator": 0.065
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 37.778,
+        "postgres": 13.407,
+        "load_generator": 0.242
+       },
+       "machine_cpu_busy": 0.359
+      },
+      {
+       "workload": "held",
+       "concurrency": 16,
+       "elapsed_s": 10.288,
+       "completed": 286,
+       "requests_per_second": 27.8,
+       "statuses": {
+        "202": 286
+       },
+       "requests_by_tool": {
+        "payments.refund": 286
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 570.96,
+        "p50": 537.58,
+        "p90": 762.39,
+        "p95": 906.98,
+        "p99": 1216.44,
+        "max": 1861.73
+       },
+       "cpu_seconds": {
+        "server": 10.25,
+        "postgres": 2.97,
+        "load_generator": 0.061
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 35.839,
+        "postgres": 10.385,
+        "load_generator": 0.214
+       },
+       "machine_cpu_busy": 0.344
+      }
+     ],
+     "latency_ms": {
+      "requests": 841,
+      "p50": 523.16,
+      "p95": 983.53,
+      "p99": 1320.85
+     },
+     "last_look_ms": null,
+     "summary": {
+      "repetitions": 3,
+      "all_as_expected": true,
+      "requests_per_second": {
+       "median": 27.8,
+       "min": 26.3,
+       "max": 27.8
+      },
+      "latency_ms_p50": {
+       "median": 519.77,
+       "min": 513.26,
+       "max": 537.58
+      },
+      "latency_ms_p95": {
+       "median": 968.15,
+       "min": 906.98,
+       "max": 1079.53
+      },
+      "latency_ms_p99": {
+       "median": 1338.55,
+       "min": 1216.44,
+       "max": 1340.68
+      },
+      "server_cpu_seconds_per_1k": {
+       "median": 35.839,
+       "min": 35.825,
+       "max": 37.778
+      },
+      "postgres_cpu_seconds_per_1k": {
+       "median": 10.385,
+       "min": 8.982,
+       "max": 13.407
+      },
+      "gateway_cpu_seconds_per_1k": {
+       "median": 46.224,
+       "min": 44.807,
+       "max": 51.185
+      },
+      "usd_per_1k_requests": {
+       "median": 0.00052,
+       "min": 0.000504,
+       "max": 0.000576
+      }
+     },
+     "change_percent": {
+      "requests_per_second": {
+       "median": -34.3,
+       "min": -38.8,
+       "max": -34.2,
+       "per_repetition": [
+        -34.3,
+        -34.2,
+        -38.8
+       ]
+      },
+      "latency_ms_p50": {
+       "median": 65.1,
+       "min": 57.9,
+       "max": 77.0,
+       "per_repetition": [
+        65.1,
+        57.9,
+        77.0
+       ]
+      },
+      "latency_ms_p95": {
+       "median": 31.0,
+       "min": 23.6,
+       "max": 31.5,
+       "per_repetition": [
+        23.6,
+        31.5,
+        31.0
+       ]
+      },
+      "latency_ms_p99": {
+       "median": 25.2,
+       "min": 15.6,
+       "max": 31.2,
+       "per_repetition": [
+        25.2,
+        15.6,
+        31.2
+       ]
+      },
+      "server_cpu_seconds_per_1k": {
+       "median": 52.0,
+       "min": 51.4,
+       "max": 63.1,
+       "per_repetition": [
+        52.0,
+        51.4,
+        63.1
+       ]
+      },
+      "postgres_cpu_seconds_per_1k": {
+       "median": 57.8,
+       "min": 9.2,
+       "max": 76.3,
+       "per_repetition": [
+        9.2,
+        57.8,
+        76.3
+       ]
+      },
+      "gateway_cpu_seconds_per_1k": {
+       "median": 53.0,
+       "min": 40.9,
+       "max": 65.9,
+       "per_repetition": [
+        40.9,
+        53.0,
+        65.9
+       ]
+      }
+     }
+    },
+    "in_order@1": {
+     "status": 200,
+     "windows": [
+      {
+       "workload": "in_order",
+       "concurrency": 1,
+       "elapsed_s": 20.014,
+       "completed": 231,
+       "requests_per_second": 11.5,
+       "statuses": {
+        "200": 231
+       },
+       "requests_by_tool": {
+        "payments.refund": 231
+       },
+       "as_expected": true,
+       "executed": 231,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 86.61,
+        "p50": 86.13,
+        "p90": 94.84,
+        "p95": 100.13,
+        "p99": 108.68,
+        "max": 115.99
+       },
+       "cpu_seconds": {
+        "server": 15.73,
+        "postgres": 4.04,
+        "load_generator": 0.062
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 68.095,
+        "postgres": 17.489,
+        "load_generator": 0.269
+       },
+       "machine_cpu_busy": 0.266
+      },
+      {
+       "workload": "in_order",
+       "concurrency": 1,
+       "elapsed_s": 20.027,
+       "completed": 228,
+       "requests_per_second": 11.4,
+       "statuses": {
+        "200": 228
+       },
+       "requests_by_tool": {
+        "payments.refund": 228
+       },
+       "as_expected": true,
+       "executed": 228,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 87.81,
+        "p50": 86.59,
+        "p90": 97.25,
+        "p95": 99.35,
+        "p99": 107.19,
+        "max": 125.67
+       },
+       "cpu_seconds": {
+        "server": 15.58,
+        "postgres": 4.5,
+        "load_generator": 0.063
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 68.333,
+        "postgres": 19.737,
+        "load_generator": 0.277
+       },
+       "machine_cpu_busy": 0.27
+      },
+      {
+       "workload": "in_order",
+       "concurrency": 1,
+       "elapsed_s": 20.074,
+       "completed": 242,
+       "requests_per_second": 12.1,
+       "statuses": {
+        "200": 242
+       },
+       "requests_by_tool": {
+        "payments.refund": 242
+       },
+       "as_expected": true,
+       "executed": 242,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 82.92,
+        "p50": 82.62,
+        "p90": 90.01,
+        "p95": 91.52,
+        "p99": 96.29,
+        "max": 105.81
+       },
+       "cpu_seconds": {
+        "server": 15.8,
+        "postgres": 3.92,
+        "load_generator": 0.064
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 65.289,
+        "postgres": 16.198,
+        "load_generator": 0.265
+       },
+       "machine_cpu_busy": 0.266
+      }
+     ],
+     "latency_ms": {
+      "requests": 701,
+      "p50": 85.08,
+      "p95": 98.63,
+      "p99": 106.51
+     },
+     "last_look_ms": {
+      "refunds": 701,
+      "p50": 15.27,
+      "p95": 18.39,
+      "p99": 20.07,
+      "longest": 37.2
+     },
+     "summary": {
+      "repetitions": 3,
+      "all_as_expected": true,
+      "requests_per_second": {
+       "median": 11.5,
+       "min": 11.4,
+       "max": 12.1
+      },
+      "latency_ms_p50": {
+       "median": 86.13,
+       "min": 82.62,
+       "max": 86.59
+      },
+      "latency_ms_p95": {
+       "median": 99.35,
+       "min": 91.52,
+       "max": 100.13
+      },
+      "latency_ms_p99": {
+       "median": 107.19,
+       "min": 96.29,
+       "max": 108.68
+      },
+      "server_cpu_seconds_per_1k": {
+       "median": 68.095,
+       "min": 65.289,
+       "max": 68.333
+      },
+      "postgres_cpu_seconds_per_1k": {
+       "median": 17.489,
+       "min": 16.198,
+       "max": 19.737
+      },
+      "gateway_cpu_seconds_per_1k": {
+       "median": 85.584,
+       "min": 81.487,
+       "max": 88.07
+      },
+      "usd_per_1k_requests": {
+       "median": 0.000962,
+       "min": 0.000916,
+       "max": 0.00099
+      }
+     },
+     "change_percent": {
+      "requests_per_second": {
+       "median": -57.1,
+       "min": -57.9,
+       "max": -51.4,
+       "per_repetition": [
+        -57.1,
+        -57.9,
+        -51.4
+       ]
+      },
+      "latency_ms_p50": {
+       "median": 135.9,
+       "min": 107.6,
+       "max": 138.9,
+       "per_repetition": [
+        135.9,
+        138.9,
+        107.6
+       ]
+      },
+      "latency_ms_p95": {
+       "median": 118.0,
+       "min": 91.9,
+       "max": 125.6,
+       "per_repetition": [
+        118.0,
+        125.6,
+        91.9
+       ]
+      },
+      "latency_ms_p99": {
+       "median": 120.5,
+       "min": 91.6,
+       "max": 130.3,
+       "per_repetition": [
+        120.5,
+        130.3,
+        91.6
+       ]
+      },
+      "server_cpu_seconds_per_1k": {
+       "median": 145.1,
+       "min": 119.7,
+       "max": 146.7,
+       "per_repetition": [
+        145.1,
+        146.7,
+        119.7
+       ]
+      },
+      "postgres_cpu_seconds_per_1k": {
+       "median": 119.4,
+       "min": 108.8,
+       "max": 178.4,
+       "per_repetition": [
+        119.4,
+        178.4,
+        108.8
+       ]
+      },
+      "gateway_cpu_seconds_per_1k": {
+       "median": 139.4,
+       "min": 117.4,
+       "max": 153.2,
+       "per_repetition": [
+        139.4,
+        153.2,
+        117.4
+       ]
+      }
+     }
+    },
+    "in_order@16": {
+     "status": 200,
+     "windows": [
+      {
+       "workload": "in_order",
+       "concurrency": 16,
+       "elapsed_s": 10.32,
+       "completed": 176,
+       "requests_per_second": 17.1,
+       "statuses": {
+        "200": 176
+       },
+       "requests_by_tool": {
+        "payments.refund": 176
+       },
+       "as_expected": true,
+       "executed": 176,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 930.69,
+        "p50": 862.42,
+        "p90": 1408.49,
+        "p95": 1523.52,
+        "p99": 1878.11,
+        "max": 2122.31
+       },
+       "cpu_seconds": {
+        "server": 10.29,
+        "postgres": 2.37,
+        "load_generator": 0.038
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 58.466,
+        "postgres": 13.466,
+        "load_generator": 0.216
+       },
+       "machine_cpu_busy": 0.341
+      },
+      {
+       "workload": "in_order",
+       "concurrency": 16,
+       "elapsed_s": 10.339,
+       "completed": 178,
+       "requests_per_second": 17.2,
+       "statuses": {
+        "200": 178
+       },
+       "requests_by_tool": {
+        "payments.refund": 178
+       },
+       "as_expected": true,
+       "executed": 178,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 919.17,
+        "p50": 839.46,
+        "p90": 1322.81,
+        "p95": 1561.23,
+        "p99": 1779.57,
+        "max": 1967.53
+       },
+       "cpu_seconds": {
+        "server": 10.29,
+        "postgres": 3.62,
+        "load_generator": 0.046
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 57.809,
+        "postgres": 20.337,
+        "load_generator": 0.257
+       },
+       "machine_cpu_busy": 0.358
+      },
+      {
+       "workload": "in_order",
+       "concurrency": 16,
+       "elapsed_s": 10.428,
+       "completed": 166,
+       "requests_per_second": 15.9,
+       "statuses": {
+        "200": 166
+       },
+       "requests_by_tool": {
+        "payments.refund": 166
+       },
+       "as_expected": true,
+       "executed": 166,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 991.74,
+        "p50": 915.97,
+        "p90": 1513.43,
+        "p95": 1652.89,
+        "p99": 1891.72,
+        "max": 2173.73
+       },
+       "cpu_seconds": {
+        "server": 10.35,
+        "postgres": 3.42,
+        "load_generator": 0.04
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 62.349,
+        "postgres": 20.602,
+        "load_generator": 0.241
+       },
+       "machine_cpu_busy": 0.352
+      }
+     ],
+     "latency_ms": {
+      "requests": 520,
+      "p50": 875.81,
+      "p95": 1580.45,
+      "p99": 1868.1
+     },
+     "last_look_ms": {
+      "refunds": 520,
+      "p50": 103.27,
+      "p95": 152.02,
+      "p99": 204.62,
+      "longest": 338.68
+     },
+     "summary": {
+      "repetitions": 3,
+      "all_as_expected": true,
+      "requests_per_second": {
+       "median": 17.1,
+       "min": 15.9,
+       "max": 17.2
+      },
+      "latency_ms_p50": {
+       "median": 862.42,
+       "min": 839.46,
+       "max": 915.97
+      },
+      "latency_ms_p95": {
+       "median": 1561.23,
+       "min": 1523.52,
+       "max": 1652.89
+      },
+      "latency_ms_p99": {
+       "median": 1878.11,
+       "min": 1779.57,
+       "max": 1891.72
+      },
+      "server_cpu_seconds_per_1k": {
+       "median": 58.466,
+       "min": 57.809,
+       "max": 62.349
+      },
+      "postgres_cpu_seconds_per_1k": {
+       "median": 20.337,
+       "min": 13.466,
+       "max": 20.602
+      },
+      "gateway_cpu_seconds_per_1k": {
+       "median": 78.146,
+       "min": 71.932,
+       "max": 82.951
+      },
+      "usd_per_1k_requests": {
+       "median": 0.000879,
+       "min": 0.000809,
+       "max": 0.000933
+      }
+     },
+     "change_percent": {
+      "requests_per_second": {
+       "median": -59.1,
+       "min": -59.6,
+       "max": -57.9,
+       "per_repetition": [
+        -59.1,
+        -57.9,
+        -59.6
+       ]
+      },
+      "latency_ms_p50": {
+       "median": 178.7,
+       "min": 169.0,
+       "max": 179.2,
+       "per_repetition": [
+        178.7,
+        169.0,
+        179.2
+       ]
+      },
+      "latency_ms_p95": {
+       "median": 93.9,
+       "min": 78.9,
+       "max": 99.5,
+       "per_repetition": [
+        93.9,
+        78.9,
+        99.5
+       ]
+      },
+      "latency_ms_p99": {
+       "median": 70.2,
+       "min": 66.4,
+       "max": 80.8,
+       "per_repetition": [
+        80.8,
+        70.2,
+        66.4
+       ]
+      },
+      "server_cpu_seconds_per_1k": {
+       "median": 145.0,
+       "min": 137.3,
+       "max": 146.7,
+       "per_repetition": [
+        145.0,
+        137.3,
+        146.7
+       ]
+      },
+      "postgres_cpu_seconds_per_1k": {
+       "median": 133.5,
+       "min": 89.5,
+       "max": 212.6,
+       "per_repetition": [
+        89.5,
+        212.6,
+        133.5
+       ]
+      },
+      "gateway_cpu_seconds_per_1k": {
+       "median": 143.3,
+       "min": 132.3,
+       "max": 153.2,
+       "per_repetition": [
+        132.3,
+        153.2,
+        143.3
+       ]
+      }
+     }
+    }
+   }
+  },
+  "complete+100ms": {
+   "level": "complete",
+   "delay_ms": 100,
+   "server": {
+    "event_loop": "uvloop",
+    "http_protocol": "HttpToolsProtocol",
+    "db_pool": [
+     10,
+     10
+    ],
+    "workers": 1,
+    "peak_rss_mb": 303.1
+   },
+   "steps": {
+    "held@1": {
+     "status": 202,
+     "windows": [
+      {
+       "workload": "held",
+       "concurrency": 1,
+       "elapsed_s": 40.087,
+       "completed": 259,
+       "requests_per_second": 6.5,
+       "statuses": {
+        "202": 259
+       },
+       "requests_by_tool": {
+        "payments.refund": 259
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 154.75,
+        "p50": 154.5,
+        "p90": 159.2,
+        "p95": 161.11,
+        "p99": 163.68,
+        "max": 166.15
+       },
+       "cpu_seconds": {
+        "server": 11.62,
+        "postgres": 2.96,
+        "load_generator": 0.068
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 44.865,
+        "postgres": 11.429,
+        "load_generator": 0.262
+       },
+       "machine_cpu_busy": 0.099
+      },
+      {
+       "workload": "held",
+       "concurrency": 1,
+       "elapsed_s": 40.143,
+       "completed": 258,
+       "requests_per_second": 6.4,
+       "statuses": {
+        "202": 258
+       },
+       "requests_by_tool": {
+        "payments.refund": 258
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 155.57,
+        "p50": 154.99,
+        "p90": 159.48,
+        "p95": 163.47,
+        "p99": 174.38,
+        "max": 178.1
+       },
+       "cpu_seconds": {
+        "server": 11.69,
+        "postgres": 2.84,
+        "load_generator": 0.065
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 45.31,
+        "postgres": 11.008,
+        "load_generator": 0.251
+       },
+       "machine_cpu_busy": 0.099
+      },
+      {
+       "workload": "held",
+       "concurrency": 1,
+       "elapsed_s": 40.009,
+       "completed": 250,
+       "requests_per_second": 6.2,
+       "statuses": {
+        "202": 250
+       },
+       "requests_by_tool": {
+        "payments.refund": 250
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 160.02,
+        "p50": 159.21,
+        "p90": 165.95,
+        "p95": 170.84,
+        "p99": 178.74,
+        "max": 190.28
+       },
+       "cpu_seconds": {
+        "server": 11.9,
+        "postgres": 3.69,
+        "load_generator": 0.066
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 47.6,
+        "postgres": 14.76,
+        "load_generator": 0.265
+       },
+       "machine_cpu_busy": 0.108
+      }
+     ],
+     "latency_ms": {
+      "requests": 767,
+      "p50": 155.69,
+      "p95": 165.77,
+      "p99": 174.72
+     },
+     "last_look_ms": null,
+     "summary": {
+      "repetitions": 3,
+      "all_as_expected": true,
+      "requests_per_second": {
+       "median": 6.4,
+       "min": 6.2,
+       "max": 6.5
+      },
+      "latency_ms_p50": {
+       "median": 154.99,
+       "min": 154.5,
+       "max": 159.21
+      },
+      "latency_ms_p95": {
+       "median": 163.47,
+       "min": 161.11,
+       "max": 170.84
+      },
+      "latency_ms_p99": {
+       "median": 174.38,
+       "min": 163.68,
+       "max": 178.74
+      },
+      "server_cpu_seconds_per_1k": {
+       "median": 45.31,
+       "min": 44.865,
+       "max": 47.6
+      },
+      "postgres_cpu_seconds_per_1k": {
+       "median": 11.429,
+       "min": 11.008,
+       "max": 14.76
+      },
+      "gateway_cpu_seconds_per_1k": {
+       "median": 56.318,
+       "min": 56.294,
+       "max": 62.36
+      },
+      "usd_per_1k_requests": {
+       "median": 0.000633,
+       "min": 0.000633,
+       "max": 0.000701
+      }
+     },
+     "change_percent": {
+      "requests_per_second": {
+       "median": -77.5,
+       "min": -79.2,
+       "max": -76.9,
+       "per_repetition": [
+        -76.9,
+        -77.5,
+        -79.2
+       ]
+      },
+      "latency_ms_p50": {
+       "median": 348.5,
+       "min": 337.9,
+       "max": 378.8,
+       "per_repetition": [
+        337.9,
+        348.5,
+        378.8
+       ]
+      },
+      "latency_ms_p95": {
+       "median": 301.6,
+       "min": 298.1,
+       "max": 352.7,
+       "per_repetition": [
+        298.1,
+        301.6,
+        352.7
+       ]
+      },
+      "latency_ms_p99": {
+       "median": 286.3,
+       "min": 277.1,
+       "max": 332.7,
+       "per_repetition": [
+        277.1,
+        286.3,
+        332.7
+       ]
+      },
+      "server_cpu_seconds_per_1k": {
+       "median": 69.1,
+       "min": 66.2,
+       "max": 85.4,
+       "per_repetition": [
+        66.2,
+        69.1,
+        85.4
+       ]
+      },
+      "postgres_cpu_seconds_per_1k": {
+       "median": 67.7,
+       "min": 64.8,
+       "max": 136.9,
+       "per_repetition": [
+        67.7,
+        64.8,
+        136.9
+       ]
+      },
+      "gateway_cpu_seconds_per_1k": {
+       "median": 68.2,
+       "min": 66.5,
+       "max": 95.4,
+       "per_repetition": [
+        66.5,
+        68.2,
+        95.4
+       ]
+      }
+     }
+    },
+    "held@16": {
+     "status": 202,
+     "windows": [
+      {
+       "workload": "held",
+       "concurrency": 16,
+       "elapsed_s": 10.306,
+       "completed": 260,
+       "requests_per_second": 25.2,
+       "statuses": {
+        "202": 260
+       },
+       "requests_by_tool": {
+        "payments.refund": 260
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 626.86,
+        "p50": 602.71,
+        "p90": 783.3,
+        "p95": 916.66,
+        "p99": 1140.26,
+        "max": 1268.61
+       },
+       "cpu_seconds": {
+        "server": 10.26,
+        "postgres": 4.37,
+        "load_generator": 0.057
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 39.462,
+        "postgres": 16.808,
+        "load_generator": 0.221
+       },
+       "machine_cpu_busy": 0.374
+      },
+      {
+       "workload": "held",
+       "concurrency": 16,
+       "elapsed_s": 10.353,
+       "completed": 251,
+       "requests_per_second": 24.2,
+       "statuses": {
+        "202": 251
+       },
+       "requests_by_tool": {
+        "payments.refund": 251
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 652.61,
+        "p50": 620.08,
+        "p90": 848.55,
+        "p95": 913.34,
+        "p99": 1041.99,
+        "max": 1139.99
+       },
+       "cpu_seconds": {
+        "server": 10.27,
+        "postgres": 4.28,
+        "load_generator": 0.06
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 40.916,
+        "postgres": 17.052,
+        "load_generator": 0.239
+       },
+       "machine_cpu_busy": 0.377
+      },
+      {
+       "workload": "held",
+       "concurrency": 16,
+       "elapsed_s": 10.389,
+       "completed": 261,
+       "requests_per_second": 25.1,
+       "statuses": {
+        "202": 261
+       },
+       "requests_by_tool": {
+        "payments.refund": 261
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 631.13,
+        "p50": 605.78,
+        "p90": 801.13,
+        "p95": 873.32,
+        "p99": 1000.94,
+        "max": 1152.79
+       },
+       "cpu_seconds": {
+        "server": 10.33,
+        "postgres": 4.26,
+        "load_generator": 0.059
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 39.579,
+        "postgres": 16.322,
+        "load_generator": 0.225
+       },
+       "machine_cpu_busy": 0.372
+      }
+     ],
+     "latency_ms": {
+      "requests": 772,
+      "p50": 608.25,
+      "p95": 903.79,
+      "p99": 1090.05
+     },
+     "last_look_ms": null,
+     "summary": {
+      "repetitions": 3,
+      "all_as_expected": true,
+      "requests_per_second": {
+       "median": 25.1,
+       "min": 24.2,
+       "max": 25.2
+      },
+      "latency_ms_p50": {
+       "median": 605.78,
+       "min": 602.71,
+       "max": 620.08
+      },
+      "latency_ms_p95": {
+       "median": 913.34,
+       "min": 873.32,
+       "max": 916.66
+      },
+      "latency_ms_p99": {
+       "median": 1041.99,
+       "min": 1000.94,
+       "max": 1140.26
+      },
+      "server_cpu_seconds_per_1k": {
+       "median": 39.579,
+       "min": 39.462,
+       "max": 40.916
+      },
+      "postgres_cpu_seconds_per_1k": {
+       "median": 16.808,
+       "min": 16.322,
+       "max": 17.052
+      },
+      "gateway_cpu_seconds_per_1k": {
+       "median": 56.27,
+       "min": 55.901,
+       "max": 57.968
+      },
+      "usd_per_1k_requests": {
+       "median": 0.000633,
+       "min": 0.000629,
+       "max": 0.000652
+      }
+     },
+     "change_percent": {
+      "requests_per_second": {
+       "median": -40.4,
+       "min": -44.7,
+       "max": -39.5,
+       "per_repetition": [
+        -40.4,
+        -39.5,
+        -44.7
+       ]
+      },
+      "latency_ms_p50": {
+       "median": 93.9,
+       "min": 88.4,
+       "max": 99.5,
+       "per_repetition": [
+        93.9,
+        88.4,
+        99.5
+       ]
+      },
+      "latency_ms_p95": {
+       "median": 17.0,
+       "min": 11.2,
+       "max": 26.1,
+       "per_repetition": [
+        17.0,
+        11.2,
+        26.1
+       ]
+      },
+      "latency_ms_p99": {
+       "median": 6.5,
+       "min": -10.0,
+       "max": 7.9,
+       "per_repetition": [
+        6.5,
+        -10.0,
+        7.9
+       ]
+      },
+      "server_cpu_seconds_per_1k": {
+       "median": 67.5,
+       "min": 64.0,
+       "max": 80.1,
+       "per_repetition": [
+        67.5,
+        64.0,
+        80.1
+       ]
+      },
+      "postgres_cpu_seconds_per_1k": {
+       "median": 104.3,
+       "min": 100.7,
+       "max": 177.1,
+       "per_repetition": [
+        104.3,
+        100.7,
+        177.1
+       ]
+      },
+      "gateway_cpu_seconds_per_1k": {
+       "median": 77.0,
+       "min": 73.3,
+       "max": 100.6,
+       "per_repetition": [
+        77.0,
+        73.3,
+        100.6
+       ]
+      }
+     }
+    },
+    "in_order@1": {
+     "status": 200,
+     "windows": [
+      {
+       "workload": "in_order",
+       "concurrency": 1,
+       "elapsed_s": 40.333,
+       "completed": 101,
+       "requests_per_second": 2.5,
+       "statuses": {
+        "200": 101
+       },
+       "requests_by_tool": {
+        "payments.refund": 101
+       },
+       "as_expected": true,
+       "executed": 101,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 399.3,
+        "p50": 399.04,
+        "p90": 406.23,
+        "p95": 410.04,
+        "p99": 414.19,
+        "max": 433.63
+       },
+       "cpu_seconds": {
+        "server": 8.02,
+        "postgres": 2.14,
+        "load_generator": 0.029
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 79.406,
+        "postgres": 21.188,
+        "load_generator": 0.291
+       },
+       "machine_cpu_busy": 0.073
+      },
+      {
+       "workload": "in_order",
+       "concurrency": 1,
+       "elapsed_s": 40.06,
+       "completed": 100,
+       "requests_per_second": 2.5,
+       "statuses": {
+        "200": 100
+       },
+       "requests_by_tool": {
+        "payments.refund": 100
+       },
+       "as_expected": true,
+       "executed": 100,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 400.55,
+        "p50": 399.5,
+        "p90": 409.48,
+        "p95": 415.97,
+        "p99": 423.3,
+        "max": 429.42
+       },
+       "cpu_seconds": {
+        "server": 8.0,
+        "postgres": 2.26,
+        "load_generator": 0.03
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 80.0,
+        "postgres": 22.6,
+        "load_generator": 0.305
+       },
+       "machine_cpu_busy": 0.073
+      },
+      {
+       "workload": "in_order",
+       "concurrency": 1,
+       "elapsed_s": 40.307,
+       "completed": 102,
+       "requests_per_second": 2.5,
+       "statuses": {
+        "200": 102
+       },
+       "requests_by_tool": {
+        "payments.refund": 102
+       },
+       "as_expected": true,
+       "executed": 102,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 395.12,
+        "p50": 394.27,
+        "p90": 401.44,
+        "p95": 404.7,
+        "p99": 414.93,
+        "max": 418.32
+       },
+       "cpu_seconds": {
+        "server": 7.75,
+        "postgres": 2.12,
+        "load_generator": 0.028
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 75.98,
+        "postgres": 20.784,
+        "load_generator": 0.278
+       },
+       "machine_cpu_busy": 0.071
+      }
+     ],
+     "latency_ms": {
+      "requests": 303,
+      "p50": 397.55,
+      "p95": 410.36,
+      "p99": 422.45
+     },
+     "last_look_ms": {
+      "refunds": 303,
+      "p50": 117.97,
+      "p95": 120.71,
+      "p99": 122.56,
+      "longest": 123.18
+     },
+     "summary": {
+      "repetitions": 3,
+      "all_as_expected": true,
+      "requests_per_second": {
+       "median": 2.5,
+       "min": 2.5,
+       "max": 2.5
+      },
+      "latency_ms_p50": {
+       "median": 399.04,
+       "min": 394.27,
+       "max": 399.5
+      },
+      "latency_ms_p95": {
+       "median": 410.04,
+       "min": 404.7,
+       "max": 415.97
+      },
+      "latency_ms_p99": {
+       "median": 414.93,
+       "min": 414.19,
+       "max": 423.3
+      },
+      "server_cpu_seconds_per_1k": {
+       "median": 79.406,
+       "min": 75.98,
+       "max": 80.0
+      },
+      "postgres_cpu_seconds_per_1k": {
+       "median": 21.188,
+       "min": 20.784,
+       "max": 22.6
+      },
+      "gateway_cpu_seconds_per_1k": {
+       "median": 100.594,
+       "min": 96.764,
+       "max": 102.6
+      },
+      "usd_per_1k_requests": {
+       "median": 0.001131,
+       "min": 0.001088,
+       "max": 0.001154
+      }
+     },
+     "change_percent": {
+      "requests_per_second": {
+       "median": -90.7,
+       "min": -90.8,
+       "max": -90.0,
+       "per_repetition": [
+        -90.7,
+        -90.8,
+        -90.0
+       ]
+      },
+      "latency_ms_p50": {
+       "median": 993.0,
+       "min": 890.9,
+       "max": 1002.4,
+       "per_repetition": [
+        993.0,
+        1002.4,
+        890.9
+       ]
+      },
+      "latency_ms_p95": {
+       "median": 792.6,
+       "min": 748.8,
+       "max": 844.5,
+       "per_repetition": [
+        792.6,
+        844.5,
+        748.8
+       ]
+      },
+      "latency_ms_p99": {
+       "median": 740.5,
+       "min": 725.7,
+       "max": 809.5,
+       "per_repetition": [
+        740.5,
+        809.5,
+        725.7
+       ]
+      },
+      "server_cpu_seconds_per_1k": {
+       "median": 185.8,
+       "min": 155.7,
+       "max": 188.8,
+       "per_repetition": [
+        185.8,
+        188.8,
+        155.7
+       ]
+      },
+      "postgres_cpu_seconds_per_1k": {
+       "median": 168.0,
+       "min": 165.8,
+       "max": 218.8,
+       "per_repetition": [
+        165.8,
+        218.8,
+        168.0
+       ]
+      },
+      "gateway_cpu_seconds_per_1k": {
+       "median": 181.4,
+       "min": 158.2,
+       "max": 194.9,
+       "per_repetition": [
+        181.4,
+        194.9,
+        158.2
+       ]
+      }
+     }
+    },
+    "in_order@16": {
+     "status": 200,
+     "windows": [
+      {
+       "workload": "in_order",
+       "concurrency": 16,
+       "elapsed_s": 10.608,
+       "completed": 158,
+       "requests_per_second": 14.9,
+       "statuses": {
+        "200": 158
+       },
+       "requests_by_tool": {
+        "payments.refund": 158
+       },
+       "as_expected": true,
+       "executed": 158,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 1045.81,
+        "p50": 1034.12,
+        "p90": 1222.0,
+        "p95": 1300.25,
+        "p99": 1430.56,
+        "max": 1463.49
+       },
+       "cpu_seconds": {
+        "server": 10.39,
+        "postgres": 4.89,
+        "load_generator": 0.036
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 65.759,
+        "postgres": 30.949,
+        "load_generator": 0.229
+       },
+       "machine_cpu_busy": 0.376
+      },
+      {
+       "workload": "in_order",
+       "concurrency": 16,
+       "elapsed_s": 10.559,
+       "completed": 149,
+       "requests_per_second": 14.1,
+       "statuses": {
+        "200": 149
+       },
+       "requests_by_tool": {
+        "payments.refund": 149
+       },
+       "as_expected": true,
+       "executed": 149,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 1102.75,
+        "p50": 1086.19,
+        "p90": 1314.98,
+        "p95": 1389.23,
+        "p99": 1533.18,
+        "max": 1645.53
+       },
+       "cpu_seconds": {
+        "server": 10.21,
+        "postgres": 5.25,
+        "load_generator": 0.035
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 68.523,
+        "postgres": 35.235,
+        "load_generator": 0.235
+       },
+       "machine_cpu_busy": 0.389
+      },
+      {
+       "workload": "in_order",
+       "concurrency": 16,
+       "elapsed_s": 10.625,
+       "completed": 143,
+       "requests_per_second": 13.5,
+       "statuses": {
+        "200": 143
+       },
+       "requests_by_tool": {
+        "payments.refund": 143
+       },
+       "as_expected": true,
+       "executed": 143,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 1164.56,
+        "p50": 1147.4,
+        "p90": 1375.84,
+        "p95": 1463.36,
+        "p99": 1556.1,
+        "max": 1571.18
+       },
+       "cpu_seconds": {
+        "server": 10.38,
+        "postgres": 5.19,
+        "load_generator": 0.037
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 72.587,
+        "postgres": 36.294,
+        "load_generator": 0.257
+       },
+       "machine_cpu_busy": 0.39
+      }
+     ],
+     "latency_ms": {
+      "requests": 450,
+      "p50": 1087.98,
+      "p95": 1414.45,
+      "p99": 1532.73
+     },
+     "last_look_ms": {
+      "refunds": 450,
+      "p50": 221.63,
+      "p95": 320.26,
+      "p99": 469.29,
+      "longest": 542.78
+     },
+     "summary": {
+      "repetitions": 3,
+      "all_as_expected": true,
+      "requests_per_second": {
+       "median": 14.1,
+       "min": 13.5,
+       "max": 14.9
+      },
+      "latency_ms_p50": {
+       "median": 1086.19,
+       "min": 1034.12,
+       "max": 1147.4
+      },
+      "latency_ms_p95": {
+       "median": 1389.23,
+       "min": 1300.25,
+       "max": 1463.36
+      },
+      "latency_ms_p99": {
+       "median": 1533.18,
+       "min": 1430.56,
+       "max": 1556.1
+      },
+      "server_cpu_seconds_per_1k": {
+       "median": 68.523,
+       "min": 65.759,
+       "max": 72.587
+      },
+      "postgres_cpu_seconds_per_1k": {
+       "median": 35.235,
+       "min": 30.949,
+       "max": 36.294
+      },
+      "gateway_cpu_seconds_per_1k": {
+       "median": 103.758,
+       "min": 96.708,
+       "max": 108.881
+      },
+      "usd_per_1k_requests": {
+       "median": 0.001167,
+       "min": 0.001087,
+       "max": 0.001224
+      }
+     },
+     "change_percent": {
+      "requests_per_second": {
+       "median": -65.5,
+       "min": -65.7,
+       "max": -64.4,
+       "per_repetition": [
+        -64.4,
+        -65.5,
+        -65.7
+       ]
+      },
+      "latency_ms_p50": {
+       "median": 248.1,
+       "min": 234.2,
+       "max": 249.7,
+       "per_repetition": [
+        234.2,
+        248.1,
+        249.7
+       ]
+      },
+      "latency_ms_p95": {
+       "median": 65.5,
+       "min": 59.2,
+       "max": 76.6,
+       "per_repetition": [
+        65.5,
+        59.2,
+        76.6
+       ]
+      },
+      "latency_ms_p99": {
+       "median": 37.7,
+       "min": 36.9,
+       "max": 46.6,
+       "per_repetition": [
+        37.7,
+        46.6,
+        36.9
+       ]
+      },
+      "server_cpu_seconds_per_1k": {
+       "median": 181.3,
+       "min": 175.6,
+       "max": 187.2,
+       "per_repetition": [
+        175.6,
+        181.3,
+        187.2
+       ]
+      },
+      "postgres_cpu_seconds_per_1k": {
+       "median": 335.5,
+       "min": 311.3,
+       "max": 441.6,
+       "per_repetition": [
+        335.5,
+        441.6,
+        311.3
+       ]
+      },
+      "gateway_cpu_seconds_per_1k": {
+       "median": 219.3,
+       "min": 212.3,
+       "max": 236.1,
+       "per_repetition": [
+        212.3,
+        236.1,
+        219.3
+       ]
+      }
+     }
+    }
+   }
+  },
+  "complete+250ms": {
+   "level": "complete",
+   "delay_ms": 250,
+   "server": {
+    "event_loop": "uvloop",
+    "http_protocol": "HttpToolsProtocol",
+    "db_pool": [
+     10,
+     10
+    ],
+    "workers": 1,
+    "peak_rss_mb": 298.4
+   },
+   "steps": {
+    "held@1": {
+     "status": 202,
+     "windows": [
+      {
+       "workload": "held",
+       "concurrency": 1,
+       "elapsed_s": 70.206,
+       "completed": 230,
+       "requests_per_second": 3.3,
+       "statuses": {
+        "202": 230
+       },
+       "requests_by_tool": {
+        "payments.refund": 230
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 305.22,
+        "p50": 304.66,
+        "p90": 310.09,
+        "p95": 311.59,
+        "p99": 325.37,
+        "max": 328.93
+       },
+       "cpu_seconds": {
+        "server": 10.38,
+        "postgres": 2.79,
+        "load_generator": 0.061
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 45.13,
+        "postgres": 12.13,
+        "load_generator": 0.266
+       },
+       "machine_cpu_busy": 0.056
+      },
+      {
+       "workload": "held",
+       "concurrency": 1,
+       "elapsed_s": 70.172,
+       "completed": 230,
+       "requests_per_second": 3.3,
+       "statuses": {
+        "202": 230
+       },
+       "requests_by_tool": {
+        "payments.refund": 230
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 305.08,
+        "p50": 304.35,
+        "p90": 310.18,
+        "p95": 312.92,
+        "p99": 323.41,
+        "max": 326.72
+       },
+       "cpu_seconds": {
+        "server": 10.36,
+        "postgres": 2.75,
+        "load_generator": 0.059
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 45.043,
+        "postgres": 11.957,
+        "load_generator": 0.256
+       },
+       "machine_cpu_busy": 0.055
+      },
+      {
+       "workload": "held",
+       "concurrency": 1,
+       "elapsed_s": 70.201,
+       "completed": 230,
+       "requests_per_second": 3.3,
+       "statuses": {
+        "202": 230
+       },
+       "requests_by_tool": {
+        "payments.refund": 230
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 305.2,
+        "p50": 304.29,
+        "p90": 309.63,
+        "p95": 312.3,
+        "p99": 317.34,
+        "max": 393.87
+       },
+       "cpu_seconds": {
+        "server": 10.36,
+        "postgres": 2.83,
+        "load_generator": 0.059
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 45.043,
+        "postgres": 12.304,
+        "load_generator": 0.256
+       },
+       "machine_cpu_busy": 0.055
+      }
+     ],
+     "latency_ms": {
+      "requests": 690,
+      "p50": 304.41,
+      "p95": 312.3,
+      "p99": 323.79
+     },
+     "last_look_ms": null,
+     "summary": {
+      "repetitions": 3,
+      "all_as_expected": true,
+      "requests_per_second": {
+       "median": 3.3,
+       "min": 3.3,
+       "max": 3.3
+      },
+      "latency_ms_p50": {
+       "median": 304.35,
+       "min": 304.29,
+       "max": 304.66
+      },
+      "latency_ms_p95": {
+       "median": 312.3,
+       "min": 311.59,
+       "max": 312.92
+      },
+      "latency_ms_p99": {
+       "median": 323.41,
+       "min": 317.34,
+       "max": 325.37
+      },
+      "server_cpu_seconds_per_1k": {
+       "median": 45.043,
+       "min": 45.043,
+       "max": 45.13
+      },
+      "postgres_cpu_seconds_per_1k": {
+       "median": 12.13,
+       "min": 11.957,
+       "max": 12.304
+      },
+      "gateway_cpu_seconds_per_1k": {
+       "median": 57.26,
+       "min": 57.0,
+       "max": 57.347
+      },
+      "usd_per_1k_requests": {
+       "median": 0.000644,
+       "min": 0.000641,
+       "max": 0.000645
+      }
+     },
+     "change_percent": {
+      "requests_per_second": {
+       "median": -88.4,
+       "min": -88.9,
+       "max": -88.3,
+       "per_repetition": [
+        -88.3,
+        -88.4,
+        -88.9
+       ]
+      },
+      "latency_ms_p50": {
+       "median": 780.6,
+       "min": 763.5,
+       "max": 815.2,
+       "per_repetition": [
+        763.5,
+        780.6,
+        815.2
+       ]
+      },
+      "latency_ms_p95": {
+       "median": 669.9,
+       "min": 668.8,
+       "max": 727.5,
+       "per_repetition": [
+        669.9,
+        668.8,
+        727.5
+       ]
+      },
+      "latency_ms_p99": {
+       "median": 649.7,
+       "min": 616.5,
+       "max": 668.2,
+       "per_repetition": [
+        649.7,
+        616.5,
+        668.2
+       ]
+      },
+      "server_cpu_seconds_per_1k": {
+       "median": 68.1,
+       "min": 67.2,
+       "max": 75.4,
+       "per_repetition": [
+        67.2,
+        68.1,
+        75.4
+       ]
+      },
+      "postgres_cpu_seconds_per_1k": {
+       "median": 79.1,
+       "min": 78.0,
+       "max": 97.5,
+       "per_repetition": [
+        78.0,
+        79.1,
+        97.5
+       ]
+      },
+      "gateway_cpu_seconds_per_1k": {
+       "median": 70.3,
+       "min": 69.4,
+       "max": 79.7,
+       "per_repetition": [
+        69.4,
+        70.3,
+        79.7
+       ]
+      }
+     }
+    },
+    "held@16": {
+     "status": 202,
+     "windows": [
+      {
+       "workload": "held",
+       "concurrency": 16,
+       "elapsed_s": 10.372,
+       "completed": 240,
+       "requests_per_second": 23.1,
+       "statuses": {
+        "202": 240
+       },
+       "requests_by_tool": {
+        "payments.refund": 240
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 682.26,
+        "p50": 653.37,
+        "p90": 815.55,
+        "p95": 969.71,
+        "p99": 1282.29,
+        "max": 1363.03
+       },
+       "cpu_seconds": {
+        "server": 10.06,
+        "postgres": 4.57,
+        "load_generator": 0.052
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 41.917,
+        "postgres": 19.042,
+        "load_generator": 0.216
+       },
+       "machine_cpu_busy": 0.37
+      },
+      {
+       "workload": "held",
+       "concurrency": 16,
+       "elapsed_s": 10.419,
+       "completed": 248,
+       "requests_per_second": 23.8,
+       "statuses": {
+        "202": 248
+       },
+       "requests_by_tool": {
+        "payments.refund": 248
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 660.12,
+        "p50": 619.09,
+        "p90": 873.64,
+        "p95": 982.49,
+        "p99": 1056.5,
+        "max": 1210.29
+       },
+       "cpu_seconds": {
+        "server": 10.11,
+        "postgres": 4.57,
+        "load_generator": 0.055
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 40.766,
+        "postgres": 18.427,
+        "load_generator": 0.224
+       },
+       "machine_cpu_busy": 0.371
+      },
+      {
+       "workload": "held",
+       "concurrency": 16,
+       "elapsed_s": 10.335,
+       "completed": 249,
+       "requests_per_second": 24.1,
+       "statuses": {
+        "202": 249
+       },
+       "requests_by_tool": {
+        "payments.refund": 249
+       },
+       "as_expected": true,
+       "executed": 0,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 656.14,
+        "p50": 629.05,
+        "p90": 803.54,
+        "p95": 905.95,
+        "p99": 1057.11,
+        "max": 1112.0
+       },
+       "cpu_seconds": {
+        "server": 10.03,
+        "postgres": 4.65,
+        "load_generator": 0.053
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 40.281,
+        "postgres": 18.675,
+        "load_generator": 0.213
+       },
+       "machine_cpu_busy": 0.378
+      }
+     ],
+     "latency_ms": {
+      "requests": 737,
+      "p50": 634.63,
+      "p95": 965.3,
+      "p99": 1185.73
+     },
+     "last_look_ms": null,
+     "summary": {
+      "repetitions": 3,
+      "all_as_expected": true,
+      "requests_per_second": {
+       "median": 23.8,
+       "min": 23.1,
+       "max": 24.1
+      },
+      "latency_ms_p50": {
+       "median": 629.05,
+       "min": 619.09,
+       "max": 653.37
+      },
+      "latency_ms_p95": {
+       "median": 969.71,
+       "min": 905.95,
+       "max": 982.49
+      },
+      "latency_ms_p99": {
+       "median": 1057.11,
+       "min": 1056.5,
+       "max": 1282.29
+      },
+      "server_cpu_seconds_per_1k": {
+       "median": 40.766,
+       "min": 40.281,
+       "max": 41.917
+      },
+      "postgres_cpu_seconds_per_1k": {
+       "median": 18.675,
+       "min": 18.427,
+       "max": 19.042
+      },
+      "gateway_cpu_seconds_per_1k": {
+       "median": 59.193,
+       "min": 58.956,
+       "max": 60.959
+      },
+      "usd_per_1k_requests": {
+       "median": 0.000666,
+       "min": 0.000663,
+       "max": 0.000685
+      }
+     },
+     "change_percent": {
+      "requests_per_second": {
+       "median": -45.4,
+       "min": -46.9,
+       "max": -40.5,
+       "per_repetition": [
+        -45.4,
+        -40.5,
+        -46.9
+       ]
+      },
+      "latency_ms_p50": {
+       "median": 107.1,
+       "min": 88.1,
+       "max": 110.2,
+       "per_repetition": [
+        110.2,
+        88.1,
+        107.1
+       ]
+      },
+      "latency_ms_p95": {
+       "median": 23.8,
+       "min": 19.6,
+       "max": 30.8,
+       "per_repetition": [
+        23.8,
+        19.6,
+        30.8
+       ]
+      },
+      "latency_ms_p99": {
+       "median": 14.0,
+       "min": -8.8,
+       "max": 19.8,
+       "per_repetition": [
+        19.8,
+        -8.8,
+        14.0
+       ]
+      },
+      "server_cpu_seconds_per_1k": {
+       "median": 77.9,
+       "min": 63.4,
+       "max": 83.3,
+       "per_repetition": [
+        77.9,
+        63.4,
+        83.3
+       ]
+      },
+      "postgres_cpu_seconds_per_1k": {
+       "median": 131.4,
+       "min": 116.8,
+       "max": 217.0,
+       "per_repetition": [
+        131.4,
+        116.8,
+        217.0
+       ]
+      },
+      "gateway_cpu_seconds_per_1k": {
+       "median": 91.7,
+       "min": 77.0,
+       "max": 111.5,
+       "per_repetition": [
+        91.7,
+        77.0,
+        111.5
+       ]
+      }
+     }
+    },
+    "in_order@1": {
+     "status": 200,
+     "windows": [
+      {
+       "workload": "in_order",
+       "concurrency": 1,
+       "elapsed_s": 70.355,
+       "completed": 83,
+       "requests_per_second": 1.2,
+       "statuses": {
+        "200": 83
+       },
+       "requests_by_tool": {
+        "payments.refund": 83
+       },
+       "as_expected": true,
+       "executed": 83,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 847.59,
+        "p50": 847.44,
+        "p90": 856.77,
+        "p95": 860.95,
+        "p99": 868.58,
+        "max": 875.82
+       },
+       "cpu_seconds": {
+        "server": 6.56,
+        "postgres": 2.11,
+        "load_generator": 0.026
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 79.036,
+        "postgres": 25.422,
+        "load_generator": 0.311
+       },
+       "machine_cpu_busy": 0.041
+      },
+      {
+       "workload": "in_order",
+       "concurrency": 1,
+       "elapsed_s": 70.448,
+       "completed": 83,
+       "requests_per_second": 1.2,
+       "statuses": {
+        "200": 83
+       },
+       "requests_by_tool": {
+        "payments.refund": 83
+       },
+       "as_expected": true,
+       "executed": 83,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 848.73,
+        "p50": 846.43,
+        "p90": 865.06,
+        "p95": 870.79,
+        "p99": 872.64,
+        "max": 872.86
+       },
+       "cpu_seconds": {
+        "server": 6.6,
+        "postgres": 2.12,
+        "load_generator": 0.025
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 79.518,
+        "postgres": 25.542,
+        "load_generator": 0.297
+       },
+       "machine_cpu_busy": 0.041
+      },
+      {
+       "workload": "in_order",
+       "concurrency": 1,
+       "elapsed_s": 70.556,
+       "completed": 83,
+       "requests_per_second": 1.2,
+       "statuses": {
+        "200": 83
+       },
+       "requests_by_tool": {
+        "payments.refund": 83
+       },
+       "as_expected": true,
+       "executed": 83,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 850.02,
+        "p50": 849.53,
+        "p90": 858.12,
+        "p95": 859.2,
+        "p99": 864.33,
+        "max": 864.72
+       },
+       "cpu_seconds": {
+        "server": 6.7,
+        "postgres": 2.09,
+        "load_generator": 0.025
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 80.723,
+        "postgres": 25.181,
+        "load_generator": 0.299
+       },
+       "machine_cpu_busy": 0.04
+      }
+     ],
+     "latency_ms": {
+      "requests": 249,
+      "p50": 847.8,
+      "p95": 864.01,
+      "p99": 872.48
+     },
+     "last_look_ms": {
+      "refunds": 249,
+      "p50": 268.23,
+      "p95": 271.86,
+      "p99": 273.97,
+      "longest": 276.91
+     },
+     "summary": {
+      "repetitions": 3,
+      "all_as_expected": true,
+      "requests_per_second": {
+       "median": 1.2,
+       "min": 1.2,
+       "max": 1.2
+      },
+      "latency_ms_p50": {
+       "median": 847.44,
+       "min": 846.43,
+       "max": 849.53
+      },
+      "latency_ms_p95": {
+       "median": 860.95,
+       "min": 859.2,
+       "max": 870.79
+      },
+      "latency_ms_p99": {
+       "median": 868.58,
+       "min": 864.33,
+       "max": 872.64
+      },
+      "server_cpu_seconds_per_1k": {
+       "median": 79.518,
+       "min": 79.036,
+       "max": 80.723
+      },
+      "postgres_cpu_seconds_per_1k": {
+       "median": 25.422,
+       "min": 25.181,
+       "max": 25.542
+      },
+      "gateway_cpu_seconds_per_1k": {
+       "median": 105.06,
+       "min": 104.458,
+       "max": 105.904
+      },
+      "usd_per_1k_requests": {
+       "median": 0.001181,
+       "min": 0.001175,
+       "max": 0.001191
+      }
+     },
+     "change_percent": {
+      "requests_per_second": {
+       "median": -95.5,
+       "min": -95.6,
+       "max": -95.2,
+       "per_repetition": [
+        -95.5,
+        -95.6,
+        -95.2
+       ]
+      },
+      "latency_ms_p50": {
+       "median": 2221.1,
+       "min": 2035.0,
+       "max": 2235.6,
+       "per_repetition": [
+        2221.1,
+        2235.6,
+        2035.0
+       ]
+      },
+      "latency_ms_p95": {
+       "median": 1774.1,
+       "min": 1702.0,
+       "max": 1877.3,
+       "per_repetition": [
+        1774.1,
+        1877.3,
+        1702.0
+       ]
+      },
+      "latency_ms_p99": {
+       "median": 1662.5,
+       "min": 1620.1,
+       "max": 1775.0,
+       "per_repetition": [
+        1662.5,
+        1775.0,
+        1620.1
+       ]
+      },
+      "server_cpu_seconds_per_1k": {
+       "median": 184.5,
+       "min": 171.6,
+       "max": 187.1,
+       "per_repetition": [
+        184.5,
+        187.1,
+        171.6
+       ]
+      },
+      "postgres_cpu_seconds_per_1k": {
+       "median": 224.7,
+       "min": 219.0,
+       "max": 260.3,
+       "per_repetition": [
+        219.0,
+        260.3,
+        224.7
+       ]
+      },
+      "gateway_cpu_seconds_per_1k": {
+       "median": 192.2,
+       "min": 182.6,
+       "max": 202.0,
+       "per_repetition": [
+        192.2,
+        202.0,
+        182.6
+       ]
+      }
+     }
+    },
+    "in_order@16": {
+     "status": 200,
+     "windows": [
+      {
+       "workload": "in_order",
+       "concurrency": 16,
+       "elapsed_s": 10.902,
+       "completed": 144,
+       "requests_per_second": 13.2,
+       "statuses": {
+        "200": 144
+       },
+       "requests_by_tool": {
+        "payments.refund": 144
+       },
+       "as_expected": true,
+       "executed": 144,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 1158.4,
+        "p50": 1082.46,
+        "p90": 1461.55,
+        "p95": 1553.26,
+        "p99": 1809.51,
+        "max": 1963.96
+       },
+       "cpu_seconds": {
+        "server": 9.34,
+        "postgres": 3.89,
+        "load_generator": 0.033
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 64.861,
+        "postgres": 27.014,
+        "load_generator": 0.229
+       },
+       "machine_cpu_busy": 0.321
+      },
+      {
+       "workload": "in_order",
+       "concurrency": 16,
+       "elapsed_s": 10.953,
+       "completed": 142,
+       "requests_per_second": 13.0,
+       "statuses": {
+        "200": 142
+       },
+       "requests_by_tool": {
+        "payments.refund": 142
+       },
+       "as_expected": true,
+       "executed": 142,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 1199.27,
+        "p50": 1148.62,
+        "p90": 1483.06,
+        "p95": 1562.07,
+        "p99": 1701.98,
+        "max": 1744.09
+       },
+       "cpu_seconds": {
+        "server": 9.66,
+        "postgres": 5.09,
+        "load_generator": 0.036
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 68.028,
+        "postgres": 35.845,
+        "load_generator": 0.252
+       },
+       "machine_cpu_busy": 0.358
+      },
+      {
+       "workload": "in_order",
+       "concurrency": 16,
+       "elapsed_s": 11.015,
+       "completed": 110,
+       "requests_per_second": 10.0,
+       "statuses": {
+        "200": 110
+       },
+       "requests_by_tool": {
+        "payments.refund": 110
+       },
+       "as_expected": true,
+       "executed": 110,
+       "quarantined": 0,
+       "connection_errors": 0,
+       "latency_ms": {
+        "mean": 1525.13,
+        "p50": 1476.62,
+        "p90": 1945.35,
+        "p95": 2024.31,
+        "p99": 2196.26,
+        "max": 2225.16
+       },
+       "cpu_seconds": {
+        "server": 10.11,
+        "postgres": 4.13,
+        "load_generator": 0.029
+       },
+       "cpu_seconds_per_1k_requests": {
+        "server": 91.909,
+        "postgres": 37.545,
+        "load_generator": 0.26
+       },
+       "machine_cpu_busy": 0.344
+      }
+     ],
+     "latency_ms": {
+      "requests": 396,
+      "p50": 1186.68,
+      "p95": 1826.94,
+      "p99": 2117.29
+     },
+     "last_look_ms": {
+      "refunds": 396,
+      "p50": 308.03,
+      "p95": 483.76,
+      "p99": 614.35,
+      "longest": 683.45
+     },
+     "summary": {
+      "repetitions": 3,
+      "all_as_expected": true,
+      "requests_per_second": {
+       "median": 13.0,
+       "min": 10.0,
+       "max": 13.2
+      },
+      "latency_ms_p50": {
+       "median": 1148.62,
+       "min": 1082.46,
+       "max": 1476.62
+      },
+      "latency_ms_p95": {
+       "median": 1562.07,
+       "min": 1553.26,
+       "max": 2024.31
+      },
+      "latency_ms_p99": {
+       "median": 1809.51,
+       "min": 1701.98,
+       "max": 2196.26
+      },
+      "server_cpu_seconds_per_1k": {
+       "median": 68.028,
+       "min": 64.861,
+       "max": 91.909
+      },
+      "postgres_cpu_seconds_per_1k": {
+       "median": 35.845,
+       "min": 27.014,
+       "max": 37.545
+      },
+      "gateway_cpu_seconds_per_1k": {
+       "median": 103.873,
+       "min": 91.875,
+       "max": 129.454
+      },
+      "usd_per_1k_requests": {
+       "median": 0.001168,
+       "min": 0.001033,
+       "max": 0.001456
+      }
+     },
+     "change_percent": {
+      "requests_per_second": {
+       "median": -68.4,
+       "min": -74.6,
+       "max": -68.2,
+       "per_repetition": [
+        -68.4,
+        -68.2,
+        -74.6
+       ]
+      },
+      "latency_ms_p50": {
+       "median": 268.1,
+       "min": 249.8,
+       "max": 350.1,
+       "per_repetition": [
+        249.8,
+        268.1,
+        350.1
+       ]
+      },
+      "latency_ms_p95": {
+       "median": 97.6,
+       "min": 79.0,
+       "max": 144.3,
+       "per_repetition": [
+        97.6,
+        79.0,
+        144.3
+       ]
+      },
+      "latency_ms_p99": {
+       "median": 74.2,
+       "min": 62.8,
+       "max": 93.2,
+       "per_repetition": [
+        74.2,
+        62.8,
+        93.2
+       ]
+      },
+      "server_cpu_seconds_per_1k": {
+       "median": 179.2,
+       "min": 171.9,
+       "max": 263.6,
+       "per_repetition": [
+        171.9,
+        179.2,
+        263.6
+       ]
+      },
+      "postgres_cpu_seconds_per_1k": {
+       "median": 325.4,
+       "min": 280.2,
+       "max": 451.0,
+       "per_repetition": [
+        280.2,
+        451.0,
+        325.4
+       ]
+      },
+      "gateway_cpu_seconds_per_1k": {
+       "median": 236.5,
+       "min": 196.7,
+       "max": 279.6,
+       "per_repetition": [
+        196.7,
+        236.5,
+        279.6
+       ]
+      }
+     }
+    }
+   }
+  }
+ },
+ "duration_seconds": 1888.4
+}

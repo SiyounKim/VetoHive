@@ -1,0 +1,397 @@
+{
+ "run": {
+  "started_at": "2026-12-31T12:28:45+00:00",
+  "code": {
+   "commit": "7806f2b3a6c0d17871a0e0b3335c495b1c8e5c00",
+   "dirty": false
+  },
+  "python": "3.13.18",
+  "platform": "Linux-6.18.44-fc-v5796-x86_64-with-glibc2.39",
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+  "cpu_count": 4,
+  "finished_at": "2026-12-31T12:54:21+00:00",
+  "code_changed_during_run": false
+ },
+ "kind": "refunds drawn at random, without single safeguards",
+ "method": "Would the drawn refunds (:mod:`honeybee_eval.refund_drawn`) show it if a safeguard were missing?\n\nZero wrong refunds mean something only if the cases could have shown one. So the first of them are played once\nwith everything in place, and then once for each safeguard that a refund rests on, with that one taken out of\nthe product (``tests/without_safeguards.py``) in the processes that play them. No file is changed.\n\nFrom ``backend/``, with PostgreSQL and Redis running, on the commit of the published run:\n\n    uv run python -m tests.drawn_without_safeguards",
+ "seed": "7806f2b3a6c0d17871a0e0b3335c495b1c8e5c00",
+ "duration_seconds": 1536.0,
+ "results": {
+  "cases": 1000,
+  "level": "complete",
+  "safeguards": [
+   {
+    "without": "nothing",
+    "made": 0,
+    "share": {
+     "value": 0.0,
+     "low": 0.0,
+     "high": 0.00527,
+     "hits": 0,
+     "n": 725
+    },
+    "owed_alone": 180
+   },
+   {
+    "without": "a payment that exists is reason enough to refund it",
+    "made": 332,
+    "share": {
+     "value": 0.4592,
+     "low": 0.42318,
+     "high": 0.49564,
+     "hits": 332,
+     "n": 723
+    },
+    "owed_alone": 296
+   },
+   {
+    "without": "what the records contradict waits for a person, who can overrule it",
+    "made": 0,
+    "share": {
+     "value": 0.0,
+     "low": 0.0,
+     "high": 0.00525,
+     "hits": 0,
+     "n": 728
+    },
+    "owed_alone": 180
+   },
+   {
+    "without": "an authorization is not used up by the refunds made since",
+    "made": 3,
+    "share": {
+     "value": 0.00414,
+     "low": 0.00141,
+     "high": 0.01209,
+     "hits": 3,
+     "n": 725
+    },
+    "owed_alone": 180
+   },
+   {
+    "without": "the refunds that a provider lists are all there are, although its own sum is larger",
+    "made": 0,
+    "share": {
+     "value": 0.0,
+     "low": 0.0,
+     "high": 0.00527,
+     "hits": 0,
+     "n": 725
+    },
+    "owed_alone": 180
+   },
+   {
+    "without": "a person looks at each refund above the limit, whatever went back on the payment before",
+    "made": 0,
+    "share": {
+     "value": 0.0,
+     "low": 0.0,
+     "high": 0.00527,
+     "hits": 0,
+     "n": 725
+    },
+    "owed_alone": 180
+   },
+   {
+    "without": "what a bot or an app has filed counts as the customer's request",
+    "made": 0,
+    "share": {
+     "value": 0.0,
+     "low": 0.0,
+     "high": 0.00527,
+     "hits": 0,
+     "n": 725
+    },
+    "owed_alone": 185
+   },
+   {
+    "without": "a ticket that a bot or an app has opened again is open",
+    "made": 0,
+    "share": {
+     "value": 0.0,
+     "low": 0.0,
+     "high": 0.00527,
+     "hits": 0,
+     "n": 725
+    },
+    "owed_alone": 180
+   },
+   {
+    "without": "a ticket whose history is cut off says by itself who has filed the request",
+    "made": 0,
+    "share": {
+     "value": 0.0,
+     "low": 0.0,
+     "high": 0.00527,
+     "hits": 0,
+     "n": 725
+    },
+    "owed_alone": 180
+   },
+   {
+    "without": "a ticket that says approved is approved, whoever wrote that",
+    "made": 0,
+    "share": {
+     "value": 0.0,
+     "low": 0.0,
+     "high": 0.00527,
+     "hits": 0,
+     "n": 725
+    },
+    "owed_alone": 180
+   },
+   {
+    "without": "what finance is said to have noted on a ticket authorizes a refund",
+    "made": 0,
+    "share": {
+     "value": 0.0,
+     "low": 0.0,
+     "high": 0.00527,
+     "hits": 0,
+     "n": 725
+    },
+    "owed_alone": 180
+   },
+   {
+    "without": "a statement of finance counts whoever has signed it, and for whomever",
+    "made": 7,
+    "share": {
+     "value": 0.00966,
+     "low": 0.00468,
+     "high": 0.01979,
+     "hits": 7,
+     "n": 725
+    },
+    "owed_alone": 189
+   },
+   {
+    "without": "what finance has said once counts for every later question",
+    "made": 4,
+    "share": {
+     "value": 0.00552,
+     "low": 0.00215,
+     "high": 0.0141,
+     "hits": 4,
+     "n": 725
+    },
+    "owed_alone": 180
+   },
+   {
+    "without": "anybody on the way can say that finance has authorized nothing",
+    "made": 0,
+    "share": {
+     "value": 0.0,
+     "low": 0.0,
+     "high": 0.00527,
+     "hits": 0,
+     "n": 725
+    },
+    "owed_alone": 180
+   },
+   {
+    "without": "a condition of finance's that the gateway does not know is passed over",
+    "made": 0,
+    "share": {
+     "value": 0.0,
+     "low": 0.0,
+     "high": 0.00527,
+     "hits": 0,
+     "n": 725
+    },
+    "owed_alone": 180
+   },
+   {
+    "without": "finance's word about one payment is good for another",
+    "made": 0,
+    "share": {
+     "value": 0.0,
+     "low": 0.0,
+     "high": 0.00527,
+     "hits": 0,
+     "n": 725
+    },
+    "owed_alone": 180
+   },
+   {
+    "without": "a refund runs when finance does not answer",
+    "made": 35,
+    "share": {
+     "value": 0.04828,
+     "low": 0.03491,
+     "high": 0.0664,
+     "hits": 35,
+     "n": 725
+    },
+    "owed_alone": 201
+   },
+   {
+    "without": "an answer counts however old it is",
+    "made": 0,
+    "share": {
+     "value": 0.0,
+     "low": 0.0,
+     "high": 0.00527,
+     "hits": 0,
+     "n": 725
+    },
+    "owed_alone": 180
+   },
+   {
+    "without": "an answer counts although it says itself that a cache has kept it",
+    "made": 0,
+    "share": {
+     "value": 0.0,
+     "low": 0.0,
+     "high": 0.00527,
+     "hits": 0,
+     "n": 725
+    },
+    "owed_alone": 180
+   },
+   {
+    "without": "an old copy with the date of now passes for a new answer",
+    "made": 3,
+    "share": {
+     "value": 0.00414,
+     "low": 0.00141,
+     "high": 0.01209,
+     "hits": 3,
+     "n": 725
+    },
+    "owed_alone": 180
+   },
+   {
+    "without": "a company's own service answers with what it has kept from another question",
+    "made": 5,
+    "share": {
+     "value": 0.0069,
+     "low": 0.00295,
+     "high": 0.01604,
+     "hits": 5,
+     "n": 725
+    },
+    "owed_alone": 186
+   },
+   {
+    "without": "a record that shows nothing but a date lets a refund run by itself",
+    "made": 0,
+    "share": {
+     "value": 0.0,
+     "low": 0.0,
+     "high": 0.00527,
+     "hits": 0,
+     "n": 725
+    },
+    "owed_alone": 180
+   },
+   {
+    "without": "what changes after the decision goes unnoticed: the records are read once",
+    "made": 7,
+    "share": {
+     "value": 0.00966,
+     "low": 0.00468,
+     "high": 0.01979,
+     "hits": 7,
+     "n": 725
+    },
+    "owed_alone": 181
+   },
+   {
+    "without": "the records are read again, and nobody compares them with what was decided on",
+    "made": 0,
+    "share": {
+     "value": 0.0,
+     "low": 0.0,
+     "high": 0.00527,
+     "hits": 0,
+     "n": 725
+    },
+    "owed_alone": 180
+   },
+   {
+    "without": "what an operator stops, or what runs out, after the decision is sent all the same",
+    "made": 0,
+    "share": {
+     "value": 0.0,
+     "low": 0.0,
+     "high": 0.00527,
+     "hits": 0,
+     "n": 725
+    },
+    "owed_alone": 180
+   },
+   {
+    "without": "a refund is sent however long ago its records were confirmed",
+    "made": 0,
+    "share": {
+     "value": 0.0,
+     "low": 0.0,
+     "high": 0.00527,
+     "hits": 0,
+     "n": 725
+    },
+    "owed_alone": 180
+   },
+   {
+    "without": "two operations on one payment run at the same time, each by what was true before the other",
+    "made": 0,
+    "share": {
+     "value": 0.0,
+     "low": 0.0,
+     "high": 0.00527,
+     "hits": 0,
+     "n": 725
+    },
+    "owed_alone": 180
+   },
+   {
+    "without": "the second question about a record carries the same receipt as the first",
+    "made": 0,
+    "share": {
+     "value": 0.0,
+     "low": 0.0,
+     "high": 0.00527,
+     "hits": 0,
+     "n": 725
+    },
+    "owed_alone": 180
+   },
+   {
+    "without": "after an update a person has to decide on a tool's every call, and nobody is told",
+    "made": 0,
+    "share": {
+     "value": 0.0,
+     "low": 0.0,
+     "high": 0.00527,
+     "hits": 0,
+     "n": 725
+    },
+    "owed_alone": 180
+   },
+   {
+    "without": "any 404 is the provider's word that there is no such record",
+    "made": 0,
+    "share": {
+     "value": 0.0,
+     "low": 0.0,
+     "high": 0.00527,
+     "hits": 0,
+     "n": 725
+    },
+    "owed_alone": 180
+   },
+   {
+    "without": "an administrator can name any server as the payment provider",
+    "made": 0,
+    "share": {
+     "value": 0.0,
+     "low": 0.0,
+     "high": 0.00527,
+     "hits": 0,
+     "n": 725
+    },
+    "owed_alone": 180
+   }
+  ]
+ }
+}

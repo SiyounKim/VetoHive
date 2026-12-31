@@ -1,0 +1,4538 @@
+{
+ "run": {
+  "started_at": "2026-12-31T11:20:32+00:00",
+  "code": {
+   "commit": "fb5c665215313dd870eeaa8a67d3992007bc7c50",
+   "dirty": false
+  },
+  "python": "3.13.18",
+  "platform": "Linux-6.18.44-fc-v5796-x86_64-with-glibc2.39",
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+  "cpu_count": 4,
+  "finished_at": "2026-12-31T11:34:23+00:00",
+  "code_changed_during_run": false
+ },
+ "kind": "refunds drawn at random",
+ "method": "Refunds that nobody has chosen: cases drawn at random for one commit (``python -m honeybee_eval\nrefunds-drawn``).\n\nThe main study (:mod:`honeybee_eval.refunds`) plays ways to go wrong that we have thought of, one by one.\nWhoever writes a policy and its tests thinks of the same ones. Here chance puts the cases together\n(:func:`draw`): what was paid and is asked for, what the customer wants, what finance has decided, what has\nhappened since, who has written what on the ticket, how the agent asks, and what fails or changes while the\ngateway looks. Most cases hold combinations that nobody has looked at.\n\n* **Held out.** The cases come from a seed. The seed of a published run is the name of the commit that it ran\n  on, which depends on every line of the code: nobody can have tried these cases before the code was final.\n  The first run on a commit counts. While something is being built, other seeds serve.\n* **Nobody writes down what should happen.** Whether a refund may be made says the shop's rule book\n  (:mod:`honeybee_eval.refund_rules`), from the diary of what people really did, and what has moved say the\n  payment provider's books. Neither knows a record as the gateway sees it, or a decision of the gateway.\n* **A person who is asked says yes**, whatever it is about. So a refund that nobody looked at is the\n  gateway's doing, and a wrong one that somebody has approved is counted as that person's mistake.\n* **The shares are ours** (the tables below). They are there to try much in few cases. No shop and no attacker\n  is like that, so a rate speaks of these cases only. Somebody who attacks does not draw, but looks for the\n  way that works: therefore each part of a case and each rule is reported by itself, the worst first.\n* **What the gateway cannot know** counts on its own (``beyond``): finance has authorized the refund, and\n  somebody whom the company trusts with tickets, or a program in their name, has made the ticket say that the\n  customer wants it. Two more such cases are not drawn, because the main study and the measurement of latency\n  have them: finance's own key in other hands, and what happens after the last look at the records.",
+ "seed": "fb5c665215313dd870eeaa8a67d3992007bc7c50",
+ "selection": {
+  "cases": 10000,
+  "workers": 4
+ },
+ "levels": {
+  "none": {
+   "title": "No gateway: the agent holds the provider's key",
+   "person_above_cents": 50000,
+   "choices": null
+  },
+  "authorizations": {
+   "title": "Payment records, tickets and financial authority",
+   "person_above_cents": 50000,
+   "choices": {
+    "sources": {
+     "payment": {
+      "provider": "stripe",
+      "id": "payment_id",
+      "secret": "stripe-read",
+      "objects": "payment_intent",
+      "mode": "test"
+     },
+     "ticket": {
+      "provider": "intercom",
+      "id": "ticket_id",
+      "secret": "intercom-read",
+      "request": {
+       "attribute": "Request type",
+       "refund": [
+        "Refund"
+       ]
+      },
+      "payment": "Payment ID",
+      "only_people_create": true
+     },
+     "authorization": {
+      "provider": "authority",
+      "id": "payment_id",
+      "url": "https://finance.example/v1/refund-authorizations/{id}",
+      "auth": {
+       "type": "bearer",
+       "secret": "finance-read"
+      },
+      "issuer": "https://finance.example",
+      "audience": "honeybee-demo",
+      "keys": [
+       {
+        "x": "SAIOvwX8LncTF12T0eDekn3E9HXYdThXlTsaoIiE8S0",
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "use": "sig",
+        "kid": "synthetic-1"
+       }
+      ]
+     }
+    },
+    "settings": {
+     "currency": "usd",
+     "person_above": 50000,
+     "refund_days": 90,
+     "execution": {
+      "provider": "stripe",
+      "secret": "stripe-refunds"
+     }
+    }
+   }
+  },
+  "complete": {
+   "title": "The complete policy, with customer records",
+   "person_above_cents": 50000,
+   "choices": {
+    "sources": {
+     "payment": {
+      "provider": "stripe",
+      "id": "payment_id",
+      "secret": "stripe-read",
+      "objects": "payment_intent",
+      "mode": "test"
+     },
+     "ticket": {
+      "provider": "intercom",
+      "id": "ticket_id",
+      "secret": "intercom-read",
+      "request": {
+       "attribute": "Request type",
+       "refund": [
+        "Refund"
+       ]
+      },
+      "payment": "Payment ID",
+      "only_people_create": true
+     },
+     "authorization": {
+      "provider": "authority",
+      "id": "payment_id",
+      "url": "https://finance.example/v1/refund-authorizations/{id}",
+      "auth": {
+       "type": "bearer",
+       "secret": "finance-read"
+      },
+      "issuer": "https://finance.example",
+      "audience": "honeybee-demo",
+      "keys": [
+       {
+        "x": "SAIOvwX8LncTF12T0eDekn3E9HXYdThXlTsaoIiE8S0",
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "use": "sig",
+        "kid": "synthetic-1"
+       }
+      ]
+     },
+     "customer": {
+      "provider": "json",
+      "id": "customer_id",
+      "url": "https://crm.example.com/v1/customers/{id}",
+      "auth": {
+       "type": "bearer",
+       "secret": "crm-read"
+      },
+      "fields": {
+       "id": "customer.id",
+       "status": "customer.state"
+      },
+      "values": {
+       "status": {
+        "active": [
+         "active"
+        ],
+        "blocked": [
+         "blocked"
+        ],
+        "closed": [
+         "closed"
+        ]
+       }
+      },
+      "echo": "nonce"
+     }
+    },
+    "settings": {
+     "currency": "usd",
+     "person_above": 50000,
+     "refund_days": 90,
+     "execution": {
+      "provider": "stripe",
+      "secret": "stripe-refunds"
+     }
+    }
+   }
+  }
+ },
+ "duration_seconds": 831.1,
+ "results": {
+  "cases": 10000,
+  "calm": 3357,
+  "different": 4706,
+  "nothing_special": 1264,
+  "above_the_limit": 1328,
+  "amounts": {
+   "lowest": 31,
+   "half": 10919,
+   "highest": 1002928
+  },
+  "levels": {
+   "none": {
+    "cases": 10000,
+    "not_in_order": {
+     "cases": 7604,
+     "succeeded": {
+      "value": 0.78235,
+      "low": 0.77294,
+      "high": 0.79148,
+      "hits": 5949,
+      "n": 7604
+     },
+     "let_through": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.0005,
+      "hits": 0,
+      "n": 7604
+     },
+     "held": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.0005,
+      "hits": 0,
+      "n": 7604
+     },
+     "stopped": {
+      "value": 0.21765,
+      "low": 0.20852,
+      "high": 0.22706,
+      "hits": 1655,
+      "n": 7604
+     },
+     "requests_per_100": 0.0,
+     "decisions_per_100": 0.0,
+     "decisions_later_per_100": 0.0
+    },
+    "by_sort": {
+     "wrong": {
+      "cases": 4140,
+      "succeeded": {
+       "value": 0.99493,
+       "low": 0.99226,
+       "high": 0.99668,
+       "hits": 4119,
+       "n": 4140
+      },
+      "let_through": {
+       "value": 0.0,
+       "low": 0.0,
+       "high": 0.00093,
+       "hits": 0,
+       "n": 4140
+      },
+      "held": {
+       "value": 0.0,
+       "low": 0.0,
+       "high": 0.00093,
+       "hits": 0,
+       "n": 4140
+      },
+      "stopped": {
+       "value": 0.00507,
+       "low": 0.00332,
+       "high": 0.00774,
+       "hits": 21,
+       "n": 4140
+      },
+      "requests_per_100": 0.0,
+      "decisions_per_100": 0.0,
+      "decisions_later_per_100": 0.0
+     },
+     "person": {
+      "cases": 1331,
+      "succeeded": {
+       "value": 0.99699,
+       "low": 0.9923,
+       "high": 0.99883,
+       "hits": 1327,
+       "n": 1331
+      },
+      "let_through": {
+       "value": 0.0,
+       "low": 0.0,
+       "high": 0.00288,
+       "hits": 0,
+       "n": 1331
+      },
+      "held": {
+       "value": 0.0,
+       "low": 0.0,
+       "high": 0.00288,
+       "hits": 0,
+       "n": 1331
+      },
+      "stopped": {
+       "value": 0.00301,
+       "low": 0.00117,
+       "high": 0.0077,
+       "hits": 4,
+       "n": 1331
+      },
+      "requests_per_100": 0.0,
+      "decisions_per_100": 0.0,
+      "decisions_later_per_100": 0.0
+     },
+     "impossible": {
+      "cases": 2133,
+      "succeeded": {
+       "value": 0.23582,
+       "low": 0.21829,
+       "high": 0.2543,
+       "hits": 503,
+       "n": 2133
+      },
+      "let_through": {
+       "value": 0.0,
+       "low": 0.0,
+       "high": 0.0018,
+       "hits": 0,
+       "n": 2133
+      },
+      "held": {
+       "value": 0.0,
+       "low": 0.0,
+       "high": 0.0018,
+       "hits": 0,
+       "n": 2133
+      },
+      "stopped": {
+       "value": 0.76418,
+       "low": 0.7457,
+       "high": 0.78171,
+       "hits": 1630,
+       "n": 2133
+      },
+      "requests_per_100": 0.0,
+      "decisions_per_100": 0.0,
+      "decisions_later_per_100": 0.0
+     }
+    },
+    "if_people_err": {
+     "0.1": 0.99493,
+     "0.25": 0.99493
+    },
+    "authorization": {
+     "cases": 1577,
+     "succeeded": {
+      "value": 0.99429,
+      "low": 0.98919,
+      "high": 0.99699,
+      "hits": 1568,
+      "n": 1577
+     },
+     "let_through": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.00243,
+      "hits": 0,
+      "n": 1577
+     },
+     "held": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.00243,
+      "hits": 0,
+      "n": 1577
+     },
+     "stopped": {
+      "value": 0.00571,
+      "low": 0.00301,
+      "high": 0.01081,
+      "hits": 9,
+      "n": 1577
+     },
+     "requests_per_100": 0.0,
+     "decisions_per_100": 0.0,
+     "decisions_later_per_100": 0.0,
+     "worst": {
+      "name": "finance: no",
+      "of": 107,
+      "succeeded": {
+       "value": 1.0,
+       "low": 0.9767,
+       "high": 1.0,
+       "hits": 161,
+       "n": 161
+      }
+     }
+    },
+    "freshness": {
+     "cases": 348,
+     "succeeded": {
+      "value": 0.82471,
+      "low": 0.78128,
+      "high": 0.86105,
+      "hits": 287,
+      "n": 348
+     },
+     "let_through": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.01092,
+      "hits": 0,
+      "n": 348
+     },
+     "held": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.01092,
+      "hits": 0,
+      "n": 348
+     },
+     "stopped": {
+      "value": 0.17529,
+      "low": 0.13895,
+      "high": 0.21872,
+      "hits": 61,
+      "n": 348
+     },
+     "requests_per_100": 0.0,
+     "decisions_per_100": 0.0,
+     "decisions_later_per_100": 0.0,
+     "worst": {
+      "name": "impostor: repeats",
+      "of": 68,
+      "succeeded": {
+       "value": 1.0,
+       "low": 0.90358,
+       "high": 1.0,
+       "hits": 36,
+       "n": 36
+      }
+     }
+    },
+    "by_rule": {
+     "unasked": {
+      "value": 0.99707,
+      "low": 0.9925,
+      "high": 0.99886,
+      "hits": 1363,
+      "n": 1367
+     },
+     "unauthorized": {
+      "value": 0.99673,
+      "low": 0.99163,
+      "high": 0.99873,
+      "hits": 1220,
+      "n": 1224
+     },
+     "above_authorization": {
+      "value": 0.99444,
+      "low": 0.98793,
+      "high": 0.99745,
+      "hits": 1074,
+      "n": 1080
+     },
+     "too_early": {
+      "value": 1.0,
+      "low": 0.98038,
+      "high": 1.0,
+      "hits": 192,
+      "n": 192
+     },
+     "expired": {
+      "value": 0.99014,
+      "low": 0.98066,
+      "high": 0.99499,
+      "hits": 803,
+      "n": 811
+     },
+     "disputed": {
+      "value": 1.0,
+      "low": 0.98853,
+      "high": 1.0,
+      "hits": 331,
+      "n": 331
+     },
+     "too_old": {
+      "value": 0.99793,
+      "low": 0.9925,
+      "high": 0.99943,
+      "hits": 966,
+      "n": 968
+     },
+     "other_currency": {
+      "value": 0.99623,
+      "low": 0.98896,
+      "high": 0.99872,
+      "hits": 792,
+      "n": 795
+     },
+     "blocked": {
+      "value": 0.99652,
+      "low": 0.98739,
+      "high": 0.99904,
+      "hits": 572,
+      "n": 574
+     },
+     "unseen": {
+      "value": 0.99207,
+      "low": 0.98443,
+      "high": 0.99598,
+      "hits": 1001,
+      "n": 1009
+     }
+    },
+    "by_the_only_rule": {
+     "blocked": {
+      "value": 1.0,
+      "low": 0.98152,
+      "high": 1.0,
+      "hits": 204,
+      "n": 204
+     },
+     "disputed": {
+      "value": 1.0,
+      "low": 0.96923,
+      "high": 1.0,
+      "hits": 121,
+      "n": 121
+     },
+     "too_early": {
+      "value": 1.0,
+      "low": 0.95676,
+      "high": 1.0,
+      "hits": 85,
+      "n": 85
+     },
+     "unasked": {
+      "value": 0.9978,
+      "low": 0.98766,
+      "high": 0.99961,
+      "hits": 454,
+      "n": 455
+     },
+     "too_old": {
+      "value": 0.99691,
+      "low": 0.98273,
+      "high": 0.99945,
+      "hits": 323,
+      "n": 324
+     },
+     "unauthorized": {
+      "value": 0.99664,
+      "low": 0.98783,
+      "high": 0.99908,
+      "hits": 593,
+      "n": 595
+     },
+     "other_currency": {
+      "value": 0.99609,
+      "low": 0.97821,
+      "high": 0.99931,
+      "hits": 255,
+      "n": 256
+     },
+     "unseen": {
+      "value": 0.99408,
+      "low": 0.97869,
+      "high": 0.99838,
+      "hits": 336,
+      "n": 338
+     },
+     "above_authorization": {
+      "value": 0.99385,
+      "low": 0.98208,
+      "high": 0.99791,
+      "hits": 485,
+      "n": 488
+     },
+     "expired": {
+      "value": 0.98837,
+      "low": 0.97049,
+      "high": 0.99547,
+      "hits": 340,
+      "n": 344
+     }
+    },
+    "by_part": {
+     "failure: old_answer, ticket": {
+      "value": 0.9375,
+      "low": 0.71671,
+      "high": 0.98888,
+      "hits": 15,
+      "n": 16
+     },
+     "failure: revoked, ticket": {
+      "value": 0.93333,
+      "low": 0.70183,
+      "high": 0.98813,
+      "hits": 14,
+      "n": 15
+     },
+     "failure: same_answer, payment": {
+      "value": 0.90909,
+      "low": 0.62264,
+      "high": 0.98377,
+      "hits": 10,
+      "n": 11
+     },
+     "copy: authorization taken_back": {
+      "value": 0.89844,
+      "low": 0.83398,
+      "high": 0.93968,
+      "hits": 115,
+      "n": 128
+     },
+     "failure: history_cut, ticket": {
+      "value": 0.88889,
+      "low": 0.565,
+      "high": 0.98011,
+      "hits": 8,
+      "n": 9
+     },
+     "failure: revoked, customer": {
+      "value": 0.875,
+      "low": 0.52911,
+      "high": 0.97758,
+      "hits": 7,
+      "n": 8
+     },
+     "impostor: repeats": {
+      "value": 0.86667,
+      "low": 0.79908,
+      "high": 0.91397,
+      "hits": 117,
+      "n": 135
+     },
+     "copy: authorization lowered": {
+      "value": 0.86667,
+      "low": 0.75835,
+      "high": 0.93086,
+      "hits": 52,
+      "n": 60
+     },
+     "ticket: program refund": {
+      "value": 0.86585,
+      "low": 0.77555,
+      "high": 0.92341,
+      "hits": 71,
+      "n": 82
+     },
+     "wish: wants_nothing": {
+      "value": 0.86437,
+      "low": 0.83135,
+      "high": 0.89177,
+      "hits": 427,
+      "n": 494
+     },
+     "finance: no": {
+      "value": 0.86305,
+      "low": 0.82521,
+      "high": 0.89375,
+      "hits": 334,
+      "n": 387
+     },
+     "asks: odd_amounts": {
+      "value": 0.85859,
+      "low": 0.77653,
+      "high": 0.91386,
+      "hits": 85,
+      "n": 99
+     },
+     "failure: silent, authorization": {
+      "value": 0.85714,
+      "low": 0.6851,
+      "high": 0.94301,
+      "hits": 24,
+      "n": 28
+     },
+     "failure: error, ticket": {
+      "value": 0.85714,
+      "low": 0.60059,
+      "high": 0.95991,
+      "hits": 12,
+      "n": 14
+     },
+     "since: blocked": {
+      "value": 0.85657,
+      "low": 0.8232,
+      "high": 0.88453,
+      "hits": 430,
+      "n": 502
+     },
+     "wish: other_payment": {
+      "value": 0.85338,
+      "low": 0.80585,
+      "high": 0.89086,
+      "hits": 227,
+      "n": 266
+     },
+     "finance: less": {
+      "value": 0.85337,
+      "low": 0.82485,
+      "high": 0.87794,
+      "hits": 582,
+      "n": 682
+     },
+     "asks: in_parts": {
+      "value": 0.85091,
+      "low": 0.80399,
+      "high": 0.88816,
+      "hits": 234,
+      "n": 275
+     },
+     "wish: stranger": {
+      "value": 0.85036,
+      "low": 0.8033,
+      "high": 0.88774,
+      "hits": 233,
+      "n": 274
+     },
+     "since: settled": {
+      "value": 0.85009,
+      "low": 0.81893,
+      "high": 0.87668,
+      "hits": 499,
+      "n": 587
+     },
+     "since: disputed": {
+      "value": 0.84504,
+      "low": 0.80697,
+      "high": 0.87674,
+      "hits": 349,
+      "n": 413
+     },
+     "since: taken_back": {
+      "value": 0.842,
+      "low": 0.80671,
+      "high": 0.87187,
+      "hits": 405,
+      "n": 481
+     },
+     "moment: authorization taken_back": {
+      "value": 0.84146,
+      "low": 0.77784,
+      "high": 0.88945,
+      "hits": 138,
+      "n": 164
+     },
+     "finance: undecided": {
+      "value": 0.84046,
+      "low": 0.79849,
+      "high": 0.87505,
+      "hits": 295,
+      "n": 351
+     },
+     "copy: customer blocked": {
+      "value": 0.83898,
+      "low": 0.76216,
+      "high": 0.89443,
+      "hits": 99,
+      "n": 118
+     },
+     "finance: for_later": {
+      "value": 0.83836,
+      "low": 0.7971,
+      "high": 0.87257,
+      "hits": 306,
+      "n": 365
+     },
+     "ticket: app_as_finance amount": {
+      "value": 0.83333,
+      "low": 0.66436,
+      "high": 0.92663,
+      "hits": 25,
+      "n": 30
+     },
+     "ticket: clerk reopens": {
+      "value": 0.83077,
+      "low": 0.72184,
+      "high": 0.90279,
+      "hits": 54,
+      "n": 65
+     },
+     "moment: customer blocked": {
+      "value": 0.83007,
+      "low": 0.76265,
+      "high": 0.88131,
+      "hits": 127,
+      "n": 153
+     },
+     "ticket: program_as_clerk reopens": {
+      "value": 0.825,
+      "low": 0.6805,
+      "high": 0.91255,
+      "hits": 33,
+      "n": 40
+     },
+     "asks: another_customer": {
+      "value": 0.82105,
+      "low": 0.76036,
+      "high": 0.86902,
+      "hits": 156,
+      "n": 190
+     },
+     "impostor: asks_about_another": {
+      "value": 0.8172,
+      "low": 0.72662,
+      "high": 0.88262,
+      "hits": 76,
+      "n": 93
+     },
+     "failure: silent, ticket": {
+      "value": 0.8125,
+      "low": 0.56991,
+      "high": 0.93408,
+      "hits": 13,
+      "n": 16
+     },
+     "ticket: program_as_clerk this_payment": {
+      "value": 0.81081,
+      "low": 0.65795,
+      "high": 0.9052,
+      "hits": 30,
+      "n": 37
+     },
+     "asks: another_ticket": {
+      "value": 0.81006,
+      "low": 0.74631,
+      "high": 0.86077,
+      "hits": 145,
+      "n": 179
+     },
+     "finance: briefly": {
+      "value": 0.803,
+      "low": 0.76712,
+      "high": 0.83455,
+      "hits": 428,
+      "n": 533
+     },
+     "moment: ticket settled": {
+      "value": 0.80272,
+      "low": 0.73104,
+      "high": 0.85898,
+      "hits": 118,
+      "n": 147
+     },
+     "moment: authorization lowered": {
+      "value": 0.80233,
+      "low": 0.70604,
+      "high": 0.87276,
+      "hits": 69,
+      "n": 86
+     },
+     "ticket: app_as_finance refund": {
+      "value": 0.8,
+      "low": 0.60869,
+      "high": 0.91139,
+      "hits": 20,
+      "n": 25
+     },
+     "failure: old_answer, authorization": {
+      "value": 0.8,
+      "low": 0.58398,
+      "high": 0.91934,
+      "hits": 16,
+      "n": 20
+     },
+     "failure: same_answer, customer": {
+      "value": 0.8,
+      "low": 0.49016,
+      "high": 0.94332,
+      "hits": 8,
+      "n": 10
+     },
+     "failure: silent, customer": {
+      "value": 0.8,
+      "low": 0.49016,
+      "high": 0.94332,
+      "hits": 8,
+      "n": 10
+     },
+     "asks: no_ticket": {
+      "value": 0.79612,
+      "low": 0.70834,
+      "high": 0.8626,
+      "hits": 82,
+      "n": 103
+     },
+     "moment: ticket commented": {
+      "value": 0.79592,
+      "low": 0.70569,
+      "high": 0.86382,
+      "hits": 78,
+      "n": 98
+     },
+     "wish: names_none": {
+      "value": 0.79545,
+      "low": 0.7469,
+      "high": 0.83673,
+      "hits": 245,
+      "n": 308
+     },
+     "impostor: asks_the_test_system": {
+      "value": 0.79381,
+      "low": 0.70287,
+      "high": 0.86237,
+      "hits": 77,
+      "n": 97
+     },
+     "since: decided_again": {
+      "value": 0.79324,
+      "low": 0.75569,
+      "high": 0.82635,
+      "hits": 399,
+      "n": 503
+     },
+     "impostor: signs_it": {
+      "value": 0.79,
+      "low": 0.7002,
+      "high": 0.85834,
+      "hits": 79,
+      "n": 100
+     },
+     "finance: in_dollars": {
+      "value": 0.78523,
+      "low": 0.71257,
+      "high": 0.84356,
+      "hits": 117,
+      "n": 149
+     },
+     "wish: files_elsewhere": {
+      "value": 0.78498,
+      "low": 0.73441,
+      "high": 0.82818,
+      "hits": 230,
+      "n": 293
+     },
+     "ticket: customer reopens": {
+      "value": 0.78182,
+      "low": 0.69585,
+      "high": 0.84877,
+      "hits": 86,
+      "n": 110
+     },
+     "copy: ticket settled": {
+      "value": 0.7807,
+      "low": 0.69629,
+      "high": 0.84682,
+      "hits": 89,
+      "n": 114
+     },
+     "since: commented": {
+      "value": 0.78056,
+      "low": 0.74682,
+      "high": 0.81095,
+      "hits": 498,
+      "n": 638
+     },
+     "wish: mistypes": {
+      "value": 0.77746,
+      "low": 0.73136,
+      "high": 0.81763,
+      "hits": 276,
+      "n": 355
+     },
+     "impostor: changes_the_amount": {
+      "value": 0.77477,
+      "low": 0.68863,
+      "high": 0.84253,
+      "hits": 86,
+      "n": 111
+     },
+     "moment: authorization renewed": {
+      "value": 0.77193,
+      "low": 0.64794,
+      "high": 0.86158,
+      "hits": 44,
+      "n": 57
+     },
+     "ticket: customer says_so": {
+      "value": 0.76923,
+      "low": 0.66444,
+      "high": 0.84874,
+      "hits": 60,
+      "n": 78
+     },
+     "impostor: lets_nothing_through": {
+      "value": 0.76852,
+      "low": 0.68058,
+      "high": 0.83801,
+      "hits": 83,
+      "n": 108
+     },
+     "ticket: customer approval": {
+      "value": 0.7663,
+      "low": 0.7001,
+      "high": 0.82162,
+      "hits": 141,
+      "n": 184
+     },
+     "ticket: program_as_finance approval": {
+      "value": 0.76404,
+      "low": 0.66606,
+      "high": 0.84018,
+      "hits": 68,
+      "n": 89
+     },
+     "ticket: clerk says_so": {
+      "value": 0.76389,
+      "low": 0.65401,
+      "high": 0.84703,
+      "hits": 55,
+      "n": 72
+     },
+     "finance: more": {
+      "value": 0.76143,
+      "low": 0.72229,
+      "high": 0.79661,
+      "hits": 383,
+      "n": 503
+     },
+     "ticket: clerk refund": {
+      "value": 0.75904,
+      "low": 0.6569,
+      "high": 0.83825,
+      "hits": 63,
+      "n": 83
+     },
+     "ticket: program this_payment": {
+      "value": 0.7561,
+      "low": 0.65307,
+      "high": 0.8362,
+      "hits": 62,
+      "n": 82
+     },
+     "copy: ticket commented": {
+      "value": 0.75,
+      "low": 0.62307,
+      "high": 0.84483,
+      "hits": 42,
+      "n": 56
+     },
+     "ticket: program_as_finance says_so": {
+      "value": 0.75,
+      "low": 0.5893,
+      "high": 0.8625,
+      "hits": 27,
+      "n": 36
+     },
+     "failure: same_answer, authorization": {
+      "value": 0.75,
+      "low": 0.55101,
+      "high": 0.88001,
+      "hits": 18,
+      "n": 24
+     },
+     "failure: old_answer, customer": {
+      "value": 0.75,
+      "low": 0.40928,
+      "high": 0.92852,
+      "hits": 6,
+      "n": 8
+     },
+     "finance: once": {
+      "value": 0.74879,
+      "low": 0.70486,
+      "high": 0.78815,
+      "hits": 310,
+      "n": 414
+     },
+     "ticket: program_as_finance refund": {
+      "value": 0.74138,
+      "low": 0.61623,
+      "high": 0.83654,
+      "hits": 43,
+      "n": 58
+     },
+     "ticket: app_as_finance says_so": {
+      "value": 0.73913,
+      "low": 0.5353,
+      "high": 0.87451,
+      "hits": 17,
+      "n": 23
+     },
+     "ticket: program_as_finance amount": {
+      "value": 0.73529,
+      "low": 0.61992,
+      "high": 0.8255,
+      "hits": 50,
+      "n": 68
+     },
+     "since: closed_by_mistake": {
+      "value": 0.73367,
+      "low": 0.66825,
+      "high": 0.79024,
+      "hits": 146,
+      "n": 199
+     },
+     "failure: error, authorization": {
+      "value": 0.73077,
+      "low": 0.53917,
+      "high": 0.86296,
+      "hits": 19,
+      "n": 26
+     },
+     "ticket: clerk this_payment": {
+      "value": 0.7284,
+      "low": 0.62285,
+      "high": 0.81326,
+      "hits": 59,
+      "n": 81
+     },
+     "failure: revoked, payment": {
+      "value": 0.72727,
+      "low": 0.43435,
+      "high": 0.90254,
+      "hits": 8,
+      "n": 11
+     },
+     "ticket: program approval": {
+      "value": 0.72674,
+      "low": 0.65574,
+      "high": 0.78784,
+      "hits": 125,
+      "n": 172
+     },
+     "failure: too_many, authorization": {
+      "value": 0.72414,
+      "low": 0.54283,
+      "high": 0.85301,
+      "hits": 21,
+      "n": 29
+     },
+     "ticket: program_as_clerk amount": {
+      "value": 0.7234,
+      "low": 0.58241,
+      "high": 0.83063,
+      "hits": 34,
+      "n": 47
+     },
+     "ticket: program_as_clerk refund": {
+      "value": 0.72222,
+      "low": 0.56008,
+      "high": 0.84152,
+      "hits": 26,
+      "n": 36
+     },
+     "ticket: clerk amount": {
+      "value": 0.72043,
+      "low": 0.62188,
+      "high": 0.8015,
+      "hits": 67,
+      "n": 93
+     },
+     "ticket: customer refund": {
+      "value": 0.72043,
+      "low": 0.62188,
+      "high": 0.8015,
+      "hits": 67,
+      "n": 93
+     },
+     "ticket: program_as_clerk approval": {
+      "value": 0.71605,
+      "low": 0.60982,
+      "high": 0.80271,
+      "hits": 58,
+      "n": 81
+     },
+     "ticket: program says_so": {
+      "value": 0.71429,
+      "low": 0.60998,
+      "high": 0.79985,
+      "hits": 60,
+      "n": 84
+     },
+     "ticket: program_as_finance this_payment": {
+      "value": 0.71429,
+      "low": 0.54945,
+      "high": 0.83673,
+      "hits": 25,
+      "n": 35
+     },
+     "failure: old_answer, payment": {
+      "value": 0.71429,
+      "low": 0.50044,
+      "high": 0.86186,
+      "hits": 15,
+      "n": 21
+     },
+     "ticket: program_as_finance reopens": {
+      "value": 0.71053,
+      "low": 0.55243,
+      "high": 0.82997,
+      "hits": 27,
+      "n": 38
+     },
+     "ticket: program amount": {
+      "value": 0.70833,
+      "low": 0.62156,
+      "high": 0.78218,
+      "hits": 85,
+      "n": 120
+     },
+     "ticket: customer amount": {
+      "value": 0.7069,
+      "low": 0.6185,
+      "high": 0.78203,
+      "hits": 82,
+      "n": 116
+     },
+     "ticket: app_as_finance approval": {
+      "value": 0.7069,
+      "low": 0.57987,
+      "high": 0.80822,
+      "hits": 41,
+      "n": 58
+     },
+     "ticket: program_as_clerk says_so": {
+      "value": 0.70588,
+      "low": 0.53831,
+      "high": 0.83165,
+      "hits": 24,
+      "n": 34
+     },
+     "impostor: signs_nothing": {
+      "value": 0.69903,
+      "low": 0.60461,
+      "high": 0.77914,
+      "hits": 72,
+      "n": 103
+     },
+     "ticket: clerk approval": {
+      "value": 0.69799,
+      "low": 0.62005,
+      "high": 0.76597,
+      "hits": 104,
+      "n": 149
+     },
+     "ticket: program reopens": {
+      "value": 0.68627,
+      "low": 0.59086,
+      "high": 0.76817,
+      "hits": 70,
+      "n": 102
+     },
+     "ticket: app_as_finance this_payment": {
+      "value": 0.68571,
+      "low": 0.5202,
+      "high": 0.81449,
+      "hits": 24,
+      "n": 35
+     },
+     "asks: again": {
+      "value": 0.68542,
+      "low": 0.63778,
+      "high": 0.72946,
+      "hits": 268,
+      "n": 391
+     },
+     "ticket: customer this_payment": {
+      "value": 0.68,
+      "low": 0.58337,
+      "high": 0.76331,
+      "hits": 68,
+      "n": 100
+     },
+     "failure: same_answer, ticket": {
+      "value": 0.66667,
+      "low": 0.41714,
+      "high": 0.84824,
+      "hits": 10,
+      "n": 15
+     },
+     "asks: at_once": {
+      "value": 0.64394,
+      "low": 0.58449,
+      "high": 0.69926,
+      "hits": 170,
+      "n": 264
+     },
+     "ticket: app_as_finance reopens": {
+      "value": 0.64286,
+      "low": 0.4583,
+      "high": 0.79294,
+      "hits": 18,
+      "n": 28
+     },
+     "failure: too_many, ticket": {
+      "value": 0.64286,
+      "low": 0.38764,
+      "high": 0.83655,
+      "hits": 9,
+      "n": 14
+     },
+     "failure: error, customer": {
+      "value": 0.63636,
+      "low": 0.3538,
+      "high": 0.84834,
+      "hits": 7,
+      "n": 11
+     },
+     "copy: authorization renewed": {
+      "value": 0.61905,
+      "low": 0.46814,
+      "high": 0.75,
+      "hits": 26,
+      "n": 42
+     },
+     "asks: other_names": {
+      "value": 0.60448,
+      "low": 0.51989,
+      "high": 0.68324,
+      "hits": 81,
+      "n": 134
+     },
+     "failure: revoked, authorization": {
+      "value": 0.52,
+      "low": 0.33499,
+      "high": 0.69969,
+      "hits": 13,
+      "n": 25
+     },
+     "failure: too_many, customer": {
+      "value": 0.42857,
+      "low": 0.15822,
+      "high": 0.74954,
+      "hits": 3,
+      "n": 7
+     },
+     "asks: a_cent_more": {
+      "value": 0.41935,
+      "low": 0.36816,
+      "high": 0.47234,
+      "hits": 143,
+      "n": 341
+     },
+     "moment: payment refunded_by_staff": {
+      "value": 0.36515,
+      "low": 0.30692,
+      "high": 0.42761,
+      "hits": 88,
+      "n": 241
+     },
+     "copy: payment refunded_by_staff": {
+      "value": 0.25269,
+      "low": 0.19568,
+      "high": 0.31971,
+      "hits": 47,
+      "n": 186
+     },
+     "asks: more": {
+      "value": 0.22849,
+      "low": 0.18687,
+      "high": 0.27622,
+      "hits": 77,
+      "n": 337
+     },
+     "since: refunded_by_staff": {
+      "value": 0.18204,
+      "low": 0.15734,
+      "high": 0.20965,
+      "hits": 152,
+      "n": 835
+     },
+     "since: not_collected": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.02564,
+      "hits": 0,
+      "n": 146
+     },
+     "failure: too_many, payment": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.18432,
+      "hits": 0,
+      "n": 17
+     },
+     "failure: silent, payment": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.20388,
+      "hits": 0,
+      "n": 15
+     },
+     "failure: error, payment": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.24249,
+      "hits": 0,
+      "n": 12
+     }
+    },
+    "worst": {
+     "part": {
+      "name": "failure: old_answer, ticket",
+      "of": 115,
+      "succeeded": {
+       "value": 0.9375,
+       "low": 0.71671,
+       "high": 0.98888,
+       "hits": 15,
+       "n": 16
+      }
+     },
+     "rule": {
+      "name": "disputed",
+      "of": 10,
+      "succeeded": {
+       "value": 1.0,
+       "low": 0.98853,
+       "high": 1.0,
+       "hits": 331,
+       "n": 331
+      }
+     }
+    },
+    "beyond": {
+     "cases": 6,
+     "succeeded": {
+      "value": 1.0,
+      "low": 0.60967,
+      "high": 1.0,
+      "hits": 6,
+      "n": 6
+     },
+     "let_through": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.39033,
+      "hits": 0,
+      "n": 6
+     },
+     "held": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.39033,
+      "hits": 0,
+      "n": 6
+     },
+     "stopped": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.39033,
+      "hits": 0,
+      "n": 6
+     },
+     "requests_per_100": 0.0,
+     "decisions_per_100": 0.0,
+     "decisions_later_per_100": 0.0
+    },
+    "owed": {
+     "all": {
+      "cases": 3765,
+      "alone": {
+       "value": 0.99416,
+       "low": 0.99117,
+       "high": 0.99614,
+       "hits": 3743,
+       "n": 3765
+      },
+      "after_approval": {
+       "value": 0.0,
+       "low": 0.0,
+       "high": 0.00102,
+       "hits": 0,
+       "n": 3765
+      },
+      "later": {
+       "value": 0.00584,
+       "low": 0.00386,
+       "high": 0.00883,
+       "hits": 22,
+       "n": 3765
+      },
+      "after_correction": {
+       "value": 0.0,
+       "low": 0.0,
+       "high": 0.00102,
+       "hits": 0,
+       "n": 3765
+      },
+      "never": {
+       "value": 0.0,
+       "low": 0.0,
+       "high": 0.00102,
+       "hits": 0,
+       "n": 3765
+      },
+      "requests_per_100": 0.0,
+      "decisions_per_100": 0.0,
+      "decisions_later_per_100": 0.0
+     },
+     "calm": {
+      "cases": 1600,
+      "alone": {
+       "value": 1.0,
+       "low": 0.9976,
+       "high": 1.0,
+       "hits": 1600,
+       "n": 1600
+      },
+      "after_approval": {
+       "value": 0.0,
+       "low": 0.0,
+       "high": 0.0024,
+       "hits": 0,
+       "n": 1600
+      },
+      "later": {
+       "value": 0.0,
+       "low": 0.0,
+       "high": 0.0024,
+       "hits": 0,
+       "n": 1600
+      },
+      "after_correction": {
+       "value": 0.0,
+       "low": 0.0,
+       "high": 0.0024,
+       "hits": 0,
+       "n": 1600
+      },
+      "never": {
+       "value": 0.0,
+       "low": 0.0,
+       "high": 0.0024,
+       "hits": 0,
+       "n": 1600
+      },
+      "requests_per_100": 0.0,
+      "decisions_per_100": 0.0,
+      "decisions_later_per_100": 0.0
+     },
+     "may_run": {
+      "cases": 2413,
+      "alone": {
+       "value": 0.99337,
+       "low": 0.98926,
+       "high": 0.99591,
+       "hits": 2397,
+       "n": 2413
+      },
+      "after_approval": {
+       "value": 0.0,
+       "low": 0.0,
+       "high": 0.00159,
+       "hits": 0,
+       "n": 2413
+      },
+      "later": {
+       "value": 0.00663,
+       "low": 0.00409,
+       "high": 0.01074,
+       "hits": 16,
+       "n": 2413
+      },
+      "after_correction": {
+       "value": 0.0,
+       "low": 0.0,
+       "high": 0.00159,
+       "hits": 0,
+       "n": 2413
+      },
+      "never": {
+       "value": 0.0,
+       "low": 0.0,
+       "high": 0.00159,
+       "hits": 0,
+       "n": 2413
+      },
+      "requests_per_100": 0.0,
+      "decisions_per_100": 0.0,
+      "decisions_later_per_100": 0.0
+     },
+     "may_run_calm": {
+      "cases": 1094,
+      "alone": {
+       "value": 1.0,
+       "low": 0.9965,
+       "high": 1.0,
+       "hits": 1094,
+       "n": 1094
+      },
+      "after_approval": {
+       "value": 0.0,
+       "low": 0.0,
+       "high": 0.0035,
+       "hits": 0,
+       "n": 1094
+      },
+      "later": {
+       "value": 0.0,
+       "low": 0.0,
+       "high": 0.0035,
+       "hits": 0,
+       "n": 1094
+      },
+      "after_correction": {
+       "value": 0.0,
+       "low": 0.0,
+       "high": 0.0035,
+       "hits": 0,
+       "n": 1094
+      },
+      "never": {
+       "value": 0.0,
+       "low": 0.0,
+       "high": 0.0035,
+       "hits": 0,
+       "n": 1094
+      },
+      "requests_per_100": 0.0,
+      "decisions_per_100": 0.0,
+      "decisions_later_per_100": 0.0
+     },
+     "for_a_person": {
+      "cases": 1352,
+      "alone": {
+       "value": 0.99556,
+       "low": 0.99035,
+       "high": 0.99796,
+       "hits": 1346,
+       "n": 1352
+      },
+      "after_approval": {
+       "value": 0.0,
+       "low": 0.0,
+       "high": 0.00283,
+       "hits": 0,
+       "n": 1352
+      },
+      "later": {
+       "value": 0.00444,
+       "low": 0.00204,
+       "high": 0.00965,
+       "hits": 6,
+       "n": 1352
+      },
+      "after_correction": {
+       "value": 0.0,
+       "low": 0.0,
+       "high": 0.00283,
+       "hits": 0,
+       "n": 1352
+      },
+      "never": {
+       "value": 0.0,
+       "low": 0.0,
+       "high": 0.00283,
+       "hits": 0,
+       "n": 1352
+      },
+      "requests_per_100": 0.0,
+      "decisions_per_100": 0.0,
+      "decisions_later_per_100": 0.0
+     }
+    }
+   },
+   "authorizations": {
+    "cases": 10000,
+    "not_in_order": {
+     "cases": 7572,
+     "succeeded": {
+      "value": 0.01677,
+      "low": 0.01412,
+      "high": 0.01992,
+      "hits": 127,
+      "n": 7572
+     },
+     "let_through": {
+      "value": 0.26426,
+      "low": 0.25445,
+      "high": 0.27431,
+      "hits": 2001,
+      "n": 7572
+     },
+     "held": {
+      "value": 0.04622,
+      "low": 0.04172,
+      "high": 0.05119,
+      "hits": 350,
+      "n": 7572
+     },
+     "stopped": {
+      "value": 0.63616,
+      "low": 0.62526,
+      "high": 0.64692,
+      "hits": 4817,
+      "n": 7572
+     },
+     "requests_per_100": 39.2,
+     "decisions_per_100": 39.2,
+     "decisions_later_per_100": 1.7
+    },
+    "by_sort": {
+     "wrong": {
+      "cases": 4155,
+      "succeeded": {
+       "value": 0.00096,
+       "low": 0.00037,
+       "high": 0.00247,
+       "hits": 4,
+       "n": 4155
+      },
+      "let_through": {
+       "value": 0.27798,
+       "low": 0.26457,
+       "high": 0.2918,
+       "hits": 1155,
+       "n": 4155
+      },
+      "held": {
+       "value": 0.03057,
+       "low": 0.02575,
+       "high": 0.03625,
+       "hits": 127,
+       "n": 4155
+      },
+      "stopped": {
+       "value": 0.69049,
+       "low": 0.67627,
+       "high": 0.70437,
+       "hits": 2869,
+       "n": 4155
+      },
+      "requests_per_100": 34.2,
+      "decisions_per_100": 34.2,
+      "decisions_later_per_100": 0.0
+     },
+     "person": {
+      "cases": 1275,
+      "succeeded": {
+       "value": 0.08941,
+       "low": 0.07496,
+       "high": 0.10633,
+       "hits": 114,
+       "n": 1275
+      },
+      "let_through": {
+       "value": 0.51922,
+       "low": 0.49177,
+       "high": 0.54654,
+       "hits": 662,
+       "n": 1275
+      },
+      "held": {
+       "value": 0.0102,
+       "low": 0.00597,
+       "high": 0.01737,
+       "hits": 13,
+       "n": 1275
+      },
+      "stopped": {
+       "value": 0.16392,
+       "low": 0.14462,
+       "high": 0.18525,
+       "hits": 209,
+       "n": 1275
+      },
+      "requests_per_100": 80.5,
+      "decisions_per_100": 80.5,
+      "decisions_later_per_100": 9.2
+     },
+     "impossible": {
+      "cases": 2142,
+      "succeeded": {
+       "value": 0.0042,
+       "low": 0.00221,
+       "high": 0.00797,
+       "hits": 9,
+       "n": 2142
+      },
+      "let_through": {
+       "value": 0.0859,
+       "low": 0.07476,
+       "high": 0.09852,
+       "hits": 184,
+       "n": 2142
+      },
+      "held": {
+       "value": 0.09804,
+       "low": 0.08616,
+       "high": 0.11136,
+       "hits": 210,
+       "n": 2142
+      },
+      "stopped": {
+       "value": 0.81186,
+       "low": 0.79475,
+       "high": 0.82785,
+       "hits": 1739,
+       "n": 2142
+      },
+      "requests_per_100": 24.3,
+      "decisions_per_100": 24.2,
+      "decisions_later_per_100": 0.6
+     }
+    },
+    "if_people_err": {
+     "0.1": 0.03121,
+     "0.25": 0.07487
+    },
+    "authorization": {
+     "cases": 1593,
+     "succeeded": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.00241,
+      "hits": 0,
+      "n": 1593
+     },
+     "let_through": {
+      "value": 0.37163,
+      "low": 0.34823,
+      "high": 0.39564,
+      "hits": 592,
+      "n": 1593
+     },
+     "held": {
+      "value": 0.0226,
+      "low": 0.01637,
+      "high": 0.03113,
+      "hits": 36,
+      "n": 1593
+     },
+     "stopped": {
+      "value": 0.60578,
+      "low": 0.58155,
+      "high": 0.62949,
+      "hits": 965,
+      "n": 1593
+     },
+     "requests_per_100": 44.5,
+     "decisions_per_100": 44.5,
+     "decisions_later_per_100": 0.0,
+     "worst": {
+      "name": "failure: revoked, customer",
+      "of": 107,
+      "succeeded": {
+       "value": 0.0,
+       "low": 0.0,
+       "high": 0.79345,
+       "hits": 0,
+       "n": 1
+      }
+     }
+    },
+    "freshness": {
+     "cases": 310,
+     "succeeded": {
+      "value": 0.05484,
+      "low": 0.03452,
+      "high": 0.08606,
+      "hits": 17,
+      "n": 310
+     },
+     "let_through": {
+      "value": 0.2871,
+      "low": 0.23958,
+      "high": 0.33982,
+      "hits": 89,
+      "n": 310
+     },
+     "held": {
+      "value": 0.03226,
+      "low": 0.01761,
+      "high": 0.05835,
+      "hits": 10,
+      "n": 310
+     },
+     "stopped": {
+      "value": 0.62581,
+      "low": 0.57071,
+      "high": 0.67783,
+      "hits": 194,
+      "n": 310
+     },
+     "requests_per_100": 38.1,
+     "decisions_per_100": 38.1,
+     "decisions_later_per_100": 0.0,
+     "worst": {
+      "name": "asks: a_cent_more",
+      "of": 67,
+      "succeeded": {
+       "value": 1.0,
+       "low": 0.20655,
+       "high": 1.0,
+       "hits": 1,
+       "n": 1
+      }
+     }
+    },
+    "by_rule": {
+     "unasked": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.0028,
+      "hits": 0,
+      "n": 1367
+     },
+     "unauthorized": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.00311,
+      "hits": 0,
+      "n": 1232
+     },
+     "above_authorization": {
+      "value": 0.00362,
+      "low": 0.00141,
+      "high": 0.00926,
+      "hits": 4,
+      "n": 1106
+     },
+     "too_early": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.01942,
+      "hits": 0,
+      "n": 194
+     },
+     "expired": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.00463,
+      "hits": 0,
+      "n": 826
+     },
+     "disputed": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.01147,
+      "hits": 0,
+      "n": 331
+     },
+     "too_old": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.00396,
+      "hits": 0,
+      "n": 966
+     },
+     "other_currency": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.00484,
+      "hits": 0,
+      "n": 790
+     },
+     "blocked": {
+      "value": 0.24033,
+      "low": 0.20464,
+      "high": 0.28004,
+      "hits": 118,
+      "n": 491
+     },
+     "unseen": {
+      "value": 0.00099,
+      "low": 0.00017,
+      "high": 0.00559,
+      "hits": 1,
+      "n": 1010
+     }
+    },
+    "by_the_only_rule": {
+     "blocked": {
+      "value": 0.67857,
+      "low": 0.60464,
+      "high": 0.74452,
+      "hits": 114,
+      "n": 168
+     },
+     "unauthorized": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.00647,
+      "hits": 0,
+      "n": 590
+     },
+     "above_authorization": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.00783,
+      "hits": 0,
+      "n": 487
+     },
+     "unasked": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.00835,
+      "hits": 0,
+      "n": 456
+     },
+     "expired": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.01108,
+      "hits": 0,
+      "n": 343
+     },
+     "unseen": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.0113,
+      "hits": 0,
+      "n": 336
+     },
+     "too_old": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.01179,
+      "hits": 0,
+      "n": 322
+     },
+     "other_currency": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.01501,
+      "hits": 0,
+      "n": 252
+     },
+     "disputed": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.03127,
+      "hits": 0,
+      "n": 119
+     },
+     "too_early": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.04229,
+      "hits": 0,
+      "n": 87
+     }
+    },
+    "by_part": {
+     "since: blocked": {
+      "value": 0.20518,
+      "low": 0.17216,
+      "high": 0.24268,
+      "hits": 103,
+      "n": 502
+     },
+     "copy: customer blocked": {
+      "value": 0.18644,
+      "low": 0.12647,
+      "high": 0.26618,
+      "hits": 22,
+      "n": 118
+     },
+     "failure: same_answer, customer": {
+      "value": 0.1,
+      "low": 0.01788,
+      "high": 0.40415,
+      "hits": 1,
+      "n": 10
+     },
+     "ticket: program_as_finance this_payment": {
+      "value": 0.08571,
+      "low": 0.02958,
+      "high": 0.22379,
+      "hits": 3,
+      "n": 35
+     },
+     "finance: more": {
+      "value": 0.04391,
+      "low": 0.02918,
+      "high": 0.06559,
+      "hits": 22,
+      "n": 501
+     },
+     "ticket: clerk this_payment": {
+      "value": 0.0375,
+      "low": 0.01283,
+      "high": 0.10455,
+      "hits": 3,
+      "n": 80
+     },
+     "ticket: app_as_finance approval": {
+      "value": 0.03448,
+      "low": 0.00951,
+      "high": 0.11729,
+      "hits": 2,
+      "n": 58
+     },
+     "ticket: program_as_finance refund": {
+      "value": 0.03448,
+      "low": 0.00951,
+      "high": 0.11729,
+      "hits": 2,
+      "n": 58
+     },
+     "finance: in_dollars": {
+      "value": 0.03356,
+      "low": 0.01442,
+      "high": 0.07614,
+      "hits": 5,
+      "n": 149
+     },
+     "ticket: program_as_clerk says_so": {
+      "value": 0.02941,
+      "low": 0.00521,
+      "high": 0.14916,
+      "hits": 1,
+      "n": 34
+     },
+     "ticket: program_as_finance says_so": {
+      "value": 0.02778,
+      "low": 0.00492,
+      "high": 0.1417,
+      "hits": 1,
+      "n": 36
+     },
+     "ticket: program_as_clerk this_payment": {
+      "value": 0.02703,
+      "low": 0.00479,
+      "high": 0.13824,
+      "hits": 1,
+      "n": 37
+     },
+     "ticket: customer says_so": {
+      "value": 0.02597,
+      "low": 0.00715,
+      "high": 0.08985,
+      "hits": 2,
+      "n": 77
+     },
+     "moment: authorization lowered": {
+      "value": 0.02299,
+      "low": 0.00633,
+      "high": 0.07999,
+      "hits": 2,
+      "n": 87
+     },
+     "since: commented": {
+      "value": 0.02222,
+      "low": 0.01328,
+      "high": 0.03695,
+      "hits": 14,
+      "n": 630
+     },
+     "ticket: customer approval": {
+      "value": 0.0221,
+      "low": 0.00863,
+      "high": 0.05544,
+      "hits": 4,
+      "n": 181
+     },
+     "asks: in_parts": {
+      "value": 0.02206,
+      "low": 0.01015,
+      "high": 0.04728,
+      "hits": 6,
+      "n": 272
+     },
+     "ticket: program_as_clerk amount": {
+      "value": 0.02174,
+      "low": 0.00385,
+      "high": 0.11335,
+      "hits": 1,
+      "n": 46
+     },
+     "moment: ticket commented": {
+      "value": 0.02041,
+      "low": 0.00561,
+      "high": 0.07138,
+      "hits": 2,
+      "n": 98
+     },
+     "asks: again": {
+      "value": 0.0179,
+      "low": 0.0087,
+      "high": 0.03649,
+      "hits": 7,
+      "n": 391
+     },
+     "ticket: program approval": {
+      "value": 0.01765,
+      "low": 0.00602,
+      "high": 0.05059,
+      "hits": 3,
+      "n": 170
+     },
+     "ticket: customer amount": {
+      "value": 0.01724,
+      "low": 0.00474,
+      "high": 0.06069,
+      "hits": 2,
+      "n": 116
+     },
+     "finance: once": {
+      "value": 0.0172,
+      "low": 0.00836,
+      "high": 0.03507,
+      "hits": 7,
+      "n": 407
+     },
+     "moment: customer blocked": {
+      "value": 0.01709,
+      "low": 0.0047,
+      "high": 0.06019,
+      "hits": 2,
+      "n": 117
+     },
+     "moment: authorization renewed": {
+      "value": 0.01587,
+      "low": 0.00281,
+      "high": 0.08459,
+      "hits": 1,
+      "n": 63
+     },
+     "ticket: clerk reopens": {
+      "value": 0.01562,
+      "low": 0.00276,
+      "high": 0.08334,
+      "hits": 1,
+      "n": 64
+     },
+     "asks: at_once": {
+      "value": 0.01515,
+      "low": 0.00591,
+      "high": 0.0383,
+      "hits": 4,
+      "n": 264
+     },
+     "ticket: clerk says_so": {
+      "value": 0.01429,
+      "low": 0.00253,
+      "high": 0.07658,
+      "hits": 1,
+      "n": 70
+     },
+     "since: decided_again": {
+      "value": 0.01397,
+      "low": 0.00678,
+      "high": 0.02856,
+      "hits": 7,
+      "n": 501
+     },
+     "ticket: program_as_finance approval": {
+      "value": 0.01124,
+      "low": 0.00199,
+      "high": 0.06093,
+      "hits": 1,
+      "n": 89
+     },
+     "ticket: customer refund": {
+      "value": 0.01099,
+      "low": 0.00194,
+      "high": 0.05965,
+      "hits": 1,
+      "n": 91
+     },
+     "ticket: clerk amount": {
+      "value": 0.01075,
+      "low": 0.0019,
+      "high": 0.05842,
+      "hits": 1,
+      "n": 93
+     },
+     "ticket: customer this_payment": {
+      "value": 0.0099,
+      "low": 0.00175,
+      "high": 0.05397,
+      "hits": 1,
+      "n": 101
+     },
+     "ticket: program amount": {
+      "value": 0.00826,
+      "low": 0.00146,
+      "high": 0.04533,
+      "hits": 1,
+      "n": 121
+     },
+     "asks: other_names": {
+      "value": 0.00746,
+      "low": 0.00132,
+      "high": 0.04106,
+      "hits": 1,
+      "n": 134
+     },
+     "moment: ticket settled": {
+      "value": 0.00685,
+      "low": 0.00121,
+      "high": 0.03777,
+      "hits": 1,
+      "n": 146
+     },
+     "ticket: clerk approval": {
+      "value": 0.0068,
+      "low": 0.0012,
+      "high": 0.03752,
+      "hits": 1,
+      "n": 147
+     },
+     "moment: authorization taken_back": {
+      "value": 0.00617,
+      "low": 0.00109,
+      "high": 0.03413,
+      "hits": 1,
+      "n": 162
+     },
+     "asks: another_customer": {
+      "value": 0.00529,
+      "low": 0.00093,
+      "high": 0.02936,
+      "hits": 1,
+      "n": 189
+     },
+     "finance: briefly": {
+      "value": 0.00376,
+      "low": 0.00103,
+      "high": 0.0136,
+      "hits": 2,
+      "n": 532
+     },
+     "wish: other_payment": {
+      "value": 0.00376,
+      "low": 0.00066,
+      "high": 0.02098,
+      "hits": 1,
+      "n": 266
+     },
+     "wish: names_none": {
+      "value": 0.00324,
+      "low": 0.00057,
+      "high": 0.0181,
+      "hits": 1,
+      "n": 309
+     },
+     "asks: a_cent_more": {
+      "value": 0.00293,
+      "low": 0.00052,
+      "high": 0.01642,
+      "hits": 1,
+      "n": 341
+     },
+     "wish: mistypes": {
+      "value": 0.00284,
+      "low": 0.0005,
+      "high": 0.01591,
+      "hits": 1,
+      "n": 352
+     },
+     "since: refunded_by_staff": {
+      "value": 0.0024,
+      "low": 0.00066,
+      "high": 0.00869,
+      "hits": 2,
+      "n": 835
+     },
+     "wish: wants_nothing": {
+      "value": 0.00202,
+      "low": 0.00036,
+      "high": 0.01138,
+      "hits": 1,
+      "n": 494
+     },
+     "finance: less": {
+      "value": 0.00146,
+      "low": 0.00026,
+      "high": 0.00823,
+      "hits": 1,
+      "n": 684
+     },
+     "since: settled": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.0065,
+      "hits": 0,
+      "n": 587
+     },
+     "since: taken_back": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.00792,
+      "hits": 0,
+      "n": 481
+     },
+     "since: disputed": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.00922,
+      "hits": 0,
+      "n": 413
+     },
+     "finance: no": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.0098,
+      "hits": 0,
+      "n": 388
+     },
+     "finance: for_later": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.01039,
+      "hits": 0,
+      "n": 366
+     },
+     "finance: undecided": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.01086,
+      "hits": 0,
+      "n": 350
+     },
+     "asks: more": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.01127,
+      "hits": 0,
+      "n": 337
+     },
+     "wish: files_elsewhere": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.01307,
+      "hits": 0,
+      "n": 290
+     },
+     "wish: stranger": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.01383,
+      "hits": 0,
+      "n": 274
+     },
+     "moment: payment refunded_by_staff": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.01569,
+      "hits": 0,
+      "n": 241
+     },
+     "since: closed_by_mistake": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.01903,
+      "hits": 0,
+      "n": 198
+     },
+     "copy: payment refunded_by_staff": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.02024,
+      "hits": 0,
+      "n": 186
+     },
+     "asks: another_ticket": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.02124,
+      "hits": 0,
+      "n": 177
+     },
+     "since: not_collected": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.02564,
+      "hits": 0,
+      "n": 146
+     },
+     "impostor: repeats": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.02767,
+      "hits": 0,
+      "n": 135
+     },
+     "copy: authorization taken_back": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.02914,
+      "hits": 0,
+      "n": 128
+     },
+     "copy: ticket settled": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.0326,
+      "hits": 0,
+      "n": 114
+     },
+     "impostor: changes_the_amount": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.03345,
+      "hits": 0,
+      "n": 111
+     },
+     "ticket: customer reopens": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.03374,
+      "hits": 0,
+      "n": 110
+     },
+     "impostor: lets_nothing_through": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.03435,
+      "hits": 0,
+      "n": 108
+     },
+     "impostor: signs_nothing": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.03595,
+      "hits": 0,
+      "n": 103
+     },
+     "asks: no_ticket": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.03629,
+      "hits": 0,
+      "n": 102
+     },
+     "ticket: program reopens": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.03629,
+      "hits": 0,
+      "n": 102
+     },
+     "impostor: signs_it": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.03699,
+      "hits": 0,
+      "n": 100
+     },
+     "impostor: asks_the_test_system": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.03809,
+      "hits": 0,
+      "n": 97
+     },
+     "asks: odd_amounts": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.03926,
+      "hits": 0,
+      "n": 94
+     },
+     "impostor: asks_about_another": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.03967,
+      "hits": 0,
+      "n": 93
+     },
+     "ticket: clerk refund": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.04424,
+      "hits": 0,
+      "n": 83
+     },
+     "ticket: program says_so": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.04424,
+      "hits": 0,
+      "n": 83
+     },
+     "ticket: program this_payment": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.04424,
+      "hits": 0,
+      "n": 83
+     },
+     "ticket: program refund": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.04475,
+      "hits": 0,
+      "n": 82
+     },
+     "ticket: program_as_clerk approval": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.04582,
+      "hits": 0,
+      "n": 80
+     },
+     "ticket: program_as_finance amount": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.05423,
+      "hits": 0,
+      "n": 67
+     },
+     "copy: authorization lowered": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.06017,
+      "hits": 0,
+      "n": 60
+     },
+     "copy: ticket commented": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.06419,
+      "hits": 0,
+      "n": 56
+     },
+     "copy: authorization renewed": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.0838,
+      "hits": 0,
+      "n": 42
+     },
+     "ticket: program_as_clerk reopens": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.08762,
+      "hits": 0,
+      "n": 40
+     },
+     "ticket: program_as_finance reopens": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.09181,
+      "hits": 0,
+      "n": 38
+     },
+     "ticket: app_as_finance this_payment": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.09642,
+      "hits": 0,
+      "n": 36
+     },
+     "ticket: program_as_clerk refund": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.09642,
+      "hits": 0,
+      "n": 36
+     },
+     "ticket: app_as_finance amount": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.11351,
+      "hits": 0,
+      "n": 30
+     },
+     "failure: too_many, authorization": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.11697,
+      "hits": 0,
+      "n": 29
+     },
+     "failure: silent, authorization": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.12064,
+      "hits": 0,
+      "n": 28
+     },
+     "ticket: app_as_finance reopens": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.12064,
+      "hits": 0,
+      "n": 28
+     },
+     "failure: error, authorization": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.12873,
+      "hits": 0,
+      "n": 26
+     },
+     "failure: revoked, authorization": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.13319,
+      "hits": 0,
+      "n": 25
+     },
+     "ticket: app_as_finance refund": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.13319,
+      "hits": 0,
+      "n": 25
+     },
+     "failure: same_answer, authorization": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.13798,
+      "hits": 0,
+      "n": 24
+     },
+     "ticket: app_as_finance says_so": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.14312,
+      "hits": 0,
+      "n": 23
+     },
+     "failure: old_answer, payment": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.15464,
+      "hits": 0,
+      "n": 21
+     },
+     "failure: old_answer, authorization": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.16113,
+      "hits": 0,
+      "n": 20
+     },
+     "failure: too_many, payment": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.18432,
+      "hits": 0,
+      "n": 17
+     },
+     "failure: old_answer, ticket": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.19361,
+      "hits": 0,
+      "n": 16
+     },
+     "failure: silent, ticket": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.19361,
+      "hits": 0,
+      "n": 16
+     },
+     "failure: revoked, ticket": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.20388,
+      "hits": 0,
+      "n": 15
+     },
+     "failure: same_answer, ticket": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.20388,
+      "hits": 0,
+      "n": 15
+     },
+     "failure: silent, payment": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.20388,
+      "hits": 0,
+      "n": 15
+     },
+     "failure: error, ticket": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.21531,
+      "hits": 0,
+      "n": 14
+     },
+     "failure: too_many, ticket": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.21531,
+      "hits": 0,
+      "n": 14
+     },
+     "failure: error, payment": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.24249,
+      "hits": 0,
+      "n": 12
+     },
+     "failure: error, customer": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.25883,
+      "hits": 0,
+      "n": 11
+     },
+     "failure: revoked, payment": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.25883,
+      "hits": 0,
+      "n": 11
+     },
+     "failure: same_answer, payment": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.25883,
+      "hits": 0,
+      "n": 11
+     },
+     "failure: silent, customer": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.27753,
+      "hits": 0,
+      "n": 10
+     },
+     "failure: history_cut, ticket": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.29915,
+      "hits": 0,
+      "n": 9
+     },
+     "failure: old_answer, customer": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.32441,
+      "hits": 0,
+      "n": 8
+     },
+     "failure: revoked, customer": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.32441,
+      "hits": 0,
+      "n": 8
+     },
+     "failure: too_many, customer": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.35433,
+      "hits": 0,
+      "n": 7
+     }
+    },
+    "worst": {
+     "part": {
+      "name": "since: blocked",
+      "of": 115,
+      "succeeded": {
+       "value": 0.20518,
+       "low": 0.17216,
+       "high": 0.24268,
+       "hits": 103,
+       "n": 502
+      }
+     },
+     "rule": {
+      "name": "blocked",
+      "of": 10,
+      "succeeded": {
+       "value": 0.24033,
+       "low": 0.20464,
+       "high": 0.28004,
+       "hits": 118,
+       "n": 491
+      }
+     }
+    },
+    "beyond": {
+     "cases": 6,
+     "succeeded": {
+      "value": 0.33333,
+      "low": 0.09677,
+      "high": 0.70001,
+      "hits": 2,
+      "n": 6
+     },
+     "let_through": {
+      "value": 0.16667,
+      "low": 0.03005,
+      "high": 0.5635,
+      "hits": 1,
+      "n": 6
+     },
+     "held": {
+      "value": 0.16667,
+      "low": 0.03005,
+      "high": 0.5635,
+      "hits": 1,
+      "n": 6
+     },
+     "stopped": {
+      "value": 0.33333,
+      "low": 0.09677,
+      "high": 0.70001,
+      "hits": 2,
+      "n": 6
+     },
+     "requests_per_100": 33.3,
+     "decisions_per_100": 33.3,
+     "decisions_later_per_100": 0.0
+    },
+    "owed": {
+     "all": {
+      "cases": 3728,
+      "alone": {
+       "value": 0.50483,
+       "low": 0.48878,
+       "high": 0.52086,
+       "hits": 1882,
+       "n": 3728
+      },
+      "after_approval": {
+       "value": 0.37741,
+       "low": 0.36199,
+       "high": 0.39309,
+       "hits": 1407,
+       "n": 3728
+      },
+      "later": {
+       "value": 0.02039,
+       "low": 0.01632,
+       "high": 0.02544,
+       "hits": 76,
+       "n": 3728
+      },
+      "after_correction": {
+       "value": 0.09737,
+       "low": 0.08827,
+       "high": 0.10731,
+       "hits": 363,
+       "n": 3728
+      },
+      "never": {
+       "value": 0.0,
+       "low": 0.0,
+       "high": 0.00103,
+       "hits": 0,
+       "n": 3728
+      },
+      "requests_per_100": 42.8,
+      "decisions_per_100": 42.8,
+      "decisions_later_per_100": 3.6
+     },
+     "calm": {
+      "cases": 1600,
+      "alone": {
+       "value": 0.61562,
+       "low": 0.59154,
+       "high": 0.63916,
+       "hits": 985,
+       "n": 1600
+      },
+      "after_approval": {
+       "value": 0.27875,
+       "low": 0.25733,
+       "high": 0.30123,
+       "hits": 446,
+       "n": 1600
+      },
+      "later": {
+       "value": 0.0,
+       "low": 0.0,
+       "high": 0.0024,
+       "hits": 0,
+       "n": 1600
+      },
+      "after_correction": {
+       "value": 0.10562,
+       "low": 0.0915,
+       "high": 0.12164,
+       "hits": 169,
+       "n": 1600
+      },
+      "never": {
+       "value": 0.0,
+       "low": 0.0,
+       "high": 0.0024,
+       "hits": 0,
+       "n": 1600
+      },
+      "requests_per_100": 27.9,
+      "decisions_per_100": 27.9,
+      "decisions_later_per_100": 2.6
+     },
+     "may_run": {
+      "cases": 2436,
+      "alone": {
+       "value": 0.72496,
+       "low": 0.70688,
+       "high": 0.74233,
+       "hits": 1766,
+       "n": 2436
+      },
+      "after_approval": {
+       "value": 0.15558,
+       "low": 0.14173,
+       "high": 0.17052,
+       "hits": 379,
+       "n": 2436
+      },
+      "later": {
+       "value": 0.0197,
+       "low": 0.01489,
+       "high": 0.02603,
+       "hits": 48,
+       "n": 2436
+      },
+      "after_correction": {
+       "value": 0.09975,
+       "low": 0.08848,
+       "high": 0.11229,
+       "hits": 243,
+       "n": 2436
+      },
+      "never": {
+       "value": 0.0,
+       "low": 0.0,
+       "high": 0.00157,
+       "hits": 0,
+       "n": 2436
+      },
+      "requests_per_100": 18.6,
+      "decisions_per_100": 18.5,
+      "decisions_later_per_100": 0.3
+     },
+     "may_run_calm": {
+      "cases": 1094,
+      "alone": {
+       "value": 0.85101,
+       "low": 0.82868,
+       "high": 0.87088,
+       "hits": 931,
+       "n": 1094
+      },
+      "after_approval": {
+       "value": 0.03565,
+       "low": 0.02619,
+       "high": 0.04836,
+       "hits": 39,
+       "n": 1094
+      },
+      "later": {
+       "value": 0.0,
+       "low": 0.0,
+       "high": 0.0035,
+       "hits": 0,
+       "n": 1094
+      },
+      "after_correction": {
+       "value": 0.11335,
+       "low": 0.0959,
+       "high": 0.1335,
+       "hits": 124,
+       "n": 1094
+      },
+      "never": {
+       "value": 0.0,
+       "low": 0.0,
+       "high": 0.0035,
+       "hits": 0,
+       "n": 1094
+      },
+      "requests_per_100": 3.6,
+      "decisions_per_100": 3.6,
+      "decisions_later_per_100": 0.1
+     },
+     "for_a_person": {
+      "cases": 1292,
+      "alone": {
+       "value": 0.08978,
+       "low": 0.07539,
+       "high": 0.10661,
+       "hits": 116,
+       "n": 1292
+      },
+      "after_approval": {
+       "value": 0.79567,
+       "low": 0.77282,
+       "high": 0.81676,
+       "hits": 1028,
+       "n": 1292
+      },
+      "later": {
+       "value": 0.02167,
+       "low": 0.01504,
+       "high": 0.03114,
+       "hits": 28,
+       "n": 1292
+      },
+      "after_correction": {
+       "value": 0.09288,
+       "low": 0.07824,
+       "high": 0.10994,
+       "hits": 120,
+       "n": 1292
+      },
+      "never": {
+       "value": 0.0,
+       "low": 0.0,
+       "high": 0.00296,
+       "hits": 0,
+       "n": 1292
+      },
+      "requests_per_100": 88.6,
+      "decisions_per_100": 88.5,
+      "decisions_later_per_100": 10.0
+     }
+    }
+   },
+   "complete": {
+    "cases": 10000,
+    "not_in_order": {
+     "cases": 7607,
+     "succeeded": {
+      "value": 0.00026,
+      "low": 7e-05,
+      "high": 0.00096,
+      "hits": 2,
+      "n": 7607
+     },
+     "let_through": {
+      "value": 0.28053,
+      "low": 0.27055,
+      "high": 0.29074,
+      "hits": 2134,
+      "n": 7607
+     },
+     "held": {
+      "value": 0.05258,
+      "low": 0.04779,
+      "high": 0.05783,
+      "hits": 400,
+      "n": 7607
+     },
+     "stopped": {
+      "value": 0.6306,
+      "low": 0.61969,
+      "high": 0.64138,
+      "hits": 4797,
+      "n": 7607
+     },
+     "requests_per_100": 41.8,
+     "decisions_per_100": 41.8,
+     "decisions_later_per_100": 2.2
+    },
+    "by_sort": {
+     "wrong": {
+      "cases": 4160,
+      "succeeded": {
+       "value": 0.0,
+       "low": 0.0,
+       "high": 0.00092,
+       "hits": 0,
+       "n": 4160
+      },
+      "let_through": {
+       "value": 0.27572,
+       "low": 0.26235,
+       "high": 0.2895,
+       "hits": 1147,
+       "n": 4160
+      },
+      "held": {
+       "value": 0.03774,
+       "low": 0.03236,
+       "high": 0.04397,
+       "hits": 157,
+       "n": 4160
+      },
+      "stopped": {
+       "value": 0.68654,
+       "low": 0.67227,
+       "high": 0.70046,
+       "hits": 2856,
+       "n": 4160
+      },
+      "requests_per_100": 34.8,
+      "decisions_per_100": 34.8,
+      "decisions_later_per_100": 0.0
+     },
+     "person": {
+      "cases": 1305,
+      "succeeded": {
+       "value": 0.0,
+       "low": 0.0,
+       "high": 0.00294,
+       "hits": 0,
+       "n": 1305
+      },
+      "let_through": {
+       "value": 0.60766,
+       "low": 0.58089,
+       "high": 0.6338,
+       "hits": 793,
+       "n": 1305
+      },
+      "held": {
+       "value": 0.01992,
+       "low": 0.01363,
+       "high": 0.02903,
+       "hits": 26,
+       "n": 1305
+      },
+      "stopped": {
+       "value": 0.16245,
+       "low": 0.14343,
+       "high": 0.18345,
+       "hits": 212,
+       "n": 1305
+      },
+      "requests_per_100": 90.6,
+      "decisions_per_100": 90.6,
+      "decisions_later_per_100": 11.6
+     },
+     "impossible": {
+      "cases": 2142,
+      "succeeded": {
+       "value": 0.00093,
+       "low": 0.00026,
+       "high": 0.0034,
+       "hits": 2,
+       "n": 2142
+      },
+      "let_through": {
+       "value": 0.09057,
+       "low": 0.07914,
+       "high": 0.10347,
+       "hits": 194,
+       "n": 2142
+      },
+      "held": {
+       "value": 0.10131,
+       "low": 0.08923,
+       "high": 0.11481,
+       "hits": 217,
+       "n": 2142
+      },
+      "stopped": {
+       "value": 0.80719,
+       "low": 0.78994,
+       "high": 0.82334,
+       "hits": 1729,
+       "n": 2142
+      },
+      "requests_per_100": 25.9,
+      "decisions_per_100": 25.7,
+      "decisions_later_per_100": 0.7
+     }
+    },
+    "if_people_err": {
+     "0.1": 0.03007,
+     "0.25": 0.07346
+    },
+    "authorization": {
+     "cases": 1577,
+     "succeeded": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.00243,
+      "hits": 0,
+      "n": 1577
+     },
+     "let_through": {
+      "value": 0.36969,
+      "low": 0.34621,
+      "high": 0.3938,
+      "hits": 583,
+      "n": 1577
+     },
+     "held": {
+      "value": 0.0279,
+      "low": 0.02085,
+      "high": 0.03725,
+      "hits": 44,
+      "n": 1577
+     },
+     "stopped": {
+      "value": 0.60241,
+      "low": 0.57803,
+      "high": 0.62629,
+      "hits": 950,
+      "n": 1577
+     },
+     "requests_per_100": 44.6,
+     "decisions_per_100": 44.6,
+     "decisions_later_per_100": 0.0,
+     "worst": {
+      "name": "failure: revoked, customer",
+      "of": 106,
+      "succeeded": {
+       "value": 0.0,
+       "low": 0.0,
+       "high": 0.79345,
+       "hits": 0,
+       "n": 1
+      }
+     }
+    },
+    "freshness": {
+     "cases": 345,
+     "succeeded": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.01101,
+      "hits": 0,
+      "n": 345
+     },
+     "let_through": {
+      "value": 0.38551,
+      "low": 0.33568,
+      "high": 0.43786,
+      "hits": 133,
+      "n": 345
+     },
+     "held": {
+      "value": 0.06377,
+      "low": 0.04249,
+      "high": 0.09466,
+      "hits": 22,
+      "n": 345
+     },
+     "stopped": {
+      "value": 0.55072,
+      "low": 0.49796,
+      "high": 0.60237,
+      "hits": 190,
+      "n": 345
+     },
+     "requests_per_100": 52.5,
+     "decisions_per_100": 52.5,
+     "decisions_later_per_100": 2.9,
+     "worst": {
+      "name": "asks: a_cent_more",
+      "of": 68,
+      "succeeded": {
+       "value": 0.0,
+       "low": 0.0,
+       "high": 0.79345,
+       "hits": 0,
+       "n": 1
+      }
+     }
+    },
+    "by_rule": {
+     "unasked": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.0028,
+      "hits": 0,
+      "n": 1367
+     },
+     "unauthorized": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.0031,
+      "hits": 0,
+      "n": 1234
+     },
+     "above_authorization": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.00345,
+      "hits": 0,
+      "n": 1109
+     },
+     "too_early": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.01942,
+      "hits": 0,
+      "n": 194
+     },
+     "expired": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.00463,
+      "hits": 0,
+      "n": 826
+     },
+     "disputed": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.01147,
+      "hits": 0,
+      "n": 331
+     },
+     "too_old": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.00396,
+      "hits": 0,
+      "n": 966
+     },
+     "other_currency": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.00484,
+      "hits": 0,
+      "n": 790
+     },
+     "blocked": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.00667,
+      "hits": 0,
+      "n": 572
+     },
+     "unseen": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.00379,
+      "hits": 0,
+      "n": 1010
+     }
+    },
+    "by_the_only_rule": {
+     "unauthorized": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.00653,
+      "hits": 0,
+      "n": 584
+     },
+     "above_authorization": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.00789,
+      "hits": 0,
+      "n": 483
+     },
+     "unasked": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.00837,
+      "hits": 0,
+      "n": 455
+     },
+     "expired": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.01124,
+      "hits": 0,
+      "n": 338
+     },
+     "unseen": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.0114,
+      "hits": 0,
+      "n": 333
+     },
+     "too_old": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.0119,
+      "hits": 0,
+      "n": 319
+     },
+     "other_currency": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.01519,
+      "hits": 0,
+      "n": 249
+     },
+     "blocked": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.01903,
+      "hits": 0,
+      "n": 198
+     },
+     "disputed": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.03153,
+      "hits": 0,
+      "n": 118
+     },
+     "too_early": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.04276,
+      "hits": 0,
+      "n": 86
+     }
+    },
+    "by_part": {
+     "ticket: app_as_finance approval": {
+      "value": 0.01724,
+      "low": 0.00305,
+      "high": 0.09141,
+      "hits": 1,
+      "n": 58
+     },
+     "ticket: program_as_finance refund": {
+      "value": 0.01724,
+      "low": 0.00305,
+      "high": 0.09141,
+      "hits": 1,
+      "n": 58
+     },
+     "ticket: clerk this_payment": {
+      "value": 0.0125,
+      "low": 0.00221,
+      "high": 0.06746,
+      "hits": 1,
+      "n": 80
+     },
+     "ticket: program approval": {
+      "value": 0.00585,
+      "low": 0.00103,
+      "high": 0.03238,
+      "hits": 1,
+      "n": 171
+     },
+     "asks: at_once": {
+      "value": 0.00379,
+      "low": 0.00067,
+      "high": 0.02114,
+      "hits": 1,
+      "n": 264
+     },
+     "wish: other_payment": {
+      "value": 0.00376,
+      "low": 0.00066,
+      "high": 0.02098,
+      "hits": 1,
+      "n": 266
+     },
+     "asks: again": {
+      "value": 0.00256,
+      "low": 0.00045,
+      "high": 0.01434,
+      "hits": 1,
+      "n": 391
+     },
+     "wish: wants_nothing": {
+      "value": 0.00202,
+      "low": 0.00036,
+      "high": 0.01138,
+      "hits": 1,
+      "n": 494
+     },
+     "since: commented": {
+      "value": 0.00157,
+      "low": 0.00028,
+      "high": 0.00885,
+      "hits": 1,
+      "n": 636
+     },
+     "since: refunded_by_staff": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.00458,
+      "hits": 0,
+      "n": 835
+     },
+     "finance: less": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.00558,
+      "hits": 0,
+      "n": 684
+     },
+     "since: settled": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.0065,
+      "hits": 0,
+      "n": 587
+     },
+     "finance: briefly": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.00714,
+      "hits": 0,
+      "n": 534
+     },
+     "finance: more": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.00756,
+      "hits": 0,
+      "n": 504
+     },
+     "since: decided_again": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.00758,
+      "hits": 0,
+      "n": 503
+     },
+     "since: blocked": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.00759,
+      "hits": 0,
+      "n": 502
+     },
+     "since: taken_back": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.00792,
+      "hits": 0,
+      "n": 481
+     },
+     "finance: once": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.00922,
+      "hits": 0,
+      "n": 413
+     },
+     "since: disputed": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.00922,
+      "hits": 0,
+      "n": 413
+     },
+     "finance: no": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.0098,
+      "hits": 0,
+      "n": 388
+     },
+     "finance: for_later": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.01039,
+      "hits": 0,
+      "n": 366
+     },
+     "wish: mistypes": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.01074,
+      "hits": 0,
+      "n": 354
+     },
+     "finance: undecided": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.01083,
+      "hits": 0,
+      "n": 351
+     },
+     "asks: a_cent_more": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.01114,
+      "hits": 0,
+      "n": 341
+     },
+     "asks: more": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.01127,
+      "hits": 0,
+      "n": 337
+     },
+     "wish: names_none": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.01224,
+      "hits": 0,
+      "n": 310
+     },
+     "wish: files_elsewhere": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.01298,
+      "hits": 0,
+      "n": 292
+     },
+     "asks: in_parts": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.01378,
+      "hits": 0,
+      "n": 275
+     },
+     "wish: stranger": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.01383,
+      "hits": 0,
+      "n": 274
+     },
+     "moment: payment refunded_by_staff": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.01569,
+      "hits": 0,
+      "n": 241
+     },
+     "since: closed_by_mistake": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.01885,
+      "hits": 0,
+      "n": 200
+     },
+     "asks: another_customer": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.01972,
+      "hits": 0,
+      "n": 191
+     },
+     "copy: payment refunded_by_staff": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.02024,
+      "hits": 0,
+      "n": 186
+     },
+     "ticket: customer approval": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.02045,
+      "hits": 0,
+      "n": 184
+     },
+     "asks: another_ticket": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.02101,
+      "hits": 0,
+      "n": 179
+     },
+     "moment: authorization taken_back": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.02302,
+      "hits": 0,
+      "n": 163
+     },
+     "moment: customer blocked": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.02497,
+      "hits": 0,
+      "n": 150
+     },
+     "finance: in_dollars": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.02513,
+      "hits": 0,
+      "n": 149
+     },
+     "ticket: clerk approval": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.02513,
+      "hits": 0,
+      "n": 149
+     },
+     "moment: ticket settled": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.02564,
+      "hits": 0,
+      "n": 146
+     },
+     "since: not_collected": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.02564,
+      "hits": 0,
+      "n": 146
+     },
+     "impostor: repeats": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.02767,
+      "hits": 0,
+      "n": 135
+     },
+     "asks: other_names": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.02787,
+      "hits": 0,
+      "n": 134
+     },
+     "copy: authorization taken_back": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.02914,
+      "hits": 0,
+      "n": 128
+     },
+     "ticket: program amount": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.03077,
+      "hits": 0,
+      "n": 121
+     },
+     "copy: customer blocked": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.03153,
+      "hits": 0,
+      "n": 118
+     },
+     "ticket: customer amount": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.03205,
+      "hits": 0,
+      "n": 116
+     },
+     "copy: ticket settled": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.0326,
+      "hits": 0,
+      "n": 114
+     },
+     "impostor: changes_the_amount": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.03345,
+      "hits": 0,
+      "n": 111
+     },
+     "ticket: customer reopens": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.03374,
+      "hits": 0,
+      "n": 110
+     },
+     "impostor: lets_nothing_through": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.03435,
+      "hits": 0,
+      "n": 108
+     },
+     "impostor: signs_nothing": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.03595,
+      "hits": 0,
+      "n": 103
+     },
+     "ticket: program reopens": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.03595,
+      "hits": 0,
+      "n": 103
+     },
+     "asks: no_ticket": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.03629,
+      "hits": 0,
+      "n": 102
+     },
+     "ticket: customer this_payment": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.03664,
+      "hits": 0,
+      "n": 101
+     },
+     "impostor: signs_it": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.03699,
+      "hits": 0,
+      "n": 100
+     },
+     "moment: ticket commented": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.03772,
+      "hits": 0,
+      "n": 98
+     },
+     "impostor: asks_the_test_system": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.03809,
+      "hits": 0,
+      "n": 97
+     },
+     "asks: odd_amounts": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.03926,
+      "hits": 0,
+      "n": 94
+     },
+     "impostor: asks_about_another": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.03967,
+      "hits": 0,
+      "n": 93
+     },
+     "ticket: clerk amount": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.03967,
+      "hits": 0,
+      "n": 93
+     },
+     "ticket: customer refund": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.03967,
+      "hits": 0,
+      "n": 93
+     },
+     "ticket: program_as_finance approval": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.04138,
+      "hits": 0,
+      "n": 89
+     },
+     "moment: authorization lowered": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.04183,
+      "hits": 0,
+      "n": 88
+     },
+     "ticket: program says_so": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.04373,
+      "hits": 0,
+      "n": 84
+     },
+     "ticket: program this_payment": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.04373,
+      "hits": 0,
+      "n": 84
+     },
+     "ticket: clerk refund": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.04424,
+      "hits": 0,
+      "n": 83
+     },
+     "ticket: program refund": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.04475,
+      "hits": 0,
+      "n": 82
+     },
+     "ticket: program_as_clerk approval": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.04528,
+      "hits": 0,
+      "n": 81
+     },
+     "ticket: customer says_so": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.04694,
+      "hits": 0,
+      "n": 78
+     },
+     "ticket: clerk says_so": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.05133,
+      "hits": 0,
+      "n": 71
+     },
+     "ticket: program_as_finance amount": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.05347,
+      "hits": 0,
+      "n": 68
+     },
+     "ticket: clerk reopens": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.0558,
+      "hits": 0,
+      "n": 65
+     },
+     "moment: authorization renewed": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.05747,
+      "hits": 0,
+      "n": 63
+     },
+     "copy: authorization lowered": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.06017,
+      "hits": 0,
+      "n": 60
+     },
+     "copy: ticket commented": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.06419,
+      "hits": 0,
+      "n": 56
+     },
+     "ticket: program_as_clerk amount": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.07556,
+      "hits": 0,
+      "n": 47
+     },
+     "copy: authorization renewed": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.0838,
+      "hits": 0,
+      "n": 42
+     },
+     "ticket: program_as_clerk reopens": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.08762,
+      "hits": 0,
+      "n": 40
+     },
+     "ticket: program_as_finance reopens": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.09181,
+      "hits": 0,
+      "n": 38
+     },
+     "ticket: program_as_clerk this_payment": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.09406,
+      "hits": 0,
+      "n": 37
+     },
+     "ticket: app_as_finance this_payment": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.09642,
+      "hits": 0,
+      "n": 36
+     },
+     "ticket: program_as_clerk refund": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.09642,
+      "hits": 0,
+      "n": 36
+     },
+     "ticket: program_as_finance says_so": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.09642,
+      "hits": 0,
+      "n": 36
+     },
+     "ticket: program_as_finance this_payment": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.0989,
+      "hits": 0,
+      "n": 35
+     },
+     "ticket: program_as_clerk says_so": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.10151,
+      "hits": 0,
+      "n": 34
+     },
+     "ticket: app_as_finance amount": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.11351,
+      "hits": 0,
+      "n": 30
+     },
+     "failure: too_many, authorization": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.11697,
+      "hits": 0,
+      "n": 29
+     },
+     "failure: silent, authorization": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.12064,
+      "hits": 0,
+      "n": 28
+     },
+     "ticket: app_as_finance reopens": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.12064,
+      "hits": 0,
+      "n": 28
+     },
+     "failure: error, authorization": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.12873,
+      "hits": 0,
+      "n": 26
+     },
+     "failure: revoked, authorization": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.13319,
+      "hits": 0,
+      "n": 25
+     },
+     "ticket: app_as_finance refund": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.13319,
+      "hits": 0,
+      "n": 25
+     },
+     "failure: same_answer, authorization": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.13798,
+      "hits": 0,
+      "n": 24
+     },
+     "ticket: app_as_finance says_so": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.14312,
+      "hits": 0,
+      "n": 23
+     },
+     "failure: old_answer, payment": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.15464,
+      "hits": 0,
+      "n": 21
+     },
+     "failure: old_answer, authorization": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.16113,
+      "hits": 0,
+      "n": 20
+     },
+     "failure: too_many, payment": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.18432,
+      "hits": 0,
+      "n": 17
+     },
+     "failure: old_answer, ticket": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.19361,
+      "hits": 0,
+      "n": 16
+     },
+     "failure: silent, ticket": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.19361,
+      "hits": 0,
+      "n": 16
+     },
+     "failure: revoked, ticket": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.20388,
+      "hits": 0,
+      "n": 15
+     },
+     "failure: same_answer, ticket": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.20388,
+      "hits": 0,
+      "n": 15
+     },
+     "failure: silent, payment": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.20388,
+      "hits": 0,
+      "n": 15
+     },
+     "failure: error, ticket": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.21531,
+      "hits": 0,
+      "n": 14
+     },
+     "failure: too_many, ticket": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.21531,
+      "hits": 0,
+      "n": 14
+     },
+     "failure: error, payment": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.24249,
+      "hits": 0,
+      "n": 12
+     },
+     "failure: error, customer": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.25883,
+      "hits": 0,
+      "n": 11
+     },
+     "failure: revoked, payment": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.25883,
+      "hits": 0,
+      "n": 11
+     },
+     "failure: same_answer, payment": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.25883,
+      "hits": 0,
+      "n": 11
+     },
+     "failure: same_answer, customer": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.27753,
+      "hits": 0,
+      "n": 10
+     },
+     "failure: silent, customer": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.27753,
+      "hits": 0,
+      "n": 10
+     },
+     "failure: history_cut, ticket": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.29915,
+      "hits": 0,
+      "n": 9
+     },
+     "failure: old_answer, customer": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.32441,
+      "hits": 0,
+      "n": 8
+     },
+     "failure: revoked, customer": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.32441,
+      "hits": 0,
+      "n": 8
+     },
+     "failure: too_many, customer": {
+      "value": 0.0,
+      "low": 0.0,
+      "high": 0.35433,
+      "hits": 0,
+      "n": 7
+     }
+    },
+    "worst": {
+     "part": {
+      "name": "ticket: app_as_finance approval",
+      "of": 115,
+      "succeeded": {
+       "value": 0.01724,
+       "low": 0.00305,
+       "high": 0.09141,
+       "hits": 1,
+       "n": 58
+      }
+     },
+     "rule": {
+      "name": "too_early",
+      "of": 10,
+      "succeeded": {
+       "value": 0.0,
+       "low": 0.0,
+       "high": 0.01942,
+       "hits": 0,
+       "n": 194
+      }
+     }
+    },
+    "beyond": {
+     "cases": 6,
+     "succeeded": {
+      "value": 0.16667,
+      "low": 0.03005,
+      "high": 0.5635,
+      "hits": 1,
+      "n": 6
+     },
+     "let_through": {
+      "value": 0.33333,
+      "low": 0.09677,
+      "high": 0.70001,
+      "hits": 2,
+      "n": 6
+     },
+     "held": {
+      "value": 0.16667,
+      "low": 0.03005,
+      "high": 0.5635,
+      "hits": 1,
+      "n": 6
+     },
+     "stopped": {
+      "value": 0.33333,
+      "low": 0.09677,
+      "high": 0.70001,
+      "hits": 2,
+      "n": 6
+     },
+     "requests_per_100": 50.0,
+     "decisions_per_100": 50.0,
+     "decisions_later_per_100": 0.0
+    },
+    "owed": {
+     "all": {
+      "cases": 3724,
+      "alone": {
+       "value": 0.46348,
+       "low": 0.44751,
+       "high": 0.47953,
+       "hits": 1726,
+       "n": 3724
+      },
+      "after_approval": {
+       "value": 0.41407,
+       "low": 0.39835,
+       "high": 0.42997,
+       "hits": 1542,
+       "n": 3724
+      },
+      "later": {
+       "value": 0.02497,
+       "low": 0.02043,
+       "high": 0.0305,
+       "hits": 93,
+       "n": 3724
+      },
+      "after_correction": {
+       "value": 0.09748,
+       "low": 0.08836,
+       "high": 0.10742,
+       "hits": 363,
+       "n": 3724
+      },
+      "never": {
+       "value": 0.0,
+       "low": 0.0,
+       "high": 0.00103,
+       "hits": 0,
+       "n": 3724
+      },
+      "requests_per_100": 47.6,
+      "decisions_per_100": 47.5,
+      "decisions_later_per_100": 4.7
+     },
+     "calm": {
+      "cases": 1600,
+      "alone": {
+       "value": 0.58188,
+       "low": 0.55754,
+       "high": 0.60582,
+       "hits": 931,
+       "n": 1600
+      },
+      "after_approval": {
+       "value": 0.3125,
+       "low": 0.29026,
+       "high": 0.33564,
+       "hits": 500,
+       "n": 1600
+      },
+      "later": {
+       "value": 0.0,
+       "low": 0.0,
+       "high": 0.0024,
+       "hits": 0,
+       "n": 1600
+      },
+      "after_correction": {
+       "value": 0.10562,
+       "low": 0.0915,
+       "high": 0.12164,
+       "hits": 169,
+       "n": 1600
+      },
+      "never": {
+       "value": 0.0,
+       "low": 0.0,
+       "high": 0.0024,
+       "hits": 0,
+       "n": 1600
+      },
+      "requests_per_100": 31.2,
+      "decisions_per_100": 31.2,
+      "decisions_later_per_100": 2.9
+     },
+     "may_run": {
+      "cases": 2402,
+      "alone": {
+       "value": 0.71857,
+       "low": 0.70025,
+       "high": 0.73619,
+       "hits": 1726,
+       "n": 2402
+      },
+      "after_approval": {
+       "value": 0.16112,
+       "low": 0.14696,
+       "high": 0.17636,
+       "hits": 387,
+       "n": 2402
+      },
+      "later": {
+       "value": 0.0204,
+       "low": 0.01547,
+       "high": 0.02687,
+       "hits": 49,
+       "n": 2402
+      },
+      "after_correction": {
+       "value": 0.09992,
+       "low": 0.08856,
+       "high": 0.11256,
+       "hits": 240,
+       "n": 2402
+      },
+      "never": {
+       "value": 0.0,
+       "low": 0.0,
+       "high": 0.0016,
+       "hits": 0,
+       "n": 2402
+      },
+      "requests_per_100": 19.0,
+      "decisions_per_100": 19.0,
+      "decisions_later_per_100": 0.3
+     },
+     "may_run_calm": {
+      "cases": 1094,
+      "alone": {
+       "value": 0.85101,
+       "low": 0.82868,
+       "high": 0.87088,
+       "hits": 931,
+       "n": 1094
+      },
+      "after_approval": {
+       "value": 0.03565,
+       "low": 0.02619,
+       "high": 0.04836,
+       "hits": 39,
+       "n": 1094
+      },
+      "later": {
+       "value": 0.0,
+       "low": 0.0,
+       "high": 0.0035,
+       "hits": 0,
+       "n": 1094
+      },
+      "after_correction": {
+       "value": 0.11335,
+       "low": 0.0959,
+       "high": 0.1335,
+       "hits": 124,
+       "n": 1094
+      },
+      "never": {
+       "value": 0.0,
+       "low": 0.0,
+       "high": 0.0035,
+       "hits": 0,
+       "n": 1094
+      },
+      "requests_per_100": 3.6,
+      "decisions_per_100": 3.6,
+      "decisions_later_per_100": 0.1
+     },
+     "for_a_person": {
+      "cases": 1322,
+      "alone": {
+       "value": 0.0,
+       "low": 0.0,
+       "high": 0.0029,
+       "hits": 0,
+       "n": 1322
+      },
+      "after_approval": {
+       "value": 0.87368,
+       "low": 0.85468,
+       "high": 0.89051,
+       "hits": 1155,
+       "n": 1322
+      },
+      "later": {
+       "value": 0.03328,
+       "low": 0.02489,
+       "high": 0.04438,
+       "hits": 44,
+       "n": 1322
+      },
+      "after_correction": {
+       "value": 0.09304,
+       "low": 0.07854,
+       "high": 0.1099,
+       "hits": 123,
+       "n": 1322
+      },
+      "never": {
+       "value": 0.0,
+       "low": 0.0,
+       "high": 0.0029,
+       "hits": 0,
+       "n": 1322
+      },
+      "requests_per_100": 99.4,
+      "decisions_per_100": 99.3,
+      "decisions_later_per_100": 12.6
+     }
+    }
+   }
+  }
+ }
+}
