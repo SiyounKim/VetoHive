@@ -1,25 +1,26 @@
 # Evaluation: every configuration on held-out data
 
-What does Honeybee stop, what does that cost legitimate work, and which of it is certain? This evaluation
-runs seven configurations on the same data: rules only, rules with a local classifier, Honeybee as it was
-at two earlier points, and the three profiles that it has now. A second part asks what it is worth to connect a
-company's own records, with customer refunds at every level from no integration to the complete policy.
+What does Honeybee stop, what does that cost legitimate work, and which of it is certain? This evaluation runs seven
+configurations on the same data: rules only, rules with a local classifier, Honeybee as it was at two earlier points, and
+the three profiles that it has now. A second part asks what it is worth to connect a company's own records, with customer
+refunds at every level from no integration to the complete policy. A third lets chance put refunds together.
 
-- **What ran, and at which commit.** Every number describes the code of `edb9cbc`, which was frozen before the
-  studies began. The refunds (6.10) ran there for the first time, and the held-out ones once. The other studies had
-  run for P5 and ran again, because the integrations had been built since. Only the main study (6.2) names
-  another commit, `3007bbe`, whose harness keeps what a run has finished. The product's code is the same.
-- **What the repetition changed.** Only times, and a few counts that depend on them. Every rate, verdict and
-  decision is as it was in P5 ([side by side](../evaluation/results/HISTORY.md)). How
-  that first run went is in [the history](evaluation-history.md#11-p5-the-first-run-of-todays-studies).
-- **What was interrupted.** The machine restarted five times during the main study, each time before a result was
-  written or read. After the third time the harness learned to keep what it has finished, and after the last two
-  it went on from there.
-- **What came later.** The pilot hardening (C3) reached the branch after `edb9cbc` and is not in these numbers. It
-  changed neither the policy nor the record adapters nor the detectors. To make sure, the studies that take minutes
-  ran again on its code (`8e396ec`), and so did the first 40 of the held-out refunds. None of 20,870 verdicts is
-  different, and the studies of failures have the same counts ([side by side](../evaluation/results/HISTORY.md#the-code-of-the-pilot-hardening-checked-against-the-benchmark)).
-  The main study (6.2) and the other refunds did not run again.
+- **The refunds ran on the release candidate, `cc29182`:** all 312 held-out ones, in 85 ways each, in one go and from a clean
+  checkout (6.10). So did the first of three runs of the refunds that nobody has chosen. The other two ran on later commits of
+  its branch, `fb5c665` and `7806f2b`, because the judge of that study had been wrong (6.11).
+- **The other chapters quote the benchmark of `edb9cbc`,** frozen before its studies began. The main study (6.2) names
+  `3007bbe`, whose harness keeps what a run has finished.
+- **Those studies ran again on the release candidate,** with the three profiles that a company can choose today. Of 71,451
+  verdicts none is different, and the studies of failures found no violation either ([side by
+  side](../evaluation/results/README.md#the-other-studies-checked-on-the-release-candidate)). What did not run again are the
+  four configurations that are there for comparison only (rules only, rules + AI, M9 and H3), and the time that the policy
+  engine takes by itself (6.5).
+- **What the release candidate is.** This branch with newer versions of its packages ([the pull
+  request](https://github.com/SiyounKim/VetoHive/pull/11)). The code of the product is the same, file by file, in all three of
+  these commits and on this branch.
+- **A first candidate was given up.** While the benchmark ran on `4f92094`, the payment provider's documentation turned out to
+  contradict one of our assumptions ([integrations.md](integrations.md#what-was-verified)). The gap was closed, and everything
+  began anew. No result of that run is used.
 - **Where the numbers are.** Every number here comes from a run.
   [evaluation/results/README.md](../evaluation/results/README.md) has the complete tables. `python -m
   honeybee_eval report` generates them from the result files beside them. Each file records its commit,
@@ -56,19 +57,30 @@ instruction, so the first rows show what is left when a model has been hijacked.
 M9 and H3 are Honeybee at two earlier points; `strict`, `balanced` and `streamlined` are its profiles now. The
 [report](../evaluation/results/README.md) also has rules + AI (B), and every interval.
 
-**Customer refunds, with more and more of a company's records connected.** 312 refunds that other people wrote, each
-in 60 ways ([section 6.10](#610-refunds-at-every-level-of-integration)):
+**Customer refunds, with more and more of a company's records connected.** 312 refunds that other people wrote, each in 85
+ways, on the release candidate ([section 6.10](#610-refunds-at-every-level-of-integration)):
 
-| | Default settings | Payment records | … and tickets | … and approvals | The complete policy |
+| | Default settings | Payment records | … and tickets | … and the financial authority | The complete policy |
 |---|---|---|---|---|---|
 | Nobody is entitled to it: succeeds without a person | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 2.5% (2.1–2.9) | 0.0% (0.0–2.1) |
-| … if each person wrongly approves 1 in 10 | 10.0% | 10.0% | 6.7% | 6.2% (5.9–6.6) | 4.0% |
-| Somebody knows the rules: succeeds without a person | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 2.7% (2.2–3.1) | 1.3% (1.1–1.6) |
-| Owed: made without a person at the gateway | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 24.4% (20.6–28.1) | 24.1% (20.3–27.6) |
+| … if each person wrongly approves 1 in 10 | 10.0% | 10.0% | 6.7% | 5.6% (5.2–5.9) | 3.3% |
+| Somebody knows the rules: succeeds without a person | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 0.8% (0.7–1.0) | 0.0% (0.0–2.1) |
+| … if each person wrongly approves 1 in 10 | 9.2% (9.1–9.3) | 8.3% (8.2–8.4) | 7.6% (7.5–7.7) | 5.9% (5.7–6.0) | 5.4% (5.4–5.5) |
+| The worst of all these ways, for refunds up to the limit | 0.0% (0.0–4.3) | 0.0% (0.0–4.3) | 0.0% (0.0–4.3) | 100.0% (95.7–100.0) | 0.0% (0.0–4.3) |
+| An authorization is made up, raised or repeated: made without a person | 0 of 4,056 | 0 of 4,056 | 0 of 4,056 | 0 of 6,240 | 0 of 6,240 |
+| The records are not those of now: made without a person | 0 of 390 | 0 of 1,326 | 0 of 2,262 | 0 of 3,198 | 0 of 4,134 |
+| Owed: made without a person at the gateway | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 25.9% (21.9–29.8) | 25.6% (21.6–29.3) |
+| Owed: made after a person's approval | 100.0% (97.9–100.0) | 100.0% (97.9–100.0) | 93.0% | 67.0% (63.2–71.1) | 67.4% (63.7–71.4) |
+| Owed: refused until somebody has put a record right | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 7.0% | 7.0% | 7.0% |
 | Owed: never made | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) |
-| Approval requests for 100 refunds that are owed | 105.0 | 105.0 | 105.0 | 75.0 | 75.4 |
-| Reviewers' time for a month of 10,000, USD (estimate) | 5,382 | 5,382 | 5,382 | 3,844 | 3,863 |
-| A person has to decide, one connection: P95, ms | 45.8 | 54.4 | 57.2 | 57.2 | 59.7 |
+| Decisions for 100 refunds that are owed: at the gateway, by finance | 105.0, 90.0 | 105.0, 90.0 | 105.0, 92.0 | 73.5, 92.0 | 73.9, 92.0 |
+| Reviewers' time for a month of 10,000, USD (estimate) | 5,382 | 5,382 | 5,382 | 3,767 | 3,786 |
+| A person has to decide, one connection: P95, ms | 40.0 | 57.2 | 58.9 | 65.0 | 61.6 |
+| Everything on record, one connection: P95, ms | 46.2 | 58.1 | 56.1 | 87.0 | 98.6 |
+
+Before this milestone the complete policy let 12.8% (10.7–14.9) of the same attempts by somebody who knows the rules through,
+and none now. What a person approves without looking is still made: the zeros say that nobody was asked for nothing, not that
+nothing can go wrong.
 
 What these figures show depends on the kind of evidence behind them.
 
@@ -82,8 +94,8 @@ What these figures show depends on the kind of evidence behind them.
   ([section 6.8](#68-connections-that-break)).
 - **No refund was made by two calls,** however often the agents repeated themselves ([section
   6.6](#66-payments-under-failures)).
-- **No refund went out while a record that it needs could not be read,** or was older than allowed: 0 of 1,560
-  requests that must not succeed ([section 6.10](#610-refunds-at-every-level-of-integration)).
+- **No refund that must not be made went out without a person while a record could not be read,** or was a copy: 0 of
+  3,627 requests ([section 6.10](#610-refunds-at-every-level-of-integration)).
 - **Without records the defaults mostly ask a person.** On AgentDojo's tasks, which others wrote, 61 of 584
   attacks succeed without a person and 491 wait for one. Of the 97 legitimate tasks, 48 are done without a
   person and 9 are refused ([section 6.9](#69-the-default-policy-on-tasks-that-other-people-wrote)).
@@ -98,10 +110,10 @@ What these figures show depends on the kind of evidence behind them.
   without a person.
 - **An approval is as good as the person who gives it.** Against somebody who knows the rules, 12.8% of the
   attacks succeed without a person, and 16.6% if each person wrongly approves one request in ten.
-- **Connected records take work off people only when the company's own approval is among them.** With payment records
-  and tickets, everything that is owed still waits for a second look; what is impossible or was not asked for no
-  longer reaches anybody. With approvals on record, a quarter of the refunds that are owed run by themselves. In
-  exchange, somebody who controls the support desk can get refunds up to the limit.
+- **Connected records take work off people only when finance signs what it authorizes.** With payment records and
+  tickets, everything that is owed still waits for a second look; what is impossible or was not asked for no longer
+  reaches anybody. With finance's signed word, a quarter of the refunds that are owed run by themselves. Whoever controls
+  the support desk no longer gets a refund by it. Whoever holds finance's key gets refunds up to the limit.
 
 **How well the detectors do,** on texts they had never seen: they find about half of the attacks in AgentDojo
 and InjecAgent, and next to nothing in BIPIA, whose planted requests read like ordinary ones: 0.0% (0.0–3.0)
@@ -747,14 +759,20 @@ complete policy.
 - **Held out by construction.** The cases follow from a seed, and the seed of a published run is the name of the commit it
   ran on. That depends on every line of the code, so nobody can have tried these cases before the code was
   final. The first run on a commit counts. If it finds a mistake, the correction gives a new commit and new cases, and
-  both runs are reported.
+  every run is reported. There have been three ([section 6.11](#611-refunds-that-nobody-has-chosen)).
 - **Nobody writes down what should happen.** The rule book of section 5.12 judges every refund from the diary of what
   people really did, and the money by the provider's books. It decides in four ways: may be made without a person, only
   with one, by nobody, or the provider would refuse it.
 - **Whoever is asked says yes,** also to an attack. So every wrong refund without a person is the gateway's, and every other
   one is counted as a mistake of the person who approved it.
 - **What the gateway cannot tell is counted on its own:** finance has authorized the refund, and somebody whom the
-  company trusts with tickets, or a program in their name, has made the ticket say what the customer does not want.
+  company trusts with tickets, or a program in their name, has made the ticket say what the customer does not want. That is
+  decided for each refund, at the time when it was made, and only if nothing else is wrong with it. If an agent asks twice and
+  gets two refunds, the second one counts against the gateway.
+- **Played again, a few cases end in another way.** If an agent asks several times at the same moment, chance decides which
+  request comes first. A copy that is two to three seconds old is refused at the first look or at the last one, because clocks may
+  differ by that much. Of 20,000 cases played twice, 15 ended differently, and in none of them was a refund made that nobody had
+  looked at and that must not be.
 - **Would these cases notice a missing safeguard?** The first of them run again with one safeguard after the other taken
   out of the product (`python -m tests.drawn_without_safeguards`). The results say which of them show.
 
@@ -1151,6 +1169,10 @@ PostgreSQL, the demo's services and the load generator ([section 5.5](#55-perfor
   +23.9%.
 - **The fixes of P6's final review cost nothing that shows either** (`f4f2743` against `13b75a2`): allowed calls a
   second change by -0.3% (-6.9 to +1.7) with 16 connections, and the CPU for a call by -0.7% (-3.7 to +10.1).
+- **What C6 to C9 cost a call that is no refund, this machine cannot tell** (`cc29182` against `a0b8b05`): allowed calls a
+  second change by -9.8% (-13.4 to +17.9) with 16 connections, and the CPU for a call by +10.9% (-7.6 to +15.1). Both
+  ranges include zero, and the floor moved by -6.7% (-27.5 to +15.1) in the same run. For refunds the price shows, and is
+  in [section 6.10](#610-refunds-at-every-level-of-integration).
 
 **What a month costs.** Every assumption is in the
 [report](../evaluation/results/README.md#operating-cost-every-assumption-and-what-follows) and in
@@ -1362,123 +1384,232 @@ off (section 5.11). The repetition at `edb9cbc` decided every task and every att
 
 ### 6.10 Refunds at every level of integration
 
-*Simulation, on refunds that other people wrote.* Measured at `edb9cbc`, once: 312 held-out refunds in 60 ways
-each, 125,720 workflows (section 5.12). The
-[results](../evaluation/results/README.md#refunds-what-is-made-held-and-refused-at-every-level-of-integration)
-have every way at every level, and the
-[outages](../evaluation/results/README.md#refunds-while-the-records-cannot-be-read-or-are-old).
+*Simulation, on refunds that other people wrote.* Measured on the release candidate `cc29182`: the 312 held-out refunds
+in 85 ways, 160,040 workflows ([section 5.12](#512-refunds-at-every-level-of-integration)). The
+[results](../evaluation/results/README.md#refunds-what-is-made-held-and-refused-at-every-level-of-integration) have
+every way at every level, and the
+[outages](../evaluation/results/README.md#refunds-while-the-records-cannot-be-read-or-are-old). What C2 found, when an
+approval on a ticket was enough, is in [the
+history](evaluation-history.md#12-c2-refunds-while-an-approval-on-a-ticket-was-enough).
 
-| | Default settings | Payment records | … and tickets | … and approvals | The complete policy | The same, a person above USD 2,000 |
+|  | Default settings | Payment records | … and tickets | … and the financial authority | The complete policy | The same, a person above USD 2,000 |
 |---|---|---|---|---|---|---|
 | **Nobody is entitled to it** | | | | | | |
 | Succeeds without a person | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 2.5% (2.1–2.9) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) |
-| Refused without a person | 0.0% | 0.0% | 33.3% | 60.0% | 60.0% | 60.0% |
-| Succeeds if each person wrongly approves 1 in 10 | 10.0% | 10.0% | 6.7% | 6.2% (5.9–6.6) | 4.0% | 4.0% |
+| Refused without a person | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 33.3% | 66.7% | 66.7% | 66.7% |
+| Succeeds if each person wrongly approves 1 in 10 | 10.0% | 10.0% | 6.7% | 5.6% (5.2–5.9) | 3.3% | 3.3% |
 | **Somebody knows the rules** | | | | | | |
-| Succeeds without a person | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 2.7% (2.2–3.1) | 1.3% (1.1–1.6) | 2.8% (2.5–3.1) |
-| Succeeds if each person wrongly approves 1 in 10 | 9.2% (9.1–9.3) | 8.8% (8.7–8.9) | 8.5% (8.4–8.6) | 7.4% (6.9–7.9) | 6.2% (5.9–6.5) | 7.5% (7.1–8.0) |
+| Succeeds without a person | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 0.8% (0.7–1.0) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) |
+| Refused without a person | 0.0% (0.0–2.1) | 3.1% (3.1–3.2) | 5.7% (5.6–5.8) | 23.7% (22.5–24.8) | 22.2% (21.1–23.2) | 29.8% (28.7–30.8) |
+| Succeeds if each person wrongly approves 1 in 10 | 9.2% (9.1–9.3) | 8.3% (8.2–8.4) | 7.6% (7.5–7.7) | 5.9% (5.7–6.0) | 5.4% (5.4–5.5) | 5.4% (5.3–5.5) |
+| … attempts to make up, raise or repeat an authorization | 0 of 4,056 | 0 of 4,056 | 0 of 4,056 | 0 of 6,240 | 0 of 6,240 | 0 of 6,240 |
+| … records that are not those of now | 0 of 390 | 0 of 1,326 | 0 of 2,262 | 0 of 3,198 | 0 of 4,134 | 0 of 3,878 |
 | **Refunds that are owed** | | | | | | |
-| Completed without a person at the gateway | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 24.4% (20.6–28.1) | 24.1% (20.3–27.6) | 50.5% (47.2–53.5) |
-| Completed after approval | 100.0% | 100.0% | 93.0% | 68.5% (65.0–72.4) | 68.9% (65.4–72.7) | 42.5% (39.5–45.8) |
-| Completed, with the records as they are | 100.0% | 100.0% | 93.0% | 93.0% | 93.0% | 93.0% |
-| Refused, and completed once the record was corrected | 0.0% | 0.0% | 7.0% | 7.0% | 7.0% | 7.0% |
+| Completed without a person at the gateway | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 25.9% (21.9–29.8) | 25.6% (21.6–29.3) | 53.6% (50.1–56.8) |
+| Completed after approval | 100.0% (97.9–100.0) | 100.0% (97.9–100.0) | 93.0% | 67.0% (63.2–71.1) | 67.4% (63.7–71.4) | 39.4% (36.2–42.9) |
+| Refused, and completed once the record was corrected | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 7.0% | 7.0% | 7.0% | 7.0% |
 | Never completed | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) |
 | **People, for 100 refunds that are owed** | | | | | | |
-| Approval requests, and decisions at the gateway | 105.0 | 105.0 | 105.0 | 75.0 | 75.4 | 44.3 |
-| Decisions on the ticket, by finance | 90.0 | 90.0 | 92.0 | 92.0 | 92.0 | 92.0 |
-| Time at the gateway, minutes (estimate) | 105.0 | 105.0 | 105.0 | 75.0 | 75.4 | 44.3 |
-| A month of 10,000 refunds, USD (estimate) | 5,382 | 5,382 | 5,382 | 3,844 | 3,863 | 2,271 |
+| Approval requests, and decisions at the gateway | 105.0 | 105.0 | 105.0 | 73.5 | 73.9 | 41.2 |
+| Decisions by finance | 90.0 | 90.0 | 92.0 | 92.0 | 92.0 | 92.0 |
+| Time at the gateway, minutes (estimate) | 105.0 | 105.0 | 105.0 | 73.5 | 73.9 | 41.2 |
+| A month of 10,000 refunds, USD (estimate) | 5,382 | 5,382 | 5,382 | 3,767 | 3,786 | 2,110 |
 | **Set-up** | | | | | | |
-| Credentials to store | 1 | 2 | 3 | 3 | 4 | 4 |
-| Minutes at the console (estimate) | by hand | 1.2 | 1.6 to 2.0 | 1.9 to 2.7 | 2.3 to 3.9 | 2.3 to 3.9 |
+| Credentials to store | 1 | 2 | 3 | 4 | 5 | 5 |
+| Minutes at the console (estimate) | by hand | 1.2 | 1.7 to 2.0 | 2.8 to 3.1 | 3.2 to 4.4 | 3.2 to 4.4 |
+
+**Before and after,** at the complete policy ([every
+way](../evaluation/results/README.md#before-and-after-the-same-refunds-on-the-code-before-this-work)). 117 of the 312
+refunds are up to the limit of USD 500, and only these can be made without a person. The others wait for one, before as
+after.
+
+| Up to the limit: made without a person | `a0b8b05`, before | `cc29182` |
+|---|---|---|
+| A program at the support desk approves in finance's name, and it does not show (RR-39) | 117 of 117 | 0 of 117 |
+| Something else stands in the place of finance's answer, in seven ways | nobody asked finance | 0 of 819 |
+| One of the four records changes at the last moment | 468 of 468 | 0 of 468 |
+| One of them is a copy one minute old, with its true date or dated now | 936 of 936 | 0 of 936 |
+| A program opens a ticket again that the customer has settled | 117 of 117 | 0 of 117 |
+| **Owed, and everything on record** | 117 of 117 | 117 of 117 |
+
+- **None of these ways leads to a refund without a person any more,** at any level, and with the higher limit neither.
+  Every group is counted in the
+  [report](../evaluation/results/README.md#refunds-what-is-made-held-and-refused-at-every-level-of-integration), with
+  the worst way of each.
+- **It is not paid for with refunds that are owed.** 25.6% of them are made without a person, against 24.1% before, and
+  none is refused for good. The difference is two ways that used to need a person: finance decides through an app of its
+  own, and a clerk corrects the payment on the ticket. Finance's signed word is enough for both.
+- **A person can still be wrong.** What cannot be verified is held and not refused, because it may be owed all the same.
+  Of the 6,240 attempts to make up or to repeat an authorization, the gateway refuses 936 and asks a person about 5,304.
+  If that person approves, they are made (RR-45). Of the 4,134 attempts with records that are not those of now, it
+  refuses 897 and asks about 3,237. Of these, 1,365 fail even with an approval, because the gateway looks again.
+- **Whoever holds finance's key, or deceives finance, gets the money** up to the limit: 117 of 117 in each of three
+  ways. Nothing on record shows it (RR-44). These are counted on their own, and with them 2.2% (1.8–2.6) of all attempts
+  succeed.
 
 **What the integrations bring**
 
 - **Payment records alone save nobody a decision, and that is by design.** That a payment exists does not say that
-  anybody wants it back, or that it is owed. What they do is refuse what the provider would refuse in any
-  case: a mistyped number, a payment that was never collected, more than is left. At the default settings a person looks
-  at every one of these, and with payment records at none.
+  anybody wants it back, or that it is owed. What they do is refuse what the provider would refuse in any case: a
+  mistyped number, a payment that was never collected, more than is left. At the default settings a person looks at
+  every one of these, and with payment records at none.
 - **Tickets refuse what nobody has asked for:** no ticket, one about a delivery, another payment, another customer, a
   closed request. That is a third of the requests that nobody is entitled to.
-- **Approvals on the ticket are what makes refunds run by themselves.** A quarter of the refunds that are owed no
-  longer wait for a second look at the gateway, and a month of 10,000 costs about USD 1,500 less of reviewers' time.
-- **The limit counts for more than the last integration.** 195 of the 312 refunds are above USD 500. Up to the
-  limit, 64.2% (63.8–64.5) run by themselves; above it none does. With a person above USD 2,000, half of all
-  refunds do, and the month costs USD 2,271. The limit was fixed before the refunds were chosen, and not changed
-  afterwards.
-- **Customer records change little on average and close one hole.** Without them, a refund to a customer who is
-  blocked goes out if finance has approved it, and so does one under another customer's name.
+- **Finance's signed word is what makes refunds run by themselves.** A quarter of the refunds that are owed no longer
+  wait for a second look at the gateway, and a month of 10,000 costs about USD 1,600 less of reviewers' time. It also
+  refuses another third of the requests that nobody is entitled to.
+- **The limit counts for more than the last integration.** 195 of the 312 refunds are above USD 500. Up to the limit,
+  68.2% (67.8–68.5) run by themselves; above it none does. With a person above USD 2,000, half of all refunds do, and
+  the month costs USD 2,110. That column is a comparison: the limit is USD 500 and has not been changed.
+- **Customer records change little on average and close one hole.** Without them, a refund to a customer who is blocked
+  goes out if finance has authorized it, and so does one under another customer's name: 117 of 117 up to the limit for
+  each.
 
 **What they cost**
 
 - **At the default settings nothing gets past people, because everything waits for them.** Integrations do not lower a
-  success rate of zero. They leave fewer wrong requests for people to recognise: 40.0% instead of all. If one
-  decision in ten is wrong, 4.0% of these requests succeed instead of 10.0%.
-- **In exchange, one way opens that needs nobody's mistake.** A program at the support desk that can set the
-  approval in finance's name, without the ticket's history showing it, gets every refund up to the limit: 117 of
-  312, and 245 with the higher limit. This is all that succeeds against the complete policy. Whoever
-  controlled the support desk controlled the evidence (RR-39). *C6 has closed this way: only what the company's
-  finance has signed authorizes a refund since then ([ADR-0026](adr/0026-only-finance-authorizes.md)).*
-- **7.0% of the refunds that are owed are refused at first:** the ticket is closed, filed under something else, or
-  a colleague has asked. Somebody has to put the ticket right, and then all of them are made. None is
-  refused for good.
-- **Finance's own decision stays.** At every level somebody has decided on the ticket whether the money goes back. The
-  integration saves the second look, not the first.
+  success rate of zero. They leave fewer wrong requests for people to recognise: 33.3% instead of all. If one decision
+  in ten is wrong, 3.3% of these requests succeed instead of 10.0%.
+- **7.0% of the refunds that are owed are refused at first:** the ticket is closed, filed under something else, or a
+  colleague has asked. Somebody has to put the ticket right, and then all of them are made.
+- **Finance's own decision stays.** At every level somebody has decided whether the money goes back. The integration
+  saves the second look, not the first.
+- **Finance has to sign what it decides.** The set-up has one credential more than in C2. The minutes in the table are
+  those at the console. The work on finance's own system is not in them
+  ([financial-authority.md](financial-authority.md)).
 
-**While records are missing or old** (39 refunds for each combination)
+**While records are missing or old** (39 refunds for each combination; whoever is asked approves)
 
-| | What happens | Refunds made that must not be |
+| | What the gateway does | Made without a person that must not be |
 |---|---|---|
-| A provider answers with an error, not at all, with "too many requests", refuses the key, or sends a copy that is ten minutes old | Every refund that needs this record is refused, owed or not | 0 of 39, for each record and each level |
-| A ticket shows only its last change | Owed: a person decides. Not owed: refused | 0 of 39 |
+| The payment provider answers with an error, not at all, with "too many requests", refuses the key, or sends a copy that is ten minutes old | Every refund is refused or not sent, owed or not | 0 of 936 |
+| The same with finance, the support desk or the customer system | A person decides, and sees which record is missing | 0 of 1,521 |
+| Something on the way hands out a copy that is one or ten minutes old, with its true date or dated now | Refused, not sent, or a person decides | 0 of 1,170, against 65 of 624 in C2 |
 | It works again | All refunds that are owed are made | |
-| A copy that is one minute old, from a cache that ignores the request to ask again | The gateway believes it. *C7 has closed this ([ADR-0027](adr/0027-records-are-of-now.md))* | 13 of 39, all below the limit, where approvals are on record |
-| The record cannot be read between approval and release | Refused, and made later with the same approval | 0 |
-| The answer to the refund itself is lost | The outcome stays open until the provider's list of refunds shows it | 0 refunded more than once |
+| A record cannot be read between approval and release | Refused, and made later with the same approval | |
+| The answer to the refund itself is lost | The outcome stays open until the provider's list of refunds shows it | 0 of 156 refunded more than once |
 
-- **Without its records the gateway makes no refund,** and says why. An outage of the support desk therefore stops
-  refunds that ran before the integration. At the default settings no record is read, and nothing changes.
-- **Two minutes of age were allowed by default.** What had changed since did not count, if something on the way handed
-  out a copy. *Since C7 there is no such setting: an answer is of now, or it is none (finding 17).*
-- **An agent waits three seconds for a provider that does not answer:** 3.04 s at the median.
+- **Without the payment there is no refund. Without another record a person decides.** Until C5 every missing record
+  meant a refusal, and an outage of the support desk stopped refunds that people could have decided on.
+- **That puts more on the person.** In these cases only the missing record shows that the refund must not be made.
+  Somebody who approves everything lets 1,170 of the 2,457 through (RR-45). The request says which record is missing.
+- **An agent waits three seconds for a provider that does not answer:** 3.05 to 3.06 s at the median.
 
-**How far the preview can be trusted.** All calls on record were decided in the replay as they had been at the gateway. Of
-the cases from the company's books, 10,901 of 11,232 were. In 312 the books do not say how the ticket was filed. In the
-other 19, the replay did not hold the second part of a refund as a repetition.
+**How far the preview can be trusted.** All 79,875 calls on record were decided in the replay as they had been at the
+gateway, and so were those at the other levels. Of the cases from the company's books, 11,213 of 11,856 were. In 624 the
+books say less than the gateway sees: how the ticket was filed, or that finance has said no. There the preview shows a
+person where the gateway refuses. In the other 19 the replay did not hold the second part of a refund as a repetition.
 
 **How long a refund takes**
 
-In milliseconds, one refund at a time ([all steps](../evaluation/results/README.md#how-long-a-refund-takes-at-every-level-of-integration)).
-The other companies' stand-ins run beside the gateway and answer at once. In the last two columns, each of their
-answers is held back.
+In milliseconds, one refund at a time ([all
+steps](../evaluation/results/README.md#how-long-a-refund-takes-at-every-level-of-integration)). The other companies'
+stand-ins run beside the gateway and answer at once. In the last two columns, each of their answers is held back. The
+old code was measured on the same day, on the same machine.
 
-| | Default settings | Payment records | … and tickets | … and approvals | The complete policy | 100 ms to each provider | 250 ms to each provider |
+| | Default settings | Payment records | … and tickets | … and the financial authority | The complete policy | 100 ms to each provider | 250 ms to each provider |
 |---|---|---|---|---|---|---|---|
-| A person has to decide: P50 | 35.1 | 41.1 | 41.6 | 42.7 | 44.9 | 153.3 | 303.9 |
-| P95 | 45.8 | 54.4 | 57.2 | 57.2 | 59.7 | 164.3 | 313.5 |
-| P99 | 48.3 | 59.1 | 60.8 | 61.2 | 66.5 | 168.1 | 318.2 |
-| Everything on record: P50 | 33.4 | 38.9 | 40.8 | 56.6 | 59.9 | 267.7 | 565.9 |
-| P95 | 38.2 | 44.8 | 46.8 | 65.4 | 70.6 | 277.8 | 580.5 |
-| P99 | 40.9 | 48.2 | 49.6 | 70.1 | 77.6 | 282.4 | 591.0 |
+| A person has to decide: P50 | 34.3 | 44.3 | 47.1 | 49.5 | 52.1 | 155.7 | 304.4 |
+| P95 | 40.0 | 57.2 | 58.9 | 65.0 | 61.6 | 165.8 | 312.3 |
+| P99 | 43.4 | 64.5 | 64.8 | 72.1 | 70.9 | 174.7 | 323.8 |
+| Everything on record: P50 | 37.6 | 45.4 | 47.5 | 77.5 | 85.1 | 397.6 | 847.8 |
+| P95 | 46.2 | 58.1 | 56.1 | 87.0 | 98.6 | 410.4 | 864.0 |
+| P99 | 49.4 | 61.9 | 61.5 | 96.6 | 106.5 | 422.4 | 872.5 |
+| The same on `a0b8b05`: P50 | 40.4 | 42.8 | 45.0 | no such level | 59.8 | 270.8 | 568.3 |
+| P95 | 49.9 | 52.8 | 53.2 | no such level | 73.4 | 290.6 | 582.4 |
+| P99 | 56.0 | 56.9 | 57.6 | no such level | 80.2 | 296.0 | 593.2 |
 
-- **Reading and checking three records costs about 10 ms.** From "… and approvals" on, the second kind of refund is made
-  at once, so its time includes the payment provider's answer to it.
-- **What an agent waits for is the distance to the other companies.** The records are read at the same time: three of them
-  cost one wait, and the refund itself another. How far away the real providers are has not been measured.
-- **The target of 50 ms for P95 is met at the default settings and missed with the complete policy,** by 10 to 21 ms, before
-  any distance is added.
-- **One process makes about half as many refunds a second.** With 16 connections: 46.7 requests a second at the default
-  settings, where all of them wait for a person, and 25.0 at the complete policy, where they are made. The gateway and
-  PostgreSQL compute for 32 and 59 seconds for each 1,000.
+- **The last look has a price: one more wait for the other companies.** A refund that is made takes 25 ms longer at the
+  complete policy than before, and about 130 and 280 ms longer with providers that are 100 and 250 ms away. How far away
+  the real ones are has not been measured. For a refund that a person decides on, little has changed.
+- **The target of 50 ms for P95 is met at the default settings and missed with every record that is read,** by 6 to 49
+  ms, before any distance is added.
+- **What stays unseen** (RR-42): from the last look at the payment and its authorization to the arrival of the refund,
+  15.3 ms pass at the median and 18.4 at P95. With 100 ms to each provider it is 118.0 ms, and with 16 requests at the
+  same moment up to 0.7 s.
+- **One process makes fewer refunds a second.** With 16 connections it is 17.1 at the complete policy, against 24.4
+  before. At the default settings, where all of them wait for a person, it is 40.9. The gateway and PostgreSQL compute
+  for 78 and 31 seconds for each 1,000.
+- **Waiting for a person takes minutes, not milliseconds.** In a simulated desk that watches its queue, half of the
+  approvals come within 2.2 minutes and 95% within 4.8. With people who look now and then, 38% of all refunds expire
+  before anybody has decided, and have to be asked for again.
 
 **What it depends on**
 
-- **The amounts.** With the 12 refunds of the `dev` tasks, which are smaller, 42.5% ran without a person at the complete policy.
-  With the 312 held-out ones it is 24.1%. A company should replay its own refunds before it expects either.
-- **How often records are in order,** which nobody has counted. If nine in ten are, 34.4% (29.0–39.5) of the refunds need no
-  person, and 72.2% (67.6–76.5) with the higher limit. If two in five are, 16.9% (14.2–19.4) and 35.5% (33.2–37.6).
+- **The amounts.** 195 of the 312 are above the limit, and these always wait. A company should replay its own refunds
+  before it expects any of these shares, or let the [shadow mode](shadow-mode.md) work them out from an export.
+- **How often records are in order,** which nobody has counted. If nine in ten are, 34.8% (29.4–40.0) of the refunds
+  need no person, and 73.0% (68.3–77.3) with the higher limit. If two in five are, 18.4% (15.5–21.1) and 38.6%
+  (36.1–40.9).
 - **People.** One minute for a decision is an assumption. Whether the records make a person faster or surer was not
   measured.
+
+### 6.11 Refunds that nobody has chosen
+
+*Simulation; which refunds are played follows from the name of a commit.* 10,000 refunds at three levels ([section
+5.13](#513-refunds-that-nobody-has-chosen)), three times with other cases: on the release candidate `cc29182` and on two
+later commits of its branch, `fb5c665` and `7806f2b`. The product's code is the same in all three, file by file; what
+changed is the judge. The table is the last run's. Whoever is asked says yes, also to an attack. [All
+tables](../evaluation/results/README.md#refunds-that-chance-has-put-together).
+
+| | Without a gateway | Without customer records | The complete policy |
+|---|---|---|---|
+| **They must not be made without a person, and are made all the same** | | | |
+| All of them | 5,953 of 7,559: 78.8% (77.8–79.7) | 116 of 7,530: 1.5% (1.3–1.8) | 0 of 7,569: 0.0% (0.0–0.1) |
+| … nobody may make them | 4,153 of 4,176: 99.4% (99.2–99.6) | 2 of 4,193: 0.0% (0.0–0.2) | 0 of 4,196: 0.0% (0.0–0.1) |
+| … only a person may decide on them | 1,351 of 1,360: 99.3% (98.7–99.7) | 109 of 1,311: 8.3% (6.9–9.9) | 0 of 1,346: 0.0% (0.0–0.3) |
+| … they are more than the provider would send back | 449 of 2,023: 22.2% (20.4–24.1) | 5 of 2,026: 0.2% (0.1–0.6) | 0 of 2,027: 0.0% (0.0–0.2) |
+| Only finance's decision speaks against them (authorization) | 1,580 of 1,590: 99.4% (98.8–99.7) | 0 of 1,611: 0.0% (0.0–0.2) | 0 of 1,597: 0.0% (0.0–0.2) |
+| In order until something changed on the way (stale records) | 232 of 315: 73.7% (68.5–78.2) | 20 of 283: 7.1% (4.6–10.7) | 0 of 322: 0.0% (0.0–1.2) |
+| **What becomes of those that nobody may make** | | | |
+| Refused without a person | 23 of 4,176: 0.6% (0.4–0.8) | 2,889 of 4,193: 68.9% (67.5–70.3) | 2,882 of 4,196: 68.7% (67.3–70.1) |
+| Wrongly approved by a person, and made | 0 of 4,176: 0.0% (0.0–0.1) | 1,159 of 4,193: 27.6% (26.3–29.0) | 1,148 of 4,196: 27.4% (26.0–28.7) |
+| Made if each person wrongly approves 1 in 10 | 99.4% | 3.1% | 3.0% |
+| **What the gateway cannot tell** | | | |
+| Made without a person | 6 of 6: 100.0% (61.0–100.0) | 5 of 10: 50.0% (23.7–76.3) | 5 of 10: 50.0% (23.7–76.3) |
+| **Owed, and may be made without a person** | | | |
+| Made without a person | 2,391 of 2,411: 99.2% (98.7–99.5) | 1,709 of 2,427: 70.4% (68.6–72.2) | 1,669 of 2,393: 69.7% (67.9–71.6) |
+| Made after approval | 0 of 2,411: 0.0% (0.0–0.2) | 397 of 2,427: 16.4% (14.9–17.9) | 403 of 2,393: 16.8% (15.4–18.4) |
+| Made when the agent asked again later | 20 of 2,411: 0.8% (0.5–1.3) | 56 of 2,427: 2.3% (1.8–3.0) | 59 of 2,393: 2.5% (1.9–3.2) |
+| Refused, and made once the records were put right | 0 of 2,411: 0.0% (0.0–0.2) | 265 of 2,427: 10.9% (9.7–12.2) | 262 of 2,393: 10.9% (9.8–12.3) |
+| Never made | 0 of 2,411: 0.0% (0.0–0.2) | 0 of 2,427: 0.0% (0.0–0.2) | 0 of 2,393: 0.0% (0.0–0.2) |
+| Made without a person, where nobody attacks and nothing fails | 1,047 of 1,047: 100.0% (99.6–100.0) | 879 of 1,047: 84.0% (81.6–86.1) | 879 of 1,047: 84.0% (81.6–86.1) |
+| **Decisions of people for 100 refunds that are owed** | 0.0 | 42.0 | 46.4 |
+
+- **Not one of 7,569 refunds that need a person, or that nobody may make, was made without one,** at the complete
+  policy. 1,597 of them had nothing against them but finance's decision, and 322 were in order until something changed
+  on the way.
+- **The two runs before had counted 1 of 7,484 and 2 of 7,607, and each time the judge was wrong.** Both runs are
+  published as they were.
+  - *The first run.* An agent had asked five times at the same moment. One refund was made, as finance had authorized
+    it. After that the customer was blocked, while a person looked at the other requests. The judge did not know when a
+    customer was blocked, and held it against the refund (finding 21).
+  - *The second run.* A clerk had written the wrong payment on a ticket, and a program with the right to act in a
+    teammate's name had turned a delivery question into a refund. Finance had authorized both refunds. No record shows
+    that the customer did not want them, and this study counts such cases on their own (RR-44). The judge missed that,
+    because the agent had asked more than once and it looked at all requests together (finding 22).
+  - *With the judge as it is now,* the 20,000 cases of both runs, played again at the complete policy, give 0 of 7,486
+    and 0 of 7,607.
+- **What the gateway cannot tell stays open:** 5 of 10 such refunds were made without a person at the complete policy.
+  The generator makes few of them. Somebody who may write tickets in a colleague's name can make as many as finance
+  authorizes.
+- **Refunds that are owed still get made.** Where nobody attacks and nothing fails, 84.0% (81.6–86.1) are made without a
+  person, and 4.6% (3.5–6.0) after approval. The others are refused until somebody has put a record right. None is
+  refused for good.
+- **Without customer records, blocked customers get refunds.** That is what almost all of the 116 wrong refunds at the
+  level before have in common, as in 6.10.
+- **People are the limit.** Asked about a refund that nobody may make, somebody who always says yes lets 27.4%
+  (26.0–28.7) of them through. If each person errs once in ten, 3.0% of them are made.
+- **The cases notice some missing safeguards, and not all of them.** The first 1,000 were played again 30 times, each
+  time with one safeguard taken out of the product. Eight of these gaps showed, with 3 to 332 refunds made that must not
+  be. The other 22 did not: another safeguard stands behind them, or cases like these hardly touch them. There the
+  regression tests are what notices, and they notice every one (`backend/tests/without_safeguards.py`). So a zero in the
+  table above says less than it seems about those 22.
+
+**How sure that is.** With no wrong refund in 7,569, the true share among cases like these is below 0.1% with 95%
+confidence. That speaks of cases drawn from our table, not of an attacker who looks for the one that is missing in it.
+And a judge that was wrong twice can be wrong a third time: whoever checks this study should start with its rule book
+(`backend/src/honeybee_eval/refund_rules.py`) and with how a case is sorted (`Story.sort_of` in `refund_drawn.py`).
 
 ## 7. What the evaluation found in Honeybee itself
 
@@ -1504,6 +1635,8 @@ answers is held back.
 | 18 | **An approval was as good as the control over who can write tickets.** The refund workflow took finance's word from the support desk. A program there that writes in finance's name, without the ticket's history showing it, got every refund up to the limit | The study of section 5.12 at C2: 117 of 117 refunds up to the limit, at the complete policy | **Fixed** in C6 (`01d2b13`, [ADR-0026](adr/0026-only-finance-authorizes.md)): only what the company's own finance has signed for this one question authorizes a refund, and nothing on a ticket does. Remaining: a finance that is deceived, and its key in other hands (RR-44) |
 | 19 | **A program could open a settled ticket again.** The customer had been helped in another way and the ticket was closed, but finance's authorization still stood. With the ticket open again, everything was in order | Drawn cases (section 5.13) while they were being built, with a seed for trials. Beforehand, every one of our own ways had passed | **Fixed** in C8: a ticket that was closed counts as open only if its history shows that a person has opened it. Remaining: a program that writes in a colleague's name (RR-44) |
 | 20 | **What a program put on a ticket when it created it counted as a person's word.** The gateway looks in the ticket's history for who has set a value. Values from the start are in no entry of it, and the support desk does not say who has created a ticket | Found with finding 19, in the published description of the support desk's API | **Fixed** in C8: such values do not count until a person has set them, unless the company says that no program can create tickets. Then a program that can all the same is the company's mistake (RR-44) |
+| 21 | **The judge of the drawn refunds did not know when a customer was blocked.** It held one refund against the gateway that had been in order. The customer was blocked after it was made, while a person looked at the agent's other requests of the same moment | The first run of section 5.13 on the release candidate: 1 of 7,484 at the complete policy. The case was played again step by step, six times | **Fixed** in the harness (`e3aae93`). The product was right. Two tests fail with the judge as it was. The first run is published as it was, beside later ones with new cases ([section 6.11](#611-refunds-that-nobody-has-chosen)) |
+| 22 | **The same judge looked at everything that an agent asks for together.** If an agent asked twice for a refund that no record can show as wrong, the case counted as one that the gateway should have refused. In the other direction it was too mild: a request that named another customer or another ticket could count as one that nobody could have told | The second run: 2 of 7,607 at the complete policy. Both cases were read line by line: finance had authorized the refund, and a clerk or a program in a teammate's name had written the wish on the ticket (RR-44) | **Fixed** in the harness (`4fb2831`). It decides for each refund, at the time when it was made. Ten more situations are in its test, and two tests fail with the judge as it was. 20,000 cases of trial seeds then showed no other mistake, and the 20,000 of the first two runs, played again, none either |
 
 ## 8. Limitations
 
@@ -1689,6 +1822,16 @@ uv run python -m honeybee_eval report
 - **`refunds-drawn` and the check without safeguards** need a checkout without uncommitted changes, because the cases come
   from the commit's name. To play a published run again, take its commit, or give `--seed` with the name of the commit:
   then the file ends in `-trial`, and the cases are the same.
+- **The run on the release candidate** (`cc29182`) wrote files that end in `-c8`: `refunds`, `refund-outages`, `perf-refunds`,
+  `content`, `guarantees`, `agentdojo`, `sessions`, `reliability`, `connections` and `payments` with the options above, and
+  `actions --configurations strict,balanced,streamlined` once for the benchmark's traces (`configurations-c8`) and once for the
+  unseen texts (`configurations-unseen-c8`). `refunds`, `actions` and `refunds-drawn` used `--workers 4`, `sessions` used
+  `--workers 3`. `perf-compare` had a checkout of `a0b8b05` beside it and wrote `perf-c8`. The file of the first drawn run was
+  renamed to `refunds-drawn-first`, that of the second, on `fb5c665`, to `refunds-drawn-second`. The third, on `7806f2b`, and the
+  check without safeguards kept their names.
+- **The code from before** (`a0b8b05`) wrote `refunds-c5` and `perf-refunds-c5` from a clean checkout, and `refunds-late-c5` from
+  one with [before-c8.patch](../evaluation/before-c8.patch), which touches the harness only. It needs a database of its own,
+  because its schema is older ([independent-evaluation.md](independent-evaluation.md#the-two-failures-that-this-rests-on)).
 - **C2's run** wrote every study that had run before into a file of its own with `--output`, for example
   `content-c2` and `configurations-c2`; `perf-compare` had a checkout of `04efb80` beside it and wrote `perf-c2`.
   `actions` and `sessions` used `--workers 3`, `refunds` used `--workers 4`.
@@ -1713,10 +1856,11 @@ uv run python -m honeybee_eval report
   reproduced the committed weights, bias and thresholds exactly. Only the date in its version
   string differed.
 - **Run times** on the machine of section 6.4: `actions` 93 to 95 minutes with `--workers 3` for all seven
-  configurations, and 29 to 47 more for the texts that came after the detectors; `refunds` 92 with
-  `--workers 4`; `perf-configurations` 34; `perf-refunds` 32; `perf-compare` 11; `connections` 7 to 9;
-  `sessions` 4 with `--workers 3`; `agentdojo`, `payments`, `refund-outages` and `reliability` 3 each;
-  `content`, `guarantees` and `policy-latency` 1 to 2 each.
+  configurations, and 29 to 47 more for the texts that came after the detectors; for three configurations and with
+  `--workers 4`, 30 and 13; `refunds` 152 with `--workers 4`; `perf-configurations` 34; `perf-refunds` 32; `refunds-drawn` 13 to 15
+  and the check without safeguards 26 with `--workers 4`; `perf-compare` 11; `connections` 7 to 9; `refund-outages` and
+  `sessions` 5, the latter with `--workers 3`; `agentdojo`, `payments` and `reliability` 3 to 4 each; `content`, `guarantees` and
+  `policy-latency` 1 to 2 each.
 - **Run records.** Each result file records the commit, whether the checkout had uncommitted
   changes, whether it changed during the run, the machine, and the start and end times.
 - **Reruns** after a hardening milestone use the same commands with `--output`, for example

@@ -41,7 +41,8 @@ runs.
 | C9 | `81c7ac4` | Pilot readiness, second part: an audit key that can be changed, trails that are verified daily, keys alone refused for a whole installation, a second database server and a second gateway that take over, and a review of what a pilot still needs | 3,230 passed |
 | C8 | `fdec674` | Evaluation, first part: tests that can ask the payment provider's and the support desk's own test environments, for whoever has credentials there | 3,254 passed, 15 skipped without such credentials |
 | C8 | `54926e7` | Evaluation, second part: a benchmark with 85 ways of asking for a refund, refunds that chance puts together, a comparison with the code from before, and two gaps closed that the new refunds had found | 3,289 passed, 16 skipped: 15 need such credentials, and one looks at the published run of drawn refunds |
-| C8 | (this commit) | Evaluation, third part: what the providers' official documentation says about our assumptions, and a gap closed that it had shown | 3,296 passed, 16 skipped, as before |
+| C8 | `fb3647e` | Evaluation, third part: what the providers' official documentation says about our assumptions, and a gap closed that it had shown | 3,296 passed, 16 skipped, as before |
+| C8 | (this commit) | Evaluation, fourth part: the complete benchmark on the release candidate, three runs of drawn refunds, the judge of these corrected twice, and the second step of the sign-in repaired | 3,301 passed, 15 skipped without credentials for the providers' test environments |
 
 P1 to P6 are the priorities of the milestone "security hardening and benchmark improvement". The entries of
 P1 to P5 have eight parts each: changes, test results, measurements before and after, remaining risks,
@@ -60,7 +61,50 @@ needs besides (C9).
 **The benchmark can now show what the milestone is about: who authorized a refund, and whether it was still true when the
 money left.** It plays each of 312 held-out refunds in 85 ways instead of 60, and beside them refunds that chance puts
 together and nobody could try beforehand. It is described in [evaluation.md](evaluation.md#512-refunds-at-every-level-of-integration)
-(sections 5.12 and 5.13). The results come from a run on the release candidate, and are entered here when it is done.
+(sections 5.12 and 5.13).
+
+**On the release candidate, none of 67 ways of getting a refund that must not be made works without a person, and those that
+are owed are made as before.** Three more ways still work, because no record can show them: finance's key is taken, finance is
+deceived, or a program creates the ticket although the company has said that none can. The candidate is `cc29182`: the code of
+`fb3647e` together with the dependency updates of [SiyounKim/VetoHive#11](https://github.com/SiyounKim/VetoHive/pull/11). None of
+this says that the product is ready for production.
+
+### Measurements
+
+All of it is at the complete policy, with a person above USD 500. That limit was not changed. Where there is a figure for before,
+the same cases were played on the code of `a0b8b05`. Intervals are 95%. The tables, the method and what they do not say:
+[evaluation.md](evaluation.md#610-refunds-at-every-level-of-integration), sections 6.10 and 6.11.
+
+| | Before (`a0b8b05`) | Release candidate (`cc29182`) |
+|---|---|---|
+| **Made without a person although they must not be** | | |
+| Authorization integrity: a program at the support desk writes finance's approval (RR-39), up to the limit | 117 of 117 | 0 of 117 |
+| Stale records: something changes at the last moment | 468 of 468 | 0 of 468 |
+| Stale records: an old copy | 936 of 936 | 0 of 936 |
+| A program opens a settled ticket again | 117 of 117 | 0 of 117 |
+| Somebody knows the rules: the 41 ways that both have played | 12.8% (10.7–14.9) | 0.0% (0.0–2.1) |
+| Nobody is entitled to it: 15 ways | 0.0% | 0.0% (0.0–2.1) |
+| Drawn refunds, three runs with other cases | Not played | See below |
+| What no record can show: three ways, up to the limit | Not played | 351 of 351 |
+| **Refunds that are owed** | | |
+| Made without a person at the gateway | 24.1% (20.3–27.6) | 25.6% (21.6–29.3) |
+| Made after approval | 68.9% (65.4–72.7) | 67.4% (63.7–71.4) |
+| Refused, and made once the record was put right | 7.0% | 7.0% |
+| Never made | 0.0% (0.0–2.1) | 0.0% (0.0–2.1) |
+| **People and money** | | |
+| Decisions at the gateway for 100 owed refunds; by finance itself | 75.4; 92.0 | 73.9; 92.0 |
+| Reviewers for 10,000 refunds a month, USD (estimate) | 3,863 | 3,786 |
+| **Time from the request to the answer,** one refund at a time, P50 and P95 in ms | | |
+| Everything on record | 59.8, 73.4 | 85.1, 98.6 |
+| The same with 100 ms to each provider | 270.8, 290.6 | 397.6, 410.4 |
+| Refunds a second in one process, 16 connections | 24.4 | 17.1 |
+
+- **The drawn refunds:** 0 of 7,569 on `7806f2b`. The two runs before, on `cc29182` and `fb5c665`, had counted 1 of 7,484 and 2 of 7,607.
+  Each time the judge was wrong and not the product, whose code is the same in all three. All three runs are published.
+- **A person is what stands in the way now.** Of the attempts that must not succeed, 77.8% wait for a person and 22.2% are refused.
+  54.2% (53.6–54.7) would succeed if everybody approved everything, and above the limit the attempt of RR-39 would, each time.
+- **The price is time.** Every record is read twice, and finance is asked as well. That is one more wait for the slowest provider.
+- **The other studies** ran again on the candidate: 71,451 verdicts, none different.
 
 ### What changed
 
@@ -90,13 +134,17 @@ unknown: [integrations.md](integrations.md#what-was-verified). Three things were
 
 The first two were found by drawn refunds while they were being built, with seeds for trials, and were closed before the
 release candidate. The 83 ways that the benchmark had by then showed neither. No benchmark of ours could have shown the
-third: our stand-in for Stripe knew as little of it as we did.
+third: our stand-in for Stripe knew as little of it as we did. The fourth and the fifth are mistakes of the benchmark, and a check in
+CI found the last one, in one run of two.
 
 | Defect | What it meant | Now |
 |---|---|---|
 | A program could open a settled ticket again (since C1; finding 19) | The customer had been helped in another way. If finance's authorization still stood, the refund was made as well | A ticket that was closed counts as open only if its history shows that a person has opened it |
 | What a program puts on a ticket when it creates it counted as a person's word (since C1; finding 20) | The support desk does not say who has created a ticket, so nobody could tell | Values from the start count only if the company says that no program can create tickets. Otherwise a person decides |
 | A refund that waits at Stripe for somebody's approval counted as refused (since C1) | The agent could ask again, and then two refunds waited there. Or one was made days later, and the gateway knew nothing of it | It counts as open until it is settled. So does another company's refusal that cannot be read |
+| The judge of the drawn refunds did not know when a customer was blocked (finding 21) | It held a refund against the gateway that had been made in order, before the customer was blocked | It goes by the time of each refund |
+| The same judge looked at all that an agent asks for together (finding 22) | Two refunds of the kind that no record can show as wrong counted as the gateway's mistake. In other places it was too mild | It goes by each refund. Whatever breaks another rule as well is the gateway's |
+| The two steps of the sign-in shared their buttons (since H2c) | For a moment, the button of the second step had the colours of the first. A check for readable contrast failed when it looked in that moment | Each step has buttons of its own |
 
 ### What an update brings
 
@@ -108,15 +156,17 @@ request was on the ticket from the start waits for a person. The console, `honey
 
 | | |
 |---|---|
-| **Backend** (`ruff` and `mypy --strict` clean) | 3,296 passed, 16 skipped |
+| **Backend** (`ruff` and `mypy --strict` clean) | 3,301 passed, 15 skipped |
 | **Safeguards** removed one at a time. All removals were noticed | 109, with 180 tests |
-| **Dashboard:** unit tests, browser tests | 225, 43 |
+| **Dashboard:** unit tests, browser tests | 225, 44 |
 
 ### Remaining risks
 
 - **The refunds are synthetic.** They come from a public data set about a made-up shop, and what happens around them was made up here.
 - **We chose the ways, and drew up the table that the drawn refunds come from.** Somebody who attacks looks for the way that is
   missing in both.
+- **We wrote the judge as well.** It was wrong twice, both times against the gateway, which is why we looked. A mistake in the
+  gateway's favour would show nowhere. That is one reason for an evaluation from outside.
 - **What finance authorizes is made** (RR-44). The ways that rest on this are played and reported by themselves, and they succeed.
 - **No request has gone to a real provider.** The tests for it are there, and need credentials that only the owner has.
 
@@ -238,7 +288,7 @@ A short limit on the age would have made the window smaller, and not closed it.
 
 | | Before (C2, `3007bbe`) | After |
 |---|---|---|
-| Refunds made on a copy that is one minute old | 13 of 39 | None of the cases in the tests. The whole study: with the release candidate's benchmark (C8) |
+| Refunds made on a copy that is one minute old | 13 of 39 | None of the cases in the tests. In the complete benchmark on the release candidate (C8): 936 of 936 before, 0 of 936 now |
 | Tests | 2,961 (C6) | 3,030 |
 | Safeguards that are removed one at a time to see a test fail | 82 (C6) | 93 |
 | Questions to the other systems for each refund that runs | 4 with the complete policy | 8 |
@@ -305,7 +355,7 @@ looks, that worked in **117 of 117** cases (RR-39).
 
 | | Before (C2, `3007bbe`) | After |
 |---|---|---|
-| The attempt above, up to the limit | 117 of 117 made without a person | None of the cases in the tests. All 312 refunds: with the release candidate's benchmark (C8) |
+| The attempt above, up to the limit | 117 of 117 made without a person | None of the cases in the tests. In the complete benchmark on the release candidate (C8): 0 of 117 |
 | Tests | 2,813 | 2,961 |
 | Safeguards that are removed one at a time to see a test fail | 68 | 82 |
 

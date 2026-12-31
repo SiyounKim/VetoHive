@@ -30,9 +30,9 @@ produce it. Prices change, and they differ between providers, regions and commit
 - **So the policy decides the cost.** `strict` comes to USD 5,428, `streamlined` to USD 2,548, and Honeybee as
   it was in M9 to USD 2,964. The time for a decision matters most: at three minutes instead of one, a workflow
   under `balanced` costs USD 0.96.
-- **Connected records save people's time once the company's own approval is among them.** 10,000 refunds cost
-  USD 5,382 of reviewers' time at the default settings and USD 3,863 with every record connected. With a higher
-  limit for a person's look they cost USD 2,271.
+- **Connected records save people's time once finance signs what it authorizes.** 10,000 refunds cost
+  USD 5,382 of reviewers' time at the default settings and USD 3,786 with every record connected. With a higher
+  limit for a person's look they cost USD 2,110.
 
 ## What goes in
 
@@ -98,17 +98,18 @@ storage are the USD 288 from above:
 | Nothing: the default settings | 105.0 | 5,382 | 5,670 | 0.57 |
 | Payment records | 105.0 | 5,382 | 5,670 | 0.57 |
 | … and support tickets | 105.0 | 5,382 | 5,670 | 0.57 |
-| … and the approvals on them | 75.0 | 3,844 | 4,132 | 0.41 |
-| … and customer records: the complete policy | 75.4 | 3,863 | 4,151 | 0.42 |
-| The same, a person above USD 2,000 instead of 500 | 44.3 | 2,271 | 2,559 | 0.26 |
+| … and what finance has authorized | 73.5 | 3,767 | 4,055 | 0.41 |
+| … and customer records: the complete policy | 73.9 | 3,786 | 4,074 | 0.41 |
+| The same, a person above USD 2,000 instead of 500 | 41.2 | 2,110 | 2,398 | 0.24 |
 
-- **This is the second look, not the first.** At every level finance decides on the ticket whether the money goes back:
-  90 to 92 decisions for 100 refunds, which are not in the table. Companies make this decision without Honeybee too.
+- **This is the second look, not the first.** At every level finance decides whether the money goes back: 90 to 92
+  decisions for 100 refunds, which are not in the table. Companies make this decision without Honeybee too.
 - **It depends on the amounts and on how often records are in order.** Of the 312 refunds behind the table, 195 are
   above USD 500, and a person looks at each of them unless the limit is higher. A company can replay its own past
   refunds before it activates anything ([integrations.md](integrations.md)).
 - **Also not in the table:** to put a ticket right that the gateway refused (7 of 100 refunds, wherever tickets are
-  read), and to set the integration up.
+  read), to set the integration up, and to build the part of finance's own system that signs what it has decided
+  ([financial-authority.md](financial-authority.md)).
 
 ## Servers
 

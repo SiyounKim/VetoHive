@@ -37,7 +37,7 @@ The commands below run from `backend/`.
 | The tests notice when a safeguard is missing | The same without `--only` | `tests that did not notice: 0` | 15 minutes |
 | The published benchmark is what this code does | `uv run python -m honeybee_eval refunds --sample 40 --workers 4 --output mine`, then `uv run python -m honeybee_eval compare refunds-c8 mine-sample` | `0 came out differently`, twice | 25 minutes |
 | Refunds that nobody could prepare for fare no worse | `uv run python -m honeybee_eval refunds-drawn --cases 2000 --seed "words of your own"` | At the level `complete`, nothing made that must not be | 3 minutes |
-| These cases would have shown a hole | `uv run python -m tests.drawn_without_safeguards --seed "words of your own"` | Refunds that must not be made, once a safeguard is gone. The report says which of them do not show | 15 minutes |
+| These cases would have shown a hole | `uv run python -m tests.drawn_without_safeguards --seed "words of your own"` | Refunds that must not be made, once a safeguard is gone. That shows for some of the 30, not for all: for 8 in ours | 25 minutes |
 | A shadow evaluation needs no network and changes nothing | The two commands with `--network none` in [shadow-mode.md](shadow-mode.md#on-your-own-machine-without-a-network) | A report beside your file, and nothing else | Seconds |
 | It holds as a deployment, and comes back after a loss | `deploy/smoke-test.sh` and `deploy/recovery-test.sh`, from the repository's root, on a machine with Docker and nothing else on it | Both end with exit status 0 | 20 minutes |
 
@@ -107,6 +107,9 @@ left to do.
 
 ## Where we would look first
 
+- **The judge of our benchmark** (`refund_rules.py`, and `Story.sort_of` in `refund_drawn.py`, both in
+  `backend/src/honeybee_eval/`). It has been wrong twice, against the gateway, so we looked. If it is wrong in the gateway's favour,
+  nothing of ours shows it.
 - **The places where the gateway reads what others write:** the answers of the providers (`records/`), finance's statement
   (`records/authority.py`), and tickets. A field that is read in another way than the provider means it is worth more than any
   attack on the cryptography.
