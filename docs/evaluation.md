@@ -1570,8 +1570,12 @@ numbers come from the runs described.
 - **The mix decides how many refunds need no person.** Nobody has counted how often records are in order in a
   real shop. Look at the three mixes, and at every way by itself. A company can replay its own past refunds
   before it activates anything.
-- **The company has to approve on the ticket.** At the levels with approvals, finance decides there in a
-  field that only it can set. Where that is no habit yet, the gateway saves nobody a decision.
+- **The company's finance has to sign what it authorizes.** At the last two levels its system answers the gateway's
+  questions with a signature ([financial-authority.md](financial-authority.md)). Somebody has to build that once, and here
+  only our demo has it. Until then a person decides on every refund.
+- **The whole list is known since C2.** The amounts, customers and requests of the 312 refunds are the same as then, and
+  the rules have been worked on since. That run shows what has changed. For refunds that nobody had seen there is section
+  6.11, whose parts are ours too.
 - **Somebody corrects every wrong record at once.** In a real shop it takes time, and is sometimes
   forgotten. Read "refused, and completed after a correction" as work for somebody and a wait for the
   customer.

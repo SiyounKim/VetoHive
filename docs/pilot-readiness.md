@@ -173,7 +173,10 @@ target for availability and a way to measure it, and a rehearsed incident.
 ## What nobody has tried
 
 - **The providers themselves.** The adapters for Stripe and Intercom were written from published descriptions and
-  tested against stand-ins ([integrations.md](integrations.md#what-was-verified), RR-41).
+  tested against stand-ins ([integrations.md](integrations.md#what-was-verified), RR-41). Tests for the providers' own
+  test environments are ready, and need credentials that only you can create
+  ([how](integrations.md#asking-the-providers-own-test-environments)). Look there also whether an approval rule of
+  Stripe's applies to the gateway's key: none should.
 - **A company's finance system that signs what it authorizes.** Only our demo has one
   ([financial-authority.md](financial-authority.md)).
 - **Real agents with real models.** The attacks in the [evaluation](evaluation.md) are played by a program that does what a
