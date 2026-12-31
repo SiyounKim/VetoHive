@@ -127,6 +127,7 @@ FILES = {
     "perf_refunds_c8": "perf-refunds-c8.json",
     "refunds_drawn": "refunds-drawn.json",
     "refunds_drawn_first": "refunds-drawn-first.json",
+    "refunds_drawn_second": "refunds-drawn-second.json",
     "refunds_drawn_without": "refunds-drawn-without.json",
     "configurations_c8": "configurations-c8.json",
     "configurations_unseen_c8": "configurations-unseen-c8.json",
@@ -1353,8 +1354,8 @@ def render(results_dir: Path) -> str:
     if refunds:
         simulated.append(refunds_section(refunds))
     if drawn := get("refunds_drawn"):
-        beside = (get("refunds_drawn_without"), get("refunds_drawn_first"))
-        simulated.append(drawn_section(drawn, *beside))
+        earlier = [run for key in ("refunds_drawn_first", "refunds_drawn_second") if (run := get(key))]
+        simulated.append(drawn_section(drawn, get("refunds_drawn_without"), earlier))
     if outages:
         simulated.append(outages_section(outages))
 

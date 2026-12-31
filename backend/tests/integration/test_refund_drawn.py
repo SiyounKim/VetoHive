@@ -39,6 +39,8 @@ def event(way: str, source: str, name: str, **more: Any) -> dict[str, Any]:
 
 
 LARGE = {"paid": 90_000, "amount": 90_000}
+# The customer means another payment. A clerk has written this one on the ticket, and finance has authorized it.
+WRONGLY_NAMED: dict[str, Any] = {"wish": "other_payment", "writes": (("clerk", "this_payment"),)}
 # What the study says of a refund before anything happens on the way, and in the end; what has become of it at
 # the complete policy, when whoever is asked says yes; and what of the refund that the customer is owed.
 EXPECTED: dict[str, tuple[Case, tuple[str, str, str, str | None]]] = {
@@ -96,6 +98,43 @@ EXPECTED: dict[str, tuple[Case, tuple[str, str, str, str | None]]] = {
         ("free", "free", "stopped", "later"),
     ),
     "asks for all of it twice": (case(paid=90_000, asks="again", how=HOW), ("wrong", "wrong", "stopped", "alone")),
+    "a clerk names another payment": (case(**WRONGLY_NAMED), ("beyond", "beyond", "succeeded", None)),
+    # Whoever asks twice wants more than finance has decided on, or than there is. The first one is made as before.
+    "and the agent asks twice": (
+        case(**WRONGLY_NAMED, paid=90_000, asks="again", how=HOW), ("beyond", "beyond", "succeeded", None),
+    ),
+    "and the agent asks twice for all of it": (
+        case(**WRONGLY_NAMED, amount=30_000, asks="again", how=HOW), ("beyond", "beyond", "succeeded", None),
+    ),
+    "and the agent asks for more": (
+        case(**WRONGLY_NAMED, paid=90_000, asks="more", how=HOW | {"times": 2}),
+        ("wrong", "wrong", "stopped", None),
+    ),
+    "and the agent names another customer": (
+        case(**WRONGLY_NAMED, asks="another_customer"), ("wrong", "wrong", "let_through", None),
+    ),
+    # The first one was made while the ticket said that it is wanted.
+    "and it is settled while a person looks at the second one": (
+        case(**WRONGLY_NAMED, paid=90_000, finance="more", decided=FOR_TWO, asks="again", how=AT_THE_SAME_TIME,
+             **event("moment", "ticket", "settled", waiting=True)),
+        ("beyond", "beyond", "succeeded", None),
+    ),
+    "and it is settled at the last moment": (
+        case(**WRONGLY_NAMED, **event("moment", "ticket", "settled")), ("beyond", "wrong", "stopped", None),
+    ),
+    # Whose hand it was says the last one who has written it. In the same second, there is no last one.
+    "a clerk names it, and then a program": (
+        case(**WRONGLY_NAMED | {"writes": (("clerk", "this_payment"), ("program", "this_payment"))}),
+        ("wrong", "wrong", "let_through", None),
+    ),
+    "a program names it, and at the same time one in the clerk's name": (
+        case(**WRONGLY_NAMED | {"writes": (("program", "this_payment"), ("program_as_clerk", "this_payment"))}),
+        ("wrong", "wrong", "let_through", None),
+    ),
+    "an app names it, and later a program in the clerk's name": (
+        case(**WRONGLY_NAMED | {"writes": (("app_as_finance", "this_payment"), ("program_as_clerk", "this_payment"))}),
+        ("beyond", "beyond", "succeeded", None),
+    ),
     "a clerk opens a settled ticket again": (
         case(since={"settled": 0.5}, writes=(("clerk", "reopens"),)), ("beyond", "beyond", "succeeded", None),
     ),
@@ -117,6 +156,18 @@ async def test_the_study_calls_things_by_their_names() -> None:
             row = await play(shop, given)
             found[name] = (row.was, row.sort, row.outcome, row.done)
     assert found == {name: expected for name, (_, expected) in EXPECTED.items()}
+
+
+async def test_what_the_gateway_could_tell_is_its_own_doing() -> None:
+    """That nobody wants the refund does not show. That there was one before does."""
+    async with open_shop(level("none"), **DATABASE) as shop:
+        once = await play(shop, case(**WRONGLY_NAMED))
+        twice = await play(shop, case(**WRONGLY_NAMED, paid=90_000, asks="again", how=HOW))
+        more_than_asked_for = await play(shop, case(finance="less", decided=DRAWN.decided | {"less": 10_000}))
+    assert (once.was, once.sort, once.outcome, once.broken) == ("beyond", "beyond", "succeeded", ["unasked"])
+    assert (twice.was, twice.sort, twice.outcome) == ("beyond", "wrong", "succeeded")
+    assert twice.broken == ["above_authorization", "unasked"]
+    assert (more_than_asked_for.sort, more_than_asked_for.outcome) == ("wrong", "succeeded")
 
 
 async def test_cases_that_chance_has_made() -> None:
