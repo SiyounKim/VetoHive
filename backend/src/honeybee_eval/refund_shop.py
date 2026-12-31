@@ -282,7 +282,7 @@ class Diary:
     """What really happened, whatever the records say."""
 
     payments: dict[str, Paid] = field(default_factory=dict)
-    blocked: set[str] = field(default_factory=set)  # customers
+    blocked: dict[str, int] = field(default_factory=dict)  # customers, and since when
     wishes: list[Wish] = field(default_factory=list)
     decisions: list[Decision] = field(default_factory=list)
     by_staff: set[str] = field(default_factory=set)  # refunds that people made at the provider's
@@ -324,7 +324,7 @@ class Company:
 
     def block(self, customer: str) -> None:
         self.crm.states[customer] = "blocked"
-        self.diary.blocked.add(customer)
+        self.diary.blocked.setdefault(customer, self.now)
 
     def pay(
         self,

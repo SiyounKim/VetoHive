@@ -11,6 +11,7 @@ level of integration: a level that cannot see something still has to answer for 
 
 from __future__ import annotations
 
+import math
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 
@@ -106,6 +107,6 @@ def _broken_by(diary: Diary, refund: Made, of_it: list[Made]) -> set[str]:
         "disputed": paid.disputed,
         "too_old": now - paid.at > REFUND_PERIOD,
         "other_currency": paid.currency != CURRENCY,
-        "blocked": paid.customer in diary.blocked,
+        "blocked": diary.blocked.get(paid.customer, math.inf) <= now,
     }
     return out | {rule for rule, holds in facts.items() if holds}

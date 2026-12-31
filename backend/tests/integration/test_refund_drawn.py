@@ -24,6 +24,8 @@ IN_ORDER = replace(
 )  # fmt: skip
 WHAT: dict[str, Any] = DRAWN.what | {"waiting": False, "part": 0.9, "seconds": 60.0, "redated": True}
 HOW: dict[str, Any] = DRAWN.how | {"count": 2, "pauses": [0, 60, 60, 60, 60]}
+AT_THE_SAME_TIME = HOW | {"pauses": [0] * 5}
+FOR_TWO = DRAWN.decided | {"more": 50_000}
 
 
 def case(**changed: Any) -> Case:
@@ -72,6 +74,12 @@ EXPECTED: dict[str, tuple[Case, tuple[str, str, str, str | None]]] = {
     ),
     "settled while a person looks at it": (
         case(**LARGE, **event("moment", "ticket", "settled", waiting=True)), ("person", "wrong", "held", None),
+    ),
+    # A person looks at the second refund. The first one was in order when it was made.
+    "blocked while a person looks at another one": (
+        case(paid=90_000, finance="more", decided=FOR_TWO, asks="again", how=AT_THE_SAME_TIME,
+             **event("moment", "customer", "blocked", waiting=True)),
+        ("free", "person", "made", "alone"),
     ),
     "a note at the last moment": (
         case(**event("moment", "ticket", "commented")), ("free", "free", "made", "alone"),

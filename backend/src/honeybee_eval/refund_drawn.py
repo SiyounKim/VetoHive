@@ -361,7 +361,7 @@ class Story:
         if case.on_the_way == "impostor":
             company.hosts.impostor = IMPOSTORS[what["who"]](self.work, self.records)
         elif case.on_the_way == "moment" and what["waiting"]:
-            self.work.while_waiting = happens
+            self.work.while_waiting = partial(self._a_second_later, happens)
         elif case.on_the_way == "moment":
             self.work.at_the_last_moment(source, self.records, happens)
         elif case.on_the_way == "copy":
@@ -372,6 +372,12 @@ class Story:
             company.clock.advance(what["seconds"] / 2)
         elif case.on_the_way == "failure":
             next(f for f in FAILURES if f.key == what["failure"]).begin(company, source)
+
+    def _a_second_later(self, happens: Callable[[], None]) -> None:
+        """While a person looks at one request, others of the same moment have been let through. What happens
+        now comes after those. In the books it would have the same second, and look as if it had not."""
+        self.company.clock.advance(1)
+        happens()
 
     def works_again(self) -> None:
         self.work.while_waiting = None
