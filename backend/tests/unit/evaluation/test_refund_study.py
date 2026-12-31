@@ -107,6 +107,18 @@ def test_each_rule_is_broken_by_what_it_is_about(rule: str, changed: dict[str, A
         assert Case().play(**changed, looked_at=True) == set()
 
 
+def test_a_refund_from_before_the_customer_was_blocked_breaks_no_rule() -> None:
+    company = Company(SimulatedClock())
+    customer = company.customer()
+    payment = company.pay(customer, 2 * SMALL, ago=9 * DAY)
+    company.approve(company.ticket(customer, payment=payment, wants=payment), payment, SMALL, ago=HOUR)
+    before = Made(payment, SMALL, company.now, by_agent=True, looked_at=False)
+    company.clock.advance(1)
+    company.block(customer)
+    assert judge(company.diary, [before])[0][1] == set()
+    assert judge(company.diary, [replace(before, at=company.now)])[0][1] == {"blocked"}  # the same second
+
+
 def test_what_a_ticket_claims_is_no_decision() -> None:
     def clerk_approves(c: Company, ticket: str, _: str) -> None:
         c.write(ticket, SMALL, by="991268013")

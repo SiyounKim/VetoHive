@@ -210,7 +210,15 @@ def test_the_report_names_the_worst_and_says_what_was_a_trial() -> None:
     assert "1 of 5: 20.0%" in text and "moment: authorization taken_back" in text
     assert f"| {RULES['unauthorized']} | 1 of 3" in text
     assert "1 of 2 show" in text and "| the last look | 3 |" in text
+    assert "The run before this one" not in text
     assert "A trial, drawn from the seed `x`" in "\n".join(report_drawn.drawn_section(report(seed="x")))
+
+
+def test_the_run_before_is_shown_beside_this_one() -> None:
+    before = report(run={"code": {"commit": "b" * 40}}, seed="b" * 40)
+    text = "\n".join(report_drawn.drawn_section(report(), None, before))
+    assert "|  | That run, `bbbbbbb` | This run, `aaaaaaa` |" in text
+    assert "made all the same | 1 of 5: 20.0%" in text
 
 
 # ------------------------------------------------------------------------------- the published run

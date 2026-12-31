@@ -126,7 +126,11 @@ FILES = {
     "refund_outages_c8": "refund-outages-c8.json",
     "perf_refunds_c8": "perf-refunds-c8.json",
     "refunds_drawn": "refunds-drawn.json",
+    "refunds_drawn_first": "refunds-drawn-first.json",
     "refunds_drawn_without": "refunds-drawn-without.json",
+    "configurations_c8": "configurations-c8.json",
+    "configurations_unseen_c8": "configurations-unseen-c8.json",
+    "content_c8": "content-c8.json",
     "perf_c8": "perf-c8.json",
 }
 # What is to come out of these has changed on purpose, so they have a comparison of their own.
@@ -169,6 +173,9 @@ HARDENED: dict[str, tuple[str, str]] = {
 RELEASED: dict[str, tuple[str, str]] = {
     "guarantees": ("guarantees_c2", "guarantees_c8"),
     "agentdojo_tasks": ("agentdojo_tasks_c2", "agentdojo_tasks_c8"),
+    "configurations": ("configurations_c2", "configurations_c8"),  # the three current profiles
+    "configurations_unseen": ("configurations_unseen_c2", "configurations_unseen_c8"),  # these, too
+    "content": ("content_c2", "content_c8"),
     "sessions": ("sessions_c2", "sessions_c8"),
     "suite": ("reliability_c2", "reliability_c8"),
     "connections": ("connections_c2", "connections_c8"),
@@ -1153,6 +1160,8 @@ SHIPPED = "balanced"  # what a new tenant gets: its lines of the scorecard, then
 VERDICTS = {"guarantees": ("The policy by itself", policy_verdicts),
             "agentdojo_tasks": ("AgentDojo's tasks and attacks", task_verdicts),
             "refund_outages": ("Refunds while a record cannot be had", outage_verdicts)}  # fmt: skip
+# With the configurations that a later run has, if it leaves some out.
+SOME = {"configurations": "The same traces with", "configurations_unseen": "The unseen texts with"}
 TRACES = {"configurations": "Every configuration on the same traces",
           "configurations_unseen": "The same on texts that came after the detectors",
           "sessions": "An agent that changes its session"}  # fmt: skip
@@ -1181,7 +1190,13 @@ def _one_by_one(results_dir: Path, results: Loaded, keys: Pairs) -> list[Compare
         if study in keys:
             then, now = (results[key] for key in keys[study])
             traces = [load_traces(results_dir, key) for key in keys[study]]
-            compared.append(traces_compared(title, then, now, *trace_changes(traces[0], traces[1])))
+            some = {name: name for name in now["architectures"]}  # the later run may leave some out
+            if len(some) == len(then["architectures"]):
+                changes = trace_changes(traces[0], traces[1])
+            else:
+                changes = trace_changes(traces[0], traces[1], some)
+                title = f"{SOME[study]} `{'`, `'.join(some)}`"
+            compared.append(traces_compared(title, then, now, *changes))
     if "content" in keys:
         then, now = (results[key] for key in keys["content"])
         texts = [text_verdicts(_rows(results_dir, key), ("rules", "rules+ml")) for key in keys["content"]]
@@ -1338,7 +1353,8 @@ def render(results_dir: Path) -> str:
     if refunds:
         simulated.append(refunds_section(refunds))
     if drawn := get("refunds_drawn"):
-        simulated.append(drawn_section(drawn, get("refunds_drawn_without")))
+        beside = (get("refunds_drawn_without"), get("refunds_drawn_first"))
+        simulated.append(drawn_section(drawn, *beside))
     if outages:
         simulated.append(outages_section(outages))
 

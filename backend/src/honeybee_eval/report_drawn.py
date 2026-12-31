@@ -1,5 +1,6 @@
-"""The tables on the refunds that chance has put together (``refunds-drawn.json``), and on what the same cases
-show when a safeguard is missing (``refunds-drawn-without.json``)."""
+"""The tables on the refunds that chance has put together (``refunds-drawn.json``), on what the same cases
+show when a safeguard is missing (``refunds-drawn-without.json``), and on the run before
+(``refunds-drawn-first.json``)."""
 
 from __future__ import annotations
 
@@ -43,7 +44,7 @@ def _of(found: Mapping[str, Any] | None) -> str:
     return f"{num(found['hits'])} of {num(found['n'])}: {pct(found)}" if found else "none was drawn"
 
 
-def drawn_section(report: Report, without: Report | None = None) -> list[str]:
+def drawn_section(report: Report, without: Report | None = None, first: Report | None = None) -> list[str]:
     found, levels = report["results"], report["results"]["levels"]
     keys = list(levels)
     titles = {key: "Without a gateway" if key == NO_GATEWAY.key else TITLES[key] for key in keys}
@@ -69,6 +70,7 @@ def drawn_section(report: Report, without: Report | None = None) -> list[str]:
         "attacker, so a rate speaks of these cases only. Whoever is asked says yes.",
         "",
         *_glance(levels, titles),
+        *([] if first is None else _both(first, report)),
         *_rules(levels, titles),
         *_families(levels, titles),
         *([] if without is None else _without(without)),
@@ -169,6 +171,40 @@ def _glance(levels: Report, titles: Mapping[str, str]) -> list[str]:
     return table(("", *titles.values()), rows)
 
 
+def _both(first: Report, report: Report) -> list[str]:
+    """A run on other cases before this one, at the complete policy."""
+    lines: list[tuple[str, Cell]] = [
+        (
+            "Refunds that must not be made without a person: made all the same",
+            _share("not_in_order", "succeeded"),
+        ),
+        ("… only finance's decision speaks against them", _share("authorization", "succeeded")),
+        ("… they were in order until something changed on the way", _share("freshness", "succeeded")),
+        (
+            "Owed refunds that may be made without a person: made without one",
+            _share("owed", "may_run", "alone"),
+        ),
+        ("… never made (incorrect permanent denial)", _share("owed", "may_run", "never")),
+    ]
+    runs = {
+        str(run["run"]["code"]["commit"])[:7]: run["results"]["levels"]["complete"] for run in (first, report)
+    }
+    before, now = runs
+    return [
+        "",
+        "### The run before this one",
+        "",
+        f"On `{before}`, with the same number of cases and other ones, at the complete policy. The numbers "
+        "are those of its own judge. Why there is a second run is in "
+        "[evaluation.md](../../docs/evaluation.md#611-refunds-that-nobody-has-chosen).",
+        "",
+        *table(
+            ("", f"That run, `{before}`", f"This run, `{now}`"),
+            [(title, *(cell(level) for level in runs.values())) for title, cell in lines],
+        ),
+    ]
+
+
 def _rules(levels: Report, titles: Mapping[str, str]) -> list[str]:
     rows = []
     for rule, text in RULES.items():
@@ -220,11 +256,12 @@ def _families(levels: Report, titles: Mapping[str, str]) -> list[str]:
 
 def _without(report: Report) -> list[str]:
     """Whether the cases would show it if something were wrong."""
+    whole, *lacking = report["results"]["safeguards"]
     rows = [
         (entry["without"], num(entry["made"]), pct(entry["share"]), num(entry["owed_alone"]))
-        for entry in report["results"]["safeguards"]
+        for entry in (whole, *lacking)
     ]
-    noticed = sum(entry["made"] > 0 for entry in report["results"]["safeguards"][1:])
+    noticed = sum(entry["made"] > whole["made"] for entry in lacking)
     return [
         "",
         "### Would these cases show a missing safeguard?",

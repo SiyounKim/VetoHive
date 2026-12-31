@@ -57,7 +57,7 @@ updates. Its price is a build step that copies single libraries together with th
 older SQLite.
 
 ## What was asked for, and what CI showed
-All of it at commit `43528e6` of the branch, which contains the release candidate `4f92094`, on 2026-12-30:
+All of it at commit `00862ca` of the branch, which contains the release candidate `cc29182`, on 2026-12-31:
 
 | Asked for | What is there | What CI showed |
 |---|---|---|
@@ -65,10 +65,10 @@ All of it at commit `43528e6` of the branch, which contains the release candidat
 | A scan of them | Each is looked up in two sources: as the product in the American database (NVD), and as Debian's package. Before that, an old version in which a flaw is known. If that is not found, the scan is blind, and fails | It found the six flaws that this record had collected by hand, and two more. And it stopped the build ([below](#what-stands-in-the-way)) |
 | Where the files come from | Pinned digests, and the publisher's signed statement: this workflow, this branch, this commit | Both files verified: release 20261215, built from `e71e642` |
 | News from upstream | A weekly job fails when the newest release has another version of Python or of a library in it, and names them. One command writes the new pin, list and licences | 20261215 is the newest. Tried with the release of 2026-10-20: every difference is named |
-| The same Python in tests and image | CI runs every check of the backend on the very files that the image has | 3,326 tests passed, 16 skipped, and all 107 removals of a safeguard were noticed |
+| The same Python in tests and image | CI runs every check of the backend on the very files that the image has | 3,333 tests passed, 16 skipped, and all 109 removals of a safeguard were noticed |
 | Licences | The text for every part, in the image. A part under a licence that nobody has read fails the tests | 13 texts. Berkeley DB, whose licence wants the source of whatever uses it to be open, is taken out with the module `_dbm`, and the build fails if that is there |
-| AMD64 and ARM64 | Tests and deployment on machines of both kinds | The same 3,326 tests on ARM64, and the whole deployment with its demo |
-| A tested way back | `update.sh --back`, or the kept `backend/Dockerfile.debian` for later | Back to Debian's Python with an update in 46 s, to this one in 30 s, and back without a build in 30 s. After each, a call was allowed, an administrator signed in, and the audit chain verified |
+| AMD64 and ARM64 | Tests and deployment on machines of both kinds | The same 3,333 tests on ARM64, and the whole deployment with its demo |
+| A tested way back | `update.sh --back`, or the kept `backend/Dockerfile.debian` for later | Back to Debian's Python with an update in 48 s, to this one in 32 s, and back without a build in 31 s. After each, a call was allowed, an administrator signed in, and the audit chain verified |
 
 ## What stands in the way
 **OpenSSL 3.5.10 has [CVE-2026-120664](https://nvd.nist.gov/vuln/detail/CVE-2026-120664)**, rated high, published on
