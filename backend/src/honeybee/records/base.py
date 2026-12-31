@@ -271,6 +271,11 @@ class Source(BaseModel):
         return str(getattr(self, "base_url", ""))
 
 
+# What another company's error can say besides no. The codes are the ones that the call gets.
+HELD_BACK = "upstream_held_back"  # somebody there has to approve it first, and then it is performed
+UNDER_WAY = "upstream_duplicate_delivery"  # the same request has arrived before, and is being worked on
+
+
 class Adapter[S: Source](ABC):
     provider: ClassVar[str]
     kinds: ClassVar[frozenset[Kind]]
@@ -332,6 +337,15 @@ class Adapter[S: Source](ABC):
 
     def acting_problem(self, secret: str) -> str | None:
         """The same for a credential that a tool changes something with at this provider."""
+        return None
+
+    def leaves_open(self, payload: Any) -> str | None:
+        """Why an answer without success does not mean that the operation is off: HELD_BACK or UNDER_WAY.
+        None: it is a refusal."""
+        return None
+
+    def unusual_unit(self, currency: str) -> int | None:
+        """How the provider writes 5 of this currency, if it counts it in another unit than ISO 4217 does."""
         return None
 
 

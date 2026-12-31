@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from honeybee.records import Kind, Record, Refund, UnusableRecordError
+from honeybee.records import HELD_BACK, UNDER_WAY, Kind, Record, Refund, UnusableRecordError, left_open
 from honeybee.records.stripe import API_VERSION, HOST, StripePayment, StripePayments
 from tests.unit.records.samples import (
     CHARGE_ID,
@@ -187,6 +187,27 @@ def test_only_a_restricted_key_of_the_right_mode_is_used() -> None:
         assert problem, wrong
         assert not wrong or wrong not in problem
     assert ADAPTER.secret_problem(source(mode="live"), "rk_live_x") is None
+
+
+def test_which_errors_of_stripe_do_not_mean_that_a_refund_is_off() -> None:
+    """By Stripe's documentation of approvals and of its error codes. Its command line tool has the description
+    with the list of codes (github.com/stripe/stripe-cli, commit 9d96810, api/openapi-spec/spec3.cli.json)."""
+    error = {"type": "invalid_request_error", "code": "approval_required", "message": "Requires approval"}
+    assert fits("stripe", "error", {"error": error})
+    assert left_open({"error": error}) == HELD_BACK
+    assert left_open({"error": error | {"code": "idempotency_key_in_use"}}) == UNDER_WAY
+    for code in ("action_blocked", "charge_already_refunded", "lock_timeout", None):
+        assert left_open({"error": error | {"code": code}}) is None, code
+    others: tuple[Any, ...] = ({"error": "approval_required"}, {"code": "approval_required"}, {}, None, [])
+    for other in others:
+        assert left_open(other) is None, other
+
+
+def test_what_stripe_counts_in_another_unit() -> None:
+    """docs.stripe.com/currencies: no fractions of a krona or a shilling, and yet two zeros after them."""
+    assert {c: ADAPTER.unusual_unit(c) for c in ("isk", "ugx", "mga")} == {"isk": 500, "ugx": 500, "mga": 5}
+    for usual in ("usd", "jpy", "huf", "twd", "kwd"):
+        assert ADAPTER.unusual_unit(usual) is None
 
 
 def test_which_names_a_payment_can_have() -> None:

@@ -31,11 +31,13 @@ from honeybee_demo.providers import (
 )
 from tests.authority import FINANCE as SIGNER
 from tests.integration.conftest import (
+    ADMIN_PASSWORD,
     Session,
     TenantInfo,
     call,
     codes,
     create_agent,
+    login,
     publish_policy,
     role_session,
     tool_def,
@@ -568,6 +570,70 @@ async def test_a_refund_that_is_not_in_the_list_stays_in_doubt(
     record = await desk.record_of(r)
     assert record["status"] == "unknown", "nothing says how soon a refund appears in the list"
     assert record["lookup_attempts"] >= 1
+
+
+async def test_a_refund_that_stripe_puts_before_somebody_is_neither_made_nor_refused(
+    desk: Desk, services: Services, clock: FixedClock
+) -> None:
+    """A rule of the company's own at Stripe. Taken for a refusal, the agent could ask again, and both
+    refunds would be made: this payment has room for two."""
+    stripe = desk.providers.stripe
+    payment = desk.paid(amount=20_000)
+    ticket = desk.ticket(payment)
+    desk.authorize(payment, 10_000)
+    stripe.refunds_need_approval = True
+    r = await desk.refund(payment, ticket)
+    assert (r.status_code, r.json()["status"]) == (502, "unknown"), r.text
+    assert r.json()["error"]["code"] == "upstream_held_back"
+    assert "somebody there has to approve it first" in r.json()["error"]["message"]
+    assert (stripe.refunded(payment), len(stripe.waiting)) == (0, 1)
+    [event] = [
+        e
+        for e in (await desk.admin.ok("get", "/v1/admin/events?category=outcome_unknown"))["events"]
+        if e["tool_call_id"] == r.json()["tool_call_id"]
+    ]
+    assert event["title"] == "A provider holds an operation back until somebody approves it there"
+
+    for amount in (5_000, 4_000):  # with a new idempotency key each time, and for another amount
+        assert codes(await desk.refund(payment, ticket, amount))[-1] == "operation_in_doubt"
+    assert len(desk.sent()) == 1
+
+    worker = OpenCalls(services)
+    clock.advance(seconds=LOOKUP_DELAYS[0].total_seconds())
+    await worker.run_pass()
+    assert (await desk.record_of(r))["status"] == "unknown", "nobody has approved it yet"
+    stripe.approve()
+    clock.advance(seconds=LOOKUP_DELAYS[1].total_seconds())
+    await worker.run_pass()
+    assert (await desk.record_of(r))["status"] == "executed"
+    assert stripe.refunded(payment) == 5_000
+
+
+async def test_a_refund_that_somebody_rejects_at_stripe_is_open_until_a_person_says_so(
+    desk: Desk, services: Services, tenant: TenantInfo, clock: FixedClock
+) -> None:
+    """Stripe's list does not have it, and says nothing about why."""
+    stripe = desk.providers.stripe
+    payment, ticket = desk.ordinary()
+    stripe.refunds_need_approval = True
+    held = await desk.refund(payment, ticket)
+    stripe.waiting.clear()
+    stripe.refunds_need_approval = False
+    worker = OpenCalls(services)
+    for delay in LOOKUP_DELAYS:
+        clock.advance(seconds=delay.total_seconds() + 1)
+        await worker.run_pass()
+    desk.admin = await login(services, tenant.slug, tenant.admin_email, ADMIN_PASSWORD)  # it is tomorrow
+    record = await desk.record_of(held)
+    assert (record["status"], record["next_lookup_at"]) == ("unknown", None)
+    assert codes(await desk.refund(payment, ticket))[-1] == "operation_in_doubt"
+    await desk.admin.ok(
+        "post",
+        f"/v1/admin/tool-calls/{held.json()['tool_call_id']}/reconcile",
+        {"outcome": "not_executed", "note": "rejected at Stripe"},
+    )
+    assert (await desk.refund(payment, ticket)).json()["status"] == "executed"
+    assert stripe.refunded(payment) == 5_000
 
 
 # ----------------------------------------------------------------------------- what is configured

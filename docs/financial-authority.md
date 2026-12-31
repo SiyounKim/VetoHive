@@ -81,7 +81,7 @@ The authorization:
 | `operation` | text | `refund`. Anything else authorizes no refund |
 | `status` | text | `approved`, `pending`, `rejected` or `revoked` |
 | `customer` | text | Whose money it is: the same name for the customer as the payment has at the payment provider |
-| `amount` | integer | How much may go back in all, in the smallest unit of the currency: `4950` for 49.50 |
+| `amount` | integer | How much may go back in all, counted as your payment provider does: `4950` for 49.50. That is the smallest unit of the currency, [with three exceptions at Stripe](integrations.md#stripe-stripe-payments) |
 | `currency` | text | Three letters, such as `usd`. It has to be the payment's |
 | `approved_by`, `approved_at` | text, seconds | Who approved it and when. Needed when it is approved |
 | `valid_from`, `valid_until` | seconds | When the refund may be made. Needed when it is approved |

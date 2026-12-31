@@ -45,6 +45,10 @@ gets the request that its documentation describes and nothing of ours: no receip
 ``X-Honeybee-*`` headers, which name the tenant, the agent and the user. It cannot check a receipt, so it
 does not know what was decided. What protects the operation there is the provider's own limits, the
 idempotency key, and that nobody else has the credential.
+
+Nor does its status alone say that an operation is off. Stripe answers with an error when a rule of the
+company's own puts a refund before a person there, and makes the refund when they approve it. Such an
+answer (:func:`honeybee.records.left_open`), and a refusal that cannot be read, leave the outcome open.
 """
 
 from __future__ import annotations
@@ -65,7 +69,16 @@ import httpx
 
 from honeybee.canonical import CanonicalizationError, parse_json_strict
 from honeybee.egress import EgressError, EgressGuard, Resolver, pinned_http_client
-from honeybee.records import NONCE_HEADER, RecordRequest, acting_problem, is_provider_host, value_at
+from honeybee.records import (
+    HELD_BACK,
+    NONCE_HEADER,
+    UNDER_WAY,
+    RecordRequest,
+    acting_problem,
+    is_provider_host,
+    left_open,
+    value_at,
+)
 from honeybee.security.receipts import CLOCK_TOLERANCE_SECONDS, RequestBinding
 
 log = logging.getLogger("honeybee.connectors")
@@ -86,6 +99,7 @@ _FORBIDDEN_STATIC_HEADERS = {"host", "authorization", "cookie", "content-length"
 IDEMPOTENCY_HEADER = "Idempotency-Key"
 RECEIPT_ERROR_HEADER = "X-Honeybee-Receipt-Error"  # why a resource refused a receipt, in its answer
 RECEIPT_REPLAYED = "receipt_replayed"
+_STILL_OPEN = {HELD_BACK: "somebody there has to approve it first", UNDER_WAY: "the request arrived twice"}
 # Visible ASCII goes into X-Honeybee-User as it is; anything else, and "%", percent-encoded as UTF-8.
 _PLAIN_IN_HEADER = "".join(chr(c) for c in range(0x21, 0x7F) if chr(c) != "%")
 
@@ -439,16 +453,19 @@ class ConnectorRegistry:
         progress = _Progress()
         try:
             async with asyncio.timeout(float(config.get("timeout_seconds", self._timeout))):
-                return await self._run(config, args, ctx, secrets, progress)
+                answer = await self._run(config, args, ctx, secrets, progress)
         except TimeoutError as exc:
-            if progress.status is not None:  # it answered, then its body took too long
-                return _unreadable("upstream_timeout", progress.status)
-            raise ConnectorError("upstream_timeout", sent=progress.sent) from exc
+            if progress.status is None:
+                raise ConnectorError("upstream_timeout", sent=progress.sent) from exc
+            answer = _unreadable("upstream_timeout", progress.status)  # it answered, its body took too long
         except ConnectorError:
             raise
         except Exception as exc:  # a failed secret lookup, a broken handler: the call still gets an outcome
             log.exception("connector of tool call %s failed", ctx.tool_call_id)
             raise ConnectorError("connector_error", type(exc).__name__, sent=progress.sent) from exc
+        if answer.rejected and config.get("third_party"):
+            _refused_for_good(answer)
+        return answer
 
     async def _run(
         self,
@@ -704,9 +721,7 @@ class ConnectorRegistry:
         if status >= 500:
             raise ConnectorError("upstream_error", f"status {status}", status=status, sent=True)
         if response.headers.get(RECEIPT_ERROR_HEADER) == RECEIPT_REPLAYED:
-            raise ConnectorError(
-                "upstream_duplicate_delivery", "the request arrived twice", status=status, sent=True
-            )
+            raise ConnectorError(UNDER_WAY, _STILL_OPEN[UNDER_WAY], status=status, sent=True)
         dated = {"date": response.headers.get("date"), "age": response.headers.get("age"),
                  "number": response.headers.get(config.get("numbered_by") or "")}  # fmt: skip
         if "json" not in content_type:
@@ -733,6 +748,16 @@ def _finding(lookup: Mapping[str, Any], operation: Any) -> bool | None:
         if any(type(value) is type(known) and value == known for known in values):
             return finding
     return None
+
+
+def _refused_for_good(answer: Answer) -> None:
+    """Raises when another company's refusal of an operation does not say that it is off."""
+    if answer.unreadable is not None:
+        problem = "it refused, and it cannot be read whether for good"
+        raise ConnectorError(answer.unreadable, problem, status=answer.status, sent=True)
+    code = left_open(answer.payload)
+    if code is not None:
+        raise ConnectorError(code, _STILL_OPEN[code], status=answer.status, sent=True)
 
 
 def _as_text(raw: bytes) -> dict[str, str]:

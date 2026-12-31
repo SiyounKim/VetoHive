@@ -149,6 +149,9 @@ exporting them is up to you.
   reading and for refunds. Use restricted keys (`rk_…`).
 - **The gateway cannot see what a restricted key may do.** The provider does not say. Set its permissions as
   below, and look at them again when you rotate it.
+- **People approve in one place.** Stripe can have approval rules of its own, and a key that is marked as an agent's
+  has some from the start, for refunds too. Give the gateway a key that none of them applies to
+  ([why](#stripe-stripe-payments)).
 
 | For | Permissions | Must not have |
 |---|---|---|
@@ -179,6 +182,10 @@ the decision, and right before it sends a refund. What an answer has to show: [R
 The settings, with their descriptions, are also in the console and at
 `GET /v1/admin/integrations/templates`.
 
+Two reads for a refund are far below what the providers allow. Stripe takes 100 requests a second for an account, 25 in
+a test environment, and on average 500 reads for each payment. Intercom takes 10,000 a minute from one app
+([where this is from](#what-was-verified)). Over the limit, a record counts as unknown, like any other that cannot be read.
+
 ### Stripe (`stripe`, payments)
 
 Reads `GET /v1/payment_intents/{id}` or `GET /v1/charges/{id}`, with the refunds of the payment, for one
@@ -200,12 +207,23 @@ found again.
 - Stripe's answer lists at most a first page of refunds. If there are more, or if the listed ones add up to
   less than Stripe's sum, what is left of an authorization is unknown, and a person decides.
 - **An accepted refund is not a completed one.** Stripe can take it as `pending` and fail it later, for
-  example when your balance is too low. The gateway records that Stripe has accepted it.
+  example when your balance is too low for 45 days. The gateway records that Stripe has accepted it.
+- **Stripe can put a refund before somebody of yours, and make it days later.** When an approval rule at Stripe applies
+  to the gateway's key, Stripe answers with the error `approval_required` and keeps the request for up to 14 days. It
+  makes the refund when somebody approves it there, and asks the gateway nothing more, whatever your records say by
+  then. So keep such rules off this key. If one applies all the same, the call stays open (`upstream_held_back`): an
+  event says so, and nothing else is refunded on this payment. The gateway looks for the refund for about a day. After
+  that, or when it was rejected at Stripe, note on the call what became of it.
+- **Three currencies have a unit of their own at Stripe**: 5 Icelandic krónur are `500`, 5 Ugandan shillings are `500`,
+  and 5 Malagasy ariary are `5`. Your limit, your agents and your finance have to mean the same by a number as Stripe
+  does. The preview warns.
 
 ### Intercom (`intercom`, support tickets)
 
 Reads `GET /tickets/{id}` for one API version (`Intercom-Version`). A ticket has no fixed place for a
-refund, so you say which attributes hold what.
+refund, so you say which attributes hold what. **The id is the one of the API** (`id`), and not the number that the
+Inbox shows (`ticket_id`). With the other one, there is no such ticket, or it is about something else, and the refund
+is refused.
 
 | Setting | Meaning |
 |---|---|
@@ -344,29 +362,32 @@ example in its guide and against the demo's stand-in (`honeybee_demo.finance`), 
 no paid calls. They were written from what the providers publish, and tested against the example objects in
 it and against local stand-ins (`honeybee_demo.providers`).
 
-| | Read directly | Known only from search results |
+| | Read directly | Known only from search results in the official documentation, on 2026-12-31 |
 |---|---|---|
-| Stripe | The OpenAPI description, [`stripe/openapi`](https://github.com/stripe/openapi) at `2b75040` (2026-12-24), API version `2026-09-30.endive`: the requests, the objects, the error types, and that a refund of more than is left is refused. The permissions that an app can ask for, [`stripe/stripe-apps`](https://github.com/stripe/stripe-apps/blob/32405661ab087ccf268bfbf47e0f73f534edf641/schema/stripe-app.schema.yaml) at `3240566`: `charge_read`, `charge_write` and `payment_intent_read`, and none for refunds. The command above, [`stripe/stripe-cli`](https://github.com/stripe/stripe-cli/blob/9d968107d5076530d2c7d50587b96f657323e29a/pkg/cmd/resource/keys_permissions.go) at `9d96810` (its code was read, it was not run) | That restricted keys have the same permissions, with refunds under *Charges and Refunds* ([docs](https://docs.stripe.com/keys/restricted-api-keys)), that a missing one is answered with 403, and how idempotency keys behave ([docs](https://docs.stripe.com/api/idempotent_requests)) |
-| Intercom | The OpenAPI description, [`intercom/intercom-openapi`](https://github.com/intercom/intercom-openapi) at `5b91090` (2026-12-23), version 2.19: the request, the ticket, its history, and that `PUT /tickets/{id}` accepts an `admin_id` | That reading takes the scope *Read tickets* ([docs](https://developers.intercom.com/docs/build-an-integration/learn-more/authentication/oauth-scopes)) |
+| Stripe | The OpenAPI description, [`stripe/openapi`](https://github.com/stripe/openapi) at `2b75040` (2026-12-24), API version `2026-09-30.endive`: the requests, the objects, the error types, and that a refund of more than is left is refused. The permissions that an app can ask for, [`stripe/stripe-apps`](https://github.com/stripe/stripe-apps/blob/32405661ab087ccf268bfbf47e0f73f534edf641/schema/stripe-app.schema.yaml) at `3240566`: `charge_read`, `charge_write` and `payment_intent_read`, and none for refunds. The command above, [`stripe/stripe-cli`](https://github.com/stripe/stripe-cli/blob/9d968107d5076530d2c7d50587b96f657323e29a/pkg/cmd/resource/keys_permissions.go) at `9d96810` (its code was read, it was not run). The two descriptions in the same place, `api/openapi-spec/`: the list of error codes, with `approval_required`, `action_blocked` and `idempotency_key_in_use`, and what an approval request is, with `refund.create` among the actions that can wait for one | *Permissions:* reading refunds takes `charge_read`, changing them `charge_write`, which includes reading; both are under *Charges and Refunds* ([reference](https://docs.stripe.com/keys/permissions-reference), [restricted keys](https://docs.stripe.com/keys/restricted-api-keys)). A missing one is answered with 403, and the answer names it ([errors](https://docs.stripe.com/error-handling)). *Answers:* every request has a number of its own, `Request-Id` ([request ids](https://docs.stripe.com/api/request_ids)). *Repetitions:* the first answer to an idempotency key is kept for at least 24 hours, a 500 included ([idempotent requests](https://docs.stripe.com/api/idempotent_requests)). *Approval rules* and the 14 days ([two-party approvals](https://docs.stripe.com/account/approvals)). *Limits* ([rate limits](https://docs.stripe.com/rate-limits)). *Currencies* ([supported currencies](https://docs.stripe.com/currencies)). *Refunds that wait* up to 45 days for your balance ([refunds](https://docs.stripe.com/refunds)) |
+| Intercom | The OpenAPI description, [`intercom/intercom-openapi`](https://github.com/intercom/intercom-openapi) at `5b91090` (2026-12-23), version 2.19: the request, the ticket, its history, and that `PUT /tickets/{id}` accepts an `admin_id` | *Permissions:* reading takes the scope *Read tickets*, writing *Write tickets* ([scopes](https://developers.intercom.com/docs/build-an-integration/learn-more/authentication/oauth-scopes)). A missing one is answered with 401, not 403 ([changelog](https://developers.intercom.com/docs/references/preview/changelog)); the gateway treats both alike. *Sign-in:* a token as `Bearer`, at one of three regions ([REST API](https://developers.intercom.com/docs/build-an-integration/learn-more/rest-apis)). *Limits:* 10,000 calls a minute for an app and 25,000 for a workspace, counted in steps of 10 seconds ([rate limiting](https://developers.intercom.com/docs/references/rest-api/errors/rate-limiting)). *History:* at most 500 entries ([a ticket](https://developers.intercom.com/docs/references/rest-api/api.intercom.io/tickets/getticket)). *Which id* ([updating a ticket](https://developers.intercom.com/docs/references/rest-api/api.intercom.io/tickets/updateticket)) |
 
-The providers' documentation sites could not be opened from the environment this was built in.
+The providers' documentation sites could not be opened from the environment this was built in. A search that was limited to
+them returned parts of their pages. **That search has corrected us once:** the gateway took every error of Stripe's for a
+refusal, `approval_required` too. The agent could have asked again, and both refunds would have waited at Stripe for
+somebody to approve them.
 
 **Not known, and to be tested first in a pilot, in the providers' test modes:**
 
 - whether Intercom returns the label or the internal id of a list attribute (the adapter takes a list of
   accepted values, so both can be given);
-- whether Stripe's `amount_refunded` counts refunds that are under way, and what a failed refund does to it
-  (the adapter counts the larger of two sums, and a person decides when the listed refunds fall short of
-  Stripe's sum);
-- how soon a refund shows up when the payment is read again, and the rate limits of either API: a refund that runs
-  reads each record twice;
-- that every answer of Stripe has a `Request-Id`, and every one of Intercom an `X-Request-Id`, and that no two are the
-  same. The providers' own client libraries read these headers
-  ([`stripe-python`](https://github.com/stripe/stripe-python), [`intercom-node`](https://github.com/intercom/intercom-node)).
-  Without them a person decides on every refund;
+- whether Stripe's `amount_refunded` counts refunds that are under way, and what a failed refund does to it. The
+  documentation says neither (the adapter counts the larger of two sums, and a person decides when the listed refunds
+  fall short of Stripe's sum);
+- how soon a refund shows up when the payment is read again;
+- that every answer of Intercom has an `X-Request-Id`, and no two the same. Its documentation does not mention the header.
+  Its own client library reads it ([`intercom-node`](https://github.com/intercom/intercom-node)), as `stripe-python`
+  does with Stripe's ([`stripe-python`](https://github.com/stripe/stripe-python)). Without the header a person decides on every
+  refund;
+- with which HTTP status Stripe says `approval_required` (the gateway goes by the code and not by the status), and whether a rule
+  applies to your key. Look under *Approvals* in Stripe's Dashboard;
 - whether anything in Intercom's answer says who has created a ticket, and whom its history names when an app has opened
-  one again. The published example of a ticket has the first state set by a bot, and no word of its creator;
-- currencies for which Stripe's smallest unit is not the usual one.
+  one again. The published example of a ticket has the first state set by a bot, and no word of its creator.
 
 ## Asking the providers' own test environments
 

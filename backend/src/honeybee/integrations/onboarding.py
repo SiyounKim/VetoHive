@@ -406,6 +406,14 @@ def _about_sources(found: Plan) -> Iterable[Finding]:
             )
         read_as = getattr(source, "approval", None) or source
         money = getattr(read_as, "currency", None) or getattr(found.settings, "currency", None)
+        if (written := configured.adapter.unusual_unit(str(money))) is not None:
+            yield Finding(
+                WARNING,
+                "unusual_unit",
+                f"{about.title} counts {money} in another unit than usual: 5 of them are {written} there. "
+                "Every amount has to be in that unit: the limit here, what agents ask for, and what your "
+                "financial authority signs",
+            )
         if (getattr(read_as, "decimals", None) or 0) > 0 and money in WITHOUT_DECIMALS:
             yield Finding(
                 PROBLEM,

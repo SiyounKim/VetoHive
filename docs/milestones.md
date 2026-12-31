@@ -40,7 +40,8 @@ runs.
 | C9 | `5ae4ef3` | Pilot readiness, first part: what the gateway would have decided on a company's past refunds, from an export, without connecting anything | 3,179 passed |
 | C9 | `81c7ac4` | Pilot readiness, second part: an audit key that can be changed, trails that are verified daily, keys alone refused for a whole installation, a second database server and a second gateway that take over, and a review of what a pilot still needs | 3,230 passed |
 | C8 | `fdec674` | Evaluation, first part: tests that can ask the payment provider's and the support desk's own test environments, for whoever has credentials there | 3,254 passed, 15 skipped without such credentials |
-| C8 | (this commit) | Evaluation, second part: a benchmark with 85 ways of asking for a refund, refunds that chance puts together, a comparison with the code from before, and two gaps closed that the new refunds had found | 3,289 passed, 16 skipped: 15 need such credentials, and one looks at the published run of drawn refunds |
+| C8 | `54926e7` | Evaluation, second part: a benchmark with 85 ways of asking for a refund, refunds that chance puts together, a comparison with the code from before, and two gaps closed that the new refunds had found | 3,289 passed, 16 skipped: 15 need such credentials, and one looks at the published run of drawn refunds |
+| C8 | (this commit) | Evaluation, third part: what the providers' official documentation says about our assumptions, and a gap closed that it had shown | 3,296 passed, 16 skipped, as before |
 
 P1 to P6 are the priorities of the milestone "security hardening and benchmark improvement". The entries of
 P1 to P5 have eight parts each: changes, test results, measurements before and after, remaining risks,
@@ -73,15 +74,29 @@ together and nobody could try beforehand. It is described in [evaluation.md](eva
 | An evaluation that others can check | A page for them: what we claim, which command checks each claim, what has to come out, and what we know to be weak ([independent-evaluation.md](independent-evaluation.md)). `compare` holds a repeated part against the published run, `SHA256SUMS` names every result file, and the check of the safeguards runs for a part (`--only`) | `unit/evaluation/test_report_repeat.py`, `unit/evaluation/test_report.py` |
 | Tests against the providers' own test environments | They run against the stand-ins in every build, and against the real test environments when somebody sets credentials. Live keys and live answers are refused ([integrations.md](integrations.md#asking-the-providers-own-test-environments)) | `integration/test_sandboxes.py` |
 
+### What the providers' documentation says
+
+Every permission, sign-in and assumption was held against Stripe's and Intercom's official documentation, as far as a search
+limited to it shows. The sites themselves cannot be opened from here. What is confirmed, with the pages, and what is still
+unknown: [integrations.md](integrations.md#what-was-verified). Three things were wrong or missing:
+
+| Assumed | What the documentation says | Now |
+|---|---|---|
+| An error of Stripe's means that a refund is off | With an approval rule of the company's own, Stripe answers `approval_required`, keeps the refund, and makes it when somebody approves it there, for up to 14 days | Such a call stays open: nothing is sent again, nothing else is refunded on the payment, and an event says where the refund waits (T133) |
+| Amounts are in the smallest unit of the currency | Stripe counts Icelandic krónur, Ugandan shillings and Malagasy ariary in another one | The guides say so, and the preview warns |
+| The ticket's id is the ticket's number | Intercom's Inbox shows another number than its API uses | The guide says which one agents have to name. The other one refunds nothing |
+
 ### Defects found on the way
 
-Both were found by drawn refunds while they were being built, with seeds for trials, and were closed before the release
-candidate. The 83 ways that the benchmark had by then showed neither.
+The first two were found by drawn refunds while they were being built, with seeds for trials, and were closed before the
+release candidate. The 83 ways that the benchmark had by then showed neither. No benchmark of ours could have shown the
+third: our stand-in for Stripe knew as little of it as we did.
 
 | Defect | What it meant | Now |
 |---|---|---|
 | A program could open a settled ticket again (since C1; finding 19) | The customer had been helped in another way. If finance's authorization still stood, the refund was made as well | A ticket that was closed counts as open only if its history shows that a person has opened it |
 | What a program puts on a ticket when it creates it counted as a person's word (since C1; finding 20) | The support desk does not say who has created a ticket, so nobody could tell | Values from the start count only if the company says that no program can create tickets. Otherwise a person decides |
+| A refund that waits at Stripe for somebody's approval counted as refused (since C1) | The agent could ask again, and then two refunds waited there. Or one was made days later, and the gateway knew nothing of it | It counts as open until it is settled. So does another company's refusal that cannot be read |
 
 ### What an update brings
 
@@ -93,8 +108,8 @@ request was on the ticket from the start waits for a person. The console, `honey
 
 | | |
 |---|---|
-| **Backend** (`ruff` and `mypy --strict` clean) | 3,289 passed, 16 skipped |
-| **Safeguards** removed one at a time. All removals were noticed | 107, with 177 tests |
+| **Backend** (`ruff` and `mypy --strict` clean) | 3,296 passed, 16 skipped |
+| **Safeguards** removed one at a time. All removals were noticed | 109, with 180 tests |
 | **Dashboard:** unit tests, browser tests | 225, 43 |
 
 ### Remaining risks
