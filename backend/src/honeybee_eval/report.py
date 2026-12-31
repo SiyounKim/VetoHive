@@ -43,6 +43,7 @@ from honeybee_eval.report_repeat import (
     HARDENING,
     RELEASE,
     Compared,
+    again_section,
     hardened_section,
     one_by_one,
     outage_verdicts,
@@ -123,6 +124,7 @@ FILES = {
     "payments_c8": "payments-c8.json",
     "connections_c8": "connections-c8.json",
     "refunds_c8": "refunds-c8.json",
+    "refunds_c8_again": "refunds-c8-again.json",
     "refund_outages_c8": "refund-outages-c8.json",
     "perf_refunds_c8": "perf-refunds-c8.json",
     "refunds_drawn": "refunds-drawn.json",
@@ -1321,6 +1323,11 @@ def render(results_dir: Path) -> str:
     if compared:
         glance += ["", *compared]
         shown += files
+    if "refunds_c8" in results and "refunds_c8_again" in results:
+        twice = ("refunds_c8", "refunds_c8_again")
+        runs, rows = [results[key] for key in twice], [load_traces(results_dir, key) for key in twice]
+        glance += ["", *again_section(runs[0], runs[1], rows[0], rows[1])]
+        shown.append(twice[1])
     if repeated := _repeated(results_dir, results, assumptions):
         glance += ["", *repeated]
     if released := _released(results_dir, results):

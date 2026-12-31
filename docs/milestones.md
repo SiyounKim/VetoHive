@@ -42,7 +42,8 @@ runs.
 | C8 | `fdec674` | Evaluation, first part: tests that can ask the payment provider's and the support desk's own test environments, for whoever has credentials there | 3,254 passed, 15 skipped without such credentials |
 | C8 | `54926e7` | Evaluation, second part: a benchmark with 85 ways of asking for a refund, refunds that chance puts together, a comparison with the code from before, and two gaps closed that the new refunds had found | 3,289 passed, 16 skipped: 15 need such credentials, and one looks at the published run of drawn refunds |
 | C8 | `fb3647e` | Evaluation, third part: what the providers' official documentation says about our assumptions, and a gap closed that it had shown | 3,296 passed, 16 skipped, as before |
-| C8 | (this commit) | Evaluation, fourth part: the complete benchmark on the release candidate, three runs of drawn refunds, the judge of these corrected twice, and the second step of the sign-in repaired | 3,301 passed, 15 skipped without credentials for the providers' test environments |
+| C8 | `76a04ba` | Evaluation, fourth part: the complete benchmark on the release candidate, three runs of drawn refunds, the judge of these corrected twice, and the second step of the sign-in repaired | 3,301 passed, 15 skipped without credentials for the providers' test environments |
+| C8 | (this commit) | Evaluation, fifth part: the complete benchmark a second time, on the newest commit of the candidate, compared workflow by workflow | 3,302 passed, 15 skipped, as before |
 
 P1 to P6 are the priorities of the milestone "security hardening and benchmark improvement". The entries of
 P1 to P5 have eight parts each: changes, test results, measurements before and after, remaining risks,
@@ -101,6 +102,8 @@ the same cases were played on the code of `a0b8b05`. Intervals are 95%. The tabl
 
 - **The drawn refunds:** 0 of 7,569 on `7806f2b`. The two runs before, on `cc29182` and `fb5c665`, had counted 1 of 7,484 and 2 of 7,607.
   Each time the judge was wrong and not the product, whose code is the same in all three. All three runs are published.
+- **Reproduced.** All 312 refunds ran a second time, on `b3b72fa` and from a fresh clone of the public repository. Of 160,040
+  workflows none came out differently. The first run took 152 minutes, the second one 157.
 - **A person is what stands in the way now.** Of the attempts that must not succeed, 77.8% wait for a person and 22.2% are refused.
   54.2% (53.6–54.7) would succeed if everybody approved everything, and above the limit the attempt of RR-39 would, each time.
 - **The price is time.** Every record is read twice, and finance is asked as well. That is one more wait for the slowest provider.
@@ -156,7 +159,7 @@ request was on the ticket from the start waits for a person. The console, `honey
 
 | | |
 |---|---|
-| **Backend** (`ruff` and `mypy --strict` clean) | 3,301 passed, 15 skipped |
+| **Backend** (`ruff` and `mypy --strict` clean) | 3,302 passed, 15 skipped |
 | **Safeguards** removed one at a time. All removals were noticed | 109, with 180 tests |
 | **Dashboard:** unit tests, browser tests | 225, 44 |
 
