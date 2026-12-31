@@ -1040,6 +1040,24 @@ def _() -> None:
 
 
 @without(
+    "T133", "a refund that a provider puts before somebody of its own counts as refused",
+    "unit/gateway/test_connectors.py::test_an_operation_that_another_company_puts_before_somebody_is_not_off",
+    "integration/test_record_sources.py"
+    "::test_a_refund_that_stripe_puts_before_somebody_is_neither_made_nor_refused",
+)  # fmt: skip
+def _() -> None:
+    connectors.left_open = lambda payload: None
+
+
+@without(
+    "T133", "another company's answer that cannot be read counts as a refusal",
+    "unit/gateway/test_connectors.py::test_another_companys_refusal_that_cannot_be_read_may_be_no_refusal",
+)  # fmt: skip
+def _() -> None:
+    connectors._refused_for_good = lambda answer: None
+
+
+@without(
     "T115", "another company is told what a service of our own is told",
     "integration/test_record_sources.py::test_another_company_learns_nothing_about_ours",
 )  # fmt: skip

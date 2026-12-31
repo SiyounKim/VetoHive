@@ -58,8 +58,15 @@ class StripeLike:
         self.refunds_of: dict[str, list[dict[str, Any]]] = {}  # the same ones, by charge
         self.fault = Fault()
         self._kept: dict[str, tuple[str, Reply]] = {}  # by idempotency key
+        # An approval rule of the company's own: a refund made with a key waits for somebody here.
+        self.refunds_need_approval = False
+        self.waiting: list[dict[str, Any]] = []
 
     # ------------------------------------------------------------ what customers and staff do
+    def approve(self, number: int = 0) -> dict[str, Any]:
+        """Somebody approves a refund that waits: it is made now, and whoever asked for it is not asked."""
+        return self.refund(**self.waiting.pop(number))
+
     def pay(
         self,
         customer: str | None,
@@ -244,7 +251,11 @@ class StripeLike:
                 400, "Refund amount is greater than unrefunded amount on charge", param="amount"
             )
         metadata = {n[9:-1]: value for n, value in given.items() if n.startswith("metadata[")}
-        return Reply(200, self.refund(charge["id"], int(amount), metadata=metadata))
+        wanted = {"payment": charge["id"], "amount": int(amount), "metadata": metadata}
+        if self.refunds_need_approval:
+            self.waiting.append(wanted)  # the status of this error is not published: 402 is a guess
+            return self._error(402, "This request requires approval.", code="approval_required")
+        return Reply(200, self.refund(**wanted))
 
 
 # Who changes a ticket: a teammate by id, or one of these.

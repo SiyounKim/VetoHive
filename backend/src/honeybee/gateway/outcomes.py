@@ -10,7 +10,8 @@ answered (phase D2). Then it is one of:
   had taken (:func:`give_back`): the agent may repeat it with the same idempotency key and, while
   its time lasts, with the same approval;
 * ``unknown``: it may or may not have had its effect. It was sent, and the answer was a 5xx, a
-  timeout or a broken connection; or the gateway could not record the outcome, because its
+  timeout or a broken connection; or another company has put it before somebody of its own, and
+  performs it when they approve; or the gateway could not record the outcome, because its
   process stopped or the database was gone.
 
 **The gateway never sends a call again.** It cannot promise that a resource performs an operation
@@ -56,6 +57,7 @@ from honeybee.gateway import idempotency
 from honeybee.gateway.connectors import ConnectorError, ExecutionContext
 from honeybee.gateway.credentials import secret_resolver
 from honeybee.gateway.duplicates import can_change_something
+from honeybee.records import HELD_BACK, UNDER_WAY
 from honeybee.security.receipts import (
     CLOCK_TOLERANCE_SECONDS,
     RECEIPT_TTL_SECONDS,
@@ -464,11 +466,30 @@ def unknown_outcome(
 ) -> SecurityEvent:
     """The event about a call that may or may not have had its effect. A tool that is gone counts
     as the worst case."""
+    severity = Severity.MEDIUM if side_effect == SideEffect.WRITE.value else Severity.HIGH
+    evidence = {"error": code, "side_effect": side_effect or "unknown", "upstream_status": upstream_status}
+    if code == HELD_BACK:
+        return make_event(
+            ctx,
+            event_type="connector",
+            category=CATEGORY,
+            severity=severity,
+            title="A provider holds an operation back until somebody approves it there",
+            description="The gateway let this call through and sent it. A rule of the provider's own then "
+            f"put it before a person (HTTP {upstream_status}). When they approve it, the provider performs "
+            "it and does not ask the gateway again, whatever the records say by then. So approve it there "
+            "only if it is still right, or reject it there. The gateway does not send it again, and refuses "
+            "the same operation until this is settled. When the tool says how (outcome_lookup), it asks the "
+            "provider for about a day. After that, or when it was rejected, note on the tool call what "
+            "became of it. To have one place where people approve, take the gateway's key out of the rule.",
+            evidence=evidence,
+            action_taken="observed",
+        )
     if code == NOT_RECORDED:
         why = (
             "its process stopped, or the database was unavailable, before the gateway could record the answer"
         )
-    elif code == "upstream_duplicate_delivery":
+    elif code == UNDER_WAY:
         why = "the resource had already received it, so something in between delivered it twice"
     elif upstream_status is not None:
         why = f"the resource answered HTTP {upstream_status}, which does not say whether it had performed it"
@@ -478,13 +499,13 @@ def unknown_outcome(
         ctx,
         event_type="connector",
         category=CATEGORY,
-        severity=Severity.MEDIUM if side_effect == SideEffect.WRITE.value else Severity.HIGH,
+        severity=severity,
         title="It is not known whether a call to a protected resource had its effect",
         description=f"The gateway let this call through and sent it, but {why}. The operation may or may not "
         "have happened. The gateway does not send it again, and refuses the same operation until this is "
         "settled: it asks the resource itself when the tool says how (outcome_lookup). Otherwise look the "
         "call up in the resource's own records, by its id (X-Honeybee-Tool-Call) or its idempotency key, and "
         "note on the tool call what they show.",
-        evidence={"error": code, "side_effect": side_effect or "unknown", "upstream_status": upstream_status},
+        evidence=evidence,
         action_taken="observed",
     )

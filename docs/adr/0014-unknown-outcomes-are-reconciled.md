@@ -32,7 +32,10 @@ and no conclusive answer (a 5xx, a timeout, a broken connection), or the outcome
   valid. An `unknown` one keeps both.
 - A 4xx normally means "not performed". One exception: when the resource says that it has seen the
   receipt before (`X-Honeybee-Receipt-Error: receipt_replayed`), the network delivered the request
-  twice, and the first delivery may have been carried out: `unknown`.
+  twice, and the first delivery may have been carried out: `unknown`. *Since C8 there is another one:
+  another company's error can say that somebody there has to approve the operation first, and then it is
+  performed without another question (Stripe's `approval_required`). That is `unknown` too, and so is a
+  refusal of another company that cannot be read (T133).*
 - Recording an outcome is tried up to four times. If it cannot be recorded, the agent still learns the
   resource's status, without the answer, and the row stays `executing`. *Since P4 the process keeps the
   outcome and records it later, and stops trying after 5 seconds while the agent waits

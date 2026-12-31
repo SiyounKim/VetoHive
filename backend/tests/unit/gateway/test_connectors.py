@@ -673,6 +673,45 @@ async def test_a_request_that_arrived_twice_may_have_run_the_first_time() -> Non
     assert answer.refused_authorization
 
 
+WAITS = {
+    "error": {"type": "invalid_request_error", "code": "approval_required", "message": "Needs approval."}
+}
+
+
+async def test_an_operation_that_another_company_puts_before_somebody_is_not_off() -> None:
+    """Stripe answers such a refund with an error and makes it when it is approved there. Its documentation
+    does not say with which status, so none may matter."""
+    theirs = POST | {"third_party": True}
+    for status in (400, 402, 403, 409, 424):
+        with pytest.raises(ConnectorError) as err:
+            await _answering(httpx.Response(status, json=WAITS)).execute(theirs, {}, CTX, _no_secrets)
+        assert (err.value.code, err.value.status, err.value.sent) == ("upstream_held_back", status, True)
+    # The gateway sends a key once. So this is the same request again, and the first one is being worked on.
+    busy = httpx.Response(409, json={"error": {"code": "idempotency_key_in_use", "message": "In use."}})
+    with pytest.raises(ConnectorError) as err:
+        await _answering(busy).execute(theirs, {}, CTX, _no_secrets)
+    assert (err.value.code, err.value.sent) == ("upstream_duplicate_delivery", True)
+    # Any other error of theirs is a refusal, one by a rule that blocks included.
+    for code in ("action_blocked", "charge_already_refunded", None):
+        said = httpx.Response(400, json={"error": {"code": code, "message": "approval_required"}})
+        assert (await _answering(said).execute(theirs, {}, CTX, _no_secrets)).rejected, code
+    # A service of the company's own says with its status whether it did it (docs/api.md).
+    assert (await _answering(httpx.Response(402, json=WAITS)).execute(POST, {}, CTX, _no_secrets)).rejected
+
+
+async def test_another_companys_refusal_that_cannot_be_read_may_be_no_refusal() -> None:
+    head = b"HTTP/1.1 402 Payment Required\r\ncontent-type: application/json\r\n"
+    cut = head + b"content-length: 99\r\n\r\n{"
+    huge = head + b"content-length: 2000000\r\n\r\n" + b" " * 2_000_000
+    for says, code in ((cut, "upstream_invalid_response"), (huge, "upstream_response_too_large")):
+        async with _tcp_server(_say(says)) as (port, _):
+            with pytest.raises(ConnectorError) as err:
+                await _call(port, third_party=True)
+            assert (err.value.code, err.value.status, err.value.sent) == (code, 402, True)
+        async with _tcp_server(_say(says)) as (port, _):
+            assert await _call(port) == Answer(None, 402, unreadable=code)
+
+
 # ------------------------------------------------------------------ what the gateway sends
 
 

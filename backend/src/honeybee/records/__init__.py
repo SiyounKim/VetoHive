@@ -45,7 +45,9 @@ from honeybee.records.base import (
     CLOCK_OFF_SECONDS,
     FIELDS,
     FOUND,
+    HELD_BACK,
     NONCE_HEADER,
+    UNDER_WAY,
     About,
     Adapter,
     Asked,
@@ -69,9 +71,11 @@ __all__ = [
     "CLOCK_OFF_SECONDS",
     "FIELDS",
     "FOUND",
+    "HELD_BACK",
     "NONCE_HEADER",
     "PERSON_INSTEAD",
     "RETIRED",
+    "UNDER_WAY",
     "About",
     "Adapter",
     "Asked",
@@ -90,6 +94,7 @@ __all__ = [
     "address_of",
     "combine",
     "is_provider_host",
+    "left_open",
     "parse_sources",
     "record_before",
     "stated",
@@ -154,6 +159,12 @@ def acting_problem(host: str | None, secret: str) -> str | None:
     knows have an opinion."""
     problems = (a.acting_problem(secret) for a in ADAPTERS.values() if (host or "").lower() in a.about.hosts)
     return next((problem for problem in problems if problem is not None), None)
+
+
+def left_open(payload: Any) -> str | None:
+    """Why an operation can still take place after another company has answered it without success: one of
+    the codes above. None: the answer is a refusal."""
+    return next((code for a in ADAPTERS.values() if (code := a.leaves_open(payload)) is not None), None)
 
 
 def parse_sources(config: Any, own_hosts: frozenset[str] | None) -> dict[Kind, ConfiguredSource]:

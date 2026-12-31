@@ -115,6 +115,8 @@ Honeybee bounds what an agent can do; it does not make a manipulated agent safe.
   - A decision takes as long as the slowest system, and a refund that runs asks every system twice. Without the
     payment provider nothing is refunded; without one of the others people decide.
   - A refund that a provider has accepted can still fail there later. The gateway records that it was accepted.
+  - A rule of your own at Stripe can put a refund before somebody there. When they approve it, up to 14 days later, it is
+    made on the records of then, and the gateway is not asked. Keep such rules off the gateway's key.
   - Records are read again right before a refund is sent. In the moment between that and its arrival, somebody can
     still refund the same payment or take an authorization back, and nobody sees it (RR-42).
   - An answer can be new and what it says old: a provider's own copy that lags behind, or a service of the company that

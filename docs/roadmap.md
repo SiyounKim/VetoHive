@@ -52,8 +52,9 @@ What matters most now, in this order:
    All three have been tested against stand-ins of our own. The whole list is in
    [pilot-readiness.md](pilot-readiness.md).
 5. **A current Python in the API image** (RR-29) instead of Debian's 3.13.5, so that its security fixes arrive
-   when Python releases them. [ADR-0025](adr/0025-the-python-in-the-api-image.md) proposes how, and a prototype
-   has passed CI. It waits for a decision.
+   when Python releases them. [ADR-0025](adr/0025-the-python-in-the-api-image.md) proposes how. It is built, with
+   a list and a scan of the libraries inside, on AMD64 and ARM64. It waits for an OpenSSL that is not released
+   yet, and then for a decision.
 
 ## Enforcement
 

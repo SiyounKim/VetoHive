@@ -217,6 +217,8 @@ cannot be read (RR-24):
 | answered 2xx, but inspecting the answer failed | `executed`, with `error_code` `output_withheld` | `200` with no `result`: an answer that was not inspected is never handed over. A `MEDIUM` event is raised |
 | answered 401 or 403 | `rejected`, `upstream_unauthorized` | `200` with no `result`, and a `MEDIUM` `authentication_failure` event: the resource no longer accepts the gateway's credential or receipts, or a request was altered on the way |
 | answered another 3xx or 4xx | `rejected`, `upstream_rejected` | `200` with the answer, when it can be read, as `result`, inspected like any tool output (a refusal can carry an injection) |
+| is another company's (`third_party`), answered 3xx or 4xx, and says that somebody there has to approve the operation first | `unknown`, `upstream_held_back` | `502`: it may still be performed, days later and without another question. A `MEDIUM` event is raised |
+| is another company's, answered 3xx or 4xx, and the answer cannot be read, or says that the same request has arrived before | `unknown`, with the code of the reason | `502`: nothing says that the operation is off |
 | answered 5xx, gave no answer in time or broke off, for a tool that can change something | `unknown` | `502`: whether the call ran is not known |
 | did the same, for a tool with `side_effect` `none` or `read` | `failed` | `502`: nothing can have changed |
 | refused the request because it had seen its receipt before (the header `X-Honeybee-Receipt-Error: receipt_replayed`) | `unknown`, `upstream_duplicate_delivery` | `502`: the network delivered the request twice, and the first delivery may have been carried out |
