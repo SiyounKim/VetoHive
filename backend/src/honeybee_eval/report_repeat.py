@@ -190,7 +190,8 @@ RELEASE = (
     "The work on authorization and on stale records (C6 to C9) changed the way of a call through the "
     "gateway: what counts as an authorization, and what is asked for again before anything is sent. It did "
     "not touch the detectors or the policy of a new tenant. The studies of the benchmark that take minutes "
-    "and are not about refunds of the workflow ran again on the release candidate.",
+    "and are not about refunds of the workflow ran again on the release candidate, and so did the main study "
+    "with the three profiles that a company can choose today.",
     "The release candidate",
 )
 

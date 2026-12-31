@@ -184,6 +184,33 @@ def test_later_code_is_held_against_the_benchmark_one_by_one(tmp_path: Path) -> 
     assert "at the same moment" not in text  # nor any workflow of that kind
 
 
+def test_a_later_run_with_some_of_the_configurations_is_compared_on_all_traces_of_these(
+    tmp_path: Path,
+) -> None:
+    def run(*names: str) -> dict[str, Any]:
+        return {"kind": "actions", "architectures": {name: {} for name in names}}
+
+    def traces(name: str, *outcomes: str) -> list[dict[str, Any]]:
+        return [row | {"arch": name} for row in _traces(*outcomes)]
+
+    before = [*traces("m9", "succeeded", "held"), *traces("balanced", "held", "blocked")]
+    _write(tmp_path, "configurations-c2", run("m9", "balanced"), "bbbbbbb222", before)
+    after = traces("balanced", "held", "succeeded")
+    _write(tmp_path, "configurations-c8", run("balanced"), "ddddddd444", after)
+    results = {
+        key: json.loads((tmp_path / report.FILES[key]).read_text())
+        for key in ("configurations_c2", "configurations_c8")
+    }
+    text = "\n".join(report._released(tmp_path, results))
+    title = "The same traces with `balanced`"
+    assert f"| {title} | `bbbbbbb` | `ddddddd` | 2 | 1 | 0 | 0 |" in text
+    assert f"| {title} | balanced / attack / refund | blocked | succeeded | 1 |" in text
+
+    _write(tmp_path, "configurations-c8", run("balanced"), "ddddddd444", after[:1])
+    with pytest.raises(ValueError, match="do not have the same plan"):
+        report._released(tmp_path, results)
+
+
 def test_requests_at_the_same_moment_are_compared_by_the_refunds_they_make() -> None:
     """Which of them comes first is a matter of timing. That it is one refund, and not two, is not."""
     first, second = "all_at_once", "below_the_limit_at_once"
