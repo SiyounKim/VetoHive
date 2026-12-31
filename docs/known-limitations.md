@@ -178,7 +178,7 @@ The reference deployment is one Docker Compose host. [deployment.md](deployment.
 - **Private CAs, renewed by hand.** Renewal replaces the CA (RR-34).
 - **Agents share one network with the gateway.** A container run without the agent template can still spoof ARP (RR-30).
 - **Image scans find known vulnerabilities only.** Severe ones without a fix are listed and do not fail the run, so someone has to read them ([vulnerability-review.md](vulnerability-review.md) did so on 2026-12-28). A pinned image keeps its vulnerabilities until its pin is updated, and the scans run on GitHub, not in a deployment (RR-29).
-- **Python fixes reach the API image late.** It uses Debian's Python 3.13.5, and Debian ships some of Python's security fixes late or not at all. The scan lists such findings without failing (RR-29). [ADR-0025](adr/0025-the-python-in-the-api-image.md) proposes to change that.
+- **Python fixes reach the API image late.** It uses Debian's Python 3.13.5, and Debian ships some of Python's security fixes late or not at all. The scan lists such findings without failing (RR-29). [ADR-0025](adr/0025-the-python-in-the-api-image.md) proposes to change that, and says what stands in the way.
 - **Monitoring gaps.** Prometheus and Jaeger have no sign-in (RR-32). An alert can miss an event in the first scrape after a process starts (RR-31).
 - **No Kubernetes manifests.** Multi-host deployments must rebuild the network segmentation themselves.
 
